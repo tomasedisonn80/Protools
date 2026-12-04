@@ -2120,6 +2120,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Timeline Spacing" => "时间线间距",
         "Timeline Trigger Detail" => "时间线触发点精度",
         "Timeline triggers: {}" => "时间线触发点：{}",
+        "Timing Offset (ticks)" => "时序偏移（滴答）",
+        "Timing Offset (ticks) for Pad {note}" => "鼓垫 {note} 的时序偏移（滴答）",
         "Title" => "标题",
         "To Current Automation Type" => "到当前自动化类型",
         "To File Boundaries" => "到文件边界",

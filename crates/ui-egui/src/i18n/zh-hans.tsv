@@ -2564,3 +2564,5 @@ automation	trim	微调
 	Write Glide	写入滑动
 	Swing (%)	摇摆 (%)
 	Swing (%) for Pad {note}	鼓垫 {note} 的摇摆 (%)
+	Timing Offset (ticks)	时序偏移（滴答）
+	Timing Offset (ticks) for Pad {note}	鼓垫 {note} 的时序偏移（滴答）

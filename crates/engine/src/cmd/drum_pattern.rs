@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Edit Drum Step Pattern",
         [],
         None,
-        "{track?, action, note?, step?, length?, swing?, enabled?}: enable the sequencer, edit steps, or set lane length and swing",
+        "{track?, action, note?, step?, length?, swing?, offset_ticks?, enabled?}: enable the sequencer, edit steps, or set lane length, swing, and timing",
         has_selection,
         run
     )]
@@ -51,7 +51,16 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(ID, "Swing must be between 0 and 100 percent."))? as u8;
             edit_lane(e, track, p, LaneChange::Swing(swing))
         }
-        _ => Err(bad(ID, "Choose enable, add_lane, remove_lane, set_step, set_length, or set_swing.")),
+        Some("set_offset") => {
+            let limit = i64::from(drum_pattern::MAX_OFFSET_TICKS);
+            let ticks = p
+                .get("offset_ticks")
+                .and_then(Value::as_i64)
+                .filter(|ticks| (-limit..=limit).contains(ticks))
+                .ok_or_else(|| bad(ID, "Timing offset must be between -120 and 120 ticks."))? as i16;
+            edit_lane(e, track, p, LaneChange::Offset(ticks))
+        }
+        _ => Err(bad(ID, "Choose enable, add_lane, remove_lane, set_step, set_length, set_swing, or set_offset.")),
     }
 }
 
@@ -64,6 +73,7 @@ enum LaneChange {
     Remove,
     Length(u8),
     Swing(u8),
+    Offset(i16),
     Step { mask: u16, enabled: bool },
 }
 
@@ -73,7 +83,9 @@ fn edit_lane(e: &mut Engine, track: TrackId, p: &Value, change: LaneChange) -> R
     let existing =
         e.session().track(track).and_then(|track| track.instrument.as_ref()).into_iter().flat_map(drum_pattern::lanes).find(|lane| lane.note == note);
     let lane = match change {
-        LaneChange::Add => Some(existing.unwrap_or(drum_pattern::DrumPatternLane { note, steps: 0, length: drum_pattern::STEPS, swing: 0 })),
+        LaneChange::Add => {
+            Some(existing.unwrap_or(drum_pattern::DrumPatternLane { note, steps: 0, length: drum_pattern::STEPS, swing: 0, offset_ticks: 0 }))
+        }
         LaneChange::Remove => None,
         LaneChange::Step { mask, enabled } => {
             let mut lane = existing.ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
@@ -83,6 +95,11 @@ fn edit_lane(e: &mut Engine, track: TrackId, p: &Value, change: LaneChange) -> R
         LaneChange::Swing(swing) => {
             let mut lane = existing.ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
             lane.swing = swing;
+            Some(lane)
+        }
+        LaneChange::Offset(offset_ticks) => {
+            let mut lane = existing.ok_or_else(|| bad(ID, "Add this note as a pattern lane first."))?;
+            lane.offset_ticks = offset_ticks;
             Some(lane)
         }
         LaneChange::Length(length) => {
@@ -95,7 +112,7 @@ fn edit_lane(e: &mut Engine, track: TrackId, p: &Value, change: LaneChange) -> R
         drum_pattern::set_lane(instrument(e, track)?, note, lane);
     }
     Ok(
-        json!({"track": track, "note": note, "steps": lane.map(|lane| lane.steps), "length": lane.map(|lane| lane.length), "swing": lane.map(|lane| lane.swing)}),
+        json!({"track": track, "note": note, "steps": lane.map(|lane| lane.steps), "length": lane.map(|lane| lane.length), "swing": lane.map(|lane| lane.swing), "offset_ticks": lane.map(|lane| lane.offset_ticks)}),
     )
 }
 

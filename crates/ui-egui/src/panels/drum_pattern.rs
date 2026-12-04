@@ -72,12 +72,18 @@ fn draw_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_p
 }
 
 fn draw_timing(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
-    let drum_pattern::DrumPatternLane { note, mut swing, .. } = lane;
+    let drum_pattern::DrumPatternLane { note, mut swing, mut offset_ticks, .. } = lane;
     ui.horizontal(|ui| {
         let label = ui.label(text("Swing (%)"));
         label.widget_info(|| WidgetInfo::labeled(Role::Label, true, crate::localized_format!("Swing (%) for Pad {note}", note = note)));
         if ui.add(egui::DragValue::new(&mut swing).range(0..=drum_pattern::MAX_SWING)).labelled_by(label.id).changed() {
             let _ = app.run(COMMAND, json!({"track": track, "action": "set_swing", "note": note, "swing": swing}));
+        }
+        let label = ui.label(text("Timing Offset (ticks)"));
+        label.widget_info(|| WidgetInfo::labeled(Role::Label, true, crate::localized_format!("Timing Offset (ticks) for Pad {note}", note = note)));
+        let limit = drum_pattern::MAX_OFFSET_TICKS;
+        if ui.add(egui::DragValue::new(&mut offset_ticks).range(-limit..=limit)).labelled_by(label.id).changed() {
+            let _ = app.run(COMMAND, json!({"track": track, "action": "set_offset", "note": note, "offset_ticks": offset_ticks}));
         }
     });
 }
