@@ -241,3 +241,48 @@ fn synth_arpeggiator_follows_played_order_gate_and_release_at_host_tempo() {
         assert!(rms(&arp[19_250..]) < 0.000_01);
     }
 }
+
+fn tone_amplitude(pcm: &[f32], hz: f64) -> f64 {
+    let angle = std::f64::consts::TAU * hz / 48_000.0;
+    let (cosine, sine) = pcm.iter().enumerate().fold((0.0, 0.0), |(cosine, sine), (i, &sample)| {
+        let i = i as f64;
+        let weight = 0.5 - 0.5 * (std::f64::consts::TAU * i / pcm.len() as f64).cos();
+        let (s, c) = (angle * i).sin_cos();
+        (cosine + c * weight * f64::from(sample), sine + s * weight * f64::from(sample))
+    });
+    cosine.hypot(sine) * 4.0 / pcm.len() as f64
+}
+
+fn synth_slider(harness: &mut Harness<'_, SoundApp>, name: &str, value: f64) {
+    harness.get_by_role_and_label(Role::Slider, name).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::Slider, name).set_value_accesskit(value);
+    harness.run_steps(2);
+}
+
+#[test]
+fn synth_noise_level_raises_broadband_floor_and_keeps_the_pitched_oscillator() {
+    let (mut harness, track) = synth();
+    harness.get_by_label("Modulation Matrix").click();
+    harness.run_steps(2);
+    harness.state_mut().engine.execute("mix.instrument_param", &json!({"track": track, "param":"cutoff", "value":12_000.0})).unwrap();
+
+    let render = |harness: &Harness<'_, SoundApp>, block| render_note(harness.state().engine.session(), 30_000, block).split_off(6000);
+    let clean = render(&harness, 127);
+    synth_slider(&mut harness, "Noise Level", 30.0);
+    let quiet_noise = render(&harness, 127);
+    synth_slider(&mut harness, "Noise Level", 60.0);
+    let louder_noise = render(&harness, 997);
+    assert_eq!(louder_noise, render(&harness, 127));
+
+    let tone = |pcm: &[f32]| tone_amplitude(pcm, 261.6256);
+    let floor = |pcm: &[f32], start| ((0..8).map(|i| tone_amplitude(pcm, start + 37.0 * f64::from(i)).powi(2)).sum::<f64>() / 8.0).sqrt();
+    for band in [720.0, 1900.0, 4600.0] {
+        let quiet = floor(&quiet_noise, band);
+        let loud = floor(&louder_noise, band);
+        assert!(quiet > (20.0 * floor(&clean, band)).max(0.000_04), "{band} Hz floor {quiet}");
+        assert!((1.9..2.1).contains(&(loud / quiet)), "{band} Hz level ratio");
+    }
+    assert!(tone(&clean) > 0.05);
+    assert!((0.95..1.05).contains(&(tone(&louder_noise) / tone(&clean))));
+}

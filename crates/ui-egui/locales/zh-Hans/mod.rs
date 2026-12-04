@@ -1480,6 +1480,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "No tracks use this bus." => "没有轨道使用此总线。",
         "No transcript matches" => "没有匹配的转录文本",
         "Noise Burst Peak Protection" => "突发噪声峰值保护",
+        "Noise Level" => "噪声电平",
         "Noise Shaping" => "噪声整形",
         "Non-destructive, applied at playback to the selected MIDI tracks." => "非破坏性处理，在播放时应用于所选 MIDI 轨道。",
         "None" => "无",
