@@ -5,6 +5,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Audio CD Track..." => "Faixa de CD de áudio...",
         "Import Audio CD Track" => "Importar faixa de CD de áudio",
         "Align Imported Audio Tail to Edit Cursor" => "Alinhar final do áudio importado ao cursor de edição",
+        "Relink to {}?" => "Vincular novamente a {}?",
         "📁 {}" => "📁 {}",
         "no audio output engine" => "nenhum mecanismo de saída de áudio",
         "Commit File Precision" => "Precisão do arquivo de consolidação",
