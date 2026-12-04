@@ -1,6 +1,6 @@
 use super::clip_filters::{CLIP_EQ_BYPASS, ClipInputCut, CutState};
 use super::{Bound, Clip, ClipContent, Plugin, Range, Samples, Session, TrackId, db_to_gain, itu_stereo_fold};
-use soundcraft_model::ClipId;
+use soundcraft_model::{ClipId, clip_gain};
 
 const EQ_PREFIX: &str = "eq.";
 pub const CLIP_DYNAMICS_MODE: &str = "dynamics.mode";
@@ -360,6 +360,7 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
         let (first, last) = if forward { (hit.start - range.start, hit.end - range.start) } else { (range.end - hit.end, range.end - hit.start) };
         let first = index(first);
         let stretch = clip_stretch(clip);
+        let bypassed = clip_gain::bypassed(&s.edit, clip.id);
         for (c, source) in audio.buffer.channels.iter().cycle().take(channels).enumerate() {
             let (left, right) = match channels {
                 1 => (1.0, 1.0),
@@ -374,7 +375,7 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
                 let delta = (i as i128 * distance / frames) as Samples;
                 let at = if forward { range.start + delta } else { range.end - 1 - delta };
                 let rel = at - clip.start;
-                let sample = source_sample(source, offset, rel, stretch) * clip.gain_at(rel);
+                let sample = source_sample(source, offset, rel, stretch) * clip_gain::at(clip, rel, bypassed);
                 if sample.is_finite() {
                     frame[0] += sample * left;
                     frame[1] += sample * right;
@@ -396,6 +397,8 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
     let stretch = clip_stretch(clip);
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
+    let bypassed = clip_gain::bypassed(&s.edit, clip.id);
+    let envelope = if bypassed { &[][..] } else { &clip.gain_env };
     // Gain is interpolated in short segments, ending before each stored envelope point.
     const STEP: usize = 32;
     for (ch, dst) in buf.iter_mut().enumerate() {
@@ -403,14 +406,14 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
         let mut i = i0;
         while i < i1 {
             let rel0 = pos.saturating_add(i as i64).saturating_sub(clip.start);
-            let next = clip.gain_env.partition_point(|&(at, _)| at <= rel0);
-            let to_point = clip.gain_env.get(next).and_then(|&(at, _)| usize::try_from(at.saturating_sub(rel0)).ok());
+            let next = envelope.partition_point(|&(at, _)| at <= rel0);
+            let to_point = envelope.get(next).and_then(|&(at, _)| usize::try_from(at.saturating_sub(rel0)).ok());
             let seg_end = (i + to_point.map_or(STEP, |distance| distance.min(STEP))).min(i1);
             // The last sample of this step, not the first sample of the next one, so a breakpoint
             // on the boundary does not ramp the audio before it.
             let rel1 = pos.saturating_add(seg_end.saturating_sub(1) as i64).saturating_sub(clip.start);
-            let g0 = clip.gain_at(rel0);
-            let g1 = clip.gain_at(rel1.min(clip.length));
+            let g0 = clip_gain::at(clip, rel0, bypassed);
+            let g1 = clip_gain::at(clip, rel1.min(clip.length), bypassed);
             let n = (seg_end - i).saturating_sub(1).max(1) as f32;
             for k in i..seg_end {
                 let rel = pos.saturating_add(k as i64).saturating_sub(clip.start);

@@ -54,6 +54,10 @@ pub fn render_clip_gain(e: &mut Engine, cmd: &str, id: soundcraft_model::ClipId)
     if !c.is_audio() {
         return Ok(false);
     }
+    let bypassed = soundcraft_model::clip_gain::bypassed(&s.edit, id);
+    if bypassed && cmd == "clip.gain_render" {
+        return Err(crate::cmd::bad(cmd, "restore the clip gain before rendering it"));
+    }
     refuse_longer(s, cmd, &c.name, "render", c.length, render_limit(s.track(t).map_or(1, |x| x.channels())))?;
     let mut c2 = c.clone();
     c2.fade_in = Default::default();
@@ -68,8 +72,10 @@ pub fn render_clip_gain(e: &mut Engine, cmd: &str, id: soundcraft_model::ClipId)
     let src = add_source(s, &format!("{}_gain", c.name), buf, None, FileFormat::Wav);
     if let Some(cl) = s.find_clip_mut(id) {
         cl.content = ClipContent::Audio { source: src, offset: 0 };
-        cl.gain_db = 0.0;
-        cl.gain_env.clear();
+        if !bypassed {
+            cl.gain_db = 0.0;
+            cl.gain_env.clear();
+        }
         // The new source is the clip as it already sounds, stretch included.
         // Keeping the old ratio would play that audio through the stretch again.
         cl.stretch = 1.0;

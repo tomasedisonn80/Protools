@@ -113,7 +113,8 @@ impl LinkedSources {
             if self.clips > MAX_EXPORT_CLIPS || start < cursor {
                 return Err(bad(format!("AAF export requires nonoverlapping edits and at most {MAX_EXPORT_CLIPS} clips: {}", track.name)));
             }
-            if clip.fade_in.len > 0 || clip.fade_out.len > 0 || !clip.gain_env.is_empty() {
+            let bypassed = soundcraft_model::clip_gain::bypassed(&session.edit, clip.id);
+            if clip.fade_in.len > 0 || clip.fade_out.len > 0 || (!bypassed && !clip.gain_env.is_empty()) {
                 self.report.warn("Clip fades and gain envelopes are omitted from the AAF edit");
             }
             let id = clip.source().ok_or_else(|| bad(format!("Clip has no audio source: {}", clip.name)))?;
@@ -127,7 +128,7 @@ impl LinkedSources {
             if start > cursor {
                 items.push(CItem::Filler(tick(start - cursor)));
             }
-            let gain = (clip.gain_db != 0.0).then(|| Gain::Constant(10_f64.powf(f64::from(clip.gain_db) / 20.0)));
+            let gain = (!bypassed && clip.gain_db != 0.0).then(|| Gain::Constant(10_f64.powf(f64::from(clip.gain_db) / 20.0)));
             items.push(CItem::Clip(CClip { len: tick(length), source, start: tick(offset), gain, name: clip.name.clone() }));
             cursor = end;
         }

@@ -538,6 +538,12 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
         Some("options.midi_record_bar_bounds") => e.flag("options.midi_record_bar_bounds"),
         Some("options.delay_compensation") => e.delay_compensation,
+        Some("clip.gain_bypass") => {
+            let session = app.engine.session();
+            let ids = soundcraft_engine::cmd::clip_ids_param(&app.engine, &json!({}));
+            let mut clips = ids.into_iter().filter(|&id| session.find_clip(id).is_some_and(|(_, clip)| clip.is_audio())).peekable();
+            clips.peek().is_some() && clips.all(|id| soundcraft_model::clip_gain::bypassed(e, id))
+        }
         Some("options.analog_saturation") => soundcraft_model::console::ConsoleColoration::of(e).enabled,
         Some("options.pre_fader_metering") => e.pre_fader_metering,
         Some("view.ruler") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.rulers.iter().any(|x| x == r)),

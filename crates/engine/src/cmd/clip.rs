@@ -112,17 +112,15 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"rendered": n}))
         }),
-        cmd!("clip.gain_bypass", "Bypass", ["Clip", "Clip Gain"], None, "{clips?}", has_selection, |e, p| {
-            let ids = clip_ids_param(e, p);
-            let s = e.session_mut();
-            for id in &ids {
-                if let Some(c) = s.find_clip_mut(*id) {
-                    c.gain_db = 0.0;
-                    c.gain_env.clear()
-                }
-            }
-            Ok(json!({}))
-        }),
+        cmd!(
+            "clip.gain_bypass",
+            "Bypass",
+            ["Clip", "Clip Gain"],
+            None,
+            "{clips?, value?: bool} — bypass or restore saved gain, or toggle when omitted",
+            has_selection,
+            gain_bypass
+        ),
         cmd!("clip.identify_sync_point", "Identify Sync Point", ["Clip"], Some("Cmd+,"), "{clip?, at?}", has_selection, |e, p| {
             let at = position_param(e, "clip.identify_sync_point", p, "at")?.unwrap_or(e.session().edit.selection.start);
             let ids = clip_ids_param(e, p);
@@ -446,6 +444,24 @@ fn rename(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"clips": ids.len()}))
 }
 
+fn gain_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::clip_gain;
+
+    let value = p.get("value").map(|v| v.as_bool().ok_or_else(|| bad("clip.gain_bypass", "`value` must be a boolean"))).transpose()?;
+    let session = e.session();
+    let ids: Vec<_> = clip_ids_param(e, p).into_iter().filter(|&id| session.find_clip(id).is_some_and(|(_, clip)| clip.is_audio())).collect();
+    if ids.is_empty() {
+        return Err(bad("clip.gain_bypass", "select an audio clip"));
+    }
+    let value = value.unwrap_or_else(|| !ids.iter().all(|&id| clip_gain::bypassed(&session.edit, id)));
+    for &id in &ids {
+        if clip_gain::bypassed(&e.session().edit, id) != value {
+            clip_gain::set_bypassed(&mut e.session_mut().edit, id, value);
+        }
+    }
+    Ok(json!({"bypass": value, "clips": ids.len()}))
+}
+
 fn gain(e: &mut Engine, p: &Value) -> Result<Value> {
     let ids = clip_ids_param(e, p);
     let abs = p.get("db").and_then(Value::as_f64);
@@ -514,6 +530,56 @@ fn quantize_to_grid(e: &mut Engine, p: &Value) -> Result<Value> {
 mod tests {
     use serde_json::json;
     use soundcraft_model::{ClipId, TrackId};
+
+    #[test]
+    fn gain_bypass_keeps_saved_gain_and_fades_through_reopen_and_split() {
+        use soundcraft_model::{ChannelFormat, Clip, Fade, FadeShape, FileFormat, Session, TrackKind, clip_gain};
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Bypass fixture"));
+        let source = crate::io::add_source(
+            &mut session,
+            "Generated constant signal",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 256]] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = session.new_clip_id();
+        let mut clip = Clip::audio(id, "Gain edits", source, 0, 0, 256);
+        clip.gain_db = -6.0;
+        clip.gain_env = vec![(0, 0.0), (96, 12.0), (255, 2.0)];
+        clip.fade_in = Fade { len: 32, shape: FadeShape::Linear, ..Default::default() };
+        crate::edit::place_clip(&mut session, track, clip.clone());
+        let mut engine = crate::Engine::new(session);
+        let render = |engine: &crate::Engine| soundcraft_mix::render_clips(engine.session(), track, clip.range()).remove(0);
+        let original = render(&engine);
+        assert!((original[96] - 0.25).abs() > 0.1);
+
+        assert_eq!(engine.execute("clip.gain_bypass", &json!({ "clip": id.0 })).unwrap()["bypass"], true);
+        let bypassed = render(&engine);
+        assert_eq!(bypassed[0], 0.0);
+        assert!((bypassed[16] - 0.125).abs() < 1e-6);
+        assert!(bypassed[32..].iter().all(|&sample| sample == 0.25));
+        assert_eq!(engine.session().find_clip(id).unwrap().1, &clip);
+        assert!(engine.execute("clip.gain_render", &json!({ "clip": id.0 })).is_err());
+        assert_eq!(engine.session().find_clip(id).unwrap().1, &clip);
+        engine.execute("setup.reset_edit_state", &json!({})).unwrap();
+        assert_eq!(render(&engine), bypassed);
+
+        let (bytes, _) = crate::io::session_bundle(engine.session()).unwrap();
+        crate::io::open_session_bytes(&mut engine, "Audition.scraftz", &bytes).unwrap();
+        assert_eq!(render(&engine), bypassed);
+        assert_eq!(engine.execute("clip.gain_bypass", &json!({ "clip": id.0, "value": false })).unwrap()["bypass"], false);
+        assert_eq!(render(&engine), original);
+        engine.execute("clip.gain_bypass", &json!({ "clip": id.0, "value": true })).unwrap();
+        crate::edit::separate_at(engine.session_mut(), track, 64);
+        crate::edit::separate_at_points(engine.session_mut(), track, &[128, 192]);
+        let session = engine.session();
+        let pieces = session.track(track).unwrap().clips();
+        assert_eq!(pieces.len(), 4);
+        assert!(pieces.iter().all(|piece| clip_gain::bypassed(&session.edit, piece.id)));
+        assert_eq!(render(&engine), bypassed);
+    }
 
     #[test]
     fn elastic_warp_renders_and_remove_warp_restores() {

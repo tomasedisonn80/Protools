@@ -42,7 +42,11 @@ fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band
     Grid::visible(painter, s, tl, band, |painter, g| {
         let (rectified, power, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.power"), s.edit.flag("waveform.outlines"));
         let origin = clip.start.saturating_sub(clip.source_offset()) as f64;
-        let gain = |pos: f64| clip.gain_at((pos as Samples).saturating_sub(clip.start).min(clip.length).max(0)) * zoom;
+        let bypassed = soundcraft_model::clip_gain::bypassed(&s.edit, clip.id);
+        let gain = |pos: f64| {
+            let relative = (pos as Samples).saturating_sub(clip.start).clamp(0, clip.length.max(0));
+            soundcraft_model::clip_gain::at(clip, relative, bypassed) * zoom
+        };
         if g.step <= 1.0 {
             let first = (g.pos_at(g.vis.min.x) - origin).floor().max(0.0) as usize;
             let last = (g.pos_at(g.vis.max.x) - origin).ceil() as usize;

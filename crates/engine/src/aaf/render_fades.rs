@@ -114,7 +114,7 @@ fn validate_render_input(session: &Session, track: &Track, clip: &Clip, id: soun
     let effect = soundcraft_mix::clip_effects_status(session, clip.id);
     let active_effect = !effect.bypassed
         && (effect.input_inverted || effect.input_trim || effect.input_cuts || (effect.eq && !effect.eq_bypassed) || effect.dynamics || effect.gain);
-    if !clip.gain_env.is_empty() || active_effect {
+    if (!clip.gain_env.is_empty() && !soundcraft_model::clip_gain::bypassed(&session.edit, clip.id)) || active_effect {
         return Err(bad(format!("Remove clip gain envelopes and effects from {} before rendering fades for AAF", clip.name)));
     }
     if clip.stretch != 1.0 {

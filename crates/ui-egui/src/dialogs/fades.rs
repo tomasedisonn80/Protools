@@ -193,7 +193,7 @@ pub(super) fn waveform_preview(ui: &mut Ui, engine: &Engine, shape: FadeShape, a
 fn build_preview(s: &Session, shape: FadeShape, adjust_existing: bool) -> std::result::Result<Preview, &'static str> {
     let range = s.edit.selection;
     let propose = if adjust_existing { soundcraft_engine::edit::preview_reshaped_crossfade } else { soundcraft_engine::edit::preview_crossfade };
-    let Some((track, outgoing, incoming)) = s
+    let Some((track, mut outgoing, mut incoming)) = s
         .tracks
         .iter()
         .filter(|t| s.edit.selected_tracks.contains(&t.id))
@@ -209,6 +209,12 @@ fn build_preview(s: &Session, shape: FadeShape, adjust_existing: bool) -> std::r
     let (Some(a), Some(b)) = (audio(&outgoing), audio(&incoming)) else {
         return Err("Both audio sources must be online to preview the crossfade.");
     };
+    for clip in [&mut outgoing, &mut incoming] {
+        if soundcraft_model::clip_gain::bypassed(&s.edit, clip.id) {
+            clip.gain_db = 0.0;
+            clip.gain_env.clear();
+        }
+    }
     let fade_range = Range::new(
         outgoing.end().saturating_sub(outgoing.fade_out.len).min(incoming.start),
         outgoing.end().max(incoming.start.saturating_add(incoming.fade_in.len)),

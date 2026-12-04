@@ -19,6 +19,7 @@ pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
 
 mod bar_numbering;
 mod beat_anchors;
+pub mod clip_gain;
 mod conductor;
 pub mod console;
 

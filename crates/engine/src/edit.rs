@@ -5,7 +5,7 @@
 //! Placing a clip overwrites whatever is under it (like the incumbent's Slip mode); Shuffle
 //! mode also ripples later clips.
 
-use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fade, FadeShape, Session, Track, TrackId};
+use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fade, FadeShape, Session, Track, TrackId, clip_gain};
 use soundcraft_time::{Range, SampleRate, Samples, TempoMap};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -234,7 +234,7 @@ fn split_at(
         ids.push(s.new_clip_id());
     }
     let mut schemes = std::mem::take(&mut s.auto_names);
-    let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) else {
+    let Some(pl) = s.tracks.iter_mut().find(|t| t.id == track).and_then(|t| t.playlist_mut()) else {
         s.auto_names = schemes;
         return 0;
     };
@@ -254,6 +254,9 @@ fn split_at(
                 numbers.number_split(&mut l, &mut r);
             } else if auto_name(&r) {
                 take_auto_name(&mut schemes, &mut r);
+            }
+            if clip_gain::bypassed(&s.edit, c.id) {
+                clip_gain::set_bypassed(&mut s.edit, r.id, true);
             }
             out.push(l);
             out.push(r);
@@ -286,14 +289,18 @@ pub fn separate_at_points(s: &mut Session, track: TrackId, points: &[Samples]) -
     };
     let n_split: usize = s.track(track).map_or(0, |tr| tr.clips().iter().map(|c| within(c).len()).sum());
     let mut ids: Vec<ClipId> = (0..n_split).map(|_| s.new_clip_id()).collect();
-    let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) else { return 0 };
+    let Some(pl) = s.tracks.iter_mut().find(|t| t.id == track).and_then(|t| t.playlist_mut()) else { return 0 };
     let mut out = Vec::with_capacity(pl.clips.len() + n_split);
     for c in pl.clips.drain(..) {
+        let bypassed = clip_gain::bypassed(&s.edit, c.id);
         let mut rest = c;
         for p in &pts[within(&rest)] {
             let Some(id) = ids.pop() else { break };
             match split_clip(&rest, *p, id, t) {
                 Some((l, r)) => {
+                    if bypassed {
+                        clip_gain::set_bypassed(&mut s.edit, r.id, true);
+                    }
                     out.push(l);
                     rest = r;
                 }
