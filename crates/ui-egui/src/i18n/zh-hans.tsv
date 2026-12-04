@@ -2399,3 +2399,11 @@ automation	trim	微调
 	Sent Play to {port}	已向 {port} 发送播放
 	Sent Stop to {port}	已向 {port} 发送停止
 	MIDI Machine Control output: {error}	MIDI 机器控制输出：{error}
+	Perspective	视角
+	Top View	俯视
+	Side View	侧视
+	Tilted View	斜视
+	Room Guide	房间参考
+	Speakers	扬声器
+	Room Grid	房间网格
+	Blank Room	空白房间

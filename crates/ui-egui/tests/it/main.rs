@@ -60,6 +60,7 @@ mod record_hint;
 mod recording_allocation;
 mod recover_media_names;
 mod rename_dialog;
+mod renderer_room;
 mod reusable_clip_group;
 mod rtp_window;
 mod sampler_window;
