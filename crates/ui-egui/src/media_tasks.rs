@@ -9,7 +9,7 @@ use soundcraft_engine::{
     io::{MediaCopyProgress, copy_media_file},
 };
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Condvar, Mutex, MutexGuard, PoisonError,
     atomic::{AtomicU64, Ordering},
@@ -20,8 +20,9 @@ const MAX_TASKS: usize = 32;
 
 #[derive(Default)]
 pub(crate) struct MediaTasks {
-    tasks: VecDeque<CopyTask>,
+    groups: VecDeque<CopyGroup>,
     next_id: u64,
+    notice: Option<String>,
     #[cfg(test)]
     progress_observer: Option<ProgressObserver>,
 }
@@ -29,8 +30,13 @@ pub(crate) struct MediaTasks {
 #[cfg(test)]
 type ProgressObserver = Arc<dyn Fn(MediaCopyProgress) + Send + Sync>;
 
-struct CopyTask {
+struct CopyGroup {
     id: u64,
+    batch: bool,
+    files: Vec<CopyTask>,
+}
+
+struct CopyTask {
     source: PathBuf,
     folder: PathBuf,
     state: State,
@@ -109,17 +115,21 @@ impl Progress {
 
 impl MediaTasks {
     pub(crate) fn is_empty(&self) -> bool {
-        self.tasks.is_empty()
+        self.groups.is_empty()
+    }
+
+    fn files(&self) -> impl Iterator<Item = &CopyTask> {
+        self.groups.iter().flat_map(|group| &group.files)
     }
 
     pub(crate) fn update(&mut self, ctx: &egui::Context) {
-        for task in &mut self.tasks {
+        for task in self.groups.iter_mut().flat_map(|group| &mut group.files) {
             task.finish();
         }
-        if self.tasks.iter().any(CopyTask::occupies_worker_slot) {
+        if self.files().any(CopyTask::occupies_worker_slot) {
             return;
         }
-        if let Some(task) = self.tasks.iter_mut().find(|task| task.ready()) {
+        if let Some(task) = self.groups.iter_mut().flat_map(|group| &mut group.files).find(|task| task.ready()) {
             if let State::Running(running) = &task.state {
                 running.progress.set_mode(CopyMode::Copying);
                 return;
@@ -139,9 +149,9 @@ impl MediaTasks {
     }
 
     pub(crate) fn toolbar_status(&self, bouncing: bool) -> &'static str {
-        if self.tasks.iter().any(|task| matches!(task.state, State::Failed(_))) {
+        if self.files().any(|task| matches!(task.state, State::Failed(_))) {
             text("Task failed")
-        } else if bouncing || self.tasks.iter().any(CopyTask::pending) {
+        } else if bouncing || self.files().any(CopyTask::pending) {
             text("Tasks active")
         } else {
             text("Tasks idle")
@@ -149,36 +159,106 @@ impl MediaTasks {
     }
 
     pub(crate) fn show(&mut self, ui: &mut egui::Ui, services: &Services) {
-        self.add_control(ui, services);
+        self.add_controls(ui, services);
+        if let Some(notice) = &self.notice {
+            live(ui, notice);
+        }
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            for task in &mut self.tasks {
-                ui.push_id(task.id, |ui| task.show(ui));
+            for group in &mut self.groups {
+                ui.push_id(group.id, |ui| group.show(ui));
             }
         });
     }
 
-    fn add_control(&mut self, ui: &mut egui::Ui, services: &Services) {
-        let (Some(pick_open), Some(pick_folder)) = (&services.pick_open, &services.pick_folder) else { return };
-        let full = self.tasks.len() >= MAX_TASKS && self.tasks.iter().all(CopyTask::pending);
-        if !ui.add_enabled(!full, egui::Button::new(text("Queue Media Copy…"))).clicked() {
+    fn add_controls(&mut self, ui: &mut egui::Ui, services: &Services) {
+        let Some(pick_folder) = &services.pick_folder else { return };
+        ui.horizontal_wrapped(|ui| {
+            if let Some(pick) = &services.pick_open
+                && ui.button(text("Queue Media Copy…")).clicked()
+                && let Some(source) = pick("file.import_audio", craft_audio::DECODE_EXTENSIONS)
+            {
+                self.choose_destination(ui.ctx(), vec![source], pick_folder.as_ref(), false);
+            }
+            if let Some(pick_many) = &services.pick_open_many
+                && ui.button(text("Queue Media Batch…")).clicked()
+            {
+                self.choose_destination(ui.ctx(), pick_many("file.import_audio"), pick_folder.as_ref(), true);
+            }
+        });
+    }
+
+    fn choose_destination(&mut self, ctx: &egui::Context, sources: Vec<PathBuf>, pick_folder: &dyn Fn(&Path) -> Option<PathBuf>, batch: bool) {
+        let Some(source) = sources.first() else { return };
+        let occupied: usize = self.groups.iter().filter(|group| group.pending()).map(|group| group.files.len()).sum();
+        if sources.len() > MAX_TASKS.saturating_sub(occupied) {
+            self.notice = Some(crate::localized_format!(
+                "The media queue can hold up to {limit} files. Wait for copies to finish or choose fewer files.",
+                limit = MAX_TASKS
+            ));
             return;
         }
-        let Some(source) = pick_open("file.import_audio", craft_audio::DECODE_EXTENSIONS) else { return };
-        let Some(folder) = pick_folder(source.parent().unwrap_or(std::path::Path::new("."))) else { return };
-        if self.tasks.len() >= MAX_TASKS
-            && let Some(oldest) = self.tasks.iter().position(|task| !task.pending())
-        {
-            self.tasks.remove(oldest);
+        let Some(folder) = pick_folder(source.parent().unwrap_or(Path::new("."))) else { return };
+        let mut total = self.files().count() + sources.len();
+        while total > MAX_TASKS {
+            let Some(oldest) = self.groups.iter().position(|group| !group.pending()) else { return };
+            if let Some(removed) = self.groups.remove(oldest) {
+                total -= removed.files.len();
+            }
         }
+        self.notice = None;
         self.next_id += 1;
-        self.tasks.push_back(CopyTask { id: self.next_id, source, folder, state: State::Queued(file_access::current()) });
-        ui.ctx().request_repaint();
+        let roots = file_access::current();
+        let files = sources.into_iter().map(|source| CopyTask { source, folder: folder.clone(), state: State::Queued(roots.clone()) }).collect();
+        self.groups.push_back(CopyGroup { id: self.next_id, batch, files });
+        ctx.request_repaint();
+    }
+}
+
+impl CopyGroup {
+    fn pending(&self) -> bool {
+        self.files.iter().any(CopyTask::pending)
+    }
+
+    fn show(&mut self, ui: &mut egui::Ui) {
+        if self.batch {
+            ui.separator();
+            let id = self.id;
+            let progress = self.files.iter().map(CopyTask::fraction).sum::<f32>() / self.files.len() as f32;
+            let copied = self.files.iter().filter(|file| matches!(file.state, State::Completed(_))).count();
+            let failed = self.files.iter().filter(|file| matches!(file.state, State::Failed(_))).count();
+            let canceled = self.files.iter().filter(|file| matches!(file.state, State::Canceled)).count();
+            ui.add(egui::ProgressBar::new(progress).show_percentage()).accessible_name(crate::localized_format!("Copy batch {id} progress", id = id));
+            live(
+                ui,
+                &crate::localized_format!(
+                    "{copied} copied · {failed} failed · {canceled} canceled",
+                    copied = copied,
+                    failed = failed,
+                    canceled = canceled
+                ),
+            );
+            ui.collapsing(crate::localized_format!("Copy batch {id}", id = id), |ui| {
+                for (index, task) in self.files.iter_mut().enumerate() {
+                    ui.push_id(index, |ui| task.show(ui));
+                }
+            });
+        } else if let Some(task) = self.files.first_mut() {
+            task.show(ui);
+        }
     }
 }
 
 impl CopyTask {
     fn pending(&self) -> bool {
         matches!(self.state, State::Queued(_) | State::Running(_))
+    }
+
+    fn fraction(&self) -> f32 {
+        match &self.state {
+            State::Queued(_) => 0.0,
+            State::Running(run) => copy_fraction(&run.progress),
+            State::Completed(_) | State::Canceled | State::Failed(_) => 1.0,
+        }
     }
 
     fn occupies_worker_slot(&self) -> bool {
@@ -280,6 +360,12 @@ fn show_running(ui: &mut egui::Ui, running: &Running) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
 }
 
+fn copy_fraction(progress: &Progress) -> f32 {
+    let total = progress.total.load(Ordering::Relaxed);
+    let bytes = progress.bytes.load(Ordering::Relaxed).min(total);
+    bytes as f32 / total.max(1) as f32
+}
+
 fn show_copy_progress(ui: &mut egui::Ui, progress: &Progress, mode: CopyMode) {
     let status = match mode {
         CopyMode::Copying => "Copying media…",
@@ -306,7 +392,10 @@ fn live(ui: &mut egui::Ui, label: &str) {
 mod tests {
     use super::{Arc, Ordering, channel};
     use crate::{Services, SoundApp};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use serde_json::json;
     use soundcraft_engine::{
         Engine,
@@ -494,7 +583,9 @@ mod tests {
             assert!(!first.exists());
             let offset = recorded.load(Ordering::Relaxed);
             assert!(offset > 0 && offset < original.len() as u64);
-            let State::Running(paused) = &h.state().media_tasks.tasks.front().unwrap().state else { panic!("first copy should still be paused") };
+            let State::Running(paused) = &h.state().media_tasks.groups.front().unwrap().files.first().unwrap().state else {
+                panic!("first copy should still be paused")
+            };
             assert_eq!(paused.progress.bytes.load(Ordering::Relaxed), offset);
 
             h.get_by_label("Resume Copy").click_accesskit();
@@ -552,6 +643,76 @@ mod tests {
             wait_for(&mut h, &error);
             assert_eq!(std::fs::read(&moved).unwrap(), original);
             assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+            assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn task_manager_groups_two_media_batches_with_live_progress_and_distinct_file_results() {
+        let (folder, source, target) = fixture();
+        let original = std::fs::read(&source).unwrap();
+        let missing = folder.join("Missing Batch Take.wav");
+        std::fs::copy(&source, &missing).unwrap();
+        let second = [("Batch Two A.wav", -0.25), ("Batch Two B.wav", 0.375)].map(|(name, value)| {
+            let path = folder.join(name);
+            let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![value; 96]] };
+            let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            (path, bytes)
+        });
+
+        let scope = AutomationRoots::new(&[&folder], &[&target]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut h = harness(Vec::new(), &target);
+            let batches =
+                std::cell::RefCell::new([vec![source.clone(), missing.clone()], second.iter().map(|(path, _)| path.clone()).collect()].into_iter());
+            h.state_mut().services.pick_open_many = Some(Box::new(move |_| batches.borrow_mut().next().unwrap_or_default()));
+            let project = h.state().engine.session_arc();
+            let first = AtomicBool::new(true);
+            let (release, checkpoint) = channel();
+            let checkpoint = Mutex::new(checkpoint);
+            h.state_mut().media_tasks.progress_observer = Some(Arc::new(move |progress| {
+                if progress.bytes > 0 && progress.bytes < progress.total && first.swap(false, Ordering::Relaxed) {
+                    checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+                }
+            }));
+            h.run_steps(3);
+            for batch in ["Copy batch 1", "Copy batch 2"] {
+                h.get_by_label("Queue Media Batch…").click_accesskit();
+                wait_for(&mut h, batch);
+            }
+            assert!(h.query_by_label("Copy Room Tone.wav").is_none());
+            h.get_by_label("Copy batch 1").click_accesskit();
+            wait_for(&mut h, "Copy Room Tone.wav");
+            h.get_by_label("Copy Missing Batch Take.wav");
+            h.get_by_label("Copy queued");
+            let progress = |h: &Harness<'_, SoundApp>| h.get_by_label("Copy batch 1 progress").accesskit_node().numeric_value().unwrap();
+            let until = Instant::now() + Duration::from_secs(8);
+            while progress(&h) == 0.0 {
+                h.step();
+                assert!(Instant::now() < until, "no partial batch progress");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(h.get_by_label("Copy batch 2 progress").accesskit_node().numeric_value(), Some(0.0));
+
+            std::fs::remove_file(&missing).unwrap();
+            release.send(()).unwrap();
+            wait_for(&mut h, "1 copied · 1 failed · 0 canceled");
+            h.get_by_label("Copy complete");
+            h.get_by_label("Copy failed");
+            h.get_by_label("Copy batch 1").click_accesskit();
+            wait_for(&mut h, "2 copied · 0 failed · 0 canceled");
+            assert!(h.query_by_label("Copy Batch Two A.wav").is_none());
+
+            assert_eq!(std::fs::read(target.join(source.file_name().unwrap())).unwrap(), original);
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+            for (path, bytes) in &second {
+                assert_eq!(&std::fs::read(target.join(path.file_name().unwrap())).unwrap(), bytes);
+                assert_eq!(&std::fs::read(path).unwrap(), bytes);
+            }
+            assert!(!target.join(missing.file_name().unwrap()).exists());
+            assert_eq!(std::fs::read_dir(&target).unwrap().count(), 3);
             assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
         });
         std::fs::remove_dir_all(folder).unwrap();
