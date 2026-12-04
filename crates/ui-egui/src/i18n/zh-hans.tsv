@@ -2730,3 +2730,13 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	{rate} kbit/s CBR	{rate} kbit/s 固定比特率
 	Choose a bitrate compatible with the MP3 sample rate.	请选择与 MP3 采样率兼容的比特率。
 	Clip Group	片段组
+	Modulation Matrix	调制矩阵
+	LFO Rate (Hz)	低频振荡器频率 (Hz)
+	Source {route}	来源 {route}
+	Destination {route}	目标 {route}
+	Amount (%) for Route {route}	路由 {route} 的调制量 (%)
+	Filter Envelope	滤波器包络
+	Amp Envelope	振幅包络
+	Oscillator Pitch	振荡器音高
+	Filter Cutoff	滤波器截止频率
+	Oscillator Mix	振荡器混合量
