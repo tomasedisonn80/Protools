@@ -9,6 +9,7 @@ pub mod eq;
 pub mod formant;
 pub mod freq_shifter;
 pub mod guitar_amp;
+pub mod guitar_cabinet;
 pub mod harmonic;
 pub mod modulation;
 pub mod multiband;
@@ -48,6 +49,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &harmonic::LOFI_INFO,
     &harmonic::RECT_INFO,
     &harmonic::SUB_INFO,
+    &guitar_cabinet::INFO,
     &pitch::PITCH_INFO,
     &formant::FORMANT_INFO,
     &utility::SHIFT_INFO,
@@ -90,6 +92,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "lofi" => Box::new(harmonic::LoFi::new()),
         "rectifier" => Box::new(harmonic::Rectifier::new()),
         "subharmonic" => Box::new(harmonic::SubHarmonic::new()),
+        "guitar_cabinet" => Box::new(guitar_cabinet::GuitarCabinet::new()),
         "pitch_shifter" => Box::new(pitch::PitchShifter::new()),
         "formant_shifter" => Box::new(formant::FormantShifter::new()),
         "time_shift" => Box::new(utility::TimeShift::new()),
