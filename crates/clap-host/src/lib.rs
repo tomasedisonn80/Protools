@@ -95,6 +95,32 @@ pub fn auxiliary_outputs(id: &str) -> Vec<AudioPort> {
     }
 }
 
+/// Whether the CLAP instrument advertises SoundCraft's edited audio sample input extension.
+pub fn supports_sample_input(id: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        registry::supports_sample_input(id)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = id;
+        false
+    }
+}
+
+/// Validate an edited sample on a separate initialized instance before assigning session media.
+pub fn accepts_sample(id: &str, sample: &dyn soundcraft_dsp::SampleSource) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        registry::accepts_sample(id, sample)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (id, sample);
+        false
+    }
+}
+
 /// Why a CLAP operation failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ClapError {

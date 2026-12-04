@@ -114,6 +114,7 @@ impl SoundApp {
             pointer_down: false,
             wants_keyboard: false,
             sample_drop_targets: Vec::new(),
+            clip_sample_drop_targets: Vec::new(),
             pending_drops: Vec::new(),
             host_drops: Vec::new(),
             sample_reads: Vec::new(),
@@ -455,6 +456,7 @@ impl SoundApp {
         {
             self.ui.status = crate::localization::text("Tiling requires separate Edit and Mix windows.").into();
         }
+        self.clip_sample_drop_targets.clear();
         panels::floating(self, &ctx);
         windows::show(self, &ctx);
         preferences::show(self, &ctx);

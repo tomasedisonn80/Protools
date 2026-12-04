@@ -118,6 +118,12 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
             ui.close();
         }
+        if soundcraft_clap_host::supports_sample_input(info.id) && ui.button(crate::localization::text("Sample Input…")).clicked() {
+            if !app.ui.plugin_windows.contains(&(id, slot)) {
+                app.ui.plugin_windows.push((id, slot));
+            }
+            ui.close();
+        }
         if let Some(p) = &app.player
             && p.has_editor(id, slot)
         {

@@ -347,7 +347,11 @@ impl SlotCtx<'_> {
             Some(create_convolution(media, self.sr, self.mb, ch, self.offline).plugin)
         } else {
             let state = is_third_party(&ins.plugin).then(|| ins.state_bytes()).flatten();
-            create_instance_for(&ins.plugin, state.as_deref(), self.sr, self.mb, plugin_channels, self.offline).map(|n| n.plugin)
+            let mut instance = create_instance_for(&ins.plugin, state.as_deref(), self.sr, self.mb, plugin_channels, self.offline)?;
+            if idx == INSTRUMENT_SLOT {
+                super::instances::prepare_sample(&mut instance, media)?;
+            }
+            Some(instance.plugin)
         }?;
         let mono = if mono { Some(super::mono_effects::MonoBank::new(&ins.plugin, ch, self.sr, self.mb, self.offline)?) } else { None };
         Some(PluginSlot {

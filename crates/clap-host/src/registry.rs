@@ -23,6 +23,7 @@ struct Registry {
     auxiliary_outputs: HashMap<String, Vec<AudioPort>>,
     /// Ids that failed to instantiate (not retried every UI frame).
     failed: HashSet<String>,
+    sample_inputs: HashSet<String>,
 }
 
 fn registry() -> &'static Mutex<Registry> {
@@ -187,6 +188,9 @@ fn instantiate_raw(id: &str) -> Result<(Instance, &'static PluginInfo), ClapErro
                         .filter_map(|(index, port)| (Some(index) != main && port.channels > 0 && port.id != u32::MAX).then_some(port))
                         .collect();
                     r.auxiliary_outputs.insert(id.to_string(), auxiliary);
+                    if inst.supports_sample_input() {
+                        r.sample_inputs.insert(id.to_string());
+                    }
                     i
                 }
             };
@@ -227,4 +231,12 @@ pub fn auxiliary_outputs(id: &str) -> Vec<AudioPort> {
     }
     let registry = registry().lock().unwrap_or_else(PoisonError::into_inner);
     registry.auxiliary_outputs.get(id).cloned().unwrap_or_default()
+}
+
+pub fn supports_sample_input(id: &str) -> bool {
+    plugin_info(id).is_some() && registry().lock().unwrap_or_else(PoisonError::into_inner).sample_inputs.contains(id)
+}
+
+pub fn accepts_sample(id: &str, sample: &dyn soundcraft_dsp::SampleSource) -> bool {
+    instantiate_raw(id).ok().is_some_and(|(mut instance, _)| instance.set_sample(Some(sample)))
 }

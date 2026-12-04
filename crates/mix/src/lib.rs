@@ -478,7 +478,9 @@ impl MixEngine {
             }
             let want = t.instrument.as_ref().filter(|_| frozen.is_none());
             let ich = ch.max(2);
-            if strip.instrument.as_ref().map(|p| (p.id.as_str(), p.ch)) != want.map(|i| (i.plugin.as_str(), ich))
+            let wanted =
+                want.map(|insert| (insert.plugin.as_str(), ich, instances::insert_media(s, insert).map(|audio| Arc::as_ptr(audio) as usize)));
+            if strip.instrument.as_ref().map(|p| (p.id.as_str(), p.ch, p.media_key)) != wanted
                 || (want.is_some() && cx.waiting(t.id, INSTRUMENT_SLOT))
             {
                 let mut old = strip.instrument.take();

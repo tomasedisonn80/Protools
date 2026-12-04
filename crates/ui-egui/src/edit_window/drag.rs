@@ -158,7 +158,7 @@ fn prepare_pointer_drag(app: &mut SoundApp, ctx: &egui::Context, s: &Session, tl
     let p = ctx.pointer_latest_pos();
     let flip = ctx.input(|i| i.modifiers.command);
     if ((audition_trim || stretching) && !primary) || !ctx.input(|i| i.pointer.any_down()) {
-        finish_drag(app, s, tl, p, flip);
+        finish_drag(app, ctx, s, tl, p, flip);
         return None;
     }
     Some((p?, flip))
@@ -310,7 +310,7 @@ fn drag_selection_params(s: &Session, origin: TrackId, anchor: Samples, at: Samp
         .then(|| json!({"tracks": tracks, "start": range.start, "end": range.end, "origin_track": origin}))
 }
 
-fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip: bool) {
+fn finish_drag(app: &mut SoundApp, ctx: &egui::Context, s: &Session, tl: Rect, p: Option<Pos2>, flip: bool) {
     let trim_release = |clip, to, start, audition| {
         if audition { p.map_or(to, |p| trim_drag_snap(s, clip, sample_at(s, tl, p.x).max(0), start, flip)) } else { to }
     };
@@ -333,7 +333,15 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip:
                 }
             }
         }
-        Some(Gesture::MoveClips { clips, delta, from_track, to_track, .. }) => drop_clips(app, clips, delta, from_track, to_track),
+        Some(Gesture::MoveClips { clips, delta, from_track, to_track, .. }) => {
+            if let [clip] = clips.as_slice()
+                && let Some(point) = release_pos(ctx, egui::PointerButton::Primary)
+                && crate::panels::hosted_sample::drop_clip(app, ctx, point, *clip)
+            {
+                return;
+            }
+            drop_clips(app, clips, delta, from_track, to_track);
+        }
         Some(Gesture::RenderMidiClip { clip, offset, .. }) => {
             if let Some(p) = p.filter(|point| tl.contains(*point)) {
                 let track = nearest_track(&app.edit_layout.rows, p.y);

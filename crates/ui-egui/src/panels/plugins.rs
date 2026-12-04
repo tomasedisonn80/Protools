@@ -6,6 +6,7 @@ mod drum_pads;
 mod editor_target;
 mod plugin_aux;
 pub(crate) use plugin_aux::menu as plugin_aux_menu;
+pub(crate) mod hosted_sample;
 #[cfg(test)]
 mod preset_compare_test;
 mod multi_mono;
@@ -114,6 +115,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 if instrument && soundcraft_mix::is_third_party(&ins.plugin) {
+                    hosted_sample::show(app, ui, tid, &ins.plugin);
                     // A hosted instrument keeps its sounds and settings in its own editor.
                     ui.label(
                         egui::RichText::new(crate::localization::text("Load and edit sounds in the plugin's own editor."))

@@ -429,6 +429,20 @@ impl Plugin for ClapPlugin {
         self.transport = Some(*transport);
     }
 
+    fn set_sample(&mut self, sample: Option<Arc<dyn soundcraft_dsp::SampleSource>>) -> bool {
+        if !self.inst.supports_sample_input() {
+            return false;
+        }
+        // The host creates a fresh instance on its control thread when the media key changes,
+        // so no real-time process owns it here. The extension is called inactive.
+        self.inst.deactivate();
+        let accepted = self.inst.set_sample(sample.as_deref());
+        if let Some((rate, block, channels)) = self.prepared {
+            self.prepare(rate, block, channels);
+        }
+        accepted
+    }
+
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
         if note > 127 {
             return;

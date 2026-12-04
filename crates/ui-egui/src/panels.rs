@@ -11,6 +11,7 @@ mod clips;
 mod history;
 mod memory;
 mod plugins;
+pub(crate) use plugins::hosted_sample;
 pub(crate) use plugins::preset_cycle_command;
 pub(crate) use plugins::plugin_aux_menu;
 mod tracks;

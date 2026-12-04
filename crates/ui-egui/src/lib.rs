@@ -668,6 +668,8 @@ pub struct SoundApp {
     wants_keyboard: bool,
     /// Where a dropped audio file loads into a track's sampler (last frame's rects).
     pub sample_drop_targets: Vec<(egui::Rect, TrackId)>,
+    /// Hosted instrument drop areas retained until the edit view has handled a clip gesture.
+    pub(crate) clip_sample_drop_targets: Vec<(egui::Rect, egui::LayerId, TrackId)>,
     /// Files dropped on the window, captured at the start of the UI pass before the font gate.
     pending_drops: Vec<(egui::DroppedFileHandle, Option<egui::Pos2>)>,
     /// Dropped files the side panels did not claim, for the native/browser shell to open or import.

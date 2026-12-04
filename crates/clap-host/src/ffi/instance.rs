@@ -86,10 +86,18 @@ pub(crate) struct NotePort {
 }
 
 /// A live plugin instance plus the host struct it was created with.
+pub(crate) const SAMPLE_INPUT_EXTENSION: &std::ffi::CStr = c"org.soundcraft.sample-input/1";
+
+#[repr(C)]
+pub(crate) struct SampleInput {
+    set_sample: Option<unsafe extern "C" fn(*const clap_plugin, u32, u32, u64, *const *const f32) -> bool>,
+}
+
 pub(crate) struct Instance {
     pub(super) plugin: *const clap_plugin,
     pub(super) params: *const clap_plugin_params,
     pub(super) ports: *const clap_plugin_audio_ports,
+    pub(super) sample_input: *const SampleInput,
     pub(super) latency: *const clap_plugin_latency,
     pub(super) notes: *const clap_plugin_note_ports,
     pub(super) state_ext: *const clap_plugin_state,
@@ -230,6 +238,40 @@ impl Instance {
         // SAFETY: valid instance; we pass the buffer's true capacity.
         let ok = unsafe { f(self.plugin, id, value, buf.as_mut_ptr(), buf.len() as u32) };
         ok.then(|| read_name(&buf)).filter(|s| !s.is_empty())
+    }
+
+    pub fn supports_sample_input(&self) -> bool {
+        // SAFETY: This optional extension table belongs to the initialized instance.
+        unsafe { self.sample_input.as_ref() }.is_some_and(|input| input.set_sample.is_some())
+    }
+
+    pub fn set_sample(&mut self, sample: Option<&dyn soundcraft_dsp::SampleSource>) -> bool {
+        // SAFETY: Like the other extension tables, this stays valid until instance destruction.
+        let Some(set) = (unsafe { self.sample_input.as_ref() }).and_then(|input| input.set_sample) else { return false };
+        if self.is_active() {
+            return false;
+        }
+        let Some(sample) = sample else {
+            // SAFETY: A zero channel and frame count denotes an empty input; no data is read.
+            return unsafe { set(self.plugin, 0, 0, 0, std::ptr::null()) };
+        };
+        let count = sample.num_channels();
+        let rate = sample.sample_rate();
+        let mut channels = [std::ptr::null(); 16];
+        if count == 0 || count > channels.len() || !rate.is_finite() || !(1.0..=384_000.0).contains(&rate) {
+            return false;
+        }
+        let frames = sample.frames();
+        if frames == 0 {
+            return false;
+        }
+        for (index, pointer) in channels.iter_mut().enumerate().take(count) {
+            let Some(channel) = sample.channel(index).filter(|channel| channel.len() >= frames) else { return false };
+            *pointer = channel.as_ptr();
+        }
+        // SAFETY: Each advertised channel contains `frames` samples. The pointers remain valid
+        // for the synchronous call; the documented extension requires the plugin to copy them.
+        unsafe { set(self.plugin, rate as u32, count as u32, frames as u64, channels.as_ptr()) }
     }
 
     /// The plugin's audio ports in one direction. A layout beyond `MAX_PORTS` ports or
