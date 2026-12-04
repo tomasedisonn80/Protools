@@ -2091,3 +2091,8 @@ automation	trim	微调
 	Main picture track	主视频轨道
 	Reset missed frames	重置丢帧计数
 	Missed video frames: {count}	视频丢帧：{count}
+	Nudge Clip Edge	微移片段边缘
+	Start Earlier	提前起点
+	Start Later	推迟起点
+	End Earlier	提前终点
+	End Later	推迟终点

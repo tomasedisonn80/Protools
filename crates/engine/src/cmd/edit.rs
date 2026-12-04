@@ -219,6 +219,42 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "edit.nudge_start_later", "Start Later", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, true, 1)),
         cmd!(noundo "edit.nudge_end_earlier", "End Earlier", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, false, -1)),
         cmd!(noundo "edit.nudge_end_later", "End Later", ["Edit", "Selection", "Nudge Edit Endpoint"], None, "{count?, next?}", has_selection, |e, p| nudge_endpoint(e, p, false, 1)),
+        cmd!(
+            "edit.nudge_clip_start_earlier",
+            "Start Earlier",
+            ["Edit", "Nudge Clip Edge"],
+            None,
+            "{clip?, clips?, count?, next?}",
+            has_nudgeable_audio,
+            |e, p| nudge_clip_edge(e, p, true, -1)
+        ),
+        cmd!(
+            "edit.nudge_clip_start_later",
+            "Start Later",
+            ["Edit", "Nudge Clip Edge"],
+            None,
+            "{clip?, clips?, count?, next?}",
+            has_nudgeable_audio,
+            |e, p| nudge_clip_edge(e, p, true, 1)
+        ),
+        cmd!(
+            "edit.nudge_clip_end_earlier",
+            "End Earlier",
+            ["Edit", "Nudge Clip Edge"],
+            None,
+            "{clip?, clips?, count?, next?}",
+            has_nudgeable_audio,
+            |e, p| nudge_clip_edge(e, p, false, -1)
+        ),
+        cmd!(
+            "edit.nudge_clip_end_later",
+            "End Later",
+            ["Edit", "Nudge Clip Edge"],
+            None,
+            "{clip?, clips?, count?, next?}",
+            has_nudgeable_audio,
+            |e, p| nudge_clip_edge(e, p, false, 1)
+        ),
         cmd!("edit.nudge_content_left", "Nudge Clip Content Left", ["Edit"], None, "{clip?, clips?, count?, next?}", has_nudgeable_audio, |e, p| {
             nudge_content(e, p, -1)
         }),
@@ -1596,6 +1632,28 @@ fn has_nudgeable_audio(e: &Engine) -> std::result::Result<(), String> {
     }
 }
 
+fn nudge_clip_edge(e: &mut Engine, p: &Value, start: bool, direction: Samples) -> Result<Value> {
+    let mut trimmed = 0;
+    for id in clip_ids_param(e, p) {
+        let s = e.session();
+        let Some((_, clip)) = s.find_clip(id).filter(|(_, clip)| clip.is_audio() && !ops::locked(clip)) else {
+            continue;
+        };
+        if clip.source().is_none_or(|source| s.source(source).is_none()) {
+            continue;
+        }
+        let edge = if start { clip.start } else { clip.end() };
+        let to = edge.saturating_add(nudge_step(s, p, direction, edge)).clamp(0, soundcraft_time::MAX_POSITION);
+        // A clip-edge nudge keeps the opposite edge in place, even in Shuffle mode.
+        if ops::preview_trim_edge(s, id, to, start, false).is_some_and(|bounded| bounded != edge)
+            && ops::trim_clip(e.session_mut(), id, start.then_some(to), (!start).then_some(to), false).is_some()
+        {
+            trimmed += 1;
+        }
+    }
+    Ok(json!({"trimmed": trimmed}))
+}
+
 fn nudge_content(e: &mut Engine, p: &Value, direction: Samples) -> Result<Value> {
     let s = e.session();
     let step = nudge_step(s, p, direction, s.edit.selection.start);
@@ -1960,6 +2018,57 @@ mod tests {
 
     fn bounds(e: &Engine, t: TrackId) -> Vec<(Samples, Samples, Samples)> {
         e.session().track(t).unwrap().clips().iter().map(|c| (c.start, c.end(), c.source_offset())).collect()
+    }
+
+    #[test]
+    fn nudge_clip_edges_uses_the_nudge_value_and_preserves_the_other_edge_and_pcm() {
+        use soundcraft_model::SourceAudio;
+        use soundcraft_time::Range;
+        use std::sync::Arc;
+        let (mut e, track, ids) = trim_session(&[(20_000, 10_000, 5_000)]);
+        let clip = ids[0].0;
+        let session = e.session_mut();
+        let source = session.sources[0].id;
+        let samples = (0..60_000).map(|index| (index % 263) as f32 / 263.0 - 0.5).collect();
+        let audio = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![samples] };
+        session.pool.insert(source, Arc::new(SourceAudio::new(audio)));
+        e.execute("view.nudge", &json!({"value": {"samples": 1_000}})).unwrap();
+        e.execute("edit.mode", &json!({"mode": "shuffle"})).unwrap();
+        e.execute("edit.select", &json!({"tracks": [track.0], "start": 20_000, "end": 30_000})).unwrap();
+        let shared = Range::new(22_000, 29_000);
+        let pcm = soundcraft_mix::render_clips(e.session(), track, shared);
+        assert!(pcm[0].windows(2).any(|pair| pair[0] != pair[1]));
+        let snapshot = e.session().clone();
+        assert_eq!(e.execute("edit.nudge_clip_start_earlier", &json!({})).unwrap()["trimmed"], 1);
+        assert_eq!(bounds(&e, track), [(19_000, 30_000, 4_000)]);
+        assert_eq!(e.session().edit.selection, snapshot.edit.selection);
+        assert_eq!(soundcraft_mix::render_clips(e.session(), track, shared), pcm);
+        assert!(e.undo());
+        assert_eq!(e.session(), &snapshot);
+        e.execute("edit.nudge_clip_start_later", &json!({"clip": clip, "count": 2})).unwrap();
+        assert_eq!(bounds(&e, track), [(22_000, 30_000, 7_000)]);
+        e.execute("edit.nudge_clip_end_earlier", &json!({"clip": clip})).unwrap();
+        assert_eq!(bounds(&e, track), [(22_000, 29_000, 7_000)]);
+        assert_eq!(soundcraft_mix::render_clips(e.session(), track, shared), pcm);
+        e.execute("edit.nudge_clip_start_earlier", &json!({"clip": clip, "count": 1_000})).unwrap();
+        e.execute("edit.nudge_clip_end_later", &json!({"clip": clip, "count": 1_000})).unwrap();
+        assert_eq!(bounds(&e, track), [(15_000, 75_000, 0)]);
+        let undo = e.undo_history().len();
+        assert_eq!(e.execute("edit.nudge_clip_end_later", &json!({"clip": clip})).unwrap()["trimmed"], 0);
+        assert_eq!(e.undo_history().len(), undo);
+    }
+
+    #[test]
+    fn nudge_clip_edge_respects_stretched_media_neighbors_and_locked_clips() {
+        let (mut e, track, ids) = trim_session(&[(20_000, 10_000, 5_000), (40_000, 10_000, 0)]);
+        e.session_mut().find_clip_mut(ids[0]).unwrap().stretch = 2.0;
+        e.execute("view.nudge", &json!({"value": {"samples": 10_000}})).unwrap();
+        e.execute("clip.edit_lock", &json!({"clip": ids[1].0})).unwrap();
+        let clips = json!({"clips": [ids[0].0, ids[1].0], "count": 100});
+        assert_eq!(e.execute("edit.nudge_clip_start_earlier", &clips).unwrap()["trimmed"], 1);
+        assert_eq!(bounds(&e, track), [(10_000, 30_000, 0), (40_000, 50_000, 0)]);
+        assert_eq!(e.execute("edit.nudge_clip_end_later", &clips).unwrap()["trimmed"], 1);
+        assert_eq!(bounds(&e, track), [(10_000, 40_000, 0), (40_000, 50_000, 0)]);
     }
 
     #[test]
