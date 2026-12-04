@@ -378,6 +378,7 @@ struct PreferencesDraft {
     delay_time_mode: DelayTimeMode,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
+    pinned_area_auto_fit: bool,
     release_input_on_disarm: bool,
     record_locks: RecordLocks,
     after_write: AfterWrite,
@@ -431,6 +432,7 @@ struct PreferencesDraft {
     separate_zoom_grid_edited: bool,
     follow_zoom_selection_edited: bool,
     edit_length_edited: bool,
+    pinned_area_auto_fit_edited: bool,
     release_input_edited: bool,
     record_locks_edited: bool,
     after_write_edited: bool,
@@ -487,6 +489,7 @@ impl PreferencesDraft {
             delay_time_mode: app.ui.delay_time_mode,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
+            pinned_area_auto_fit: app.ui.pinned_area_auto_fit,
             release_input_on_disarm: app.ui.release_input_on_disarm,
             record_locks: RecordLocks::of(&app.engine.session().edit),
             after_write: app.ui.after_write,
@@ -540,6 +543,7 @@ impl PreferencesDraft {
             separate_zoom_grid_edited: false,
             follow_zoom_selection_edited: false,
             edit_length_edited: false,
+            pinned_area_auto_fit_edited: false,
             release_input_edited: false,
             record_locks_edited: false,
             after_write_edited: false,
@@ -684,6 +688,9 @@ impl PreferencesDraft {
         if !self.edit_length_edited {
             self.edit_length_seconds = live.edit_length_seconds;
         }
+        if !self.pinned_area_auto_fit_edited {
+            self.pinned_area_auto_fit = live.pinned_area_auto_fit;
+        }
     }
 
     fn sync_unedited_playback(&mut self, app: &SoundApp) {
@@ -774,6 +781,7 @@ impl PreferencesDraft {
         self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
         self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
+        self.pinned_area_auto_fit_edited |= self.pinned_area_auto_fit != before.pinned_area_auto_fit;
         self.noise_burst_protection_edited |= self.noise_burst_protection != before.noise_burst_protection;
         self.mute_armed_while_stopped_edited |= self.mute_armed_while_stopped != before.mute_armed_while_stopped;
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
@@ -875,6 +883,7 @@ enum Control {
     SeparateZoomGrid,
     FollowZoomSelection,
     EditLength,
+    PinnedAreaAutoFit,
     ReleaseInputOnDisarm,
     AudioTrackRecordLock,
     TransportRecordLock,
@@ -945,6 +954,7 @@ impl Control {
             Self::SeparateZoomGrid => "Separate Grid Settings when Zoomed In",
             Self::FollowZoomSelection => "Zoom Toggle Follows Edit Selection",
             Self::EditLength => "Edit Window Default Length",
+            Self::PinnedAreaAutoFit => "Auto-Adjust Pinned Area for Tracks",
             Self::AudioTrackRecordLock => "Audio Track Record Lock",
             Self::TransportRecordLock => "Transport Record Lock",
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
@@ -1075,7 +1085,7 @@ const DISPLAY: &[Section] = &[
     Section {
         title: "Pinned Tracks",
         controls: &[
-            Control::Check("Auto-Adjust Pinned Area for Tracks"),
+            Control::PinnedAreaAutoFit,
             Control::Check("Adjusting Pinned Area Resizes Tracks"),
             Control::Choice("Original Track Height While Pinned", "Small"),
         ],
@@ -1667,6 +1677,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "midi_controller_pencil_ms": draft.midi_controller_pencil_ms,
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
+                    "pinned_area_auto_fit": draft.pinned_area_auto_fit,
                     "release_input_on_disarm": draft.release_input_on_disarm,
                     "allow_latch_prime_in_stop": draft.allow_latch_prime_in_stop,
                     "enable_automation_in_record": draft.enable_automation_in_record,
@@ -1959,13 +1970,11 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
             });
         }
         Control::PluginMenuOrganization => {
-            egui::ComboBox::new(id, label(control.label()))
-                .selected_text(label(draft.plugin_menu_organization.label()))
-                .show_ui(ui, |ui| {
-                    for mode in PluginMenuOrganization::ALL {
-                        ui.selectable_value(&mut draft.plugin_menu_organization, mode, label(mode.label()));
-                    }
-                });
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.plugin_menu_organization.label())).show_ui(ui, |ui| {
+                for mode in PluginMenuOrganization::ALL {
+                    ui.selectable_value(&mut draft.plugin_menu_organization, mode, label(mode.label()));
+                }
+            });
         }
         Control::DefaultEq => effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Eq, &mut draft.default_eq),
         Control::DefaultDynamics => {
@@ -2004,6 +2013,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::FollowZoomSelection => {
             ui.checkbox(&mut draft.zoom_toggle.follow_selection, label(control.label()));
+        }
+        Control::PinnedAreaAutoFit => {
+            ui.checkbox(&mut draft.pinned_area_auto_fit, label("Auto-Adjust Pinned Area for Tracks"));
         }
         Control::EditLength => {
             ui.horizontal(|ui| {

@@ -47,6 +47,7 @@ pub use input::{CLIP_FADER_TRAVEL, clip_gain_icon};
 #[cfg(test)]
 use input::{clip_at, fade_midpoint};
 use layout::COLUMN_TITLES_H;
+pub(crate) use layout::PINNED_AREA_HEIGHTS;
 #[cfg(test)]
 use layout::lane_rect;
 pub use layout::{COLUMN_W, EditLayout, HEADER_W, LANE_H, RULER_H, edit_columns, header_width, rect, sample_at, track_height, x_of};
@@ -229,7 +230,14 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
         .partition(|(track, _)| pinning && track.pinned);
     let pinned_content: f32 = pinned.iter().map(|(_, height)| height).sum();
     let max_pinned = if ordinary.is_empty() { tl.height() } else { tl.height() * 0.66 };
-    let pinned_height = pinned_content.min(max_pinned.max(0.0));
+    let requested = if !pinning {
+        0.0
+    } else if app.ui.pinned_area_auto_fit {
+        pinned_content
+    } else {
+        app.ui.pinned_area_fixed_height
+    };
+    let pinned_height = requested.min(max_pinned.max(0.0));
     app.edit_layout.pinned_rows = pinned.len();
     app.edit_layout.pinned_bottom = tl.top() + pinned_height;
     app.edit_layout.content_h = ordinary.iter().map(|(_, height)| height).sum();
@@ -296,6 +304,9 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     // Below the tracks a click clears the selection and a double-click creates a track.
     if pinned_height > 0.0 && scrolling.height() > 0.0 {
         ui.painter().hline(full.x_range(), scrolling.top(), Stroke::new(2.0, t.border));
+        if !app.ui.pinned_area_auto_fit {
+            resize_pinned_region(app, ui, full, scrolling.top(), pinned_height, max_pinned);
+        }
     }
     let empty = Rect::from_min_max(pos2(full.min.x, ordinary_y.max(scrolling.top()).min(tl.bottom())), tl.max);
     if empty.height() > 4.0 {
@@ -325,6 +336,22 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
             app.edit_layout.scroll_by(resp.drag_delta().y / frac, scrolling.height());
         }
     }
+}
+
+fn resize_pinned_region(app: &mut SoundApp, ui: &mut Ui, full: Rect, top: f32, height: f32, max: f32) {
+    let handle = full.with_min_y(top - 3.0).with_max_y(top + 3.0);
+    let response = ui.interact(handle, ui.scope_id().with("pinned_area_splitter"), Sense::drag());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Splitter, ui.is_enabled(), crate::localization::text("Resize pinned track area")));
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+    if response.dragged() {
+        let minimum = *PINNED_AREA_HEIGHTS.start();
+        let maximum = max.clamp(minimum, *PINNED_AREA_HEIGHTS.end());
+        app.ui.pinned_area_fixed_height = (height + response.drag_delta().y).clamp(minimum, maximum);
+        ui.ctx().request_repaint();
+    }
+    app.recent_changed |= response.drag_stopped();
 }
 
 fn draw_track_markers(app: &mut SoundApp, ui: &mut Ui, s: &Session, row: Rect, tl: Rect, markers: &[&soundcraft_model::MemoryLocation]) {

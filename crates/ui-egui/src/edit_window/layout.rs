@@ -3,6 +3,8 @@ use soundcraft_model::{EditState, TimelineAxis, TimelineScale, playlist_lane};
 
 pub const HEADER_W: f32 = 136.0;
 
+pub(crate) const PINNED_AREA_HEIGHTS: std::ops::RangeInclusive<f32> = 16.0..=4_096.0;
+
 pub const COLUMN_W: f32 = 112.0;
 
 /// Insert, send and instrument columns: Pro Tools' narrow stacks of slots.

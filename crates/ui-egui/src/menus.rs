@@ -1401,7 +1401,16 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
     if let (Some(current), Some(patch)) = (current.as_object_mut(), patch.as_object()) {
         current.extend(patch.iter().map(|(key, value)| (key.clone(), value.clone())));
     }
-    let next: crate::UiState = serde_json::from_value(current).map_err(|error| format!("bad ui state: {error}"))?;
+    let mut next: crate::UiState = serde_json::from_value(current).map_err(|error| format!("bad ui state: {error}"))?;
+    if !crate::edit_window::PINNED_AREA_HEIGHTS.contains(&next.pinned_area_fixed_height) {
+        return Err("pinned_area_fixed_height must be 16 to 4096 points".into());
+    }
+    if app.ui.pinned_area_auto_fit && !next.pinned_area_auto_fit && patch.get("pinned_area_fixed_height").is_none() {
+        let height = app.edit_layout.pinned_bottom - app.edit_layout.timeline[1];
+        if crate::edit_window::PINNED_AREA_HEIGHTS.contains(&height) {
+            next.pinned_area_fixed_height = height;
+        }
+    }
     if next.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
         return Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS));
     }
@@ -1436,7 +1445,9 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         || app.ui.default_dynamics != next.default_dynamics
         || app.ui.group_link_presets != next.group_link_presets
         || app.ui.absolute_group_pan != next.absolute_group_pan
-        || app.ui.delay_time_mode != next.delay_time_mode;
+        || app.ui.delay_time_mode != next.delay_time_mode
+        || app.ui.pinned_area_auto_fit != next.pinned_area_auto_fit
+        || app.ui.pinned_area_fixed_height != next.pinned_area_fixed_height;
     if app.ui.edit_selection_follows_clip_list != next.edit_selection_follows_clip_list {
         app.clip_list_selection = None;
         app.recent_changed = true;

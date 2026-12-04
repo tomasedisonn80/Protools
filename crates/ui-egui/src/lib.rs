@@ -248,6 +248,9 @@ pub struct UiState {
     pub delay_time_mode: preferences::DelayTimeMode,
     pub zoom_toggle: preferences::ZoomToggleSettings,
     pub edit_length_seconds: u32,
+    /// Match the pinned track region to its contents instead of keeping the chosen height.
+    pub pinned_area_auto_fit: bool,
+    pub pinned_area_fixed_height: f32,
     pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
     pub trim_coalesce: preferences::TrimCoalesce,
@@ -409,6 +412,8 @@ impl Default for UiState {
             delay_time_mode: Default::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
+            pinned_area_auto_fit: true,
+            pinned_area_fixed_height: 120.0,
             release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
             trim_coalesce: preferences::TrimCoalesce::default(),

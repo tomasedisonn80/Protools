@@ -4898,3 +4898,68 @@ fn keyboard_switch_focuses_operable_headers_in_both_edit_track_regions() {
     h.run_steps(2);
     assert!(h.query_by_role_and_label(Role::Button, "Unpin Track").is_some());
 }
+
+#[test]
+fn pinned_area_preference_fits_or_holds_size_without_moving_ordinary_scroll() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let short = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Short reference"));
+    let tall = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Tall reference"));
+    engine.execute("track.height", &json!({"track": short, "height": "small"})).unwrap();
+    engine.execute("track.height", &json!({"track": tall, "height": "large"})).unwrap();
+    for index in 0..34 {
+        engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Scrolling lane {index}")));
+    }
+    let mut h = harness_with(engine);
+    let pins = |h: &mut Harness<'_, SoundApp>, track, value| {
+        h.state_mut().run("track.pin", json!({"track": track, "value": value})).unwrap();
+        h.run_steps(3);
+    };
+    let height = |h: &Harness<'_, SoundApp>| h.state().edit_layout.pinned_bottom - timeline(h).top();
+    pins(&mut h, short, true);
+    h.event(egui::Event::PointerMoved(timeline(&h).center()));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -360.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    let scroll = h.state().edit_layout.scroll_y;
+    assert!(scroll > 150.0);
+    let short_height = height(&h);
+    assert!(short_height > 0.0);
+    pins(&mut h, tall, true);
+    let both = height(&h);
+    assert!(both > short_height);
+    pins(&mut h, short, false);
+    assert!(height(&h) > short_height && height(&h) < both);
+    pins(&mut h, tall, false);
+    assert_eq!(height(&h), 0.0);
+    assert_eq!(h.state().edit_layout.scroll_y, scroll);
+    pins(&mut h, short, true);
+    assert_eq!(height(&h), short_height);
+
+    h.state_mut().run("setup.preferences", json!({"value": true})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Search").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("Auto-Adjust Pinned Area".into()));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Auto-Adjust Pinned Area for Tracks").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.pinned_area_auto_fit);
+    assert_eq!(h.state().ui.pinned_area_fixed_height, short_height);
+    assert!(h.query_by_role_and_label(Role::Splitter, "Resize pinned track area").is_some());
+    for (track, value) in [(tall, true), (short, false), (tall, false), (short, true)] {
+        pins(&mut h, track, value);
+        assert_eq!(height(&h), short_height);
+        assert_eq!(h.state().edit_layout.scroll_y, scroll);
+    }
+    let saved: crate::UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    assert!(!saved.pinned_area_auto_fit);
+    assert_eq!(saved.pinned_area_fixed_height, short_height);
+}

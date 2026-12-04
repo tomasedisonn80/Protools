@@ -2448,6 +2448,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Unpin Group Tracks" => "Desafixar faixas do grupo",
         "Switch Track Region Focus" => "Alternar o foco entre áreas de faixas",
         "Show both track regions to switch focus." => "Mostre ambas as áreas de faixas para alternar o foco.",
+        "Resize pinned track area" => "Redimensionar área de faixas fixadas",
         "Pin Track" => "Fixar faixa",
         "Place Audio File" => "Posicionar arquivo de áudio",
         "Play" => "Reproduzir",
