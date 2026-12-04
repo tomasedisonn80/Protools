@@ -613,6 +613,48 @@ fn volume_absolute_on_a_whole_group_keeps_offsets() {
     assert_eq!(volumes(&e), [-10.0, -12.0]);
 }
 
+#[test]
+fn linked_faders_recover_their_offset_and_pcm_after_hitting_the_ceiling() {
+    let mut session = Session::default();
+    let driver = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Linked left"));
+    let follower = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Linked right"));
+    let rate = session.sample_rate.hz();
+    let source = crate::io::add_source(
+        &mut session,
+        "Generated group level",
+        AudioBuffer { sample_rate: rate, channels: vec![vec![0.05; 1_024]] },
+        None,
+        soundcraft_model::FileFormat::Wav,
+    );
+    for track in [driver, follower] {
+        let id = session.new_clip_id();
+        crate::edit::place_clip(&mut session, track, Clip::audio(id, "Group tone", source, 0, 0, 1_024));
+    }
+    let mut e = Engine::new(session);
+    e.execute("mix.pan", &json!({"track": driver, "pan": -1.0})).unwrap();
+    e.execute("mix.pan", &json!({"track": follower, "pan": 1.0})).unwrap();
+    e.execute("mix.volume", &json!({"track": follower, "db": 6.0})).unwrap();
+    e.execute("track.group", &json!({"tracks": [driver, follower], "mix_controls": ["volume"]})).unwrap();
+    let render = |e: &Engine| soundcraft_mix::render_range(e.session(), Range::new(0, 1_024), 128);
+    let volume = |e: &Engine, id| e.session().track(id).unwrap().mixer.volume_db;
+    let original = render(&e);
+    assert!((original[0][200] - 0.05).abs() < 1e-6);
+    assert!((original[1][200] - 0.05 * 10_f32.powf(6.0 / 20.0)).abs() < 1e-6);
+
+    let r = e.execute("mix.volume", &json!({"track": driver, "db": 11.0})).unwrap();
+    assert_eq!(r["clamped"], true);
+    assert_eq!((volume(&e, driver), volume(&e, follower)), (11.0, 12.0));
+    let limited = render(&e);
+    assert!((limited[1][200] - 0.05 * 10_f32.powf(12.0 / 20.0)).abs() < 1e-6);
+    e.execute("mix.volume", &json!({"track": driver, "db": 0.0})).unwrap();
+    assert_eq!((volume(&e, driver), volume(&e, follower)), (0.0, 6.0));
+    assert_eq!(render(&e), original);
+    e.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(render(&e), limited);
+    e.execute("edit.redo", &json!({})).unwrap();
+    assert_eq!(render(&e), original);
+}
+
 /// The fader stops at +12 dB; the reply says what each track got, and when a value was held at a stop.
 #[test]
 fn volume_held_at_the_fader_stop_is_reported() {
