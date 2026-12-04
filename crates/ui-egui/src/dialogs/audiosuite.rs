@@ -98,19 +98,36 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             crate::localization::text("Processes the selected clips and replaces them with rendered audio.")
         };
         ui.label(egui::RichText::new(hint).small());
-        if ui.button(egui::RichText::new(crate::localization::text("Render")).strong()).clicked() {
+        let options = || {
             let p: serde_json::Map<String, Value> = params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-            let _ = app.run(
-                "audiosuite.process",
-                json!({
-                    "process": process, "params": p, "handle_seconds": handle_seconds,
-                    "use_in_playlist": use_in_playlist, "continuous": continuous,
-                }),
-            );
-        }
+            json!({
+                "process": process, "params": p, "handle_seconds": handle_seconds,
+                "use_in_playlist": use_in_playlist, "continuous": continuous,
+            })
+        };
+        ui.horizontal(|ui| {
+            let available = app.player.as_ref().is_some_and(|player| !player.silent);
+            let audition = ui.add_enabled(available, egui::Button::new(crate::localization::text("Audition")));
+            if audition.on_disabled_hover_text(crate::localization::text("No audio output is available for audition.")).clicked() {
+                let _ = app.run("audiosuite.preview", options());
+            }
+            let active = app.player.as_ref().is_some_and(|player| player.offline_preview_active());
+            if ui.add_enabled(active, egui::Button::new(crate::localization::text("Stop Audition"))).clicked() {
+                let _ = app.run("audiosuite.stop_preview", json!({}));
+            }
+            if ui.button(egui::RichText::new(crate::localization::text("Render")).strong()).clicked() {
+                if let Some(player) = &app.player {
+                    player.stop_offline_preview();
+                }
+                let _ = app.run("audiosuite.process", options());
+            }
+        });
     });
     if !open {
         app.ui.audiosuite = None;
+        if let Some(player) = &app.player {
+            player.stop_offline_preview();
+        }
     }
 }
 
@@ -122,6 +139,49 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_model::{ChannelFormat, Clip, Fade, FadeShape, FileFormat, Session, TrackKind};
     use soundcraft_time::Range;
+
+    #[test]
+    fn audition_monitors_the_offline_effect_then_returns_to_the_playing_session() {
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Audition fixture"));
+        let rate = session.sample_rate.hz();
+        let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.4; 24_000], vec![0.2; 24_000]] };
+        let source = soundcraft_engine::io::add_source(&mut session, "Synthesized audition signal", audio, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Audition region", source, 0, 0, 24_000);
+        let id = clip.id;
+        soundcraft_engine::edit::place_clip(&mut session, track, clip);
+        let engine = soundcraft_engine::Engine::new(session);
+        let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        app.run("edit.select", json!({"clips": [id.0]})).unwrap();
+        let snapshot = app.engine.session_arc();
+        let undo = app.engine.undo_history().len();
+        let player = app.player.as_ref().unwrap();
+        player.play(0, None, None);
+        let mut output = vec![0.0; 512];
+        callback(&mut output);
+        assert!(output.chunks_exact(2).any(|frame| frame[0] > 0.3));
+        crate::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Other > Invert");
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1400.0, 900.0)).build_ui_state(
+            |ui, app| {
+                app.handle_transport(0.0);
+                audiosuite_window(app, ui.ctx());
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::Button, "Audition").click();
+        h.run_steps(3);
+        callback(&mut output);
+        assert!(output.chunks_exact(2).skip(64).all(|frame| frame[0] < -0.3 && frame[1] < -0.1));
+        h.get_by_role_and_label(Role::Button, "Stop Audition").click();
+        h.run_steps(3);
+        callback(&mut output);
+        assert!(output.chunks_exact(2).all(|frame| frame[0] > 0.3 && frame[1] > 0.1));
+        assert_eq!(h.state().engine.session(), snapshot.as_ref());
+        assert_eq!(h.state().engine.undo_history().len(), undo);
+        assert!(h.state().player.as_ref().unwrap().position() >= 3 * 256);
+    }
 
     fn continuous_delay_fixture() -> (SoundApp, soundcraft_model::TrackId, Clip, Range) {
         let mut s = Session::default();

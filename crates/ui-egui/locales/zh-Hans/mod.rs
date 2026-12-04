@@ -948,6 +948,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "No Video track — File › Import › Video…" => "没有视频轨道 — File › Import › Video…",
         "No audio input: {error}" => "无音频输入：{error}",
         "No audio input: {e}" => "没有音频输入：{e}",
+        "No audio output is available for audition." => "没有可用于试听的音频输出。",
         "No background tasks are running." => "没有正在运行的后台任务。",
         "No contributor data was built into this copy." => "此版本未内置贡献者数据。",
         "No engine" => "没有引擎",

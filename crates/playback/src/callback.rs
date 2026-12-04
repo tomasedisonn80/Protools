@@ -858,6 +858,7 @@ impl AudioState {
             self.audition = None;
         }
         self.shared.file_preview.mix_into(out, channels);
+        self.shared.offline_preview.monitor(out, channels);
     }
 
     fn fill_session(&mut self, out: &mut [f32], channels: usize) {

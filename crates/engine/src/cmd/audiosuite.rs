@@ -1,24 +1,41 @@
 //! AudioSuite-style offline processing of selected clips.
-use super::{CommandSpec, bad, clip_ids_param, has_selection, range_param, str_param, tracks_param};
+use super::{CommandSpec, always, bad, clip_ids_param, has_selection, range_param, str_param, tracks_param};
 use soundcraft_time::{MAX_POSITION, Range, Samples};
 
-use crate::{Engine, Result, cmd};
+use crate::{Engine, Result, TransportRequest, cmd};
 use craft_audio::AudioBuffer;
 use serde_json::{Value, json};
 use soundcraft_dsp::offline::{SpeedRampChange, SpeedRampSelection};
 use soundcraft_model::FileFormat;
 use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId, TrackKind};
 
+mod preview;
+
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(
-        "audiosuite.process",
-        "AudioSuite Process",
-        [],
-        None,
-        "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
-        has_selection,
-        process
-    )]
+    vec![
+        cmd!(
+            "audiosuite.process",
+            "AudioSuite Process",
+            [],
+            None,
+            "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+            has_selection,
+            process
+        ),
+        cmd!(
+            noundo "audiosuite.preview",
+            "Audition Offline Effect",
+            [],
+            None,
+            "{process, params?, clips?, tracks?, start?, end?, handle_seconds?, continuous?} previews the effect through desktop audio",
+            has_selection,
+            preview::start
+        ),
+        cmd!(noundo "audiosuite.stop_preview", "Stop Audition", [], None, "{}", always, |e, _| {
+            e.transport_requests.push(TransportRequest::StopOfflinePreview);
+            Ok(json!({}))
+        }),
+    ]
 }
 
 /// Whether this offline process can keep the exact duration for handles or continuous selection.
@@ -85,6 +102,12 @@ fn frame_limit(name: &str, ratio: f64, semitones: f32, sr: f64, to: u32, selecti
 
 /// Process each target clip's audio into a new source, optionally using it in the playlist.
 fn process(e: &mut Engine, p: &Value) -> Result<Value> {
+    process_with_budget(e, p, soundcraft_mix::MAX_RENDER_SAMPLES)
+}
+
+/// Runs a normal render with an output allocation budget. Audition uses this on a private
+/// session snapshot with a smaller budget because its results are temporary.
+fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Result<Value> {
     let name = str_param(p, "process").or_else(|| str_param(p, "plugin")).ok_or_else(|| bad("audiosuite.process", "`process` required"))?.to_string();
     let params: Vec<(String, f32)> = p
         .get("params")
@@ -127,7 +150,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     if soundcraft_dsp::is_generator(&name) && p.get("clips").is_none() && p.get("clip").is_none() {
         let r = range_param(e, "audiosuite.process", p)?;
         if !r.is_empty() {
-            return generate(e, p, &name, &params, r, use_in_playlist);
+            return generate(e, p, &name, &params, r, use_in_playlist, sample_budget);
         }
     }
     let sr = e.session().sample_rate;
@@ -171,7 +194,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     };
 
     if continuous {
-        return render_continuous(e, p, &name, use_in_playlist, most, render);
+        return render_continuous(e, p, &name, use_in_playlist, most, render, sample_budget);
     }
     let ids = clip_ids_param(e, p);
     if ids.is_empty() {
@@ -185,7 +208,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     // the command (and undo holds it), so cap the total output across clips, not just each one.
     // (pitch_shift resamples its stretched result back to the input length)
     let grows = if name == "pitch_shift" { 1.0 } else { growth(&name, ratio, semitones, sr.as_f64(), to, selection).max(1.0) };
-    validate_budget(e.session(), &ids, wanted_handles, most, grows)?;
+    validate_budget(e.session(), &ids, wanted_handles, most, grows, sample_budget)?;
     let mut sources = Vec::new();
     for id in ids {
         let Some((track, clip)) = e.session().find_clip(id).map(|(t, c)| (t, c.clone())) else { continue };
@@ -231,8 +254,7 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     }
 }
 
-fn validate_budget(s: &Session, ids: &[ClipId], wanted_handles: Samples, limit: usize, growth: f64) -> Result<()> {
-    let mut budget = soundcraft_mix::MAX_RENDER_SAMPLES;
+fn validate_budget(s: &Session, ids: &[ClipId], wanted_handles: Samples, limit: usize, growth: f64, mut budget: usize) -> Result<()> {
     for &id in ids {
         let Some((track, clip)) = s.find_clip(id).filter(|(_, clip)| clip.is_audio()) else { continue };
         let channels = s.track(track).map_or(1, |t| t.channels()).max(1);
@@ -265,6 +287,7 @@ fn render_continuous(
     use_in_playlist: bool,
     limit: usize,
     render: impl Fn(Vec<Vec<f32>>) -> Result<Vec<Vec<f32>>>,
+    sample_budget: usize,
 ) -> Result<Value> {
     let cmd = "audiosuite.process";
     let range = range_param(e, cmd, p)?;
@@ -272,7 +295,7 @@ fn render_continuous(
         return Err(bad(cmd, "select an audio range for continuous processing"));
     }
     let tracks = tracks_param(e, cmd, p)?;
-    let plan = continuous_tracks(e.session(), &tracks, range, use_in_playlist, limit)?;
+    let plan = continuous_tracks(e.session(), &tracks, range, use_in_playlist, limit, sample_budget)?;
     let mut sources = Vec::new();
     let mut clips = Vec::new();
     for (id, label) in plan {
@@ -300,10 +323,16 @@ fn render_continuous(
     Ok(json!({"processed": sources.len(), "process": name, "sources": sources, "clips": clips}))
 }
 
-fn continuous_tracks(s: &Session, tracks: &[TrackId], range: Range, replace: bool, limit: usize) -> Result<Vec<(TrackId, String)>> {
+fn continuous_tracks(
+    s: &Session,
+    tracks: &[TrackId],
+    range: Range,
+    replace: bool,
+    limit: usize,
+    mut budget: usize,
+) -> Result<Vec<(TrackId, String)>> {
     let cmd = "audiosuite.process";
     let mut planned = Vec::new();
-    let mut budget = soundcraft_mix::MAX_RENDER_SAMPLES;
     for track in tracks.iter().filter_map(|id| s.track(*id)).filter(|t| t.kind == TrackKind::Audio) {
         if !track.clips().iter().any(|clip| clip.is_audio() && clip.range().overlaps(&range)) {
             continue;
@@ -348,10 +377,9 @@ fn render_input(s: &Session, track: TrackId, clip: &Clip, handles: Handles) -> V
 
 /// Fill `r` on each selected audio track with a new clip from the generator `name`, over
 /// whatever was there, like Pro Tools' Signal Generator.
-fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: Range, use_in_playlist: bool) -> Result<Value> {
+fn generate(e: &mut Engine, p: &Value, name: &str, params: &[(String, f32)], r: Range, use_in_playlist: bool, mut budget: usize) -> Result<Value> {
     let sr = e.session().sample_rate;
     let tracks = tracks_param(e, "audiosuite.process", p)?;
-    let mut budget = soundcraft_mix::MAX_RENDER_SAMPLES;
     // Refuse before generating anything, rather than cut the clip short.
     for t in tracks.iter().filter_map(|t| e.session().track(*t)).filter(|t| t.kind == TrackKind::Audio) {
         let channels = t.channels().max(1);

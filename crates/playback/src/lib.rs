@@ -181,6 +181,7 @@ struct Shared {
     speed: AtomicU32,
     meters: Mutex<MeterSnapshot>,
     file_preview: scrub::ScrubOutput,
+    offline_preview: scrub::ScrubOutput,
 }
 
 impl Default for Shared {
@@ -194,6 +195,7 @@ impl Default for Shared {
             speed: AtomicU32::new(1000),
             meters: Mutex::new(MeterSnapshot::default()),
             file_preview: scrub::ScrubOutput::default(),
+            offline_preview: scrub::ScrubOutput::default(),
         }
     }
 }
@@ -628,6 +630,27 @@ impl Player {
         self.shared.file_preview.active()
     }
 
+    /// Monitor an offline render without changing the project transport.
+    pub fn play_offline_preview(&self, audio: &craft_audio::AudioBuffer) -> bool {
+        if self.silent {
+            return false;
+        }
+        let frames = scrub::file_preview_frames(audio, self.device_rate);
+        if frames.is_empty() {
+            return false;
+        }
+        self.shared.offline_preview.replace(frames);
+        true
+    }
+
+    pub fn stop_offline_preview(&self) {
+        self.shared.offline_preview.clear();
+    }
+
+    pub fn offline_preview_active(&self) -> bool {
+        self.shared.offline_preview.active()
+    }
+
     /// Feed live input (from a `record::Recorder`) into the mix for input monitoring.
     pub fn set_input(&self, ring: Arc<record::InputRing>) {
         let _ = self.tx.send(Cmd::Input(ring));
@@ -673,6 +696,7 @@ impl Player {
     }
 
     pub fn stop(&self) {
+        self.stop_offline_preview();
         self.stop_scrub();
         self.shared.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Stop);

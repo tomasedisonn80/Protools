@@ -1680,6 +1680,16 @@ impl SoundApp {
                     self.play_from_selection();
                 }
                 TransportRequest::Scrub(at) => self.engine.transport.position = at,
+                TransportRequest::OfflinePreview(audio) => {
+                    if !self.player.as_ref().is_some_and(|player| player.play_offline_preview(&audio)) {
+                        self.ui.status = crate::localization::text("No audio output is available for audition.").into();
+                    }
+                }
+                TransportRequest::StopOfflinePreview => {
+                    if let Some(player) = &self.player {
+                        player.stop_offline_preview();
+                    }
+                }
                 TransportRequest::AllNotesOff => {}
             }
         }

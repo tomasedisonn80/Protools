@@ -38,9 +38,20 @@ impl ScrubOutput {
     }
 
     pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
+        self.write_into(out, channels, false);
+    }
+
+    pub(crate) fn monitor(&self, out: &mut [f32], channels: usize) {
+        self.write_into(out, channels, true);
+    }
+
+    fn write_into(&self, out: &mut [f32], channels: usize, replace: bool) {
         let Ok(mut queue) = self.0.try_lock() else { return };
         for frame in out.chunks_exact_mut(channels.max(1)) {
             let Some([left, right]) = queue.pop_front() else { break };
+            if replace {
+                frame.fill(0.0);
+            }
             if let [mono] = frame {
                 *mono = super::callback::out_sample(*mono + 0.5 * left + 0.5 * right);
             } else if let [l, r, ..] = frame {

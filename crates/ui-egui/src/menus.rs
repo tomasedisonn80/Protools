@@ -677,7 +677,13 @@ pub fn invoke_menu(app: &mut SoundApp, id: &str, path: &str) {
     }
     if id == "audiosuite.process" {
         let p = params_for(path, id);
-        app.ui.audiosuite = p.get("process").and_then(Value::as_str).map(str::to_string);
+        let process = p.get("process").and_then(Value::as_str).map(str::to_string);
+        if app.ui.audiosuite != process
+            && let Some(player) = &app.player
+        {
+            player.stop_offline_preview();
+        }
+        app.ui.audiosuite = process;
         return;
     }
     if wants_dialog(id) && app.dialogs.open_for_command(&app.engine, id) {
@@ -960,7 +966,11 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.ui.plugin_windows.clear();
             app.ui.output_windows.clear();
             app.ui.send_windows.clear();
-            app.ui.audiosuite = None;
+            if app.ui.audiosuite.take().is_some()
+                && let Some(player) = &app.player
+            {
+                player.stop_offline_preview();
+            }
             json!({})
         }
         "view.mix_section" => {

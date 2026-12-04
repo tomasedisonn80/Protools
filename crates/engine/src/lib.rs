@@ -103,6 +103,9 @@ pub enum TransportRequest {
     Pause,
     HalfSpeed,
     Scrub(Samples),
+    /// Audition audio prepared from a private snapshot of the current edit.
+    OfflinePreview(#[serde(skip)] Arc<craft_audio::AudioBuffer>),
+    StopOfflinePreview,
     AllNotesOff,
 }
 
