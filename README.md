@@ -278,9 +278,9 @@ and timed pan glides, independent drum timing, pull-rate audio import, AAC bounc
 **361 inventory entries remain open.**
 [Linux verification](docs/codex-dex/verification.md)
 
-The previous full native Linux desktop and CLI build at `02eaab32` reopened an edited 11-track project,
-tiled the native Edit and Mix windows, and exported 48 kHz WAV and MP3. The verification page lists
-exact tests and source revisions.
+The full native Linux desktop and CLI build at `33333272` reopened an edited 11-track project,
+exercised MIDI and Score range selection, tiled the native Edit and Mix windows, and exported
+48 kHz WAV and MP3. The verification page lists exact tests and source revisions.
 
 ### Codex-Dex downloads
 

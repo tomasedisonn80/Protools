@@ -8,10 +8,11 @@ surround curves and timed pan glides, independent drum timing, pull-rate audio i
 linked fader and group behavior, and Workspace task controls. The scoped file-access guard also passed.
 The corrected route-color and CLAP return fixtures also passed. The repeat run on `5ed69603` passed all 35 selected Linux tests.
 
-The previous full native Linux desktop and CLI build at `02eaab32` passed an Xvfb playtest. It reopened
-11 tracks, verified both arrangements of the native Edit and Mix windows with Transport visible,
-and exported 48 kHz WAV and MP3. FFmpeg independently checked the exports. Tests use generated audio,
-video, and MIDI. Selected timing and input tests use simulated devices.
+The full native Linux desktop and CLI build at `33333272` passed an Xvfb playtest. It reopened an
+11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
+the native Edit and Mix windows on both axes. Independent FFmpeg probes checked the 48 kHz WAV and
+MP3 bounces. Tests use generated audio, video, and MIDI. Selected timing and input tests use
+simulated devices.
 
 | Inventory ID | Workflow | Passing Linux regression |
 | --- | --- | --- |
