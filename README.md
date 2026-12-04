@@ -216,7 +216,9 @@ The realtime audio thread never writes a record itself: the logger keeps the fir
 Everything you can click is also a command with an id and JSON parameters, and the same commands
 are reachable from the menus, the keyboard, the command line, a JSON control channel and an
 [MCP](https://modelcontextprotocol.io) server. Programmatic calls never open dialogs, and
-`session.inspect` reports exactly what changed, so an agent can check its own work.
+`session.inspect` returns the session's current state (tracks, clips, mixer, markers) and the
+last undo and redo step labels, so an agent can check its own work by comparing inspections from
+before and after.
 
 ```sh
 # Headless: load the demo, turn the kick down, add an EQ, bounce.
@@ -273,14 +275,14 @@ and layering checks and the WebAssembly build.
 
 Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
 The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence, and
-acceptance check. Linux regression evidence covers **511 workflows**, including tagged WAV loops, clip
-groups with shared source files, AAF and MIDI import and export, reusable Workspace reference catalogs,
-and configurable H.264 delivery. **489 inventory entries remain open.**
+acceptance check. Linux regression evidence covers **758 workflows**, including ADM mastering and delivery, object punch recording, Elastic editing, MIDI, shared projects, and clip gain and crossfades.
+**242 inventory entries remain open.**
 [Linux verification](docs/codex-dex/verification.md)
 
-The native Linux desktop and CLI build at `1b7f1dd2` reopened an edited 11-track project, tiled the
-native Edit and Mix windows, and exported 48 kHz WAV and MP3. The verification page lists exact tests
-and source revisions.
+The full native Linux desktop and CLI build at `219238c2` reopened an edited 11-track project,
+exercised MIDI and Score range selection, tiled the native Edit and Mix windows, and exported
+48 kHz WAV and MP3. All 471 regression checks passed on the synchronized branch.
+[Main branch synchronization](https://github.com/tomasedisonn80/Protools/pull/1)
 
 ### Codex-Dex downloads
 

@@ -78,17 +78,20 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
             if level_resp.dragged() {
                 // Use this frame's pointer movement. `Response::drag_delta()` is cumulative, so
                 // applying it to the already-updated value made trackpad adjustment accelerate.
-                let (dy, fine) = ui.input(|i| (i.pointer.delta().y, i.modifiers.shift));
+                // Ctrl (Command on a Mac) gives fine control, as on a fader, and so does Shift.
+                let (dy, fine) = ui.input(|i| (i.pointer.delta().y, i.modifiers.shift || i.modifiers.command || i.modifiers.ctrl));
                 let db = dragged_send_db(displayed_db, dy, fine);
                 app.move_send_fader(id, slot, db, true);
             }
-            let _ = level_resp.clone().on_hover_text(crate::localized_format!(
-                "Send {which} to {name}: {db} dB ({mode})\nClick for the send fader · drag vertically to adjust · Shift-drag for fine control · Alt-click for 0 dB · right-click for options",
+            let fine_drag = if ui.ctx().os().is_mac() { "⌘-drag" } else { "Ctrl-drag" };
+            let tip = crate::localized_format!(
+                "Send {which} to {name}: {db} dB\nClick for the send fader · drag vertically to adjust · {fine_drag} or Shift-drag for fine control · Alt-click for 0 dB · right-click for options",
                 which = which,
                 name = name,
                 db = db_text(displayed_db),
-                mode = fader_mode
-            ));
+                fine_drag = fine_drag
+            );
+            let _ = level_resp.clone().on_hover_text(format!("{tip}\n{fader_mode}"));
             level_resp.context_menu(|ui| send_options_menu(app, ui, id, slot, s));
         }
         None => empty_slot(ui.painter(), r, ui.rect_contains_pointer(r), mark),
@@ -269,10 +272,10 @@ fn send_options_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, 
     ui.set_min_width(230.0);
     ui.strong(crate::localized_format!("Send {} · {}", (b'A' + slot as u8) as char, route_name(app, &send.target)));
     let displayed_db = app.displayed_send_level(id, slot, send.level_db);
-    let mut db = displayed_db.max(-60.0);
-    let slider = ui.add(egui::Slider::new(&mut db, -60.0..=12.0).text(crate::localization::text("Level")).suffix(" dB"));
+    let mut db = f64::from(displayed_db.max(-60.0));
+    let slider = crate::widgets::FineSlider::new(&mut db, -60.0..=12.0).text(crate::localization::text("Level")).suffix(" dB").show(ui);
     if slider.changed() {
-        app.move_send_fader(id, slot, db, slider.dragged());
+        app.move_send_fader(id, slot, db as f32, slider.dragged());
     }
     send_level_scale(ui, displayed_db);
     ui.horizontal(|ui| {
@@ -290,8 +293,8 @@ fn send_options_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, 
         }
     });
     if !follow_main_pan_toggle(app, ui, id, slot, send) {
-        let mut pan = send.pan;
-        let pan_control = ui.add(egui::Slider::new(&mut pan, -1.0..=1.0).text(crate::localization::text("Pan")));
+        let mut pan = f64::from(send.pan);
+        let pan_control = crate::widgets::FineSlider::new(&mut pan, -1.0..=1.0).text(crate::localization::text("Pan")).show(ui);
         if pan_control.dragged() && !app.latch_pointer_released(id) {
             app.remember_latched_send_pan(id, slot);
             app.gesture = Some(crate::Gesture::SendPan { track: id, slot });

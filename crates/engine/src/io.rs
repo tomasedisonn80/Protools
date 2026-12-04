@@ -1055,6 +1055,7 @@ pub struct Bounce {
     gain: f32,
     peak: f32,
     output_rate: SampleRate,
+    integer: bool,
     resample: Option<soundcraft_dsp::offline::StreamingResample>,
     master: BounceSink,
     companion: Option<CompanionMp3>,
@@ -1235,6 +1236,7 @@ impl Bounce {
             gain: 1.0,
             peak: 0.0,
             output_rate,
+            integer: opts.bit_depth != craft_audio::BitDepth::Float32,
             resample,
             master,
             companion,
@@ -1351,7 +1353,7 @@ impl Bounce {
         } else if self.measuring {
             self.peak = self.peak.max(soundcraft_dsp::offline::peak(&self.block));
         } else {
-            write_sinks(&mut self.master, self.companion.as_mut(), &self.block, frames);
+            write_sinks(&mut self.master, self.companion.as_mut(), &mut self.block, frames, self.integer);
         }
     }
 
@@ -1366,7 +1368,7 @@ impl Bounce {
         if self.measuring {
             self.peak = self.peak.max(soundcraft_dsp::offline::peak(&block));
         } else {
-            write_sinks(&mut self.master, self.companion.as_mut(), &block, frames);
+            write_sinks(&mut self.master, self.companion.as_mut(), &mut block, frames, self.integer);
         }
     }
 
@@ -1415,11 +1417,21 @@ impl Bounce {
     }
 }
 
-fn write_sinks(master: &mut BounceSink, companion: Option<&mut CompanionMp3>, block: &[Vec<f32>], frames: usize) {
-    master.write(block, frames);
+fn write_sinks(master: &mut BounceSink, companion: Option<&mut CompanionMp3>, block: &mut [Vec<f32>], frames: usize, integer: bool) {
     if let Some(companion) = companion {
         companion.write(block, frames);
     }
+    // Meter the master encoder's input after applying its sample limits. Float audio retains finite headroom.
+    for sample in block.iter_mut().flat_map(|channel| channel.iter_mut().take(frames)) {
+        *sample = if sample.is_nan() {
+            0.0
+        } else if integer || sample.is_infinite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            *sample
+        };
+    }
+    master.write(block, frames);
 }
 
 /// Where a bounce is written: its part file, or memory in the browser, which has no file system.

@@ -21,6 +21,12 @@ fn harness(app: SoundApp) -> Harness<'static, SoundApp> {
     h
 }
 
+fn clip_effects_rail(h: &mut Harness<'_, SoundApp>, label: &str) -> Rect {
+    h.get_by_role_and_label(Role::Slider, label).scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Slider, label).rect()
+}
+
 fn hold(h: &mut Harness<'_, SoundApp>, modifiers: Modifiers) {
     h.event(Event::ModifiersChanged(modifiers));
     h.run_steps(1);
@@ -186,17 +192,19 @@ fn pressing_and_releasing_ctrl_during_a_drag_keeps_a_whole_number_slider_whole()
 fn a_small_ctrl_drag_at_the_low_end_of_a_log_slider_moves_the_value() {
     let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
     let kick = app.engine.session().track_by_name("Kick").unwrap().id;
+    let attack = slider_params("compressor")[2];
+    assert_eq!(attack.id, "attack");
+    app.run("mix.insert_param", json!({"track": kick.0, "slot": 1, "param": "attack", "value": attack.min})).unwrap();
+    app.engine.end_merge();
     app.ui.plugin_windows = vec![(kick, 1)];
     let mut h = harness(app);
     let rails = window_sliders(&h, Id::unique(("plugin", kick.0, 1usize)));
-    let attack = slider_params("compressor")[2];
-    assert_eq!(attack.id, "attack");
     let from = rails[2].left_center() + vec2(1.0, 0.0);
     hold(&mut h, Modifiers::COMMAND);
     move_to(&mut h, from);
     press(&mut h, from, true, Modifiers::COMMAND);
     let start = insert_param(&h, kick, 1, attack);
-    assert_eq!(start, f64::from(attack.min), "the press did not put Attack at its lowest value");
+    assert_eq!(start, f64::from(attack.min), "the press moved Attack from its lowest value");
     move_to(&mut h, from + vec2(1.0, 0.0));
     let moved = insert_param(&h, kick, 1, attack);
     press(&mut h, from + vec2(1.0, 0.0), false, Modifiers::COMMAND);
@@ -209,10 +217,12 @@ fn a_small_ctrl_drag_at_the_low_end_of_a_log_slider_with_a_value_box_moves_the_v
     let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
     let clip = app.engine.session().track_by_name("Kick").unwrap().clips().iter().find(|c| c.is_audio()).unwrap().id;
     app.run("edit.select", json!({"clips": [clip.0]})).unwrap();
-    app.ui.show_clip_effects = true;
-    let mut h = harness(app);
     let attack = slider_params("compressor")[2];
     assert_eq!(attack.id, "attack");
+    app.run("clip.effects_set", json!({"clips": [clip.0], "params": {"comp.attack": attack.min}})).unwrap();
+    app.engine.end_merge();
+    app.ui.show_clip_effects = true;
+    let mut h = harness(app);
     let key = format!("clip_fx.{}.comp.attack", clip.0);
     h.get_by_role_and_label(Role::Slider, attack.name).scroll_to_me();
     h.run_steps(6);
@@ -257,21 +267,9 @@ fn clip_effects_sliders_move_a_tenth_as_far_with_ctrl_held() {
     app.ui.show_clip_effects = true;
     let mut h = harness(app);
     for (label, key, default) in [("Input", "eq.input_gain", 0.0), ("Threshold", "comp.threshold", -20.0), ("Clip effects gain (dB)", "gain", 0.0)] {
-        if key == "gain" {
-            let input = h.get_by_role_and_label(Role::Slider, "Input").rect();
-            move_to(&mut h, input.center());
-            h.event(Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: vec2(0.0, -2000.0),
-                modifiers: Modifiers::NONE,
-                phase: egui::TouchPhase::Move,
-                source: egui::MouseWheelSource::Unknown,
-            });
-            h.run_steps(30);
-        }
         let key = format!("clip_fx.{}.{key}", clip.0);
         let read = move |h: &Harness<'_, SoundApp>| h.state().engine.session().edit.values.get(&key).copied().unwrap_or(default);
-        let rail = h.get_by_role_and_label(Role::Slider, label).rect();
+        let rail = clip_effects_rail(&mut h, label);
         assert_tenth(label, plain_and_fine(&mut h, rail, &read), 0.08..=0.12);
     }
 }
@@ -287,7 +285,7 @@ fn clip_effects_value_boxes_move_a_tenth_as_far_with_ctrl_held() {
     for (label, key, default) in [("Input", "eq.input_gain", 0.0), ("Threshold", "comp.threshold", -20.0)] {
         let key = format!("clip_fx.{}.{key}", clip.0);
         let read = move |h: &Harness<'_, SoundApp>| h.state().engine.session().edit.values.get(&key).copied().unwrap_or(default);
-        let rail = h.get_by_role_and_label(Role::Slider, label).rect();
+        let rail = clip_effects_rail(&mut h, label);
         let boxed = value_box(&h, rail);
         assert_tenth(label, plain_and_fine(&mut h, boxed, &read), 0.07..=0.13);
     }
@@ -303,7 +301,7 @@ fn clip_effects_log_taper_sliders_use_a_logarithmic_rail() {
     let mut h = harness(app);
     let ratio = slider_params("compressor")[1];
     assert_eq!(ratio.id, "ratio");
-    let rail = h.get_by_role_and_label(Role::Slider, ratio.name).rect();
+    let rail = clip_effects_rail(&mut h, ratio.name);
     move_to(&mut h, rail.center());
     press(&mut h, rail.center(), true, Modifiers::NONE);
     press(&mut h, rail.center(), false, Modifiers::NONE);

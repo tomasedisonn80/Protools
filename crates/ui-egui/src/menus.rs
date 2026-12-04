@@ -205,6 +205,7 @@ pub const AUDIOSUITE: &[(&str, &str)] = &[
 const DIALOG_COMMANDS: &[&str] = &[
     "setup.midi_studio",
     "clip.clear",
+    "clip.unloop",
     "clip.group_gain",
     "clip.pitch_shift",
     "clip.replace_field_recorder_channel",
