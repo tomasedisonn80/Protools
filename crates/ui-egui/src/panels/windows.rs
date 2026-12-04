@@ -1014,6 +1014,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
     st.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
     st.sends_default = app.ui.sends_default;
+    st.show_send_assignment_meter = app.ui.show_send_assignment_meter;
     st.absolute_group_pan = app.ui.absolute_group_pan;
     st.delay_time_mode = app.ui.delay_time_mode;
     st.zoom_toggle = app.ui.zoom_toggle;

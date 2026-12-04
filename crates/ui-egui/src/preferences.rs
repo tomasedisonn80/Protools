@@ -376,6 +376,7 @@ struct PreferencesDraft {
     english_automatic_names: bool,
     edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
+    show_send_assignment_meter: bool,
     plugin_menu_organization: PluginMenuOrganization,
     default_eq: Option<&'static str>,
     default_dynamics: Option<&'static str>,
@@ -427,6 +428,7 @@ struct PreferencesDraft {
     english_automatic_names_edited: bool,
     edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
+    send_assignment_meter_edited: bool,
     plugin_menu_organization_edited: bool,
     default_eq_edited: bool,
     default_dynamics_edited: bool,
@@ -489,6 +491,7 @@ impl PreferencesDraft {
             english_automatic_names: app.ui.english_automatic_names,
             edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
+            show_send_assignment_meter: app.ui.show_send_assignment_meter,
             plugin_menu_organization: app.ui.plugin_menu_organization,
             default_eq: default_effect(app.ui.default_eq.as_deref(), soundcraft_dsp::Category::Eq).map(|effect| effect.id),
             default_dynamics: default_effect(app.ui.default_dynamics.as_deref(), soundcraft_dsp::Category::Dynamics).map(|effect| effect.id),
@@ -540,6 +543,7 @@ impl PreferencesDraft {
             english_automatic_names_edited: false,
             edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
+            send_assignment_meter_edited: false,
             plugin_menu_organization_edited: false,
             default_eq_edited: false,
             default_dynamics_edited: false,
@@ -678,6 +682,9 @@ impl PreferencesDraft {
         if !self.sends_default_edited {
             self.sends_default = live.sends_default;
         }
+        if !self.send_assignment_meter_edited {
+            self.show_send_assignment_meter = live.show_send_assignment_meter;
+        }
     }
 
     fn sync_unedited_edit_view(&mut self, live: &crate::UiState) {
@@ -784,6 +791,7 @@ impl PreferencesDraft {
         self.absolute_group_pan_edited |= self.absolute_group_pan != before.absolute_group_pan;
         self.delay_time_mode_edited |= self.delay_time_mode != before.delay_time_mode;
         self.sends_default_edited |= self.sends_default != before.sends_default;
+        self.send_assignment_meter_edited |= self.show_send_assignment_meter != before.show_send_assignment_meter;
         self.plugin_menu_organization_edited |= self.plugin_menu_organization != before.plugin_menu_organization;
         self.default_eq_edited |= self.default_eq != before.default_eq;
         self.default_dynamics_edited |= self.default_dynamics != before.default_dynamics;
@@ -885,6 +893,7 @@ enum Control {
     ConvertImportedWavToBwf,
     EditFollowsClipList,
     SendsDefault,
+    SendAssignmentMeter,
     PluginMenuOrganization,
     DefaultEq,
     DefaultDynamics,
@@ -960,6 +969,7 @@ impl Control {
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
             Self::EditFollowsClipList => EDIT_FOLLOWS_CLIP_LIST_LABEL,
             Self::SendsDefault => "Sends Default to",
+            Self::SendAssignmentMeter => "Show Send Assignment Level Meter",
             Self::AbsoluteGroupPan => "Use Absolute Pan Linking",
             Self::DelayTimeMode => "Time Mode",
             Self::ZoomHorizontal => "Horizontal Zoom",
@@ -1368,7 +1378,7 @@ const METERING: &[Section] = &[
     Section {
         title: "Display",
         controls: &[
-            Control::Check("Show Send Assignment Level Meter"),
+            Control::SendAssignmentMeter,
             Control::Check("Show Insert Assignment Gain Reduction Meter"),
             Control::Check("Show Track Gain Reduction Meter"),
             Control::Radios(
@@ -1687,6 +1697,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "after_write": draft.after_write,
                     "trim_coalesce": draft.trim_coalesce,
                     "include_sends_in_trim": draft.include_sends_in_trim,
+                    "show_send_assignment_meter": draft.show_send_assignment_meter,
                     "absolute_group_pan": draft.absolute_group_pan,
                     "delay_time_mode": draft.delay_time_mode,
                     "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
@@ -2003,6 +2014,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::DefaultEq => effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Eq, &mut draft.default_eq),
         Control::DefaultDynamics => {
             effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Dynamics, &mut draft.default_dynamics);
+        }
+        Control::SendAssignmentMeter => {
+            ui.checkbox(&mut draft.show_send_assignment_meter, label(control.label()));
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(

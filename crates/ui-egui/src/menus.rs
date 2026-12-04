@@ -1468,6 +1468,7 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         || app.ui.favorite_plugins != next.favorite_plugins
         || app.ui.insert_default_presets != next.insert_default_presets
         || app.ui.plugin_menu_organization != next.plugin_menu_organization
+        || app.ui.show_send_assignment_meter != next.show_send_assignment_meter
         || app.ui.renderer_monitor_default != next.renderer_monitor_default
         || app.ui.renderer_monitor_presets != next.renderer_monitor_presets
         || app.ui.default_eq != next.default_eq

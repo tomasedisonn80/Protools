@@ -1739,6 +1739,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Switch Track Region Focus" => "Cambiar el foco entre áreas de pistas",
         "Show both track regions to switch focus." => "Muestra ambas áreas de pistas para cambiar el foco.",
         "Resize pinned track area" => "Cambiar el tamaño del área de pistas fijadas",
+        "Send {} assignment meter for {}" => "Medidor de asignación del envío {} de {}",
         "Pin Track" => "Fijar pista",
         "Pinned Tracks" => "Pistas fijadas",
         "Pitch II" => "Pitch II",

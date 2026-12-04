@@ -139,9 +139,10 @@ pub(super) fn apply_mono_stereo(
     pos: impl Into<Clock>,
     mut pan: Reader<'_>,
     mut mute: Option<Reader<'_>>,
-) {
+) -> f32 {
     let clock = pos.into();
-    let Some(src) = src.first() else { return };
+    let mut peak = 0.0;
+    let Some(src) = src.first() else { return peak };
     for (i, sample) in src.iter().enumerate().take(frames) {
         let at = clock.at(i);
         if mute.as_mut().is_some_and(|m| m.value(at) >= 0.5) {
@@ -150,10 +151,13 @@ pub(super) fn apply_mono_stereo(
         let (left, right) = gains(pan.value(at), law);
         for (channel, factor) in [(0, left), (1, right)] {
             if let Some(out) = dst.get_mut(channel).and_then(|c| c.get_mut(i)) {
-                *out += sample * gain * factor;
+                let contribution = sample * gain * factor;
+                *out += contribution;
+                peak = super::meter::finite_peak(peak, contribution);
             }
         }
     }
+    peak
 }
 
 /// Keep the existing static routing matrix (including mono folds and surround positions),
@@ -166,8 +170,9 @@ pub(super) fn apply_gated(
     gain: f32,
     pos: impl Into<Clock>,
     mut mute: Reader<'_>,
-) {
+) -> f32 {
     let clock = pos.into();
+    let mut peak = 0.0;
     let mut taps = [[(0usize, 0.0f32); MAX_CHANNELS]; MAX_CHANNELS];
     let mut counts = [0usize; MAX_CHANNELS];
     for (d, (taps, count)) in taps.iter_mut().zip(counts.iter_mut()).enumerate().take(dst.len()) {
@@ -192,8 +197,10 @@ pub(super) fn apply_gated(
                 acc += src.get(s).and_then(|c| c.get(i)).copied().unwrap_or(0.0) * gain * g;
             }
             *out += acc;
+            peak = super::meter::finite_peak(peak, acc);
         }
     }
+    peak
 }
 
 #[cfg(test)]

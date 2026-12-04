@@ -1116,6 +1116,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Show both track regions to switch focus." => "Affichez les deux zones de pistes pour changer le focus.",
         "Resize pinned track area" => "Redimensionner la zone des pistes épinglées",
         "Auto-Adjust Pinned Area for Tracks" => "Ajuster automatiquement la zone des pistes épinglées",
+        "Send {} assignment meter for {}" => "Niveau d’affectation de l’envoi {} de {}",
+        "Show Send Assignment Level Meter" => "Afficher le niveau dans l’affectation des envois",
         "Pin Track" => "Épingler la piste",
         "Pinned Tracks" => "Pistes épinglées",
         "Pitch II" => "Pitch II",

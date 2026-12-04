@@ -243,6 +243,8 @@ pub struct UiState {
     pub convert_imported_wav_to_bwf: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
+    /// Show the metered signal on each assigned send slot.
+    pub show_send_assignment_meter: bool,
     /// Set linked panners to the adjusted value instead of moving them by the same amount.
     pub absolute_group_pan: bool,
     /// Display and entry units for delay compensation.
@@ -410,6 +412,7 @@ impl Default for UiState {
             edit_selection_follows_clip_list: true,
             convert_imported_wav_to_bwf: false,
             sends_default: preferences::SendsDefault::default(),
+            show_send_assignment_meter: false,
             absolute_group_pan: false,
             delay_time_mode: Default::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),

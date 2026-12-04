@@ -107,7 +107,7 @@ pub use offline::{
     render_track_pre_fader_with_tail, render_track_selection, source_channels, track_insert_tail_end,
 };
 pub use pan::itu_stereo_fold;
-use pan::{PanSpec, apply_matrix, apply_matrix_span, build_matrix};
+use pan::{PanSpec, apply_matrix_span, build_matrix};
 pub use routing::solo_mutes;
 use routing::{RouteSettings, any_solo, processing_order, structure_fingerprint};
 use strip::{Block, BusBuf, LiveInput, SlotCtx, Strip, StripWidths, apply_params, contain_failure, note_insert_latency, process_strip, strip_format};
@@ -451,6 +451,7 @@ impl MixEngine {
                 strip.clear_key_alignment();
                 if let Some(meter) = self.meters.get_mut(&t.id) {
                     meter.console_activity = None;
+                    meter.send_peaks.fill(0.0);
                 }
             }
             let frozen = instances::frozen_input(s, t, &widths);
@@ -1033,6 +1034,7 @@ impl MixEngine {
         let Block { pos, frames, automation_suspended, .. } = blk;
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
+        m.send_peaks.fill(0.0);
         m.console_activity = strip.console_activity;
         if let Some(activity) = strip.console_activity {
             let aggregate = &mut self.main_meter.console_activity;
@@ -1059,6 +1061,7 @@ impl MixEngine {
             });
         for (i, snd) in t.mixer.sends.iter().enumerate() {
             let Some(snd) = snd else { continue };
+            let Some(peak) = m.send_peaks.get_mut(i) else { continue };
             if strip.muted || inactive_sends.get(i).copied().unwrap_or_default() {
                 continue;
             }
@@ -1082,7 +1085,7 @@ impl MixEngine {
                 .then(|| send_automation::Reader::for_send(t, AutoParam::SendPan, i, clock.at(0), edit))
                 .flatten();
             if let Some(pan) = pan {
-                send_automation::apply_mono_stereo(src, frames, &mut dst.buf, gain, law, clock, pan, mute);
+                *peak = send_automation::apply_mono_stereo(src, frames, &mut dst.buf, gain, law, clock, pan, mute);
                 continue;
             }
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
@@ -1101,9 +1104,9 @@ impl MixEngine {
                 pan::side_mix(&mut m, dst.fmt, side, None);
             }
             if let Some(mute) = mute {
-                send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
+                *peak = send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
             } else {
-                apply_matrix(src, frames, &mut dst.buf, &m, gain);
+                *peak = pan::apply_send_matrix(src, frames, &mut dst.buf, &m, gain);
             }
         }
         let src: &[Vec<f32>] = match &t.mixer.output {
