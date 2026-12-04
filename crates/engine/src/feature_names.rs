@@ -6,6 +6,19 @@
 //! Names still being settled (RFC-0029) are not mapped here: the incumbent's label stays until the
 //! RFC decides, so AudioSuite, Elastic Audio, Elastic Properties and TrackPunch pass through.
 
+/// Supported track Elastic Audio algorithms, including the disabled mode.
+pub const ELASTIC_ALGORITHMS: [&str; 6] = ["none", "polyphonic", "rhythmic", "monophonic", "varispeed", "x-form"];
+pub fn elastic_label(id: &str) -> &str {
+    match id {
+        "none" => "None",
+        "polyphonic" => "Polyphonic",
+        "rhythmic" => "Rhythmic",
+        "monophonic" => "Monophonic",
+        "varispeed" => "Varispeed",
+        _ => display_label(id),
+    }
+}
+
 pub fn display_label(label: &str) -> &str {
     match label {
         "Beat Detective" => "Beat Analysis",

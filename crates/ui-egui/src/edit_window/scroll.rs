@@ -9,7 +9,9 @@ use soundcraft_model::TimelineAxis;
 pub(super) fn scroll_into_view(app: &mut SoundApp, id: TrackId, view_h: f32) {
     let s = app.engine.session();
     let (mut top, mut total, mut found) = (0.0, 0.0, false);
-    for t in s.tracks.iter().filter(|t| in_edit_window(s, t)) {
+    let pinning = soundcraft_engine::cmd::pinned_tracks_visible(s);
+    let pinned_target = pinning && s.track(id).is_some_and(|track| track.pinned);
+    for t in s.tracks.iter().filter(|t| in_edit_window(s, t) && (pinning && t.pinned) == pinned_target) {
         let height = displayed_track_height(t, &app.playlist_visibility, &s.edit) + 1.0;
         found |= t.id == id;
         if !found {
@@ -19,12 +21,17 @@ pub(super) fn scroll_into_view(app: &mut SoundApp, id: TrackId, view_h: f32) {
     }
     if found {
         let l = &mut app.edit_layout;
-        l.content_h = total;
-        l.scroll_by(top - l.scroll_y, view_h);
+        if pinned_target {
+            let height = (l.pinned_bottom - l.timeline[1]).max(0.0);
+            l.pinned_scroll_y = top.min((total - height).max(0.0));
+        } else {
+            l.content_h = total;
+            l.scroll_by(top - l.scroll_y, view_h);
+        }
     }
 }
 
-pub(super) fn scroll_and_zoom(app: &mut SoundApp, ui: &Ui, area: Rect, tl: Rect) {
+pub(super) fn scroll_and_zoom(app: &mut SoundApp, ui: &Ui, area: Rect, tl: Rect, pinned_content: f32) {
     let (delta, zoom, pointer, scrolling) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos(), i.is_scrolling()));
     let mut swipe = if scrolling { app.edit_layout.swipe } else { egui::Vec2::ZERO };
     if swipe.max_elem() < 6.0 {
@@ -40,7 +47,14 @@ pub(super) fn scroll_and_zoom(app: &mut SoundApp, ui: &Ui, area: Rect, tl: Rect)
         pan(app, -f64::from(delta.x));
     }
     if !horizontal && delta.y != 0.0 {
-        app.edit_layout.scroll_by(-delta.y, tl.height());
+        let layout = &mut app.edit_layout;
+        let scroll = layout.scrolling_timeline();
+        let pinned_height = scroll.top() - tl.top();
+        if (tl.top()..scroll.top()).contains(&p.y) && pinned_content > pinned_height {
+            layout.pinned_scroll_y = (layout.pinned_scroll_y - delta.y).clamp(0.0, pinned_content - pinned_height);
+        } else {
+            layout.scroll_by(-delta.y, scroll.height());
+        }
     }
 }
 
@@ -124,7 +138,7 @@ pub(super) fn follow_zoom_toggle(app: &mut SoundApp) {
         l.zoom_tracks.clear();
         l.zoom_tracks.extend(zoom.heights.iter().map(|(id, _)| *id));
         if let Some(&id) = l.zoom_tracks.first() {
-            let view_height = l.timeline[3] - l.timeline[1];
+            let view_height = l.scrolling_timeline().height();
             scroll_into_view(app, id, view_height);
         } else if let Some(scroll) = l.zoom_back {
             l.scroll_y = scroll;

@@ -48,20 +48,28 @@ impl SoundApp {
             routed_recorder: None,
             record_start: 0,
             waiting_for_midi_note: false,
+            pending_online_record: None,
             deck_rehearsal: false,
+            selection_preview: false,
             punch: None,
+            renderer_punch: Vec::new(),
             recorder_failed: false,
             midi_inputs: None,
+            notation_companion: None,
             midi_activity: Default::default(),
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
             midi_chase_started: false,
             midi_step: Default::default(),
             midi_chase_lock_frames: None,
+            midi_chase_clock: None,
+            pending_picture_start: None,
+            midi_freewheeling: false,
             midi_take: Vec::new(),
             midi_take_lost: 0,
             midi_take_inputs: Vec::new(),
             play_loop: None,
+            last_pulled_picture_position: None,
             lost_shown: 0,
             take_plan: None,
             ui: UiState::default(),
@@ -293,7 +301,11 @@ impl SoundApp {
         self.receive_midi_machine_control();
         self.receive_midi_surface();
         self.receive_midi_timecode();
+        if self.midi_chase_clock.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(10));
+        }
         self.handle_transport(dt);
+        self.advance_picture_start(ctx);
         if ctx.current_pass_index() == 0 {
             let defer_media = self.ui.defer_media_during_playback && (self.engine.transport.playing || self.engine.transport.recording);
             self.media_tasks.update(ctx, defer_media);

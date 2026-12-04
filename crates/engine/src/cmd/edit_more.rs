@@ -81,10 +81,10 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "edit.copy_clip_gain", "Clip Gain", ["Edit", "Copy Special"], None, "{tracks?, start?, end?} — copies the clip gain curve under the selection", has_range, copy_clip_gain),
         cmd!(
             "edit.paste_clip_gain",
-            "Paste Clip Gain",
-            [],
+            "Clip Gain",
+            ["Edit", "Paste Special"],
             None,
-            "{tracks?, at?} — pastes copied clip gain onto the clips under the paste range",
+            "{tracks?, at?} — tick-based tracks paste at corresponding beat positions, sample tracks retain sample offsets",
             has_clip_gain_clipboard,
             paste_clip_gain
         ),
@@ -387,47 +387,105 @@ pub(super) fn copy_clip_gain(e: &mut Engine, p: &Value) -> Result<Value> {
         out.push(env);
     }
     let n = out.iter().map(Vec::len).sum::<usize>();
-    e.clipboard = Clipboard { length: r.len(), clip_gain: out, ..Clipboard::default() };
+    let origin = s.tempo.samples_to_ticks_f(r.start, s.sample_rate);
+    let tick = |sample: Samples| s.tempo.samples_to_ticks_f(sample, s.sample_rate) - origin;
+    let musical = crate::ClipGainMusicalTiming {
+        duration: tick(r.end),
+        offsets: out.iter().map(|lane| lane.iter().map(|(at, _)| tick(r.start.saturating_add(*at))).collect()).collect(),
+    };
+    e.clipboard = Clipboard { length: r.len(), clip_gain: out, clip_gain_musical: Some(musical), ..Clipboard::default() };
     Ok(json!({"points": n, "length": r.len()}))
 }
 
 fn paste_clip_gain(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "edit.paste_clip_gain";
     let tracks = tracks_required(e, id, p)?;
-    let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start);
+    let s = e.session();
+    let at = position_param(e, id, p, "at")?.unwrap_or(s.edit.selection.start);
     let cb = e.clipboard.clone();
-    let paste = Range::new(at, at.saturating_add(cb.length.max(1)));
+    let sample_span = Range::new(at, at.saturating_add(cb.length.max(1)));
+    let musical = if tracks.iter().any(|id| s.track(*id).is_some_and(|track| track.ticks_timebase)) { musical_gain_paste(s, &cb, at) } else { None };
     let s = e.session_mut();
     let mut n = 0;
-    for (i, t) in tracks.iter().enumerate() {
-        let Some(env) = cb.clip_gain.get(i % cb.clip_gain.len().max(1)) else { continue };
-        let Some(pl) = s.track_mut(*t).and_then(|tr| tr.playlist_mut()) else { continue };
+    for (i, t) in tracks.into_iter().enumerate() {
+        let Some(track) = s.track_mut(t) else { continue };
+        let beat_paste = musical.as_ref().filter(|_| track.ticks_timebase);
+        let (paste, lanes) = beat_paste.map_or((sample_span, &cb.clip_gain), |(range, lanes)| (*range, lanes));
+        let Some(env) = lanes.get(i % lanes.len().max(1)).filter(|env| !env.is_empty()) else { continue };
+        let Some(pl) = track.playlist_mut() else { continue };
         for c in pl.clips.iter_mut().filter(|c| c.range().overlaps(&paste)) {
             let Some(ov) = c.range().intersect(&paste) else { continue };
-            let (a, b) = (ov.start - c.start, ov.end - c.start);
-            let mut pts: Vec<(Samples, f32)> = Vec::new();
-            // Keep the existing curve outside the paste range, anchored at its edges.
-            let mut old: Vec<(Samples, f32)> = c.gain_env.iter().map(|&(o, _)| (o, clip_db(c, o))).collect();
-            old.push((0, clip_db(c, 0)));
-            old.push((c.length, clip_db(c, c.length)));
-            pts.extend(old.into_iter().filter(|(o, _)| *o < a || *o > b));
-            if a > 0 {
-                pts.push((a - 1, clip_db(c, a - 1)));
-            }
-            if b < c.length {
-                pts.push((b, clip_db(c, b)));
-            }
-            for &(o, v) in env {
-                let rel = at + o - c.start;
-                if rel >= a && rel < b {
-                    pts.push((rel, v));
-                }
-            }
-            set_clip_env(c, pts);
+            paste_gain_span(c, ov, paste.start, env, beat_paste.is_some());
             n += 1;
         }
     }
     Ok(json!({"clips": n}))
+}
+
+type GainLanes = Vec<Vec<(Samples, f32)>>;
+
+fn musical_gain_paste(s: &Session, cb: &Clipboard, at: Samples) -> Option<(Range, GainLanes)> {
+    let timing = cb.clip_gain_musical.as_ref()?;
+    if timing.offsets.len() != cb.clip_gain.len() {
+        return None;
+    }
+    let origin = s.tempo.samples_to_ticks_f(at, s.sample_rate);
+    let map = |ticks: f64| {
+        if ticks == 0.0 { at } else { fractional_tick_as_sample(s, origin + ticks) }
+    };
+    let end = map(timing.duration).max(at.saturating_add(1));
+    let lanes = cb
+        .clip_gain
+        .iter()
+        .zip(&timing.offsets)
+        .map(|(points, offsets)| {
+            let mut lane: Vec<_> = points.iter().zip(offsets).map(|((_, db), tick)| (map(*tick).clamp(at, end - 1) - at, *db)).collect();
+            lane.dedup_by_key(|(sample, _)| *sample);
+            lane
+        })
+        .collect();
+    Some((Range::new(at, end), lanes))
+}
+
+fn fractional_tick_as_sample(s: &Session, tick: f64) -> Samples {
+    let floor = tick.floor();
+    let lower = s.tempo.tick_to_samples(floor as i64, s.sample_rate);
+    let upper = s.tempo.tick_to_samples((floor as i64).saturating_add(1), s.sample_rate);
+    let estimate = lower.saturating_add(((upper - lower) as f64 * (tick - floor)).round() as Samples);
+    // The public tick landmarks are already rounded to samples. Pick the closest real musical
+    // position around the interpolated estimate, including immediately beside a tempo event.
+    [estimate, estimate.saturating_sub(1), estimate.saturating_add(1)]
+        .into_iter()
+        .min_by(|&a, &b| {
+            let distance = |sample| (s.tempo.samples_to_ticks_f(sample, s.sample_rate) - tick).abs();
+            distance(a).total_cmp(&distance(b))
+        })
+        .unwrap_or(estimate)
+}
+
+fn paste_gain_span(c: &mut Clip, overlap: Range, anchor: Samples, env: &[(Samples, f32)], musical: bool) {
+    let (a, b) = (overlap.start - c.start, overlap.end - c.start);
+    // Keep the existing curve outside the paste range, anchored at its edges.
+    let mut pts: Vec<_> = c.gain_env.iter().map(|&(o, _)| o).chain([0, c.length]).filter(|&o| o < a || o > b).map(|o| (o, clip_db(c, o))).collect();
+    if a > 0 {
+        pts.push((a - 1, clip_db(c, a - 1)));
+    }
+    if b < c.length {
+        pts.push((b, clip_db(c, b)));
+    }
+    pts.extend(env.iter().filter_map(|&(offset, db)| {
+        let relative = anchor.saturating_add(offset).saturating_sub(c.start);
+        (a <= relative && relative < b).then_some((relative, db))
+    }));
+    if musical {
+        // A clip may begin or end between two copied breakpoints. Apply their interpolated gain
+        // at both audible edges so the continuous beat-relative pattern spans the edit.
+        for time in [a, b - 1] {
+            let offset = c.start.saturating_add(time).saturating_sub(anchor);
+            pts.push((time, super::more_util::env_db(env, offset)));
+        }
+    }
+    set_clip_env(c, pts);
 }
 
 fn fx_prefix(c: ClipId) -> String {

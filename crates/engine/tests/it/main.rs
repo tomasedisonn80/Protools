@@ -1,18 +1,27 @@
 //! Integration tests, built as one test binary: each file is a module.
 
+mod adm_export;
+mod adm_import;
 mod audio_midi;
 mod audiosuite_preview;
+mod automatic_clip_fades;
 mod bounce;
 mod clap_e2e;
+mod clip_effect_presets;
+mod clip_gain_timing;
 mod clip_group_processing;
 mod clip_groups;
 mod clip_loop_resize;
 mod commit_multichannel;
 mod consolidate_selection;
 mod convolution_reverb;
+mod crossfade_curve_offset;
+mod crossfade_link;
 mod crossfade_nudge;
 mod current_feet_frames_position;
 mod edit_modes;
+mod elastic_analysis;
+mod elastic_track_default;
 mod elastic_warp;
 mod fader_merge_full_history;
 mod field_recorder;

@@ -23,6 +23,7 @@ mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
 pub(crate) use layout_transfer::portable_configurations;
 pub(crate) use transcript::TranscriptWindow;
+pub use workspace::WorkspaceColumnViews;
 pub(crate) use workspace::{WorkspaceWindows, reveal_source_folder};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -830,7 +831,9 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
     snap.workspace_asset_favorites = Default::default();
     snap.workspace_asset_ratings = Default::default();
     snap.workspace_library_roots.clear();
+    snap.shared_project_cache_root = None;
     snap.workspace_transfer_only_roots.clear();
+    snap.workspace_column_views = Default::default();
     snap.defer_media_during_playback = false;
     snap.insert_default_presets.clear();
     snap.plugin_menu_organization = Default::default();
@@ -1012,6 +1015,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
     st.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
     st.sends_default = app.ui.sends_default;
+    st.show_send_assignment_meter = app.ui.show_send_assignment_meter;
     st.absolute_group_pan = app.ui.absolute_group_pan;
     st.delay_time_mode = app.ui.delay_time_mode;
     st.zoom_toggle = app.ui.zoom_toggle;
@@ -1027,6 +1031,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
     st.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
     st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+    st.new_audio_tracks_elastic = app.ui.new_audio_tracks_elastic.clone();
     st.new_playlists_at_top = app.ui.new_playlists_at_top;
     st.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
     st.auto_click_track = app.ui.auto_click_track;
@@ -1047,7 +1052,9 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.workspace_asset_favorites.clone_from(&app.ui.workspace_asset_favorites);
     st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
     st.workspace_library_roots.clone_from(&app.ui.workspace_library_roots);
+    st.shared_project_cache_root.clone_from(&app.ui.shared_project_cache_root);
     st.workspace_transfer_only_roots.clone_from(&app.ui.workspace_transfer_only_roots);
+    st.workspace_column_views.clone_from(&app.ui.workspace_column_views);
     st.defer_media_during_playback = app.ui.defer_media_during_playback;
     st.insert_default_presets = app.ui.insert_default_presets.clone();
     st.plugin_menu_organization = app.ui.plugin_menu_organization;
@@ -1291,7 +1298,64 @@ fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
             let _ = app.run("setup.midi_timecode_stability", json!({"frames": frames}));
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        let session = app.engine.session();
+        let mut samples = soundcraft_engine::cmd::external_timecode_offset(session);
+        let limit = session.sample_rate.samples(3600.0);
+        let label = ui.label(crate::localization::text("External timecode offset (samples)"));
+        if ui.add(egui::DragValue::new(&mut samples).range(-limit..=limit)).labelled_by(label.id).changed() {
+            let _ = app.run("setup.external_timecode_offset", json!({"samples": samples}));
+        }
+    });
     ui.collapsing(crate::localization::text("External timecode span"), |ui| external_timecode_span_controls(app, ui));
+    ui.collapsing(crate::localization::text("Timecode freewheel"), |ui| midi_timecode_freewheel_controls(app, ui));
+    online_record_policy_control(app, ui);
+}
+
+fn online_record_policy_control(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_engine::cmd::{OnlineRecordPolicy, online_record_policy};
+    let text = crate::localization::text;
+    let current = online_record_policy(app.engine.session());
+    let label = |mode| {
+        text(match mode {
+            OnlineRecordPolicy::Manual => "Start manually",
+            OnlineRecordPolicy::AtLock => "Start when timecode locks",
+            OnlineRecordPolicy::SelectedRange => "Record the selected range",
+        })
+    };
+    egui::ComboBox::from_label(text("Online recording start")).selected_text(label(current)).show_ui(ui, |ui| {
+        for mode in OnlineRecordPolicy::ALL {
+            if ui.selectable_label(current == mode, label(mode)).clicked() && current != mode {
+                let _ = app.run("setup.online_record_policy", json!({"mode":mode}));
+            }
+        }
+    });
+}
+
+fn midi_timecode_freewheel_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_engine::cmd::MidiTimecodeLoss;
+    let text = crate::localization::text;
+    let mut policy = soundcraft_engine::cmd::midi_timecode_freewheel(app.engine.session());
+    ui.horizontal(|ui| {
+        let label = ui.label(text("Freewheel gap (frames)"));
+        let response = ui.add(egui::DragValue::new(&mut policy.frames).range(0..=240)).labelled_by(label.id);
+        if response.changed() {
+            let _ = app.run("setup.midi_timecode_freewheel", json!({"frames":policy.frames}));
+        }
+    });
+    let label = |action| {
+        text(match action {
+            MidiTimecodeLoss::Stop => "Stop playback",
+            MidiTimecodeLoss::Disengage => "Continue locally",
+        })
+    };
+    egui::ComboBox::from_label(text("When timecode is lost")).selected_text(label(policy.on_loss)).show_ui(ui, |ui| {
+        for action in [MidiTimecodeLoss::Stop, MidiTimecodeLoss::Disengage] {
+            if ui.selectable_label(policy.on_loss == action, label(action)).clicked() && policy.on_loss != action {
+                let _ = app.run("setup.midi_timecode_freewheel", json!({"on_loss":action}));
+            }
+        }
+    });
 }
 
 fn external_timecode_span_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
@@ -1647,6 +1711,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         if crate::widgets::checkbox(ui, &mut dc, crate::localization::text("Delay compensation")).changed() {
             let _ = app.run("options.delay_compensation", json!({"value": dc}));
         }
+        clock_override(app, ui);
         if ui.button(crate::localization::text("Reconnect audio device")).clicked() {
             app.reconnect_audio();
         }
@@ -1684,6 +1749,71 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         });
     }
     app.ui.show_playback_engine = open;
+}
+
+fn clock_override(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_model::clock_override::ClockOverride;
+    let text = crate::localization::text;
+    let mut control = ClockOverride::of(&app.engine.session().edit);
+    if ui.checkbox(&mut control.enabled, text("Override local playback clock")).changed() {
+        let _ = app.run("setup.clock_override", json!({"enabled":control.enabled}));
+    }
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(text("Local clock speed ratio"));
+        let value = egui::DragValue::new(&mut control.ratio).range(ClockOverride::LIMITS).speed(0.001).fixed_decimals(5);
+        if ui.add(value).labelled_by(label.id).changed() {
+            let _ = app.run("setup.clock_override", json!({"ratio":control.ratio}));
+        }
+    });
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn playback_engine_clock_override_changes_native_pcm_and_preserves_the_bypassed_ratio() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
+    use std::sync::Arc;
+
+    let mut engine = crate::Engine::default();
+    let session = engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    // Original generated marker at half a second of project time.
+    let mut pcm = vec![0.0; 48_000];
+    pcm[24_000..24_032].fill(0.8);
+    let source = SourceId(1);
+    session.pool.insert(source, Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm] })));
+    let clip = session.new_clip_id();
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "Clock cue", source, 0, 0, 48_000));
+    let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+    let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+    app.ui.show_playback_engine = true;
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(vec2(1100.0, 850.0))
+        .build_ui_state(|ui, app| playback_engine(app, ui.ctx()), app);
+    let ratio = 1.03125;
+    h.state_mut().run("setup.clock_override", json!({"ratio":ratio})).unwrap();
+    h.run_steps(3);
+    for (enabled, expected) in [(true, 24_000.0 / ratio), (false, 24_000.0)] {
+        h.get_by_role_and_label(egui::Role::CheckBox, "Override local playback clock").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        let app = h.state_mut();
+        let setting = app.run("setup.clock_override", json!({})).unwrap();
+        assert_eq!(setting["enabled"], enabled);
+        assert_eq!(setting["ratio"], ratio);
+        app.run("edit.select", json!({"start":0})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let mut audio = vec![0.0; 25_000 * 2];
+        callback(&mut audio);
+        let cue = audio.chunks_exact(2).position(|frame| frame[0].abs() > 0.25).unwrap();
+        assert!((cue as f64 - expected).abs() <= 2.0);
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        callback(&mut [0.0; 128]);
+    }
 }
 
 /// `ui.audio_device`: `{list?: bool}` returns the audio systems and their devices;
@@ -1911,6 +2041,14 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
             if ui.button(crate::localization::text("Render")).clicked() {
                 let _ = app.run("clip.effects_render", json!({"clips": [cid.0]}));
             }
+            ui.menu_button(crate::localization::text("Presets"), |ui| {
+                for (label, command) in [("Save Preset…", "clip.save_effects_preset"), ("Recall Preset…", "clip.recall_effects_preset")] {
+                    if ui.button(crate::localization::text(label)).clicked() {
+                        let _ = app.dialogs.open_for_command(&app.engine, command);
+                        ui.close();
+                    }
+                }
+            });
             if ui.button(crate::localization::text("Clear")).clicked() {
                 let _ = app.run("edit.clear_clip_effects", json!({"clips": [cid.0]}));
             }

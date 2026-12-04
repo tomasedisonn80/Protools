@@ -6,6 +6,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod aaf;
+mod adm;
 pub mod autosave;
 pub mod captured_clips;
 pub mod catalog;
@@ -26,6 +27,7 @@ mod midi_mirror;
 pub mod no_input;
 pub mod score;
 pub mod session_metadata;
+pub mod shared_project;
 pub mod tap_tempo;
 pub mod tempo_draw;
 pub mod track_names;
@@ -125,6 +127,8 @@ pub enum TransportRequest {
         policy: u64,
     },
     PlaySelection,
+    /// Bounded local playback around an edit boundary without moving its selection.
+    AuditionSelectionRange(soundcraft_time::Range),
     /// Send an addressed transport command to a MIDI output without moving the local transport.
     MidiMachineControl {
         destination: String,
@@ -166,6 +170,13 @@ pub struct CopiedTempo {
     pub unit: soundcraft_model::BeatUnit,
 }
 
+/// Beat coordinates captured alongside the sample-accurate clip gain clipboard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipGainMusicalTiming {
+    pub(crate) duration: f64,
+    pub(crate) offsets: Vec<Vec<f64>>,
+}
+
 /// Clipboard contents relative to the copied range or tempo selection start.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Clipboard {
@@ -178,6 +189,7 @@ pub struct Clipboard {
     pub automation: Vec<Vec<soundcraft_model::AutomationLane>>,
     /// Copy Special › Clip Gain: per track, (offset from the copied range start, dB) breakpoints.
     pub clip_gain: Vec<Vec<(Samples, f32)>>,
+    pub clip_gain_musical: Option<ClipGainMusicalTiming>,
     /// Copy Special › Clip Effects: clip-effect settings (`param` → value) of the first copied clip.
     pub clip_effects: Vec<(String, f64)>,
     /// Plug-in parameters and hosted state captured by the editor’s Copy Settings action.

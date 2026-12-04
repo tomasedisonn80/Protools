@@ -40,6 +40,9 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
             let faces = if active { t.slot_face } else { t.slot_bypassed };
             used_slot(ui.painter(), r, faces, mark, name, color, Some(SendSlotFace { level, pre_fader: s.pre_fader, active }));
             paint_route_color(app, ui, r, &s.target);
+            if app.ui.show_send_assignment_meter {
+                assignment_meter(app, ui, track, slot, r);
+            }
             let mode = crate::localization::text(if !active {
                 "Inactive"
             } else if s.pre_fader {
@@ -94,6 +97,33 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
         None => empty_slot(ui.painter(), r, ui.rect_contains_pointer(r), mark),
     }
     send_route_menu(app, ui, &route_resp, id, slot, current);
+}
+
+fn assignment_meter(app: &SoundApp, ui: &mut Ui, track: &Track, slot: usize, face: Rect) {
+    let peak = app
+        .meter_snapshot
+        .tracks
+        .get(&track.id)
+        .filter(|_| app.meters_live())
+        .and_then(|meter| meter.send_peaks.get(slot))
+        .copied()
+        .unwrap_or_default();
+    let rect = Rect::from_min_max(pos2(face.left() + 3.0, face.bottom() - 3.0), pos2(face.right() - 3.0, face.bottom() - 1.0));
+    if !rect.is_positive() {
+        return;
+    }
+    let tokens = Tokens::current();
+    ui.painter().rect_filled(rect, 0.5, tokens.button_border);
+    let width = rect.width() * crate::widgets::level_pos(peak);
+    ui.painter().rect_filled(rect.with_max_x(rect.left() + width), 0.5, tokens.meter_green);
+    let response = ui.interact(rect, ui.scope_id().with(("send_assignment_meter", track.id, slot)), Sense::hover());
+    let letter = char::from(b'A' + slot as u8);
+    let name = crate::localized_format!("Send {} assignment meter for {}", letter, track.name);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Meter, true, &name);
+        info.current_text_value = Some(crate::localized_format!("{} dBFS", db_text(soundcraft_dsp::gain_to_db(peak))));
+        info
+    });
 }
 
 fn send_is_active(app: &SoundApp, track: TrackId, slot: usize) -> bool {
@@ -1069,5 +1099,90 @@ mod tests {
         let _palette = crate::theme::lock_test_palette();
         assert_eq!(level_after_picking(true, SendsDefault::Unity, "Aux"), Some(-9.0));
         assert_eq!(level_after_picking(true, SendsDefault::NegativeInfinity, "Aux"), Some(-9.0));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod assignment_meter_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn assignment_meters_show_each_live_send_and_independent_mutes_on_a_shared_bus() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let bus = session.add_bus("Shared destination", ChannelFormat::Stereo);
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Tone"));
+        let background = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Independent bus contributor"));
+        session.track_mut(background).unwrap().mixer.output = Route::Bus(bus);
+        for (id, signal) in [(track, [0.5, -0.25]), (background, [0.7, 0.1])] {
+            let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: signal.map(|value| vec![value; 8_192]).into() };
+            let source = soundcraft_engine::io::add_source(&mut session, "Original send test signal", buffer, None, FileFormat::Wav);
+            let clip = Clip::audio(session.new_clip_id(), "Test signal", source, 0, 0, 8_192);
+            soundcraft_engine::edit::place_clip(&mut session, id, clip);
+        }
+        let mut engine = soundcraft_engine::Engine::new(session);
+        for (slot, gain) in [(0, 0.0), (1, -12.0412)] {
+            engine.execute("mix.send", &json!({"track": track, "slot": slot, "bus": "Shared destination"})).unwrap();
+            engine.execute("mix.send_level", &json!({"track": track, "slot": slot, "db": gain})).unwrap();
+        }
+        let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        app.ui.window = crate::MainWindow::Mix;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(
+                move |ui, app: &mut SoundApp| {
+                    let session = app.engine.session_arc();
+                    let owner = session.track(track).unwrap();
+                    for slot in 0..2 {
+                        let (rect, _) = ui.allocate_exact_size(vec2(155.0, 20.0), Sense::hover());
+                        send_slot(app, ui, owner, slot, rect);
+                    }
+                    crate::preferences::show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        let meters = ["Send A assignment meter for Tone", "Send B assignment meter for Tone"];
+        assert!(h.query_by_label(meters[0]).is_none());
+        h.state_mut().run("setup.preferences", json!({"value": true})).unwrap();
+        h.run_steps(3);
+        h.get_by_label("Metering").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Show Send Assignment Level Meter").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(2);
+        assert!(h.state().ui.show_send_assignment_meter);
+
+        let app = h.state_mut();
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let mut pump = |app: &mut SoundApp| {
+            app.refresh_playback_monitor();
+            callback(&mut [0.0; 512]);
+            app.uptime += 0.1;
+            app.handle_transport(0.0);
+        };
+        pump(app);
+        h.run_steps(2);
+        let read = |h: &Harness<'_, SoundApp>| meters.map(|name| h.get_by_role_and_label(egui::Role::Meter, name).value().unwrap());
+        assert_eq!(read(&h), ["-6.0 dBFS", "-18.1 dBFS"]);
+        let bus_pcm = soundcraft_mix::render_bus(h.state().engine.session(), bus, Range::new(0, 128), 128);
+        assert!(bus_pcm[0][80] > 1.2, "contributions really overlap on the same destination");
+        for (slot, expected) in [(0, ["-inf dBFS", "-18.1 dBFS"]), (1, ["-inf dBFS", "-inf dBFS"])] {
+            let app = h.state_mut();
+            app.run("mix.send_level", json!({"track": track, "slot": slot, "mute": true})).unwrap();
+            pump(app);
+            h.run_steps(2);
+            assert_eq!(read(&h), expected);
+        }
     }
 }

@@ -4754,3 +4754,358 @@ fn edit_view_draws_separate_surround_depth_and_divergence_breakpoints() {
     let depth = AutoParam::parse(SurroundLane::FrontBack.id()).unwrap();
     assert_eq!(h.state().engine.session().track(kick).unwrap().lane(&depth).unwrap().points, first);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pinning_from_the_track_header_keeps_reference_visible_on_the_shared_timeline() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let reference = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Reference track"));
+    for index in 0..30 {
+        engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Scrolling track {index}")));
+    }
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    engine.execute("edit.tool", &json!({"tool": "selector"})).unwrap();
+    let mut h = harness_with(engine);
+    h.get_by_role_and_label(Role::Button, "Track options for Reference track").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Pin Track").click();
+    h.run_steps(3);
+    assert!(h.state().engine.session().track(reference).unwrap().pinned);
+
+    let fixed = row(&h, 0);
+    let first_ordinary = row(&h, 1);
+    let timeline_before = timeline(&h);
+    h.event(egui::Event::PointerMoved(timeline_before.center()));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -420.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(12);
+    assert_eq!(row(&h, 0), fixed);
+    assert!(row(&h, 1).top() < first_ordinary.top() - 150.0);
+    assert_eq!(timeline(&h), timeline_before);
+    assert!(h.query_by_role_and_label(Role::Button, "Track options for Reference track").is_some());
+
+    let scrolling = h.state().edit_layout.scrolling_timeline();
+    let x = timeline_before.left() + 165.0;
+    click(&mut h, pos2(x, fixed.center().y));
+    let position = h.state().engine.session().edit.selection.start;
+    assert_eq!(h.state().engine.session().edit.selected_tracks, [reference]);
+    click(&mut h, pos2(x, scrolling.center().y));
+    assert_eq!(h.state().engine.session().edit.selection.start, position);
+    assert!(!h.state().engine.session().edit.selected_tracks.contains(&reference));
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-pinned-edit").unwrap();
+    let path = dir.join("Pinned tracks.scraft");
+    h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let h = harness_with(reopened);
+    assert_eq!(h.state().edit_layout.pinned_rows, 1);
+    assert_eq!(row_ids(&h)[0], reference);
+    assert_eq!(row(&h, 0).top(), timeline(&h).top());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pinning_a_group_keeps_member_lanes_visible_and_one_undo_restores_mixed_pins() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let reference = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Already pinned"));
+    let ordinary = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Outside the group"));
+    for index in 0..26 {
+        engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Scrolling {index}")));
+    }
+    let member = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Far member"));
+    engine.execute("track.pin", &json!({"track": reference, "value": true})).unwrap();
+    engine.execute("track.group", &json!({"name": "Dialogue pair", "tracks": [reference, member]})).unwrap();
+
+    let mut h = harness_with(engine);
+    assert_eq!(h.state().edit_layout.pinned_rows, 1);
+    h.get_by_label("Dialogue pair").click_secondary();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Pin Group Tracks").click();
+    h.run_steps(3);
+    let pins = |app: &SoundApp| [reference, member, ordinary].map(|id| app.engine.session().track(id).unwrap().pinned);
+    assert_eq!(pins(h.state()), [true, true, false]);
+    assert_eq!(h.state().edit_layout.pinned_rows, 2);
+    assert_eq!(row_ids(&h)[0..2], [reference, member]);
+    let members = [row(&h, 0), row(&h, 1)];
+    let before = row(&h, 2);
+    h.event(egui::Event::PointerMoved(timeline(&h).center()));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -415.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(12);
+    assert_eq!([row(&h, 0), row(&h, 1)], members);
+    assert!(row(&h, 2).top() < before.top() - 150.0);
+    assert!(h.query_by_label("Track options for Far member").is_some());
+    assert!(h.state_mut().engine.undo());
+    h.run_steps(3);
+    assert_eq!(pins(h.state()), [true, false, false]);
+    assert_eq!(h.state().edit_layout.pinned_rows, 1);
+}
+
+#[test]
+fn keyboard_switch_focuses_operable_headers_in_both_edit_track_regions() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let reference = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Pinned reference"));
+    engine.execute("track.pin", &json!({"track": reference, "value": true})).unwrap();
+    engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("First scrolling track"));
+    for index in 0..22 {
+        engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Scrolling track {index}")));
+    }
+    let mut h = harness_with(engine);
+    let pinned = "Track options for Pinned reference";
+    let y_delta = -((row(&h, 1).height() + 1.0) * 4.0 + 20.0);
+    h.event(egui::Event::PointerMoved(timeline(&h).center()));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, y_delta),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    let layout = &h.state().edit_layout;
+    let scrollbar = layout.scroll_y;
+    assert!(scrollbar > 150.0);
+    let (id, _) = layout.rows.iter().skip(1).find(|(_, bounds)| bounds[1] >= layout.pinned_bottom).unwrap();
+    let track = h.state().engine.session().track(TrackId(*id)).unwrap();
+    let scrolling = format!("Track options for {}", track.name);
+    let modifiers = egui::Modifiers { alt: true, shift: true, ..Default::default() };
+    h.get_by_role_and_label(Role::Button, pinned).focus();
+    h.run_steps(2);
+    assert!(h.get_by_role_and_label(Role::Button, pinned).is_focused());
+    h.key_press_modifiers(modifiers, egui::Key::F6);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, &scrolling).is_focused());
+    h.key_press_modifiers(modifiers, egui::Key::F6);
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(Role::Button, pinned).is_focused());
+    assert_eq!(h.state().edit_layout.scroll_y, scrollbar);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.query_by_role_and_label(Role::Button, "Unpin Track").is_some());
+}
+
+#[test]
+fn pinned_area_preference_fits_or_holds_size_without_moving_ordinary_scroll() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let short = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Short reference"));
+    let tall = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Tall reference"));
+    engine.execute("track.height", &json!({"track": short, "height": "small"})).unwrap();
+    engine.execute("track.height", &json!({"track": tall, "height": "large"})).unwrap();
+    for index in 0..34 {
+        engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Scrolling lane {index}")));
+    }
+    let mut h = harness_with(engine);
+    let pins = |h: &mut Harness<'_, SoundApp>, track, value| {
+        h.state_mut().run("track.pin", json!({"track": track, "value": value})).unwrap();
+        h.run_steps(3);
+    };
+    let height = |h: &Harness<'_, SoundApp>| h.state().edit_layout.pinned_bottom - timeline(h).top();
+    pins(&mut h, short, true);
+    h.event(egui::Event::PointerMoved(timeline(&h).center()));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -360.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(20);
+    let scroll = h.state().edit_layout.scroll_y;
+    assert!(scroll > 150.0);
+    let short_height = height(&h);
+    assert!(short_height > 0.0);
+    pins(&mut h, tall, true);
+    let both = height(&h);
+    assert!(both > short_height);
+    pins(&mut h, short, false);
+    assert!(height(&h) > short_height && height(&h) < both);
+    pins(&mut h, tall, false);
+    assert_eq!(height(&h), 0.0);
+    assert_eq!(h.state().edit_layout.scroll_y, scroll);
+    pins(&mut h, short, true);
+    assert_eq!(height(&h), short_height);
+
+    h.state_mut().run("setup.preferences", json!({"value": true})).unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Search").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("Auto-Adjust Pinned Area".into()));
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Auto-Adjust Pinned Area for Tracks").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_steps(3);
+    assert!(!h.state().ui.pinned_area_auto_fit);
+    assert_eq!(h.state().ui.pinned_area_fixed_height, short_height);
+    assert!(h.query_by_role_and_label(Role::Splitter, "Resize pinned track area").is_some());
+    for (track, value) in [(tall, true), (short, false), (tall, false), (short, true)] {
+        pins(&mut h, track, value);
+        assert_eq!(height(&h), short_height);
+        assert_eq!(h.state().edit_layout.scroll_y, scroll);
+    }
+    let saved: crate::UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    assert!(!saved.pinned_area_auto_fit);
+    assert_eq!(saved.pinned_area_fixed_height, short_height);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn grouped_playlist_takes_keep_their_generation_when_a_track_joins_late() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Route, playlist_generation};
+    let mut session = Session::default();
+    let buses = ["Lead take", "Room take", "Late take"].map(|name| session.add_bus(name, ChannelFormat::Stereo));
+    let [lead, room] = ["Lead", "Room"].map(|name| session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name)));
+    for (id, bus) in [lead, room].into_iter().zip(buses) {
+        session.track_mut(id).unwrap().mixer.output = Route::Bus(bus);
+    }
+    let mut engine = soundcraft_engine::Engine::new(session);
+    let result = engine.execute("track.group", &json!({"tracks": [lead, room], "name": "Linked takes", "playlists": true})).unwrap();
+    let group = result["group"].clone();
+    let add_audio = |engine: &mut soundcraft_engine::Engine, id, amplitude| {
+        let session = engine.session_mut();
+        let data = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![amplitude; 1024]; 2] };
+        let source = soundcraft_engine::io::add_source(session, "Original authored take", data, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Audio take", source, 0, 0, 1024);
+        ops::place_clip(session, id, clip);
+    };
+    engine.execute("track.playlist_new", &json!({"track": lead})).unwrap();
+    add_audio(&mut engine, lead, 0.25);
+    add_audio(&mut engine, room, -0.375);
+    engine.execute("track.playlist_new", &json!({"track": room, "at_top": true})).unwrap();
+    add_audio(&mut engine, lead, -0.5);
+    add_audio(&mut engine, room, 0.5);
+
+    let late = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Late"));
+    engine.session_mut().track_mut(late).unwrap().mixer.output = Route::Bus(buses[2]);
+    engine.execute("track.playlist_new", &json!({"track": late, "at_top": true})).unwrap();
+    add_audio(&mut engine, late, 0.75);
+    engine.execute("track.group_modify", &json!({"group": group, "tracks": [lead, room, late]})).unwrap();
+    let mut h = harness_with(engine);
+    h.get_by_role_and_label(Role::ComboBox, "Playlists for Lead").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "New...").click();
+    h.run_steps(3);
+    let engine = &mut h.state_mut().engine;
+    for (track, expected) in [(lead, "Lead.04"), (room, "Room.04"), (late, "Late.04")] {
+        assert_eq!(engine.session().track(track).unwrap().playlist().unwrap().name, expected);
+    }
+    add_audio(engine, late, 0.625);
+    let render = |session: &Session| buses.map(|bus| soundcraft_mix::render_bus(session, bus, Range::new(32, 64), 32)[0][0]);
+    assert!((render(engine.session())[2] - 0.625).abs() < 1e-6);
+
+    if h.query_by_label("Lead.02").is_none() {
+        h.get_by_role_and_label(Role::ComboBox, "Playlists for Lead").click();
+        h.run_steps(2);
+    }
+    h.get_by_label("Lead.02").click();
+    h.run_steps(3);
+    let session = h.state().engine.session();
+    assert_eq!(render(session), [0.25, -0.375, 0.0]);
+    let [a, b, missing] = [lead, room, late].map(|id| session.track(id).unwrap());
+    let generation = playlist_generation::get(&session.edit, lead, a.active_playlist).unwrap();
+    assert_eq!(generation.number, 2);
+    assert_eq!(playlist_generation::get(&session.edit, room, b.active_playlist), Some(generation));
+    assert_eq!(playlist_generation::get(&session.edit, late, missing.active_playlist), Some(generation));
+    assert!(missing.clips().is_empty());
+    assert_eq!(missing.playlists.len(), 4);
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-group-takes").unwrap();
+    let path = dir.join("Shared takes.scraft");
+    h.state_mut().run("session.save_as", json!({"path": path})).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(render(reopened.session()), [0.25, -0.375, 0.0]);
+    assert!(h.state_mut().engine.undo());
+    let session = h.state().engine.session();
+    assert_eq!(session.track(late).unwrap().playlists.len(), 3);
+    assert!((render(session)[2] - 0.625).abs() < 1e-6);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn matching_alternate_takes_rank_eligible_clips_and_replace_only_the_nominated_edit() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Playlist, Route};
+    let mut session = Session::default();
+    session.edit.zoom.samples_per_px = 200.0;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Vocal"));
+    let bus = session.add_bus("Isolated vocal", ChannelFormat::Stereo);
+    session.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
+    let original = soundcraft_engine::io::add_source(
+        &mut session,
+        "Original vocal",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![-0.2; 48_000]; 2] },
+        None,
+        FileFormat::Wav,
+    );
+    let alternate = soundcraft_engine::io::add_source(
+        &mut session,
+        "Alternate vocal",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![(0..48_000).map(|sample| 0.3 + sample as f32 / 48_000.0).collect::<Vec<_>>(); 2] },
+        None,
+        FileFormat::Wav,
+    );
+    let target = Clip::audio(session.new_clip_id(), "Edited word", original, 0, 36_000, 12_000);
+    let target_id = target.id;
+    ops::place_clip(&mut session, track, target.clone());
+    let alternates: Vec<_> = [
+        ("First take", "Low-rated take", 36_000, 12_000, 2),
+        ("Second take", "Best matching take", 30_000, 25_000, 4),
+        ("Third take", "Outside the edit", 50_000, 20_000, 5),
+        ("Fourth take", "Partial overlap only", 38_000, 12_000, 5),
+    ]
+    .into_iter()
+    .map(|(name, clip_name, start, length, rating)| {
+        let mut clip = Clip::audio(session.new_clip_id(), clip_name, alternate, 128, start, length);
+        clip.rating = rating;
+        Playlist { name: name.into(), clips: vec![clip] }
+    })
+    .collect();
+    session.track_mut(track).unwrap().playlists.extend(alternates.clone());
+    let mut h = harness_with(soundcraft_engine::Engine::new(session));
+    let render = |session: &Session| soundcraft_mix::render_bus(session, bus, Range::new(36_000, 36_128), 128)[0][64];
+    assert!((render(h.state().engine.session()) + 0.2).abs() < 1e-6);
+    let pos = pos2(x_of(h.state().engine.session(), timeline(&h), 42_000), row(&h, 0).center().y);
+    h.hover_at(pos);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    h.run_steps(2);
+    h.get_by_label("Matching Alternate Takes").click();
+    h.run_steps(3);
+    let best = h.get_by_label("Second take — Best matching take (rating 4/5)");
+    let lower = h.get_by_label("First take — Low-rated take (rating 2/5)");
+    assert!(best.rect().top() < lower.rect().top());
+    assert!(h.query_all_by_label_contains("Outside the edit").count() == 0);
+    assert!(h.query_all_by_label_contains("Partial overlap only").count() == 0);
+    best.click();
+    h.run_steps(3);
+    let engine = &mut h.state_mut().engine;
+    let session = engine.session();
+    let owner = session.track(track).unwrap();
+    assert_eq!(&owner.playlists[1..], &alternates);
+    let replacement = &owner.clips()[0];
+    assert_ne!(replacement.id, target_id);
+    assert_eq!(replacement.range(), target.range());
+    assert_eq!(replacement.source_offset(), 6_128);
+    assert!((render(session) - (0.3 + 6_192.0 / 48_000.0)).abs() < 1e-6);
+    assert!(engine.undo());
+    assert_eq!(engine.session().track(track).unwrap().clips(), &[target]);
+    assert!((render(engine.session()) + 0.2).abs() < 1e-6);
+}

@@ -52,9 +52,11 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         });
         let phase = (now - since) * 2.0;
         if (phase as i64) % 2 == 0 {
-            for (id, r) in &app.edit_layout.rows {
-                if s.edit.selected_tracks.contains(&TrackId(*id)) {
-                    painter.line_segment([pos2(x, r[1].max(tl.min.y)), pos2(x, r[3])], Stroke::new(1.0, t.insertion));
+            for (index, (id, r)) in app.edit_layout.rows.iter().enumerate() {
+                if s.edit.selected_tracks.contains(&TrackId(*id))
+                    && let Some(row) = app.edit_layout.visible_row(index, *r)
+                {
+                    painter.line_segment([pos2(x, row.top()), pos2(x, row.bottom())], Stroke::new(1.0, t.insertion));
                 }
             }
         }
@@ -101,11 +103,11 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
                 .iter()
                 .find(|g| g.0 == d)
                 .map_or(start + delta, |(_, first, slots)| ops::nearest_slot(slots, first + delta) + (start - first));
-            if let Some((_, r)) = app.edit_layout.rows.iter().find(|(i, _)| *i == d.0) {
+            if let Some(row) = app.edit_layout.track_visible_row(d) {
                 let x0 = x_of(s, tl, start);
                 let x1 = x_of(s, tl, start + len);
                 painter.rect_stroke(
-                    Rect::from_min_max(pos2(x0, r[1] + 1.0), pos2(x1, r[3] - 1.0)),
+                    Rect::from_min_max(pos2(x0, row.top() + 1.0), pos2(x1, row.bottom() - 1.0)),
                     2.0,
                     Stroke::new(2.0, Color32::WHITE),
                     StrokeKind::Inside,
@@ -114,31 +116,32 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         }
     }
     if let Some(Gesture::MoveClips { midi_drop: Some((track, range)), .. }) = &app.gesture
-        && let Some((_, row)) = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0)
+        && let Some(row) = app.edit_layout.track_visible_row(*track)
     {
-        let ghost = Rect::from_min_max(pos2(x_of(s, tl, range.start), row[1] + 1.0), pos2(x_of(s, tl, range.end), row[3] - 1.0));
+        let ghost = Rect::from_min_max(pos2(x_of(s, tl, range.start), row.top() + 1.0), pos2(x_of(s, tl, range.end), row.bottom() - 1.0));
         painter.rect_stroke(ghost, 2.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
     }
     if let Some(Gesture::RenderMidiClip { clip, landing: Some((track, start)), .. }) = &app.gesture
         && let Some((_, clip)) = s.find_clip(*clip)
-        && let Some((_, row)) = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0)
+        && let Some(row) = app.edit_layout.track_visible_row(*track)
     {
-        let ghost = Rect::from_min_max(pos2(x_of(s, tl, *start), row[1] + 1.0), pos2(x_of(s, tl, start.saturating_add(clip.length)), row[3] - 1.0));
+        let ghost =
+            Rect::from_min_max(pos2(x_of(s, tl, *start), row.top() + 1.0), pos2(x_of(s, tl, start.saturating_add(clip.length)), row.bottom() - 1.0));
         painter.rect_stroke(ghost, 2.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
     }
     if let Some(Gesture::MidiClip { track, from, to }) = &app.gesture
         && let Some(r) = midi_clip_span(s, *track, *from, *to)
-        && let Some((_, row)) = app.edit_layout.rows.iter().find(|(i, _)| *i == track.0)
+        && let Some(row) = app.edit_layout.track_visible_row(*track)
     {
-        let ghost = Rect::from_min_max(pos2(x_of(s, tl, r.start), row[1] + 1.0), pos2(x_of(s, tl, r.end), row[3] - 1.0));
+        let ghost = Rect::from_min_max(pos2(x_of(s, tl, r.start), row.top() + 1.0), pos2(x_of(s, tl, r.end), row.bottom() - 1.0));
         painter.rect_stroke(ghost, 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
     }
     if let Some(Gesture::TrimStart { to, clip, .. } | Gesture::TrimEnd { to, clip, .. } | Gesture::StretchEdge { to, clip, .. }) = &app.gesture
         && let Some((tid, _)) = s.find_clip(*clip)
-        && let Some((_, r)) = app.edit_layout.rows.iter().find(|(i, _)| *i == tid.0)
+        && let Some(row) = app.edit_layout.track_visible_row(tid)
     {
         let x = x_of(s, tl, *to);
-        painter.line_segment([pos2(x, r[1]), pos2(x, r[3])], Stroke::new(2.0, Color32::WHITE));
+        painter.line_segment([pos2(x, row.top()), pos2(x, row.bottom())], Stroke::new(2.0, Color32::WHITE));
     }
     if let Some(at) = scroll_to {
         let _ = app.engine.execute("view.scroll", &json!({"to": at}));

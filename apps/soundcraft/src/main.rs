@@ -25,6 +25,7 @@ mod logging;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod nightly_session;
+mod notation_handoff;
 mod process_identity;
 mod switch;
 
@@ -164,10 +165,11 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
             let d = rfd::FileDialog::new();
             let d = match purpose {
-                "session.open" | "file.import_session_data" => d.add_filter("SoundCraft Session", &["scraft"]),
+                "session.open" | "file.import_session_data" | "shared_project.open" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "setup.midi_studio_import" => d.add_filter("SoundCraft MIDI Studio", &["json"]),
                 "workspace.catalog_open" => d.add_filter("SoundCraft Media Catalog", &["json"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
+                "setup.import_midi_patch_names" => d.add_filter("MIDI Name Document", &["midnam"]),
                 "file.import_clip_groups" => d.add_filter("SoundCraft Clip Group", &["scgrp"]),
                 "file.import_audio" => d.add_filter("Audio", audio_import_extensions()),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
@@ -199,6 +201,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "file.bounce_mix" | "track.bounce" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
                 "file.bounce_movie" => rfd::FileDialog::new().add_filter("QuickTime movie", &["mov"]),
                 "file.export_mxf_audio" => rfd::FileDialog::new().add_filter("PCM MXF Audio", &["mxf"]),
+                "file.prepare_score_handoff" => rfd::FileDialog::new().add_filter("MusicXML score", &["musicxml", "xml"]),
                 "file.export_aaf" => rfd::FileDialog::new().add_filter("AAF audio interchange", &["aaf"]),
                 "file.export_omf" => rfd::FileDialog::new().add_filter("OMF audio interchange", &["omf"]),
                 "file.export_drum_pattern" => rfd::FileDialog::new().add_filter("Standard MIDI File", &["mid", "midi"]),
@@ -220,6 +223,16 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
             d.save_file()
         })),
         pick_folder: Some(Box::new(|start: &std::path::Path| rfd::FileDialog::new().set_directory(start).pick_folder())),
+        pick_notation_companion: Some(Box::new(|| {
+            let dialog = rfd::FileDialog::new();
+            #[cfg(target_os = "macos")]
+            return dialog.set_directory("/Applications").pick_folder();
+            #[cfg(target_os = "windows")]
+            return dialog.add_filter("Application", &["exe"]).pick_file();
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+            dialog.pick_file()
+        })),
+        launch_notation_companion: Some(Box::new(notation_handoff::launch)),
         save_logs: log_dir.map(|dir| -> soundcraft_ui_egui::SaveLogsFn { Box::new(move |destination| logging::save_archive(&dir, destination)) }),
         ..Services::default()
     }

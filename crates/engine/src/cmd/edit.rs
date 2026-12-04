@@ -201,6 +201,33 @@ pub fn specs() -> Vec<CommandSpec> {
             has_range,
             fades_create
         ),
+        cmd!(
+            "edit.offset_crossfade_in",
+            "Offset Incoming Curve...",
+            ["Edit", "Fades"],
+            None,
+            "{clip?, offset: samples inside the overlap}",
+            super::fade_offset::available,
+            |e, p| super::fade_offset::apply(e, p, true)
+        ),
+        cmd!(
+            "edit.offset_crossfade_out",
+            "Offset Outgoing Curve...",
+            ["Edit", "Fades"],
+            None,
+            "{clip?, offset: samples inside the overlap}",
+            super::fade_offset::available,
+            |e, p| super::fade_offset::apply(e, p, false)
+        ),
+        cmd!("edit.link_crossfade_equal_gain", "Equal Gain", ["Edit", "Fades", "Link Curves"], None, "{}", super::fade_link::available, |e, _| {
+            super::fade_link::apply(e, Some(soundcraft_model::fade_link::Law::EqualGain), "edit.link_crossfade_equal_gain")
+        }),
+        cmd!("edit.link_crossfade_equal_power", "Equal Power", ["Edit", "Fades", "Link Curves"], None, "{}", super::fade_link::available, |e, _| {
+            super::fade_link::apply(e, Some(soundcraft_model::fade_link::Law::EqualPower), "edit.link_crossfade_equal_power")
+        }),
+        cmd!("edit.unlink_crossfade", "Unlink", ["Edit", "Fades", "Link Curves"], None, "{}", super::fade_link::available, |e, _| {
+            super::fade_link::apply(e, None, "edit.unlink_crossfade")
+        }),
         cmd!("edit.fades_delete", "Delete", ["Edit", "Fades"], None, "{tracks?, start?, end?}", has_selection, fades_delete),
         cmd!("edit.fade_to_start", "Fade to Start", ["Edit", "Fades"], Some("Cmd+Ctrl+D"), "{}", has_selection, |e, p| fade_to(e, p, true)),
         cmd!("edit.fade_to_end", "Fade to End", ["Edit", "Fades"], Some("Cmd+Ctrl+G"), "{}", has_selection, |e, p| fade_to(e, p, false)),
@@ -209,7 +236,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Nudge",
             [],
             Some("Plus/Minus"),
-            "{direction: 1|-1, count?: n, next?: bool (next larger value)} — an exact crossfade range shifts its overlap",
+            "{direction: 1|-1, count?: n, next?: bool (next larger value)} — nudges selected breakpoints in Clip Gain lanes or an exact crossfade range",
             has_selection,
             nudge
         ),
@@ -891,7 +918,7 @@ fn select_visible_material(e: &mut Engine, _: &Value) -> Result<Value> {
 }
 
 /// Adds eligible members of every selected active Edit group and returns tracks in timeline order.
-fn add_group_members(s: &Session, t: &mut Vec<TrackId>, automation: bool) {
+pub(super) fn add_group_members(s: &Session, t: &mut Vec<TrackId>, automation: bool) {
     let groups_enabled = !s.edit.flag(soundcraft_model::GROUPS_SUSPENDED);
     let extra: Vec<TrackId> = s
         .groups
@@ -1504,12 +1531,14 @@ fn fades_create(e: &mut Engine, p: &Value) -> Result<Value> {
             return Err(bad("edit.fades_create", "clip has no length"));
         }
         let fade = Fade { len: length.min(available), shape, curvature };
-        let clip = e.session_mut().find_clip_mut(id).ok_or_else(|| bad("edit.fades_create", "clip not found"))?;
+        let s = e.session_mut();
+        let clip = s.find_clip_mut(id).ok_or_else(|| bad("edit.fades_create", "clip not found"))?;
         if fade_in {
             clip.fade_in = fade;
         } else {
             clip.fade_out = fade;
         }
+        soundcraft_model::fade_link::make_driver(&mut s.edit, id, fade_in);
         return Ok(json!({"fades": 1}));
     }
     if p.get("curvature").is_some() {
@@ -1569,6 +1598,9 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session();
     let range = s.edit.selection;
     let step = nudge_step(s, p, direction, range.start);
+    if super::clip_gain_nudge::lane_active(s, p) {
+        return super::clip_gain_nudge::nudge(e, step);
+    }
     if let [track] = s.edit.selected_tracks.as_slice()
         && s.edit.selected_clips.is_empty()
         && p.get("clip").is_none()

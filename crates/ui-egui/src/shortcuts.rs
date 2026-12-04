@@ -74,6 +74,22 @@ pub(crate) fn tab_has_work(app: &SoundApp) -> bool {
 pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
     // Cmd+= and Cmd+0 are Mix/Edit and Quantize to Grid, not egui's built-in interface zoom.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
+    let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+    if crate::edit_window::can_switch_track_region(app)
+        && !crate::framework::overlay_open(app, ctx)
+        && !ctx.text_edit_focused()
+        && let Some((wanted, key)) = parse(crate::edit_window::TRACK_REGION_FOCUS_SHORTCUT)
+        && ctx.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(event, egui::Event::Key {
+            key: pressed, modifiers, pressed: true, repeat: false, ..
+        } if *pressed == key && mods_match(wanted, *modifiers, mac))
+            })
+        })
+    {
+        let _ = app.run(crate::edit_window::TRACK_REGION_FOCUS_COMMAND, json!({}));
+        return;
+    }
     let tempo_focus = app.edit_layout.tempo_editor.focused(ctx);
     let computer_keyboard = crate::midi_keyboard::focused(app, ctx);
     if dialog_open(app) || (crate::framework::widget_has_keyboard(ctx) && !tempo_focus && !computer_keyboard) {
@@ -99,8 +115,6 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
             })
             .collect()
     });
-    // Cmd and Ctrl are separate keys only on macOS (asked at runtime so the web build in a Mac browser agrees).
-    let mac = ctx.os() == egui::os::OperatingSystem::Mac;
     let (tempo_copy, tempo_paste) = if tempo_focus {
         ctx.input(|i| {
             (i.events.iter().any(|event| matches!(event, egui::Event::Copy)), i.events.iter().any(|event| matches!(event, egui::Event::Paste(_))))

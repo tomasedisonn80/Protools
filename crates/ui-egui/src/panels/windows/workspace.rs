@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod catalog;
+mod column_views;
+pub use column_views::WorkspaceColumnViews;
 mod directory;
 mod favorites;
 mod file_comment;
@@ -18,6 +20,7 @@ mod inspection;
 mod library;
 mod metadata_filters;
 mod preview;
+mod production;
 mod ratings;
 mod search;
 mod transfer_folders;
@@ -36,8 +39,10 @@ struct Browser {
     location: String,
     search: WorkspaceSearch,
     preview: WorkspacePreview,
+    production: production::ProductionSearch,
     catalog: catalog::CatalogPane,
     directory: directory::Directory,
+    columns: column_views::Editor,
     reveal: Option<WorkspaceReveal>,
     favorite_notice: Option<String>,
     focus_location: bool,
@@ -46,6 +51,7 @@ struct Browser {
 impl Browser {
     fn close(&mut self, player: Option<&Player>) {
         self.search.clear();
+        self.production.close();
         self.preview.close(player);
         self.directory.close();
     }
@@ -98,12 +104,19 @@ impl WorkspaceWindows {
         self.extra.clear();
     }
 
-    fn start_preview(&mut self, id: u64, player: Option<&Player>, start: PreviewStart) {
+    fn start_preview(
+        &mut self,
+        id: u64,
+        player: Option<&Player>,
+        start: PreviewStart,
+        session: std::sync::Arc<soundcraft_model::Session>,
+        stopped_at: soundcraft_time::Samples,
+    ) {
         self.stop_previews(player);
         if let Some(player) = player.filter(|player| !player.silent) {
             let browser = if id == MAIN { Some(&mut self.main) } else { self.extra.get_mut(&id) };
             if let Some(browser) = browser {
-                browser.preview.play(player, matches!(start, PreviewStart::Automatic));
+                browser.preview.play(player, matches!(start, PreviewStart::Automatic), session, stopped_at);
             }
         }
     }
@@ -117,6 +130,7 @@ struct Host<'a> {
     asset_ratings: &'a mut WorkspaceAssetRatings,
     library_roots: &'a mut BTreeSet<PathBuf>,
     transfer_only_roots: &'a mut BTreeSet<PathBuf>,
+    column_views: &'a mut WorkspaceColumnViews,
     index_priority: &'a crate::media_tasks::IndexPriority,
     status: &'a mut String,
 }
@@ -200,6 +214,7 @@ fn window_id(id: u64) -> egui::Id {
 }
 
 pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
+    let position = app.position();
     let mut host = Host {
         services: &app.services,
         player: app.player.as_ref(),
@@ -208,6 +223,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         asset_ratings: &mut app.ui.workspace_asset_ratings,
         library_roots: &mut app.ui.workspace_library_roots,
         transfer_only_roots: &mut app.ui.workspace_transfer_only_roots,
+        column_views: &mut app.ui.workspace_column_views,
         index_priority: app.media_tasks.index_priority(),
         status: &mut app.ui.status,
     };
@@ -249,7 +265,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ctx.request_repaint();
         }
         if let Some(start) = action.preview {
-            windows.start_preview(id, app.player.as_ref(), start);
+            windows.start_preview(id, app.player.as_ref(), start, app.engine.session_arc(), position);
             ctx.request_repaint();
         }
         toggle_transport |= action.transport;
@@ -303,6 +319,10 @@ fn show_window(ctx: &egui::Context, id: u64, open: &mut bool, browser: &mut Brow
 
 fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -> FrameAction {
     let mut action = FrameAction { create: choose_folder(browser, host, ui), ..FrameAction::default() };
+    if !cfg!(target_arch = "wasm32") && !browser.search.presets && browser.production.show(ui, host.services, Path::new(&browser.location)) {
+        browser.preview.stop(host.player);
+        return action;
+    }
     if !cfg!(target_arch = "wasm32") && !browser.search.presets {
         let files = &mut browser.preview.files;
         let catalog = &mut browser.catalog;
@@ -378,7 +398,11 @@ fn show_directory(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui,
     let selected = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(revealed_path));
     let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
     let rows = MediaRows { follow: preview.follows_selection(), selected, ratings: host.asset_ratings };
-    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, rows);
+    if !cfg!(target_arch = "wasm32") {
+        browser.columns.show(ui, host.column_views);
+    }
+    let view = directory::View { selection: rows, layout: browser.columns.layout };
+    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, view);
     ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
     match choice {
         Some(directory::Action::Transfer(file, folder)) => preview.files.transfer(ui, file, folder),

@@ -325,10 +325,64 @@
 	MIDI Operations Window	MIDI 操作窗口
 	MIDI Real-Time Properties	MIDI 实时属性
 	MIDI Studio...	MIDI 工作室...
+	Open Score in Notation App...	在记谱应用中打开乐谱...
+	Open Score in Notation App	在记谱应用中打开乐谱
+	Choose Notation App…	选择记谱应用…
+	MusicXML File	MusicXML 文件
+	Score Parts	乐谱声部
+	Open in Notation App	在记谱应用中打开
+	Choose a notation app.	请选择记谱应用。
+	Choose an absolute MusicXML path.	请选择 MusicXML 的绝对路径。
+	Notation app handoff is unavailable.	无法使用记谱应用打开功能。
+	Could not open score in notation app: {}	无法在记谱应用中打开乐谱：{}
+	MusicXML saved to {}. {}	MusicXML 已保存到 {}。{}
+	Opened score in notation app: {}	已在记谱应用中打开乐谱：{}
+	Shared Projects	共享项目
+	Shared Projects...	共享项目...
+	Shared Project Status...	共享项目状态...
+	Shared Project Versions	共享项目版本
+	Shared Project Versions...	共享项目版本...
+	Open a shared project to manage its versions.	打开共享项目以管理其版本。
+	Active Version	当前版本
+	Restore {}	恢复 {}
+	Version Name	版本名称
+	Save Named Version	保存命名版本
+	Saved version {}	已保存版本 {}
+	Restored version {}	已恢复版本 {}
+	Shared Project Cache Folder	共享项目缓存文件夹
+	Choose Cache Folder…	选择缓存文件夹…
+	Shared Project File	共享项目文件
+	Choose Shared Project…	选择共享项目…
+	Synchronize and Open	同步并打开
+	Cached Shared Projects	已缓存的共享项目
+	Open {} Offline	离线打开 {}
+	Opened {} offline · Last synchronized {}	已离线打开 {} · 上次同步 {}
+	{} · Last synchronized {}	{} · 上次同步 {}
 	Export MIDI Studio...	导出 MIDI 工作室...
 	Import MIDI Studio...	导入 MIDI 工作室...
 	MIDI — Export MIDI Studio	MIDI — 导出 MIDI 工作室
 	MIDI — Import MIDI Studio	MIDI — 导入 MIDI 工作室
+	Import MIDI Patch Names...	导入 MIDI 音色名称...
+	MIDI — Import MIDI Patch Names	MIDI — 导入 MIDI 音色名称
+	MIDI Patch Names...	MIDI 音色名称...
+	MIDI Patch Names	MIDI 音色名称
+	MIDI Device Definition	MIDI 设备定义
+	MIDI Bank	MIDI 音色库
+	MIDI Program	MIDI 程序
+	MIDI Program Output...	MIDI 程序输出...
+	MIDI Program Output	MIDI 程序输出
+	External MIDI Monitor...	外部 MIDI 监听...
+	External MIDI Monitor	外部 MIDI 监听
+	Enable External MIDI Monitor	启用外部 MIDI 监听
+	MIDI Output Port	MIDI 输出端口
+	Available MIDI Outputs	可用 MIDI 输出
+	MIDI Output Channel	MIDI 输出通道
+	Bank Select MSB	音色库选择 MSB
+	Bank Select LSB	音色库选择 LSB
+	Default MIDI Program	默认 MIDI 程序
+	Disable Program Output	禁用程序输出
+	Could not open MIDI output: {}	无法打开 MIDI 输出：{}
+	Import a MIDI device definition from Setup to choose named patches.	从设置中导入 MIDI 设备定义以按名称选择音色。
 	MIDI Thru	MIDI 直通
 	Monitor MIDI on Selected Instrument	在所选乐器轨道上监听 MIDI
 	MIDI Track Offsets	MIDI 轨道偏移
@@ -419,6 +473,13 @@
 	Pitch Shift	移调
 	Pitch Shift Legacy	旧版移调
 	Play Edit	播放编辑选区
+transport	Audition Selection Lead-In	试听选区前段
+transport	Audition Selection Tail	试听选区后段
+transport	Audition Selection Start	试听选区起点
+transport	Audition Selection End	试听选区终点
+transport	Recording is unavailable during a selection preview	试听选区期间无法录音
+transport	Stop transport before auditioning a selection margin	试听选区边缘前请停止走带
+transport	Set a selection and a positive preview length	请设置选区和大于零的试听时长
 	Play Timeline	播放时间线
 	Playback Engine...	播放引擎...
 	Plugin Automation	插件自动化
@@ -735,6 +796,7 @@
 	Plug it back in, then use Reconnect audio device in Setup › Playback Engine.	请重新连接，然后使用“设置 › 播放引擎”中的“重新连接音频设备”。
 	Post-roll	后卷
 	Pre-roll	预卷
+transport	Transport Start Fade	走带启动淡入
 	Preset name	预置名称
 	Presets ▾	预设 ▾
 	Processes selected clips offline	离线处理所选片段
@@ -1196,6 +1258,16 @@ automation	trim	微调
 	Paste Clip Gain	粘贴片段增益
 	Pause	暂停
 	Phase Invert	相位反转
+edit	Unpin Track	取消固定轨道
+edit	Track options for {}	{} 的轨道选项
+groups	Pin Group Tracks	固定编组轨道
+groups	Unpin Group Tracks	取消固定编组轨道
+edit	Switch Track Region Focus	切换轨道区域焦点
+edit	Show both track regions to switch focus.	显示两个轨道区域后即可切换焦点。
+edit	Resize pinned track area	调整固定轨道区域大小
+edit	Auto-Adjust Pinned Area for Tracks	自动调整固定轨道区域
+mix	Send {} assignment meter for {}	发送 {} 分配电平（{}）
+mix	Show Send Assignment Level Meter	显示发送分配电平表
 	Pin Track	固定轨道
 	Place Audio File	放置音频文件
 	Play/Stop	播放/停止
@@ -2723,3 +2795,110 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Save MIDI Profile	保存 MIDI 配置
 	Remove MIDI Profile	移除 MIDI 配置
 	Clip Group	片段组
+	MP3 Rate Control	MP3 比特率控制
+	MP3 Bitrate	MP3 比特率
+	MP3 Quality	MP3 质量
+	Quality preset	质量预设
+	{rate} kbit/s CBR	{rate} kbit/s 固定比特率
+	Choose a bitrate compatible with the MP3 sample rate.	请选择与 MP3 采样率兼容的比特率。
+	Clip Group	片段组
+	Modulation Matrix	调制矩阵
+	LFO Rate (Hz)	低频振荡器频率 (Hz)
+	Source {route}	来源 {route}
+	Destination {route}	目标 {route}
+	Amount (%) for Route {route}	路由 {route} 的调制量 (%)
+	Filter Envelope	滤波器包络
+	Amp Envelope	振幅包络
+	Oscillator Pitch	振荡器音高
+	Filter Cutoff	滤波器截止频率
+	Oscillator Mix	振荡器混合量
+	Free Rate	自由频率
+	Tempo Sync	速度同步
+	Free Running	自由运行
+	Per Note	每音符重启
+	LFO Mode	低频振荡器模式
+	LFO Subdivision	低频振荡器节拍细分
+	LFO Restart	低频振荡器重启
+	LFO Start Phase (°)	低频振荡器起始相位 (°)
+	Copied and opened the session at {path}.	已将会话复制到 {path} 并打开。
+	Preparing picture playback	正在准备视频播放
+	Picture preparation canceled	已取消视频准备
+	Prepared picture frames: {count}	已准备 {count} 帧视频
+	Playback started without a picture buffer	已在无视频缓冲的情况下开始播放
+	MIDI Timecode lost. Playback stopped.	MIDI 时间码已丢失。播放已停止。
+	MIDI Timecode lost. Playback continues locally.	MIDI 时间码已丢失。继续本地播放。
+	MIDI Timecode freewheel	MIDI 时间码续行
+	Show {column} column	显示 {column} 列
+	{column} width	{column} 列宽
+	Move {column} left	向左移动 {column}
+	Move {column} right	向右移动 {column}
+	Timecode freewheel	时间码续行
+	Presets	预设
+	Arpeggiator	琶音器
+	Enable Arpeggiator	启用琶音器
+	Arpeggiator Order	琶音顺序
+	Arpeggiator Subdivision	琶音节拍细分
+	Arpeggiator Gate (%)	琶音门限时长 (%)
+	As Played	按演奏顺序
+	Milliseconds	毫秒
+	Delay Time Mode	延迟时间模式
+	Delay Subdivision	延迟节拍细分
+	Delay limited to {duration} s	延迟限制为 {duration} 秒
+	Decay Threshold	衰减阈值
+	Decay Ratio	衰减比率
+	Wet EQ	湿声均衡器
+	EQ Bypass	均衡器旁路
+	EQ On	启用均衡器
+	Wet Low Gain	湿声低频增益
+	Wet Mid Gain	湿声中频增益
+	Wet Mid Frequency	湿声中频频率
+	Wet High Gain	湿声高频增益
+	Online recording canceled	已取消联机录音
+	Choose a MIDI Timecode source before starting online recording	开始联机录音前请选择 MIDI 时间码源
+	Record-enable a track before starting online recording	开始联机录音前请为轨道启用录音
+	Select a non-empty timeline range for online recording	请为联机录音选择非空时间线范围
+	Waiting for moving MIDI Timecode to start recording	正在等待运行中的 MIDI 时间码以开始录音
+	Online recording canceled because its timecode settings changed	因时间码设置更改已取消联机录音
+	Locked to MIDI Timecode. Waiting for the selected record start.	已锁定到 MIDI 时间码。正在等待选定的录音起点。
+	MIDI Timecode passed the selected record start	MIDI 时间码已越过所选录音起点
+	Recording in sync with MIDI Timecode	正在与 MIDI 时间码同步录音
+	External timecode offset (samples)	外部时间码偏移（采样）
+	ADM Master…	ADM 母版…
+	Import ADM Master	导入 ADM 母版
+	Inspect ADM Master	检查 ADM 母版
+	Beds {beds} · Objects {objects}	声床 {beds} · 对象 {objects}
+	{rate} Hz · {frames} samples	{rate} Hz · {frames} 个采样
+	Broadcast start {} samples	广播起点为 {} 个采样
+	Use Broadcast Wave Timestamp	使用 Broadcast Wave 时间戳
+	Timecode rate {} fps	时间码帧率为 {} fps
+	Apply Object Motion Only	仅应用对象运动
+	Skip Object	跳过对象
+	Apply Motion	应用运动
+	Apply ADM Object Motion	应用 ADM 对象运动
+	Link to Original ADM Master	链接到原始 ADM 母版
+	Analyze Elastic Events	分析弹性事件
+	Remove Analysis Event	移除分析事件
+	Add Analysis Event	添加分析事件
+	Search {name}	在 {name} 中搜索
+	Remove source folder {name}	移除源文件夹 {name}
+	Matching recordings: {}	匹配的录音：{}
+	Skipped {} unreadable entries.	已跳过 {} 个无法读取的条目。
+	Channels: {}	声道：{}
+	{channel} — {name}	{channel} — {name}
+	Export ADM Master	导出 ADM 母版
+	Selected Tracks as ADM Master…	将所选轨道导出为 ADM 母版…
+	ADM Master and Re-renders…	ADM 母版及重渲染…
+	Export ADM Master and Re-renders	导出 ADM 母版及重渲染
+edit	Matching Alternate Takes	匹配的备用演奏
+edit	Replace with Matching Alternate Take	替换为匹配的备用演奏
+edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
+	Pad Output	打击垫输出
+	Main Kit	鼓组主输出
+	Formant Shifter	共振峰移位器
+	Formant Shift	共振峰移位
+	Formant	共振峰
+	Edit note for {}	编辑 {} 的备注
+	Editing note for {name}	正在编辑 {name} 的备注
+	Event Confidence	事件置信度
+	The cache folder is unavailable.	缓存文件夹不可用。
+	Cache location unavailable: {error}	缓存位置不可用：{error}

@@ -199,9 +199,7 @@ fn renderer_link_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
     {
         app.renderer_link.record_import(&report);
     }
-    for positions in actions.positions.chunks(256) {
-        let _ = app.engine.execute_merged("automation.record_renderer_motion", &json!({"positions":positions}), "renderer-motion");
-    }
+    app.receive_renderer_positions(actions.positions);
 }
 
 fn renderer(app: &mut SoundApp, ctx: &egui::Context) {

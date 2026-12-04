@@ -11,20 +11,28 @@ struct UniverseRuns {
     revision: u64,
     area: Rect,
     content_h: f32,
+    pinned_h: f32,
     runs: std::sync::Arc<Vec<(Rect, Color32)>>,
 }
 
 /// Each clip covers `[x0, max(x1, x0 + 1)]`; neighbours of one colour that touch or overlap are
 /// painted as one rect, which covers exactly the same pixels in the same order.
-fn universe_runs(s: &Session, r: Rect) -> (f32, Vec<(Rect, Color32)>) {
+fn universe_runs(s: &Session, r: Rect) -> (f32, f32, Vec<(Rect, Color32)>) {
     let axis = TimelineAxis::new(s);
     let total = axis.project((s.content_end() + s.sample_rate.samples(10.0)).max(1)) as f32;
-    let tracks: Vec<_> = s.tracks.iter().filter(|t| s.track_shown(t)).map(|t| (t, playlist_track_height(t, &s.edit, |_| true) + 1.0)).collect();
-    let height = tracks.iter().map(|(_, h)| h).sum::<f32>();
+    let pinning = soundcraft_engine::cmd::pinned_tracks_visible(s);
+    let (refs, rest): (Vec<_>, Vec<_>) = s
+        .tracks
+        .iter()
+        .filter(|t| s.track_shown(t))
+        .map(|t| (t, playlist_track_height(t, &s.edit, |_| true) + 1.0))
+        .partition(|(t, _)| pinning && t.pinned);
+    let pinned_h = refs.iter().map(|(_, h)| h).sum::<f32>();
+    let height = pinned_h + rest.iter().map(|(_, h)| h).sum::<f32>();
     let scale = r.height() / height.max(1.0);
     let mut runs = Vec::new();
     let mut top = r.min.y;
-    for (t, h) in tracks {
+    for (t, h) in refs.into_iter().chain(rest) {
         let rh = h * scale;
         let inset = (rh * 0.25).min(0.5);
         let block = |x0: f32, x1: f32, color| (Rect::from_min_max(pos2(x0, top + inset), pos2(x1, top + rh - inset)), color);
@@ -47,7 +55,7 @@ fn universe_runs(s: &Session, r: Rect) -> (f32, Vec<(Rect, Color32)>) {
         }
         top += rh;
     }
-    (height, runs)
+    (height, pinned_h, runs)
 }
 
 /// [`Session::content_end`], worked out once per document revision: it walks every clip.
@@ -107,8 +115,8 @@ fn draw_universe(app: &mut SoundApp, ui: &mut Ui) {
     let overview = match ui.ctx().memory(|m| m.data.get_temp::<UniverseRuns>(key)).filter(|u| u.revision == revision && u.area == r) {
         Some(u) => u,
         None => {
-            let (content_h, runs) = universe_runs(app.engine.session(), r);
-            let datum = UniverseRuns { revision, area: r, content_h, runs: std::sync::Arc::new(runs) };
+            let (content_h, pinned_h, runs) = universe_runs(app.engine.session(), r);
+            let datum = UniverseRuns { revision, area: r, content_h, pinned_h, runs: std::sync::Arc::new(runs) };
             ui.ctx().memory_mut(|m| m.data.insert_temp(key, datum.clone()));
             datum
         }
@@ -126,10 +134,13 @@ fn draw_universe(app: &mut SoundApp, ui: &mut Ui) {
     let tlw = tl.width();
     let vis1 = vis0 + (f64::from(tlw.max(100.0)) * s.edit.zoom.samples_per_px) as f32 / total;
     let y = |scroll: f32| r.min.y + (scroll / overview.content_h.max(1.0)).clamp(0.0, 1.0) * r.height();
-    let (y0, y1) = if tl.height() >= overview.content_h {
+    let scroll_height = app.edit_layout.scrolling_timeline().height().max(0.0);
+    let unpinned = overview.content_h - overview.pinned_h;
+    let (y0, y1) = if scroll_height >= unpinned {
         (r.min.y, r.max.y)
     } else {
-        (y(app.edit_layout.scroll_y), y(app.edit_layout.scroll_y + tl.height().max(0.0)))
+        let top = overview.pinned_h + app.edit_layout.scroll_y;
+        (y(top), y(top + scroll_height))
     };
     let vr = Rect::from_min_max(pos2(r.min.x + vis0.min(1.0) * r.width(), y0), pos2(r.min.x + vis1.min(1.0) * r.width(), y1));
     ui.painter().rect_stroke(vr, 2.0, Stroke::new(1.5, Tokens::current().universe_view), StrokeKind::Outside);
@@ -156,10 +167,9 @@ fn draw_universe(app: &mut SoundApp, ui: &mut Ui) {
         let vertical =
             if resp.clicked() { !vr.y_range().contains(p.y) } else { ui.ctx().data(|d| d.get_temp::<bool>(pointer_axis_id)).unwrap_or(false) };
         if vertical {
-            let center = (p.y - r.min.y) / r.height() * overview.content_h;
-            let dy = center - tl.height() * 0.5 - app.edit_layout.scroll_y;
-            app.edit_layout.content_h = overview.content_h;
-            app.edit_layout.scroll_by(dy, tl.height());
+            let center = (p.y - r.min.y) / r.height() * overview.content_h - overview.pinned_h;
+            let dy = center - scroll_height * 0.5 - app.edit_layout.scroll_y;
+            app.edit_layout.scroll_by(dy, scroll_height);
         } else {
             let half = (vis1 - vis0) * 0.5;
             let k = ((p.x - r.min.x) / r.width() - half).clamp(0.0, 1.0);
@@ -223,7 +233,7 @@ mod universe_tests {
         }
         s.track_mut(t).unwrap().playlist_mut().unwrap().clips = clips;
         let r = Rect::from_min_size(pos2(8.0, 4.0), vec2(900.0, 56.0));
-        let (_, runs) = universe_runs(&s, r);
+        let (_, _, runs) = universe_runs(&s, r);
         assert!(runs.len() <= 6, "{} rects for 5000 clips", runs.len());
         assert_eq!(covered(&runs), covered(&per_clip(&s, r)));
     }

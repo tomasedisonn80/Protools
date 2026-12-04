@@ -161,6 +161,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.current_feet_frames", "Current Feet+Frames Position...", ["Setup"], None, "{feet_frames: 'F+FF'} — the feet+frames reading at the insertion point", always, current_feet_frames),
         cmd!(noundo "setup.external_timecode_offset", "External Timecode Offset...", ["Setup"], None, "{frames?: ±, samples?: ±} — offset applied to incoming timecode", always, |e, p| offset_setting(e, p, "sync.external_offset")),
         cmd!(noundo "setup.video_sync_offset", "Video Sync Offset...", ["Setup"], None, "{frames?: ±, samples?: ±} — offset between audio and video playback", always, |e, p| offset_setting(e, p, "video.sync_offset")),
+        cmd!(noundo "setup.audio_pull", "Audio Pull", [], None, "{rate?: nominal|up_0_1|down_0_1} — rate on the next local playback", always, configure_audio_pull),
+        cmd!(noundo "setup.clock_override", "Local Clock Override", [], None, "{enabled?: bool, ratio?: 0.5..2.0} — continuous local playback clock ratio", always, configure_clock_override),
         cmd!(noundo "setup.click_countoff", "Click/Countoff...", ["Setup"], None, "{volume_db?: -60..12, accent_note?: 0..127, normal_note?: 0..127, accent_velocity?, normal_velocity?, countoff?: bool, countoff_bars?: 1..16, only_during_record?: bool}", always, click_countoff),
         cmd!(query "setup.keyboard_shortcuts", "Keyboard Shortcuts...", ["Setup"], None, "{filter?} — every command shortcut", always, |_, p| {
             let f = str_param(p, "filter").map(str::to_ascii_lowercase);
@@ -229,6 +231,15 @@ pub fn specs() -> Vec<CommandSpec> {
             super::midi_studio::not_recording,
             super::midi_studio::transfer::import
         ),
+        cmd!(
+            "setup.midi_external_monitor",
+            "External MIDI Monitor...",
+            ["Setup", "MIDI"],
+            None,
+            "{monitor?: {enabled, destination, channel:1..16}}",
+            always,
+            configure_external_midi_monitor
+        ),
         cmd!(noundo "setup.midi_beat_clock", "MIDI Beat Clock...", ["Setup", "MIDI"], None, "{enabled?: bool, offset?: samples, destination?: name or null}", always, |e, p| {
             let destination = p.get("destination").map(|value| {
                 if value.is_null() {
@@ -262,10 +273,15 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"samples": global_midi_playback_offset(e.session())}))
         }),
+        cmd!(noundo "setup.midi_timecode_freewheel", "MIDI Timecode Freewheel", [], None,
+            "{frames?: 0–240 (0 disables), on_loss?: stop | disengage} — continue for this many additional frames if the moving source drops out",
+            always, configure_midi_timecode_freewheel),
         cmd!(noundo "setup.external_timecode_span", "External Timecode Span", [], None,
             "{start?: timecode|null, end?: timecode|null} — inclusive MIDI Timecode bounds, can cross midnight; both null clears", always, external_timecode::configure),
         cmd!(noundo "setup.midi_timecode_stability", "MIDI Timecode Lock Delay", [], None,
             "{frames?: 0..65535} — consecutive moving reference frames before online playback", always, configure_timecode_stability),
+        cmd!(noundo "setup.online_record_policy", "Online Recording Start", [], None,
+            "{mode?: manual|at_lock|selected_range} — decide when a record request uses moving MIDI Timecode", always, configure_online_record_policy),
         cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — filtered kinds are not recorded", always, midi_filter),
         cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]}", always, midi_inputs),
         cmd!(noundo "setup.transcription_settings", "Transcription Settings...", ["Setup"], None, "{enabled?: bool, language?: 'en'}", always, |e, p| {
@@ -486,6 +502,100 @@ fn configure_timecode_stability(e: &mut Engine, params: &Value) -> Result<Value>
     Ok(json!({"frames":midi_timecode_lock_frames(e.session())}))
 }
 
+const MIDI_FREEWHEEL_FRAMES: &str = "sync.midi_freewheel_frames";
+const MIDI_FREEWHEEL_DISENGAGE: &str = "sync.midi_freewheel_disengage";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiTimecodeLoss {
+    #[default]
+    Stop,
+    Disengage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct MidiTimecodeFreewheel {
+    pub frames: u16,
+    pub on_loss: MidiTimecodeLoss,
+}
+
+pub fn midi_timecode_freewheel(session: &Session) -> MidiTimecodeFreewheel {
+    let frames = session.edit.value(MIDI_FREEWHEEL_FRAMES, 0.0).clamp(0.0, 240.0) as u16;
+    let on_loss = if session.edit.flag(MIDI_FREEWHEEL_DISENGAGE) { MidiTimecodeLoss::Disengage } else { MidiTimecodeLoss::Stop };
+    MidiTimecodeFreewheel { frames, on_loss }
+}
+
+fn configure_midi_timecode_freewheel(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.midi_timecode_freewheel";
+    let current = midi_timecode_freewheel(e.session());
+    let frames = match p.get("frames") {
+        Some(input) => input.as_u64().filter(|&frames| frames <= 240).ok_or_else(|| bad(ID, "choose a freewheel gap from 0 to 240 frames"))? as u16,
+        None => current.frames,
+    };
+    let on_loss = match p.get("on_loss") {
+        Some(input) => serde_json::from_value(input.clone()).map_err(|_| bad(ID, "choose stop or disengage"))?,
+        None => current.on_loss,
+    };
+    let next = MidiTimecodeFreewheel { frames, on_loss };
+    if next != current {
+        let s = e.session_mut();
+        if frames == 0 {
+            s.edit.values.remove(MIDI_FREEWHEEL_FRAMES);
+        } else {
+            s.edit.values.insert(MIDI_FREEWHEEL_FRAMES.to_owned(), f64::from(frames));
+        }
+        s.edit.set_flag(MIDI_FREEWHEEL_DISENGAGE, on_loss == MidiTimecodeLoss::Disengage);
+    }
+    Ok(json!(next))
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnlineRecordPolicy {
+    #[default]
+    Manual,
+    AtLock,
+    SelectedRange,
+}
+
+impl OnlineRecordPolicy {
+    pub const ALL: [Self; 3] = [Self::Manual, Self::AtLock, Self::SelectedRange];
+}
+
+const ONLINE_RECORD_POLICY: &str = "sync.online_record_policy";
+
+pub fn online_record_policy(session: &Session) -> OnlineRecordPolicy {
+    match session.edit.value(ONLINE_RECORD_POLICY, 0.0) {
+        1.0 => OnlineRecordPolicy::AtLock,
+        2.0 => OnlineRecordPolicy::SelectedRange,
+        _ => OnlineRecordPolicy::Manual,
+    }
+}
+
+fn configure_online_record_policy(e: &mut Engine, p: &Value) -> Result<Value> {
+    let mut mode = online_record_policy(e.session());
+    if let Some(value) = p.get("mode") {
+        let next =
+            serde_json::from_value(value.clone()).map_err(|_| bad("setup.online_record_policy", "choose manual, at_lock or selected_range"))?;
+        if next != mode {
+            let edit = &mut e.session_mut().edit;
+            match next {
+                OnlineRecordPolicy::Manual => {
+                    edit.values.remove(ONLINE_RECORD_POLICY);
+                }
+                OnlineRecordPolicy::AtLock => {
+                    edit.values.insert(ONLINE_RECORD_POLICY.into(), 1.0);
+                }
+                OnlineRecordPolicy::SelectedRange => {
+                    edit.values.insert(ONLINE_RECORD_POLICY.into(), 2.0);
+                }
+            }
+            mode = next;
+        }
+    }
+    Ok(json!({"mode":mode}))
+}
+
 pub fn midi_timecode_source(session: &Session) -> Option<&str> {
     let prefix = "midi.timecode.source=";
     session
@@ -495,6 +605,11 @@ pub fn midi_timecode_source(session: &Session) -> Option<&str> {
         .next()
         .and_then(|setting| setting.strip_prefix(prefix))
         .filter(|source| !source.is_empty())
+}
+
+/// Signed project-sample correction applied after resolving the incoming address.
+pub fn external_timecode_offset(session: &Session) -> soundcraft_time::Samples {
+    session.edit.value("sync.external_offset", 0.0) as soundcraft_time::Samples
 }
 
 fn configure_timecode_input(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -877,6 +992,35 @@ fn offset_setting(e: &mut Engine, p: &Value, key: &str) -> Result<Value> {
     }
     let samples = s.edit.value(key, 0.0);
     Ok(json!({"samples": samples, "frames": samples / per_frame.max(1e-9)}))
+}
+
+fn configure_audio_pull(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::audio_pull::AudioPull;
+    let mut pull = AudioPull::configured(e.session());
+    if let Some(value) = p.get("rate") {
+        let selected =
+            serde_json::from_value::<AudioPull>(value.clone()).map_err(|_| bad("setup.audio_pull", "choose nominal, up_0_1 or down_0_1"))?;
+        if selected != pull {
+            selected.configure(e.session_mut());
+            pull = selected;
+        }
+    }
+    Ok(json!({"rate":pull,"ratio":pull.ratio()}))
+}
+
+fn configure_clock_override(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::clock_override::ClockOverride;
+    const ID: &str = "setup.clock_override";
+    let current = ClockOverride::of(&e.session().edit);
+    let enabled = p.get("enabled").map_or(Ok(current.enabled), |value| value.as_bool().ok_or_else(|| bad(ID, "enabled must be a boolean")))?;
+    let ratio = p.get("ratio").map_or(Ok(current.ratio), |value| {
+        value.as_f64().filter(|ratio| ClockOverride::LIMITS.contains(ratio)).ok_or_else(|| bad(ID, "ratio must be between 0.5 and 2.0"))
+    })?;
+    let next = ClockOverride { enabled, ratio };
+    if next != current {
+        next.apply(&mut e.session_mut().edit);
+    }
+    Ok(json!({"enabled": next.enabled, "ratio": next.ratio, "effective_ratio": next.playback_ratio()}))
 }
 
 fn click_countoff(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1365,4 +1509,16 @@ mod tests {
         assert!(e.session().pool.get(sample).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+fn configure_external_midi_monitor(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const COMMAND: &str = "setup.midi_external_monitor";
+    if let Some(value) = params.get("monitor") {
+        let monitor: soundcraft_model::MidiExternalMonitor =
+            serde_json::from_value(value.clone()).map_err(|error| bad(COMMAND, error.to_string()))?;
+        if !soundcraft_model::set_midi_external_monitor(engine.session_mut(), &monitor) {
+            return Err(bad(COMMAND, "choose a MIDI destination and channel 1–16"));
+        }
+    }
+    Ok(json!({"monitor": soundcraft_model::midi_external_monitor(engine.session())}))
 }

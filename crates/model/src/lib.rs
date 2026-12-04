@@ -17,15 +17,18 @@ pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
     edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
 }
 
+pub mod audio_pull;
 mod automation_lanes;
 mod bar_numbering;
 mod beat_anchors;
 pub mod clip_gain;
 pub mod clip_group;
+pub mod clock_override;
 mod conductor;
 pub mod console;
 pub mod drum_pattern;
 pub mod drum_samples;
+pub mod fade_link;
 pub mod freeze;
 pub mod header_selection;
 pub mod multi_mono;
@@ -80,18 +83,21 @@ impl AutomationWriteType {
 }
 
 pub mod metronome;
+mod midi_external_monitor;
 mod midi_input;
+mod midi_program;
 pub mod object_presentation;
+pub mod playlist_generation;
 pub mod playlist_lane;
 pub mod plugin_aux;
 pub mod recording;
+pub mod renderer_inputs;
+pub mod renderer_monitor;
 pub mod route_color;
 pub mod side_contribution;
 pub mod sidechain;
 pub mod source_timestamp;
 pub mod spatial_cluster;
-pub mod renderer_inputs;
-pub mod renderer_monitor;
 pub mod surround_automation;
 pub mod surround_divergence;
 pub mod surround_height;
@@ -105,7 +111,9 @@ pub use bar_numbering::{FeetFramesRate, SessionPosition, parse_timeline_duration
 pub use beat_anchors::{BeatAnchor, BeatAnchors};
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 
+pub use midi_external_monitor::{MidiExternalMonitor, midi_external_monitor, set_midi_external_monitor};
 pub use midi_input::{MidiInput, midi_thru_enabled, set_midi_thru_enabled};
+pub use midi_program::{MidiProgramOutput, midi_program_output, set_midi_program_output};
 pub use timeline_axis::{MUSICAL_TIMELINE, TimelineAxis, TimelineScale};
 pub use transport_step::TransportStep;
 pub use waveform::{TRACK_WAVEFORM_SCALE_PREFIX, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};
@@ -419,7 +427,7 @@ pub fn inactive_output_flag(track: TrackId) -> String {
 
 /// Existing main and bus assignments can be switched off independently of track processing.
 pub fn supports_output_deactivation(track: &Track) -> bool {
-    !matches!(track.kind, TrackKind::Master | TrackKind::Vca) && matches!(track.mixer.output, Route::Main | Route::Bus(_))
+    track.kind != TrackKind::Vca && matches!(track.mixer.output, Route::Main | Route::Bus(_))
 }
 
 /// Track outputs with a stored assignment that is temporarily disabled.

@@ -3868,3 +3868,47 @@ fn independent_surround_curves_render_identically_in_playback_and_bounce() {
     assert_eq!(without_width[other_front][1630], 0.0);
     assert_eq!(session.track(track).unwrap().lane(&depth), Some(&original_depth));
 }
+
+#[test]
+fn master_insert_receives_the_fader_level_on_main_and_bus_paths() {
+    for route_to_bus in [false, true] {
+        let (mut session, source) = session_with_dc(0.8, 8192);
+        session.edit.click = false;
+        let bus = route_to_bus.then(|| session.add_bus("Dynamics feed", ChannelFormat::Stereo));
+        let master = session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Dynamics master"));
+        if let Some(bus) = bus {
+            session.track_mut(source).unwrap().mixer.output = Route::Bus(bus);
+            session.track_mut(master).unwrap().mixer.output = Route::Bus(bus);
+        }
+        let mut compressor = Insert::new("compressor");
+        for (key, value) in [("threshold", -14.0), ("ratio", 8.0), ("attack", 0.1), ("knee", 0.0)] {
+            compressor.params.insert(key.into(), value);
+        }
+        session.track_mut(master).unwrap().mixer.inserts[0] = Some(compressor);
+        let render = |session: &Session| {
+            let mut mix = MixEngine::new(48_000.0, 256);
+            let mut main = vec![vec![0.0; 256]; 2];
+            for start in (0..8192).step_by(256) {
+                mix.render(session, start, 256, &mut main);
+            }
+            let rendered = bus.map_or(main.as_slice(), |id| mix.bus_audio(id).unwrap());
+            let peak = rendered[0].iter().map(|sample| sample.abs()).fold(0.0_f32, f32::max);
+            assert!((mix.meters[&master].peaks[0] - peak).abs() < 1e-6, "master meter must measure the post-insert path");
+            peak
+        };
+        let compressed = render(&session);
+        let channels = &mut session.track_mut(master).unwrap().mixer;
+        channels.inserts[0].as_mut().unwrap().bypass = true;
+        let unprocessed = render(&session);
+        assert!(compressed < unprocessed * 0.6);
+
+        let channels = &mut session.track_mut(master).unwrap().mixer;
+        channels.volume_db = -18.0;
+        channels.inserts[0].as_mut().unwrap().bypass = false;
+        let below_threshold = render(&session);
+        session.track_mut(master).unwrap().mixer.inserts[0].as_mut().unwrap().bypass = true;
+        let quiet_unprocessed = render(&session);
+        assert!((below_threshold - quiet_unprocessed).abs() < 1e-6, "the lowered fader presents a signal below the compression threshold");
+        assert!((quiet_unprocessed - unprocessed * db_to_gain(-18.0)).abs() < 1e-6);
+    }
+}

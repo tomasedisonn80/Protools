@@ -3140,3 +3140,214 @@ fn a_vca_member_ride_holds_effective_pcm_while_the_other_member_follows_the_mast
     assert!(held[0].iter().all(|&sample| (sample - held[0][0]).abs() < 1e-5));
     assert!(untouched[0][8_000] > untouched[0][0] * 1.9);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn auditioning_either_selection_margin_plays_only_its_configured_pcm_and_preserves_ranges() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{AutomationMode, ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let _palette = crate::theme::lock_test_palette();
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Audition fixture"));
+    session.track_mut(track).unwrap().mixer.automation_mode = AutomationMode::Write;
+    let samples: Vec<f32> = (0..2048)
+        .map(|at| match at {
+            367..700 => 0.2,
+            700..1024 => -0.7,
+            1024..1233 => 0.4,
+            _ => -0.85,
+        })
+        .collect();
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Original segmented preview",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone(), samples] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Segmented preview", source, 0, 0, 2048);
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    let selection = Range::new(700, 1024);
+    let timeline = Range::new(350, 1350);
+    session.edit.selection = selection;
+    session.edit.timeline_selection = timeline;
+    session.edit.link_timeline_edit = false;
+    session.edit.insertion_follows_playback = true;
+    session.edit.loop_playback = true;
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("options.pre_roll", &json!({"length": 333})).unwrap();
+    engine.execute("options.post_roll", &json!({"length": 209})).unwrap();
+    let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+    let app = SoundApp::new(engine, Some(player), Services::default());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx);
+            crate::fonts::install(ctx, false);
+        })
+        .build_ui_state(|ui, app: &mut SoundApp| crate::menus::menu_bar(app, ui), app);
+    h.run_steps(3);
+    for ((label, start, end, amplitude), command) in [("Audition Selection Lead-In", 367, 700, 0.2), ("Audition Selection Tail", 1024, 1233, 0.4)]
+        .into_iter()
+        .zip(["transport.audition_lead_in", "transport.audition_tail"])
+    {
+        h.get_by_label("Edit").click();
+        h.run_steps(2);
+        h.get_by_label("Selection").click();
+        h.run_steps(2);
+        h.get_by_label_contains(label);
+        let path = format!("Edit > Selection > {label}");
+        assert_eq!(crate::menus::command_for_path(&path, &[]).as_deref(), Some(command));
+        let app = h.state_mut();
+        crate::menus::invoke_menu(app, command, &path);
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert_eq!(app.engine.transport.position, start);
+        assert!(!app.live_automation_writes_allowed());
+        let mut audio = [0.0; 1024];
+        callback(&mut audio);
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+        assert_eq!(app.engine.transport.position, end);
+        let wanted = usize::try_from(end - start).unwrap() * 2;
+        assert!(audio[..wanted].iter().all(|sample| (*sample - amplitude).abs() < 1e-6));
+        assert!(audio[wanted..].iter().all(|&sample| sample == 0.0));
+        let session = app.engine.session();
+        assert_eq!(session.edit.selection, selection);
+        assert_eq!(session.edit.timeline_selection, timeline);
+        assert!(session.track(track).unwrap().automation.is_empty());
+        assert!(!app.engine.can_undo());
+        egui::Popup::close_all(&h.ctx);
+        h.run_steps(2);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn auditioning_inside_either_selection_edge_skips_the_interior_and_keeps_the_edit_range() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let _palette = crate::theme::lock_test_palette();
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Selection edges"));
+    let samples: Vec<f32> = (0..2500)
+        .map(|at| match at {
+            400..650 => 0.2,
+            650..1700 => -0.75,
+            1700..2000 => 0.4,
+            _ => -0.85,
+        })
+        .collect();
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Original edit boundaries",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone(), samples] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Edit boundaries", source, 0, 0, 2500);
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    let selection = Range::new(400, 2000);
+    let timeline = Range::new(200, 2200);
+    session.edit.selection = selection;
+    session.edit.timeline_selection = timeline;
+    session.edit.link_timeline_edit = false;
+    session.edit.insertion_follows_playback = true;
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("options.pre_roll", &json!({"length": 300})).unwrap();
+    engine.execute("options.post_roll", &json!({"length": 250})).unwrap();
+
+    let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+    let app = SoundApp::new(engine, Some(player), Services::default());
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1200.0, 900.0))
+        .with_context_setup(|ctx| {
+            crate::framework::install_headless(ctx);
+            crate::fonts::install(ctx, false);
+        })
+        .build_ui_state(|ui, app: &mut SoundApp| crate::menus::menu_bar(app, ui), app);
+    h.run_steps(3);
+    for ((label, start, end, amplitude), command) in [("Audition Selection End", 1700, 2000, 0.4), ("Audition Selection Start", 400, 650, 0.2)]
+        .into_iter()
+        .zip(["transport.audition_selection_end", "transport.audition_selection_start"])
+    {
+        h.get_by_label("Edit").click();
+        h.run_steps(2);
+        h.get_by_label("Selection").click();
+        h.run_steps(2);
+        h.get_by_label_contains(label);
+        let path = format!("Edit > Selection > {label}");
+        assert_eq!(crate::menus::command_for_path(&path, &[]).as_deref(), Some(command));
+        let app = h.state_mut();
+        crate::menus::invoke_menu(app, command, &path);
+        app.handle_transport(0.0);
+        assert_eq!(app.engine.transport.position, start);
+        assert!(app.is_playing());
+        let mut audio = [0.0; 1024];
+        callback(&mut audio);
+        app.handle_transport(0.0);
+        let count = usize::try_from(end - start).unwrap() * 2;
+        assert!(audio[..count].iter().all(|sample| (*sample - amplitude).abs() < 1e-6));
+        assert!(audio[count..].iter().all(|&sample| sample == 0.0));
+        assert_eq!(app.engine.transport.position, end);
+        assert!(!app.is_playing());
+        assert_eq!(app.engine.session().edit.selection, selection);
+        assert_eq!(app.engine.session().edit.timeline_selection, timeline);
+        assert!(!app.engine.can_undo());
+        egui::Popup::close_all(&h.ctx);
+        h.run_steps(2);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn transport_start_fade_ramps_the_monitor_and_leaves_the_offline_bounce_unchanged() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Original monitor test"));
+    let source = soundcraft_engine::io::add_source(
+        &mut session,
+        "Monitor signal",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 4096], vec![-0.25; 4096]] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Monitor signal", source, 0, 0, 4096);
+    soundcraft_engine::edit::place_clip(&mut session, track, clip.clone());
+    let mut engine = soundcraft_engine::Engine::new(session);
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-monitor-ramp").unwrap();
+    let bounce = |engine: &mut soundcraft_engine::Engine, name: &str| {
+        let path = dir.join(name);
+        engine.execute("file.bounce_mix", &json!({"path": path, "start": 512, "end": 1792, "bit_depth": "32f"})).unwrap();
+        craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap().1.channels
+    };
+    let before = bounce(&mut engine, "Before.wav");
+    let sources = engine.session().sources.clone();
+    let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+    let mut app = SoundApp::new(engine, Some(player), Services::default());
+    for (milliseconds, frames) in [(10, 480_usize), (20, 960), (0, 0)] {
+        app.run("transport.monitor_start_fade", json!({"milliseconds": milliseconds})).unwrap();
+        app.run("transport.play", json!({"from": 512})).unwrap();
+        app.handle_transport(0.0);
+        let mut audio = [0.0; 2400];
+        callback(&mut audio[..274]);
+        callback(&mut audio[274..]);
+        for (frame, channels) in audio.chunks_exact(2).enumerate() {
+            let gain = if frame < frames { frame as f32 / frames as f32 } else { 1.0 };
+            assert!((channels[0] - 0.5 * gain).abs() < 1e-6, "{milliseconds} ms left frame {frame}");
+            assert!((channels[1] + 0.25 * gain).abs() < 1e-6, "{milliseconds} ms right frame {frame}");
+        }
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        if milliseconds == 20 {
+            assert_eq!(bounce(&mut app.engine, "Faded monitoring.wav"), before);
+        }
+    }
+    assert!(before[0].iter().all(|&sample| sample == 0.5));
+    assert!(before[1].iter().all(|&sample| sample == -0.25));
+    assert_eq!(app.engine.session().sources, sources);
+    assert_eq!(app.engine.session().track(track).unwrap().clips(), &[clip]);
+    std::fs::remove_dir_all(dir).unwrap();
+}

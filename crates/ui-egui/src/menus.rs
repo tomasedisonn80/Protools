@@ -20,6 +20,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.offline_preset_load", "Load Offline Processor Preset", "", None),
     ("ui.dock", "Arrange Panel", "", None),
     ("ui.dock.reset", "Reset Panel Layout", "Window > Reset Panel Layout", None),
+    (crate::edit_window::TRACK_REGION_FOCUS_COMMAND, "Switch Track Region Focus", "", None),
     ("window.mix", "Mix", "Window > Mix", Some("Cmd+=")),
     ("window.edit", "Edit", "Window > Edit", Some("Cmd+=")),
     ("window.toggle_mix_edit", "Toggle Mix/Edit", "", Some("Cmd+=")),
@@ -98,6 +99,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.bounce_dialog", "Bounce Mix…", "", None),
     ("ui.set", "Set UI State", "", None),
     ("ui.save_logs", "Save Logs", "", None),
+    ("ui.open_score_handoff", "Open Score in Notation App...", "File > Export > Open Score in Notation App...", None),
     ("ui.recent.remove", "Remove Recent Session", "", None),
     ("ui.save_session_template", "Save Session Template in Category", "", None),
     ("ui.session_import_profile", "Session Import Profile", "", None),
@@ -117,6 +119,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.clip_gain_nudge", "Clip Gain Nudge Value", "", None),
     ("ui.audio_clip_double_click", "Double-Clicking an Audio Clip Opens", "", None),
     ("ui.new_tracks_tick_timebase", "New Tracks Default to Tick Timebase", "", None),
+    ("ui.new_audio_tracks_elastic", "Elastic Audio for New Audio Tracks", "", None),
     ("ui.new_playlists_at_top", "Add New Playlists", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
@@ -207,6 +210,9 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.replace_field_recorder_channel",
     "clip.expand_field_recorder",
     "track.new",
+    "track.midi_patch_names",
+    "track.midi_program_output",
+    "setup.midi_external_monitor",
     "track.rename_batch",
     "track.duplicate",
     "track.delete",
@@ -215,9 +221,15 @@ const DIALOG_COMMANDS: &[&str] = &[
     "file.find_missing_audio",
     "session.new",
     "file.import_audio",
+    "file.import_adm",
+    "file.export_adm",
+    "file.export_adm_bundle",
     "file.import_midi",
     "file.import_session_data",
     "session.open",
+    "shared_project.open",
+    "shared_project.status",
+    "shared_project.revisions",
     "session.missing_plugins",
     "session.save",
     "session.save_as",
@@ -225,6 +237,8 @@ const DIALOG_COMMANDS: &[&str] = &[
     "track.group",
     "edit.repeat",
     "edit.shift",
+    "edit.offset_crossfade_in",
+    "edit.offset_crossfade_out",
     "edit.fades_create",
     "automation.copy_to_send",
     "setup.session",
@@ -341,6 +355,10 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "Edit > Selection > Select Clips Inside Edit Range");
     insert_path(&mut roots, "Edit > Selection > Select Clips Overlapping Edit Range");
     insert_path(&mut roots, "Edit > Selection > Convert Selected Clips to Edit Range");
+    insert_path(&mut roots, "Edit > Selection > Audition Selection Lead-In");
+    insert_path(&mut roots, "Edit > Selection > Audition Selection Tail");
+    insert_path(&mut roots, "Edit > Selection > Audition Selection Start");
+    insert_path(&mut roots, "Edit > Selection > Audition Selection End");
     insert_path(&mut roots, "Options > Monitor MIDI on Selected Instrument");
     insert_path(&mut roots, "Options > Fit MIDI Recordings to Bars");
     insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
@@ -625,6 +643,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.pre_fader_metering") => e.pre_fader_metering,
         Some("view.ruler") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.rulers.iter().any(|x| x == r)),
         Some("view.main_counter") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.main_counter.id() == r),
+        Some("view.edit_pinned_tracks") => soundcraft_engine::cmd::pinned_tracks_visible(app.engine.session()),
         Some("window.mix") => app.ui.window == MainWindow::Mix,
         Some("window.edit") => app.ui.window == MainWindow::Edit,
         Some("window.track_list") => app.ui.show_tracks_list,
@@ -820,6 +839,14 @@ pub(crate) fn commit_precision_menu(app: &mut SoundApp, ui: &mut egui::Ui, track
 
 /// Menu-style invocation: may open a dialog.
 pub fn invoke_menu(app: &mut SoundApp, id: &str, path: &str) {
+    if id == "ui.open_score_handoff" {
+        if app.services.launch_notation_companion.is_some() {
+            app.dialogs.open_score_handoff(&app.engine, app.notation_companion.clone());
+        } else {
+            app.ui.status = crate::localization::text("Notation app handoff is unavailable.").into();
+        }
+        return;
+    }
     if id == "file.import_aaf" || path == "File > Import > Session Data..." {
         let _ = crate::aaf_import::command(app, &json!({}));
         return;
@@ -924,6 +951,9 @@ fn show_bus_users(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
 
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if id == crate::edit_window::TRACK_REGION_FOCUS_COMMAND {
+        return Some(crate::edit_window::switch_track_region(app));
+    }
     if matches!(id, "ui.preset_cycle_start" | "ui.preset_cycle_use" | "ui.preset_cycle_cancel") {
         return Some(crate::panels::preset_cycle_command(app, id, p));
     }
@@ -1315,6 +1345,18 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             json!({"value": app.ui.new_tracks_tick_timebase})
         }
+        "ui.new_audio_tracks_elastic" => {
+            if let Some(algorithm) = p.get("algorithm") {
+                let Some(algorithm) = algorithm.as_str().filter(|id| soundcraft_engine::feature_names::ELASTIC_ALGORITHMS.contains(id)) else {
+                    return Some(Err("choose a supported Elastic Audio algorithm".into()));
+                };
+                if app.ui.new_audio_tracks_elastic != algorithm {
+                    app.ui.new_audio_tracks_elastic = algorithm.to_owned();
+                    app.recent_changed = true;
+                }
+            }
+            json!({"algorithm": app.ui.new_audio_tracks_elastic})
+        }
         "ui.new_playlists_at_top" => {
             if let Some(value) = p.get("value") {
                 let Some(value) = value.as_bool() else {
@@ -1393,7 +1435,16 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
     if let (Some(current), Some(patch)) = (current.as_object_mut(), patch.as_object()) {
         current.extend(patch.iter().map(|(key, value)| (key.clone(), value.clone())));
     }
-    let next: crate::UiState = serde_json::from_value(current).map_err(|error| format!("bad ui state: {error}"))?;
+    let mut next: crate::UiState = serde_json::from_value(current).map_err(|error| format!("bad ui state: {error}"))?;
+    if !crate::edit_window::PINNED_AREA_HEIGHTS.contains(&next.pinned_area_fixed_height) {
+        return Err("pinned_area_fixed_height must be 16 to 4096 points".into());
+    }
+    if app.ui.pinned_area_auto_fit && !next.pinned_area_auto_fit && patch.get("pinned_area_fixed_height").is_none() {
+        let height = app.edit_layout.pinned_bottom - app.edit_layout.timeline[1];
+        if crate::edit_window::PINNED_AREA_HEIGHTS.contains(&height) {
+            next.pinned_area_fixed_height = height;
+        }
+    }
     if next.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
         return Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS));
     }
@@ -1422,13 +1473,16 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         || app.ui.favorite_plugins != next.favorite_plugins
         || app.ui.insert_default_presets != next.insert_default_presets
         || app.ui.plugin_menu_organization != next.plugin_menu_organization
+        || app.ui.show_send_assignment_meter != next.show_send_assignment_meter
         || app.ui.renderer_monitor_default != next.renderer_monitor_default
         || app.ui.renderer_monitor_presets != next.renderer_monitor_presets
         || app.ui.default_eq != next.default_eq
         || app.ui.default_dynamics != next.default_dynamics
         || app.ui.group_link_presets != next.group_link_presets
         || app.ui.absolute_group_pan != next.absolute_group_pan
-        || app.ui.delay_time_mode != next.delay_time_mode;
+        || app.ui.delay_time_mode != next.delay_time_mode
+        || app.ui.pinned_area_auto_fit != next.pinned_area_auto_fit
+        || app.ui.pinned_area_fixed_height != next.pinned_area_fixed_height;
     if app.ui.edit_selection_follows_clip_list != next.edit_selection_follows_clip_list {
         app.clip_list_selection = None;
         app.recent_changed = true;

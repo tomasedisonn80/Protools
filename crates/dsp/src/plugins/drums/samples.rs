@@ -146,7 +146,7 @@ impl Samples {
             .unwrap_or(0)
     }
 
-    pub(super) fn render(&mut self, sends: &[u8; 128], audible: impl Fn(u8) -> bool) -> VoiceMix {
+    pub(super) fn render(&mut self, sends: &[u8; 128], audible: impl Fn(u8) -> bool, mut route: impl FnMut(u8, usize, f32) -> bool) -> VoiceMix {
         let mut output = VoiceMix::default();
         if self.active == 0 {
             return output;
@@ -164,7 +164,9 @@ impl Samples {
                         {
                             let next = pcm.get(index + 1).copied().unwrap_or(0.0);
                             let sample = (current + (next - current) * voice.frame.fract() as f32) * voice.gain * balance;
-                            output.add(index_out, sample, send);
+                            if !route(voice.note, index_out, sample) {
+                                output.add(index_out, sample, send);
+                            }
                         }
                     }
                 }

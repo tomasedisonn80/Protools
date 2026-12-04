@@ -6,7 +6,7 @@ use craft_audio::EncodeFormat;
 use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
-use soundcraft_engine::cmd::{AacBounceRate, BounceFileReport, BouncePreset, NamedBounceSource, PresetRecall, supports_companion_mp3};
+use soundcraft_engine::cmd::{AacBounceRate, BounceFileReport, BouncePreset, Mp3BounceRate, NamedBounceSource, PresetRecall, supports_companion_mp3};
 use soundcraft_engine::io::StripNames;
 use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize, WrittenRhythmGrid};
 use soundcraft_model::recording::RecordingFormat;
@@ -27,6 +27,7 @@ mod disk_allocation;
 mod duplicate_tracks;
 mod elastic_properties;
 mod elastic_timing;
+mod external_midi_monitor;
 mod fades;
 mod field_recorder;
 mod field_recorder_expand;
@@ -35,16 +36,22 @@ mod files;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod group_key_tests;
 mod group_link_presets;
+mod adm_import;
 mod import_presets;
 mod marker_numbering;
 mod midi_studio;
+mod midi_patch;
+mod midi_program;
 mod missing_audio;
 mod recording_recovery;
+mod score_handoff;
 mod session_credits;
 mod session_import_matches;
 pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
 mod session_text;
+mod shared_project_versions;
+pub(crate) mod shared_projects;
 mod source_properties;
 mod strip_silence;
 
@@ -108,6 +115,12 @@ pub enum KeyPitchEdit {
 #[derive(Debug, Clone)]
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
+    MidiPatch(midi_patch::MidiPatchPicker),
+    MidiProgram(midi_program::MidiProgramForm),
+    ScoreHandoff(score_handoff::ScoreHandoff),
+    ExternalMidiMonitor(external_midi_monitor::ExternalMidiMonitorForm),
+    SharedProjects(shared_projects::SharedProjects),
+    SharedProjectVersions(shared_project_versions::SharedProjectVersions),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
@@ -165,6 +178,7 @@ pub enum Dialog {
     },
     DiskAllocation(disk_allocation::DiskAllocation),
     RecoverRecording(recording_recovery::RecordingRecovery),
+    AdmImport(adm_import::AdmImport),
     ImportSessionData {
         path: String,
         mode: SessionImportMode,
@@ -193,6 +207,7 @@ pub enum Dialog {
         interleave_stems: bool,
         format: EncodeFormat,
         aac_rate: AacBounceRate,
+        mp3_rate: Mp3BounceRate,
         bit_depth: String,
         sample_rate: Option<u32>,
         preset_name: String,
@@ -619,10 +634,20 @@ impl Dialogs {
         self.set(Dialog::MissingPlugins { plugins, path: folder.join(filename).to_string_lossy().into_owned() });
     }
 
+    pub(crate) fn open_score_handoff(&mut self, engine: &Engine, application: Option<std::path::PathBuf>) {
+        self.set(Dialog::ScoreHandoff(score_handoff::ScoreHandoff::new(engine, application)));
+    }
+
     /// Returns the stable UI identifier of the currently open dialog.
     pub fn open_name(&self) -> Option<&'static str> {
         self.open.as_ref().map(|d| match d {
             Dialog::NewTracks(_) => "new_tracks",
+            Dialog::MidiPatch(_) => "midi_patch_names",
+            Dialog::MidiProgram(_) => "midi_program_output",
+            Dialog::ScoreHandoff(_) => "score_handoff",
+            Dialog::ExternalMidiMonitor(_) => "external_midi_monitor",
+            Dialog::SharedProjects(_) => "shared_projects",
+            Dialog::SharedProjectVersions(_) => "shared_project_versions",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::DeleteFolderTracks(_) => "delete_folder_tracks",
             Dialog::NewSession { .. } => "new_session",
@@ -637,6 +662,7 @@ impl Dialogs {
             Dialog::MissingAudioFinder(_) => "missing_audio_finder",
             Dialog::DiskAllocation(_) => "disk_allocation",
             Dialog::RecoverRecording(_) => "recover_recording",
+            Dialog::AdmImport(_) => "adm_import",
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
             Dialog::BounceResults(_) => "bounce_results",
@@ -880,6 +906,7 @@ impl Dialogs {
             interleave_stems: false,
             format: EncodeFormat::Wav,
             aac_rate: AacBounceRate::default(),
+            mp3_rate: Mp3BounceRate::default(),
             bit_depth: "24".into(),
             sample_rate: None,
             preset_name: String::new(),
@@ -970,6 +997,17 @@ impl Dialogs {
                 return true;
             }
             "track.import_presets" => Dialog::ImportPresets(import_presets::ImportPresets::default()),
+            "setup.midi_external_monitor" => Dialog::ExternalMidiMonitor(external_midi_monitor::ExternalMidiMonitorForm::new(e.session())),
+            "track.midi_program_output" => {
+                let Some(track) = soundcraft_engine::cmd::midi_patch_track(e) else { return false };
+                Dialog::MidiProgram(midi_program::MidiProgramForm::new(e.session(), track))
+            }
+            "track.midi_patch_names" => {
+                let Some(track) = soundcraft_engine::cmd::midi_patch_track(e) else { return false };
+                Dialog::MidiPatch(midi_patch::MidiPatchPicker::new(e.session(), track))
+            }
+            "shared_project.open" | "shared_project.status" => Dialog::SharedProjects(shared_projects::SharedProjects::new(e)),
+            "shared_project.revisions" => Dialog::SharedProjectVersions(shared_project_versions::SharedProjectVersions::new(e)),
             "session.new" => Dialog::NewSession {
                 name: "Untitled".into(),
                 sample_rate: 48_000,
@@ -1004,6 +1042,13 @@ impl Dialogs {
                 audio: Default::default(),
                 sources: vec![None],
             },
+            "file.import_adm" => Dialog::AdmImport(adm_import::AdmImport::default()),
+            "file.export_adm" | "file.export_adm_bundle" => {
+                let name = soundcraft_engine::io::sanitize_name(&e.session().name);
+                let path = std::path::Path::new(&bounce_dialog_path(e, "wav")).with_file_name(format!("{name} ADM.wav"));
+                let title = if id == "file.export_adm_bundle" { "Export ADM Master and Re-renders" } else { "Export ADM Master" };
+                Dialog::PathPrompt { cmd: id.into(), title: title.into(), path: path.to_string_lossy().into_owned(), key: "path".into() }
+            }
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
@@ -1159,6 +1204,12 @@ impl Dialogs {
                     properties: [true, false, true],
                     envelopes: false,
                 })
+            }
+            "edit.offset_crossfade_in" | "edit.offset_crossfade_out" => {
+                let incoming = id == "edit.offset_crossfade_in";
+                let Some(offset) = soundcraft_engine::cmd::selected_crossfade_curve_offset(e, incoming) else { return false };
+                let title = if incoming { "Offset Incoming Curve" } else { "Offset Outgoing Curve" };
+                Dialog::Number { cmd: id.into(), title: title.into(), key: "offset".into(), value: offset as f64, suffix: "samples".into() }
             }
             "edit.fades_create" => Dialog::Fades { shape: "equal power".into(), adjust_existing_shape: false, preset_name: String::new() },
             "edit.strip_silence" => {
@@ -1399,6 +1450,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "session.save_template"
             | "track.save_preset"
             | "setup.midi_studio_export"
+            | "clip.save_effects_preset"
             | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_mxf_audio"
@@ -1406,12 +1458,16 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "file.export_midi"
             | "file.export_clip_groups"
             | "file.export_omf"
+            | "file.export_adm"
+            | "file.export_adm_bundle"
             | "file.export_session_text"
             | "file.bounce_movie"
     );
     let extensions: &[&str] = match cmd {
         "file.import_omf" => &["omf"],
+        "clip.recall_effects_preset" | "clip.save_effects_preset" => &["scfx"],
         "file.import_clip_groups" => &["scgrp"],
+        "setup.import_midi_patch_names" => &["midnam"],
         "file.import_cd_track" => &["cue"],
         "setup.midi_studio_import" => &["json"],
         _ => &[],
@@ -1462,7 +1518,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         None => {}
     }
     let file = match cmd {
-        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" => std::path::PathBuf::from(path.as_str()),
+        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" | "file.export_adm" | "file.export_adm_bundle" => std::path::PathBuf::from(path.as_str()),
         "track.bounce" => {
             let path = std::path::PathBuf::from(path.as_str());
             if path.extension().is_none() { path.with_extension("wav") } else { path }
@@ -1893,6 +1949,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::ExportMidi { title, .. } | Dialog::Number { title, .. } => {
             title.as_str()
         }
+        Dialog::AdmImport(_) => "Import ADM Master",
         Dialog::ImportCdTrack { .. } => "Import Audio CD Track",
         Dialog::ImportMidi { .. } => "Import MIDI",
         Dialog::ImportVideo(_) => "Import Video",
@@ -1924,6 +1981,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::Group { id: Some(_), .. } => "Modify Group",
         Dialog::SharedGroupLinks(_) => "Shared Group Link Settings",
         Dialog::Session { .. } => "Session Setup",
+        Dialog::MidiPatch(_) => "MIDI Patch Names",
+        Dialog::MidiProgram(_) => "MIDI Program Output",
+        Dialog::ScoreHandoff(_) => "Open Score in Notation App",
+        Dialog::ExternalMidiMonitor(_) => "External MIDI Monitor",
+        Dialog::SharedProjects(_) => "Shared Projects",
+        Dialog::SharedProjectVersions(_) => "Shared Project Versions",
         Dialog::Loop { .. } => "Clip Looping",
         Dialog::ScoreSetup { .. } => "Score Setup",
         Dialog::SaveChanges { then } if then.0 == "session.revert" => "Revert to Saved",
@@ -1951,6 +2014,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::NewTracks(tracks) => {
                     action = new_tracks_form(app, ui, tracks, enter);
                 }
+                Dialog::MidiPatch(picker) => (keep, action) = picker.form(app, ui, enter),
+                Dialog::MidiProgram(program) => (keep, action) = program.form(app, ui, enter),
+                Dialog::ScoreHandoff(form) => keep = form.form(app, ui, enter),
+                Dialog::ExternalMidiMonitor(monitor) => (keep, action) = monitor.form(app, ui, enter),
+                Dialog::SharedProjects(projects) => (keep, action) = projects.form(app, ui),
+                Dialog::SharedProjectVersions(versions) => (keep, action) = versions.form(app, ui),
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
                 }
@@ -1990,6 +2059,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::SaveSessionTemplate { path, category, include_media } => {
                     action = save_template_form(app, ui, path, category, include_media, enter);
                 }
+                Dialog::AdmImport(draft) => action = draft.show(app, ui, enter),
                 dialog @ Dialog::ImportSessionData { .. } => {
                     action = import_session_data_form(app, ui, dialog, enter);
                 }
@@ -2144,6 +2214,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::Number { cmd, key, value, suffix, .. } => {
                     ui.horizontal(|ui| {
                         let mut field = egui::DragValue::new(value).speed(0.1);
+                        if matches!(cmd.as_str(), "edit.offset_crossfade_in" | "edit.offset_crossfade_out") {
+                            field = field.range(0.0..=soundcraft_time::MAX_POSITION as f64).speed(1.0).max_decimals(0);
+                        }
                         if cmd.as_str() == "clip.pitch_shift" {
                             field = field.range(-24.0..=24.0);
                         }
@@ -2886,7 +2959,8 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
         crate::bounce::start_movie(app, &params);
     } else {
         let recovering = cmd == "session.open" && params.get("recover_to").is_some();
-        match run_then(app, cmd, params) {
+        let result = if cmd == "session.open" { run_or_ask(app, cmd, params) } else { run_then(app, cmd, params) };
+        match result {
             Ok(v) if cmd == "file.export_clips" => {
                 app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
             }
@@ -2919,10 +2993,13 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                     || matches!(
                         dialog,
                         Dialog::NewSession { .. }
+                            | Dialog::SharedProjects(_)
+                            | Dialog::SharedProjectVersions(_)
                             | Dialog::SessionCredits(_)
                             | Dialog::SaveSessionTemplate { .. }
                             | Dialog::SaveSessionCopy { .. }
                             | Dialog::ImportVideo(_)
+                            | Dialog::AdmImport(_)
                             | Dialog::SessionText(_)
                             | Dialog::CreateSendReturn { .. }
                             | Dialog::MissingPlugins { .. }
@@ -3544,6 +3621,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         interleave_stems,
         format,
         aac_rate,
+        mp3_rate,
         bit_depth,
         sample_rate,
         preset_name,
@@ -3580,9 +3658,13 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         });
     }
     let valid_rate = output_rate_form(ui, app.engine.session().sample_rate, *format, sample_rate);
-    if *format == EncodeFormat::Aac {
-        aac_bounce_rate_form(ui, aac_rate);
-    }
+    let destination_rate = sample_rate.unwrap_or(app.engine.session().sample_rate.hz());
+    let valid_bitrate = match format {
+        EncodeFormat::Aac => lossy_bounce_rate_form(ui, aac_rate, *format, destination_rate),
+        EncodeFormat::Mp3 => lossy_bounce_rate_form(ui, mp3_rate, *format, destination_rate),
+        _ => true,
+    };
+    let valid_rate = valid_rate && valid_bitrate;
     ui.add_enabled_ui(!packed, |ui| {
         crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
             .on_hover_text(crate::localization::text("Averages left and right into one channel. Surround sources are folded to stereo first."));
@@ -3613,6 +3695,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     let mut draft = BouncePreset {
         format: format.extension().into(),
         aac_rate: if *format == EncodeFormat::Aac { *aac_rate } else { AacBounceRate::default() },
+        mp3_rate: if *format == EncodeFormat::Mp3 { *mp3_rate } else { Mp3BounceRate::default() },
         source: *source,
         sources: named_sources.clone(),
         interleave_stems: packed,
@@ -3631,6 +3714,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     *interleave_stems = draft.interleave_stems;
     *format = craft_audio::encode_format_for(&draft.format).unwrap_or(*format);
     *aac_rate = draft.aac_rate;
+    *mp3_rate = draft.mp3_rate;
     bit_depth.clone_from(&draft.bit_depth);
     *sample_rate = draft.sample_rate;
     *sum_mono = draft.sum_mono;
@@ -3648,14 +3732,17 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     None
 }
 
-fn aac_bounce_rate_form(ui: &mut egui::Ui, rate: &mut AacBounceRate) {
+fn lossy_bounce_rate_form(ui: &mut egui::Ui, rate: &mut AacBounceRate, format: EncodeFormat, sample_rate: u32) -> bool {
     use crate::localization::text;
+    let mp3 = format == EncodeFormat::Mp3;
+    let values = if mp3 { craft_audio::mp3::bitrates(sample_rate) } else { &[32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 288, 320, 384] };
     let label = |mode| match mode {
         AacBounceRate::Default => text("Encoder default"),
         AacBounceRate::Constant { .. } => text("Constant bitrate"),
-        AacBounceRate::Quality { .. } => text("Quality-based VBR"),
+        AacBounceRate::Quality { .. } => text(if mp3 { "Quality preset" } else { "Quality-based VBR" }),
     };
-    egui::ComboBox::from_label(text("AAC Rate Control")).selected_text(label(*rate)).show_ui(ui, |ui| {
+    let mode_label = text(if mp3 { "MP3 Rate Control" } else { "AAC Rate Control" });
+    egui::ComboBox::from_label(mode_label).selected_text(label(*rate)).show_ui(ui, |ui| {
         for choice in [AacBounceRate::Default, AacBounceRate::Constant { kbps: 128 }, AacBounceRate::Quality { percent: 60 }] {
             let current = std::mem::discriminant(rate) == std::mem::discriminant(&choice);
             if ui.selectable_label(current, label(choice)).clicked() && !current {
@@ -3665,22 +3752,29 @@ fn aac_bounce_rate_form(ui: &mut egui::Ui, rate: &mut AacBounceRate) {
     });
     match rate {
         AacBounceRate::Constant { kbps } => {
-            egui::ComboBox::from_label(text("AAC Bitrate")).selected_text(crate::localized_format!("{rate} kbit/s", rate = *kbps)).show_ui(
-                ui,
-                |ui| {
-                    for choice in [32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 288, 320, 384] {
-                        ui.selectable_value(kbps, choice, crate::localized_format!("{rate} kbit/s", rate = choice));
-                    }
-                },
-            );
+            let bitrate_label = text(if mp3 { "MP3 Bitrate" } else { "AAC Bitrate" });
+            egui::ComboBox::from_label(bitrate_label).selected_text(crate::localized_format!("{rate} kbit/s", rate = *kbps)).show_ui(ui, |ui| {
+                for &choice in values {
+                    ui.selectable_value(kbps, choice, crate::localized_format!("{rate} kbit/s", rate = choice));
+                }
+            });
         }
         AacBounceRate::Quality { percent } => {
             let mut value = f64::from(*percent);
-            crate::widgets::FineSlider::new(&mut value, 0.0..=100.0).text(text("AAC Quality")).default_value(60.0).show(ui);
+            let quality_label = text(if mp3 { "MP3 Quality" } else { "AAC Quality" });
+            crate::widgets::FineSlider::new(&mut value, 0.0..=100.0).text(quality_label).default_value(60.0).show(ui);
             *percent = value.round() as u8;
+            if mp3 && let Some(kbps) = rate.mp3_kbps(sample_rate) {
+                ui.label(crate::localized_format!("{rate} kbit/s CBR", rate = kbps));
+            }
         }
         AacBounceRate::Default => {}
     }
+    let valid = !mp3 || *rate == AacBounceRate::Default || rate.mp3_kbps(sample_rate).is_some();
+    if !valid {
+        ui.label(text("Choose a bitrate compatible with the MP3 sample rate."));
+    }
+    valid
 }
 
 fn output_rate_form(ui: &mut egui::Ui, session_rate: soundcraft_time::SampleRate, format: EncodeFormat, chosen: &mut Option<u32>) -> bool {

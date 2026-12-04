@@ -75,23 +75,36 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
             }
             if expanded {
                 let e = s.edit.clone();
+                let mut lengths = [None; 2];
                 egui::Grid::new("tx_exp").num_columns(4).show(ui, |ui| {
                     ui.label(crate::localization::text("Start"));
                     ui.label(egui::RichText::new(fmt(e.selection.start)).font(mono(11.0)));
-                    ui.label(crate::localization::text("Pre-roll"));
-                    ui.label(
-                        egui::RichText::new(crate::localized_format!("{seconds:.2} s", seconds = s.sample_rate.seconds(e.pre_roll))).font(mono(11.0)),
-                    );
+                    lengths[0] = roll_length_editor(ui, crate::localization::text("Pre-roll"), s.sample_rate.seconds(e.pre_roll));
                     ui.end_row();
                     ui.label(crate::localization::text("End"));
                     ui.label(egui::RichText::new(fmt(e.selection.end)).font(mono(11.0)));
-                    ui.label(crate::localization::text("Post-roll"));
-                    ui.label(
-                        egui::RichText::new(crate::localized_format!("{seconds:.2} s", seconds = s.sample_rate.seconds(e.post_roll)))
-                            .font(mono(11.0)),
-                    );
+                    lengths[1] = roll_length_editor(ui, crate::localization::text("Post-roll"), s.sample_rate.seconds(e.post_roll));
                     ui.end_row();
                 });
+                for (command, seconds) in ["options.pre_roll", "options.post_roll"].into_iter().zip(lengths) {
+                    if let Some(seconds) = seconds {
+                        let _ = app.run(command, json!({"length": {"seconds": seconds}}));
+                    }
+                }
+            }
+            if expanded {
+                let mut fade = soundcraft_engine::cmd::monitor_start_fade_ms(app.engine.session());
+                let changed = ui
+                    .horizontal(|ui| {
+                        let label = ui.label(crate::localization::text("Transport Start Fade"));
+                        ui.add(egui::DragValue::new(&mut fade).range(0..=soundcraft_engine::cmd::MAX_MONITOR_START_FADE_MS).suffix(" ms"))
+                            .labelled_by(label.id)
+                            .changed()
+                    })
+                    .inner;
+                if changed {
+                    let _ = app.run("transport.monitor_start_fade", json!({"milliseconds": fade}));
+                }
             }
             if flags.contains("view.transport.midi_controls") || expanded {
                 let (click, countoff, merge, loop_rec, prepost) = {
@@ -122,6 +135,14 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
     app.ui.show_transport = open;
+}
+
+fn roll_length_editor(ui: &mut egui::Ui, label: &str, mut seconds: f64) -> Option<f64> {
+    let label = ui.label(label);
+    ui.add(egui::DragValue::new(&mut seconds).range(0.0..=f64::MAX).speed(0.01).max_decimals(6).suffix(" s"))
+        .labelled_by(label.id)
+        .changed()
+        .then_some(seconds)
 }
 
 pub(super) fn big_counter(app: &mut SoundApp, ctx: &egui::Context) {

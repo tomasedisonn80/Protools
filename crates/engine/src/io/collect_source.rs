@@ -25,6 +25,7 @@ pub fn can_collect_audio_source(engine: &Engine, source: SourceId) -> bool {
     !entry.unsaved
         && session.pool.contains(source)
         && native_source::extension(entry.format).is_some()
+        && super::adm_link::stored(session, source).is_none()
         && split_source::channel_paths(session, entry).is_none()
         && audio_source_file(engine, source).is_ok_and(|file| managed_audio_path(&file, &project.join("Audio Files")).is_none())
 }
@@ -45,6 +46,9 @@ pub(crate) fn collect_audio_source(engine: &mut Engine, source: SourceId) -> Res
     let audio = session.pool.get(source).ok_or_else(|| EngineError::Io("Relink the offline audio before collecting it".into()))?;
     let extension =
         native_source::extension(entry.format).ok_or_else(|| EngineError::Io("Collecting external audio requires linked WAV or AIFF".into()))?;
+    if super::adm_link::stored(session, source).is_some() {
+        return Err(EngineError::Io("Use Save Session Copy to collect the logical channels of a linked ADM master".into()));
+    }
     if entry.unsaved {
         return Err(EngineError::Io("Save the current session to collect audio that is still pending import".into()));
     }

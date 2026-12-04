@@ -3,6 +3,7 @@ use serde_json::json;
 use soundcraft_model::{
     Insert, TrackId,
     drum_samples::{MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_delay_sends, drum_round_robin_pads, drum_samples},
+    plugin_aux,
 };
 
 pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert) {
@@ -16,13 +17,16 @@ pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert
     ui.data_mut(|data| data.insert_temp(state, note));
 
     let mut round_robin = drum_round_robin_pads(insert) & (1u128 << note) != 0;
-    if ui
-        .checkbox(&mut round_robin, text("Round Robin"))
-        .on_hover_text(text("Cycle slots in each velocity layer. Stop, seek, or edit a layer to start its cycle again."))
-        .changed()
-    {
-        let _ = app.run("mix.drum_pad_round_robin", json!({"track": track, "note": note, "enabled": round_robin}));
-    }
+    ui.horizontal(|ui| {
+        if ui
+            .checkbox(&mut round_robin, text("Round Robin"))
+            .on_hover_text(text("Cycle slots in each velocity layer. Stop, seek, or edit a layer to start its cycle again."))
+            .changed()
+        {
+            let _ = app.run("mix.drum_pad_round_robin", json!({"track": track, "note": note, "enabled": round_robin}));
+        }
+        draw_output(app, ui, track, insert, note);
+    });
 
     let mut send = drum_delay_sends(insert)[usize::from(note)];
     ui.horizontal(|ui| {
@@ -130,5 +134,30 @@ pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert
         None => {
             ui.label(text(if layers.is_empty() { "Default Pad Sound" } else { "No Sample in Slot" }));
         }
+    }
+}
+
+fn draw_output(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert, note: u8) {
+    let session = app.engine.session();
+    let current = plugin_aux::routes(&session.edit)
+        .find(|route| route.track == track && route.slot.is_none() && route.plugin == insert.plugin && route.port == u32::from(note))
+        .map(|route| route.bus);
+    let main = text("Main Kit");
+    let caption = current.and_then(|bus| session.bus(bus)).map_or(main, |bus| bus.name.as_str());
+    let mut selected = current;
+    let label = ui.label(text("Pad Output"));
+    egui::ComboBox::from_id_salt(("drum_pad_output", track))
+        .selected_text(caption)
+        .width(100.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut selected, None, main);
+            for bus in session.busses.iter().filter(|bus| bus.format.channels() == 2) {
+                ui.selectable_value(&mut selected, Some(bus.id), &bus.name);
+            }
+        })
+        .response
+        .labelled_by(label.id);
+    if selected != current {
+        let _ = app.run("mix.plugin_aux_output", json!({"track":track,"slot":"instrument","port":note,"bus":selected}));
     }
 }

@@ -42,7 +42,23 @@ pub(crate) struct PreviewOptions {
     pub quality: PreviewQuality,
 }
 
+struct PrimeRequest {
+    token: u64,
+    key: MovieKey,
+    path: String,
+    start: f64,
+    end: f64,
+    frames: u8,
+    preview: PreviewOptions,
+}
+
+enum PrimeState {
+    Pending(u64),
+    Ready(Result<u8, String>),
+}
+
 enum Job {
+    Prime(PrimeRequest),
     Frame { key: MovieKey, path: String, secs: f64, preview: PreviewOptions },
     Thumb { key: MovieKey, path: String, secs: f64, h: u32, tk: ThumbKey },
 }
@@ -53,6 +69,7 @@ struct CachedMovieInfo {
 }
 
 enum Done {
+    Primed { token: u64, preview: PreviewOptions, key: MovieKey, prepared: Result<(u8, Arc<Frame>), String> },
     Info(MovieKey, CachedMovieInfo),
     Schedule(MovieKey, FrameSchedule),
     Frame(MovieKey, PreviewOptions, Result<Arc<Frame>, String>),
@@ -85,6 +102,18 @@ impl Worker {
     fn run(&mut self, job: Job, send_schedule: impl FnOnce(Done)) -> Vec<Done> {
         let mut out = Vec::new();
         match job {
+            Job::Prime(request) => {
+                let PrimeRequest { token, key, path, start, end, frames, preview } = request;
+                self.schedule_sent = Some(key);
+                let prepared = match self.open(key, &path, &mut out) {
+                    Some(movie) => {
+                        send_schedule(Done::Schedule(key, movie.frame_schedule()));
+                        prime_movie(movie, start, end, frames, preview).map_err(|error| error.to_string())
+                    }
+                    None => Err("movie offline".into()),
+                };
+                out.push(Done::Primed { token, preview, key, prepared });
+            }
             Job::Frame { key, path, secs, preview } => {
                 let announce = self.schedule_sent.replace(key) != Some(key) || !self.movies.contains_key(&key);
                 let decoded = match self.open(key, &path, &mut out) {
@@ -95,20 +124,8 @@ impl Worker {
                         }
                         let aspect = m.info().pixel_aspect;
                         m.preview_frame_at(secs, preview.quality)
-                            .and_then(|mut frame| {
-                                if let Some((width, height)) = preview.raster
-                                    && ((frame.width, frame.height) != (width, height) || aspect != 1.0)
-                                {
-                                    let mut rgba = vec![0; width as usize * height as usize * 4];
-                                    frame.letterbox_into(aspect, (width, height), true, &mut rgba)?;
-                                    frame = Arc::new(Frame { width, height, rgba, time: frame.time, index: frame.index });
-                                }
-                                if preview.space != ViewingSpace::Srgb {
-                                    preview.space.apply(&mut Arc::make_mut(&mut frame).rgba);
-                                }
-                                Ok(frame)
-                            })
-                            .map_err(|e| e.to_string())
+                            .and_then(|frame| present_frame(frame, aspect, preview))
+                            .map_err(|error| error.to_string())
                     }
                     None => Err("movie offline".to_string()),
                 };
@@ -124,6 +141,35 @@ impl Worker {
         }
         out
     }
+}
+
+fn present_frame(mut frame: Arc<Frame>, aspect: f64, preview: PreviewOptions) -> soundcraft_video::Result<Arc<Frame>> {
+    if let Some((width, height)) = preview.raster
+        && ((frame.width, frame.height) != (width, height) || aspect != 1.0)
+    {
+        let mut rgba = vec![0; width as usize * height as usize * 4];
+        frame.letterbox_into(aspect, (width, height), true, &mut rgba)?;
+        frame = Arc::new(Frame { width, height, rgba, time: frame.time, index: frame.index });
+    }
+    if preview.space != ViewingSpace::Srgb {
+        preview.space.apply(&mut Arc::make_mut(&mut frame).rgba);
+    }
+    Ok(frame)
+}
+
+fn prime_movie(movie: &mut Movie, start: f64, end: f64, frames: u8, preview: PreviewOptions) -> soundcraft_video::Result<(u8, Arc<Frame>)> {
+    let index = movie.frame_index_at(start).ok_or(soundcraft_video::VideoError::OutOfRange)?;
+    let picture = movie.preview_frame_at(start, preview.quality)?;
+    let mut prepared = 1;
+    for i in 1..frames {
+        let next = index + usize::from(i);
+        if movie.frame_time(next).is_none_or(|time| time >= end) {
+            break;
+        }
+        movie.preview_frame(next, preview.quality)?;
+        prepared += 1;
+    }
+    Ok((prepared, present_frame(picture, movie.info().pixel_aspect, preview)?))
 }
 
 fn open_movie(path: &str) -> Result<Movie, String> {
@@ -179,7 +225,7 @@ mod backend {
             let (lock, cv) = &*self.shared;
             if let Ok(mut q) = lock.lock() {
                 match job {
-                    Job::Frame { .. } => q.frame = Some(job),
+                    Job::Frame { .. } | Job::Prime(_) => q.frame = Some(job),
                     Job::Thumb { .. } => {
                         q.thumbs.push_back(job);
                         // Stale requests (scrolled away) are dropped; their slots are freed so
@@ -283,7 +329,7 @@ mod backend {
         }
         pub fn submit(&mut self, job: Job) {
             match job {
-                Job::Frame { .. } => self.frame = Some(job),
+                Job::Frame { .. } | Job::Prime(_) => self.frame = Some(job),
                 Job::Thumb { .. } => {
                     self.thumbs.push_back(job);
                     while self.thumbs.len() > 96 {
@@ -373,6 +419,10 @@ pub struct VideoPool {
     current_err: Option<(MovieKey, String)>,
     /// Last frame request (to avoid re-sending identical requests).
     last_req: Option<(MovieKey, i64, PreviewOptions)>,
+    prime_sequence: u64,
+    prime: Option<PrimeState>,
+    #[cfg(test)]
+    prime_fixture: Option<Option<PrimeRequest>>,
     /// Pictures shown in the Video window since start (diagnostics).
     pub frames_shown: u64,
     missed_frames: u64,
@@ -406,6 +456,16 @@ impl VideoPool {
 
     fn apply_done(&mut self, ctx: &egui::Context, done: Done) {
         match done {
+            Done::Primed { token, preview, key, prepared } => {
+                if matches!(self.prime, Some(PrimeState::Pending(active)) if active == token) {
+                    self.prime = None;
+                    let result = prepared.map(|(count, frame)| {
+                        self.apply_done(ctx, Done::Frame(key, preview, Ok(frame)));
+                        count
+                    });
+                    self.prime = Some(PrimeState::Ready(result));
+                }
+            }
             Done::Info(k, info) => {
                 self.infos.insert(k, info);
             }
@@ -415,6 +475,7 @@ impl VideoPool {
                 }
                 self.latest_schedule = Some((k, schedule));
             }
+            Done::Frame(_, _, _) if matches!(self.prime, Some(PrimeState::Pending(_))) => {}
             Done::Frame(_, preview, _) if self.last_req.is_some_and(|(_, _, requested)| requested != preview) => {}
             Done::Frame(k, _, r) => match r {
                 Ok(f) => {
@@ -549,8 +610,77 @@ impl VideoPool {
         }
     }
 
+    pub(crate) fn begin_prime(&mut self, ctx: &egui::Context, picture: &Picture<'_>, start: f64, frames: u8, preview: PreviewOptions) -> bool {
+        let Ok(path) = picture.path else { return false };
+        self.prime_sequence = self.prime_sequence.wrapping_add(1);
+        let token = self.prime_sequence;
+        let request =
+            PrimeRequest { token, key: picture.key, path: path.to_owned(), start, end: picture.target.secs_at(picture.target.end), frames, preview };
+        self.last_req = None;
+        self.current = None;
+        self.current_err = None;
+        self.prime = Some(PrimeState::Pending(token));
+        #[cfg(test)]
+        if let Some(fixture) = &mut self.prime_fixture {
+            *fixture = Some(request);
+            return true;
+        }
+        let Some(backend) = self.backend(ctx) else {
+            self.prime = None;
+            return false;
+        };
+        backend.submit(Job::Prime(request));
+        true
+    }
+
+    pub(crate) fn is_priming(&self) -> bool {
+        self.prime.is_some()
+    }
+
+    pub(crate) fn take_prime(&mut self) -> Option<Result<u8, String>> {
+        if matches!(self.prime, Some(PrimeState::Ready(_)))
+            && let Some(PrimeState::Ready(result)) = self.prime.take()
+        {
+            Some(result)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn cancel_prime(&mut self) {
+        self.prime = None;
+        #[cfg(test)]
+        if let Some(fixture) = &mut self.prime_fixture {
+            *fixture = None;
+        }
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn hold_prime_for_test(&mut self) {
+        self.prime_fixture = Some(None);
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn deliver_prime_for_test(&mut self, ctx: &egui::Context) -> (u8, usize, f64) {
+        let request = self.prime_fixture.as_mut().and_then(Option::take).expect("picture prime is queued");
+        let output = Worker::default().run(Job::Prime(request), |schedule| self.apply_done(ctx, schedule));
+        let result = output
+            .iter()
+            .find_map(|done| {
+                if let Done::Primed { prepared: Ok((frames, picture)), .. } = done { Some((*frames, picture.index, picture.time)) } else { None }
+            })
+            .expect("the generated clip could not be primed");
+        for done in output {
+            self.apply_done(ctx, done);
+        }
+        result
+    }
+
     /// Ask for the picture at `secs` of the movie (the Video window).
     pub(crate) fn request_frame(&mut self, ctx: &egui::Context, key: MovieKey, path: &str, secs: f64, fps: f64, preview: PreviewOptions) {
+        if self.prime.is_some() {
+            return;
+        }
         let q = (secs * fps.max(1.0) * 4.0).floor() as i64;
         if self.last_req == Some((key, q, preview)) {
             return;

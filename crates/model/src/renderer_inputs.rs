@@ -40,6 +40,15 @@ pub struct PositionUpdate {
     pub position: [f32; 3],
 }
 
+impl PositionUpdate {
+    pub fn is_valid(&self) -> bool {
+        (0..=crate::soundcraft_time::MAX_POSITION).contains(&self.sample)
+            && (-1.0..=1.0).contains(&self.position[0])
+            && (-1.0..=1.0).contains(&self.position[1])
+            && (0.0..=1.0).contains(&self.position[2])
+    }
+}
+
 pub fn object_address(session: &Session, bus: BusId) -> Option<u16> {
     inputs(session).find_map(|(address, input)| (address > 0 && input.id == bus).then_some(address))
 }

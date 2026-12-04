@@ -604,17 +604,90 @@ fn set_range(clip: &mut Clip, range: Range) {
     clip.clamp_fades();
 }
 
+fn warp_target(warp: &Warp, source: Samples) -> Samples {
+    let points = warp.exterior_events[0]
+        .into_iter()
+        .chain(warp.anchors.iter().copied())
+        .chain(warp.exterior_events[1])
+        .chain([Anchor { source: warp.source.length, target: warp.target_length }]);
+    let mut previous = Anchor { source: 0, target: 0 };
+    for point in points {
+        if source <= point.source {
+            let fraction = (source - previous.source) as f64 / (point.source - previous.source) as f64;
+            return previous.target + to_samples(fraction * (point.target - previous.target) as f64);
+        }
+        previous = point;
+    }
+    warp.target_length
+}
+
+fn peer_warp(s: &Session, clip: &Clip, leader: &Warp) -> Result<Warp> {
+    if let Some(warp) = current_warp(s, clip, MOVE)? {
+        return Ok(warp);
+    }
+    let source = basis(s, clip)?;
+    if source.length != leader.source.length {
+        return Err(bad(MOVE, "the grouped audio clips must cover the same source duration"));
+    }
+    let anchors: Vec<_> = leader
+        .anchors
+        .iter()
+        .map(|pin| Anchor { source: pin.source, target: to_samples(pin.source as f64 * clip.length as f64 / source.length as f64) })
+        .collect();
+    if !valid_positions(anchors.iter().map(|pin| pin.target), clip.length) {
+        return Err(bad(MOVE, "the grouped clip is too short for the Warp anchors"));
+    }
+    Ok(Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2] })
+}
+
 pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
     let (track, clip) = selected(e, p, MOVE)?;
-    ensure_unlocked(clip, MOVE)?;
-    let s = e.session();
-    let mut warp = current_warp(s, clip, MOVE)?.ok_or_else(|| bad(MOVE, "set at least one Warp anchor before moving an exterior transient"))?;
     let (source, target) = exterior_params(e, p, MOVE)?;
+    let input_db = super::clip_stretch_input::param(p, MOVE)?;
+    let session = e.session();
+    let warp = current_warp(session, clip, MOVE)?.ok_or_else(|| bad(MOVE, "set at least one Warp anchor before moving an exterior transient"))?;
+    ensure_unlocked(clip, MOVE)?;
+    Exterior::new(&warp, clip, source, target)?;
+    let mut linked = vec![track];
+    super::edit::add_group_members(session, &mut linked, false);
+    let current = clip.start.saturating_add(warp_target(&warp, source));
+    let delta = target.saturating_sub(current);
+    let mut stashed = session.clone();
+    let mut affected = vec![clip.id];
+    for member in linked.into_iter().filter(|id| *id != track) {
+        let Some(peer) = session
+            .track(member)
+            .filter(|track| !track.inactive)
+            .and_then(|track| track.clips().iter().find(|peer| peer.is_audio() && peer.range().contains(current)))
+        else {
+            continue;
+        };
+        let map = peer_warp(session, peer, &warp)?;
+        let peer_target = peer.start.saturating_add(warp_target(&map, source)).saturating_add(delta);
+        apply_exterior(&mut stashed, member, peer, map, source, peer_target, None)?;
+        affected.push(peer.id);
+    }
+    apply_exterior(&mut stashed, track, clip, warp, source, target, input_db)?;
+    *e.session_mut() = stashed;
+    let mut result = query(e, p)?;
+    result["affected"] = json!(affected);
+    Ok(result)
+}
+
+fn apply_exterior(
+    s: &mut Session,
+    track: TrackId,
+    clip: &Clip,
+    mut warp: Warp,
+    source: Samples,
+    target: Samples,
+    input_db: Option<f64>,
+) -> Result<()> {
+    ensure_unlocked(clip, MOVE)?;
     let exterior = Exterior::new(&warp, clip, source, target)?;
     exterior.preview(s, track, clip, &warp).ensure_supported()?;
     exterior.check_timeline()?;
     ensure_space(s, track, clip, exterior.range, MOVE)?;
-    let input_db = super::clip_stretch_input::param(p, MOVE)?;
     let gain = input_db.map_or_else(|| super::clip_stretch_input::gain(s, clip.id), |db| soundcraft_dsp::db_to_gain(db as f32));
     let audio = render(s, track, clip, &warp, &exterior, gain)?;
 
@@ -631,7 +704,6 @@ pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
     warp.original_start_delta = warp.original_start_delta.saturating_add(shift);
     warp.target_length = next.length;
 
-    let s = e.session_mut();
     let source = io::add_source(s, &format!("{}-Warp", next.name), audio, None, FileFormat::Wav);
     warp.rendered = Some(source);
     let encoded = encode(&warp, MOVE)?;
@@ -646,7 +718,7 @@ pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
     store(s, id, encoded);
     s.edit.flags.insert(rendered_key(id));
     replace(s, track, next);
-    query(e, p)
+    Ok(())
 }
 
 pub(super) fn replace(s: &mut Session, track: TrackId, next: Clip) {

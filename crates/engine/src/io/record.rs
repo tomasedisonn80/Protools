@@ -65,8 +65,18 @@ pub fn take_file_samples(rate: u32, session_rate: u32) -> u64 {
 
 /// Place recorded take files as `plan` says, as one undo step ("Record").
 pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>) -> Vec<soundcraft_model::ClipId> {
+    place_recording_with_motion(e, plan, takes, &[])
+}
+
+pub fn place_recording_with_motion(
+    e: &mut Engine,
+    plan: &Recording,
+    takes: Vec<(TrackId, PathBuf)>,
+    motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
+) -> Vec<soundcraft_model::ClipId> {
+    let motion = if plan.punch.is_some() { motion } else { &[] };
     if !plan.takes.iter().any(|take| take.split_mono) {
-        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch);
+        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch, motion);
     }
     let mut tracks = Vec::new();
     for take in &plan.takes {
@@ -86,7 +96,7 @@ pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, Pa
         }
         tracks.push((take.track, groups));
     }
-    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch)
+    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch, motion)
 }
 
 /// Turn recorded take files into clips at `start`, as one undo step ("Record"); each file is the
@@ -97,7 +107,7 @@ pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, Pa
 /// `pass` (loop recording), a take becomes one clip per pass (at most 1000), each pass after the
 /// first on a new playlist.
 pub fn add_recording(e: &mut Engine, start: Samples, takes: Vec<(TrackId, PathBuf)>, pass: Option<Samples>) -> Vec<soundcraft_model::ClipId> {
-    add_recording_in(e, start, takes, pass, None)
+    add_recording_in(e, start, takes, pass, None, &[])
 }
 
 /// [`add_recording`] limited to the `punch` range: each clip is cut to it before it's placed, so
@@ -108,6 +118,7 @@ fn add_recording_in(
     takes: Vec<(TrackId, PathBuf)>,
     pass: Option<Samples>,
     punch: Option<Range>,
+    motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
 ) -> Vec<soundcraft_model::ClipId> {
     let mut tracks: Vec<(TrackId, Vec<Vec<PathBuf>>)> = Vec::new();
     for (tid, path) in takes {
@@ -116,7 +127,7 @@ fn add_recording_in(
             None => tracks.push((tid, vec![vec![path]])),
         }
     }
-    place_recording_tracks(e, start, tracks, pass, punch)
+    place_recording_tracks(e, start, tracks, pass, punch, motion)
 }
 
 fn place_recording_tracks(
@@ -125,6 +136,7 @@ fn place_recording_tracks(
     tracks: Vec<(TrackId, Vec<Vec<PathBuf>>)>,
     pass: Option<Samples>,
     punch: Option<Range>,
+    motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
 ) -> Vec<soundcraft_model::ClipId> {
     let before = e.session_arc();
     let hz = e.session().sample_rate.hz();
@@ -159,6 +171,7 @@ fn place_recording_tracks(
         out.extend(clips);
     }
     if !out.is_empty() {
+        super::recorded_motion::apply(e.session_mut(), &out, motion);
         e.push_undo("Record", before);
     }
     out

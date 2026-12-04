@@ -69,6 +69,10 @@ its rate and media.
 a constant bitrate in kbit/s, or a quality setting for variable bitrate.
 Bounce presets preserve the chosen rate control.
 
+For standalone MP3, choose an explicit constant bitrate or a quality preset.
+Quality presets select a supported constant bitrate for the chosen sample rate.
+The dialog shows the resulting bitrate and stores the choice in Bounce presets.
+
 Choose **Pack stems into one Broadcast Wave** with at least two named Bounce Mix
 sources to place each source's native channels in consecutive groups in the listed
 order. The WAV speaker mask is zero because the combined channels describe
@@ -113,6 +117,11 @@ retain their absolute time when written at the session rate.
 
 ## MIDI and notation
 
+**File › Export › Open Score in Notation App** writes the checked score parts
+to a new MusicXML file in the chosen location and opens it in the application
+selected in the dialog. SoundCraft keeps the MusicXML at that location. The app
+choice is remembered until SoundCraft closes.
+
 **Setup › MIDI › MIDI Studio** saves named MIDI input profiles with their port
 names and channel assignments. Choose a profile in a MIDI or Instrument track's
 input menu. Editing a profile updates the tracks that still use its binding.
@@ -123,6 +132,25 @@ each profile's alias, exact port name and channel (1–16, or null for all).
 existing profiles with matching names. Profiles with other names remain
 available. Files with duplicate names or unsupported versions are rejected
 before changing the destination session.
+
+**Setup › MIDI › Import MIDI Patch Names** reads a local MIDI Name Document
+(`.midnam`). The supported documents describe one device model with named
+patch banks, explicit MIDI Bank Select addresses and program numbers 0–127.
+Patch lists can appear inside a bank or be referenced by name. Imported
+definitions are stored in the session. Open **Track › MIDI Patch Names** on a MIDI
+or Instrument track to select a device, bank and program by name.
+
+**Track › MIDI Program Output** sends the default Bank Select MSB (CC 0),
+Bank Select LSB (CC 32) and Program Change on each playback start. It accepts an
+explicit hardware port and a channel from 1 to 16. Later Bank Select and Program
+Change events in clips use that same port and channel. The dialog can start
+with the address picked by name. Program output can be disabled independently
+of the saved patch name.
+
+**Setup › MIDI › External MIDI Monitor** forwards incoming MIDI channel
+messages to a fixed output port and channel. Enable or disable it independently
+of the project’s selected, monitored and armed tracks. The chosen port and
+channel remain available when monitoring is disabled.
 
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
@@ -164,6 +192,25 @@ durations, velocities and MIDI channels.
 | VST3 / Audio Units / CLAP | — (AAX only) | ✅ hosted (ahead of Pro Tools) |
 | Plug-in settings `.tfx` | read/write | ❌ (our own JSON presets per plugin) |
 
+## Shared projects
+
+**File › Shared Projects** synchronizes a SoundCraft `.scraft` file from an
+explicitly selected shared directory into a local cache folder. The shared
+directory must contain all the project's linked media. Synchronizing creates a
+complete cached snapshot and a separate local working copy. Regular Save
+updates the local working copy.
+
+**Open Offline** opens another working copy from the cached snapshot without
+reading the shared directory, even if it is still connected. The app displays
+the time of the last successful synchronization. A failed sync leaves the last
+complete snapshot available.
+
+**File › Shared Project Versions** saves names and complete media snapshots in
+the authorized shared directory. Each version keeps a stable ID and creation
+time. Restoring a version opens a new local working copy, preserving the
+previous working copy and every named version. Version history requires access
+to the shared directory.
+
 ## Revision history
 
 | Date | Change | Summary |
@@ -176,3 +223,38 @@ durations, velocities and MIDI channels.
 | 2026-10-13 | trivial | WAV: empty data chunk with trailing metadata (#466) |
 | 2026-10-13 | minor | Fade curvature round-trips in sessions with a zero default for older files. Format version and readiness estimate unchanged |
 | 2026-10-10 | major | Created: format inventory against Pro Tools 2026.4.1's declared document types and import/bounce options |
+
+### ADM Broadcast Wave import
+
+**File › Import › ADM Master** inspects RIFF, RF64 and BW64 masters containing
+integer PCM, `axml` and `chna` metadata. The preview shows the Broadcast Wave
+start when present, the declared iXML timecode rate, and the bed and object
+tracks. Import places editable managed copies at the edit cursor or at the
+Broadcast Wave timestamp. DirectSpeakers beds follow the session’s speaker
+order. Object coordinates become surround automation, with independently
+moving channels placed on separate tracks. Import is one undoable edit.
+
+The supported ADM subset covers DirectSpeakers and positioned Objects with
+explicit channel assignments. The importer reports unsupported pack types,
+ambiguous channel references, nested timed objects and alternative mixes.
+
+Enable **Apply Object Motion Only** to select existing compatible audio tracks.
+The operation replaces surround automation over the imported time span and
+keeps the destination clips, media and automation outside that span.
+
+At the master’s native sample rate, **Link to Original ADM Master** keeps one
+shared file reference. The logical channels stay aligned after saving and
+reopening. If the master moves or changes, the project reports the original
+path for each unavailable source. A portable **Save Session Copy** collects
+the logical channels into managed files while the master is available.
+
+**File › Export › Selected Tracks as ADM Master** prints the selection as
+24-bit PCM in BW64. Surround object tracks retain position automation as ADM
+metadata. Other selected tracks retain their defined speaker layouts as beds.
+The broadcast timestamp uses the selection start and the session timecode
+origin. The export opens in a new file and includes the session timecode rate.
+
+**File › Export › ADM Master and Re-renders** writes the master, a 5.1 mix,
+and a stereo fold-down from the same printed stems. All three files share the
+sample rate, range and broadcast timestamp. A failed delivery leaves previously
+existing files intact and removes this delivery’s partial outputs.

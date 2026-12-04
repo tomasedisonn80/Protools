@@ -154,6 +154,40 @@ pub fn open_session(e: &mut Engine, path: impl AsRef<Path>) -> Result<Vec<String
     load_session(e, path.as_ref(), None)
 }
 
+/// Open a session from transfer storage only after a self-contained playback copy is written.
+pub(crate) fn open_transfer_session(e: &mut Engine, source: &Path, playback_root: &Path) -> Result<PathBuf> {
+    if cfg!(target_arch = "wasm32") {
+        return Err(EngineError::Io("Transferring a session requires the desktop filesystem.".into()));
+    }
+    let source = super::canonical_path(source)?;
+    let playback_root = super::canonical_path(playback_root)?;
+    let source_parent = source.parent().ok_or_else(|| EngineError::Io("Choose a session in a transfer folder.".into()))?;
+    if playback_root.starts_with(source_parent) {
+        return Err(EngineError::Io("Choose playback storage outside the source session folder.".into()));
+    }
+    let name = source.file_stem().and_then(OsStr::to_str).ok_or_else(|| EngineError::Io("Choose a named session file.".into()))?;
+    let name = super::sanitize_name(name);
+    let folder = playback_root.join(&name);
+    let output = folder.join(format!("{name}.{}", soundcraft_model::SESSION_EXTENSION));
+    let path = output.to_str().ok_or_else(|| EngineError::Io("The playback path must be valid Unicode.".into()))?;
+
+    let mut donor = Engine::default();
+    let missing = open_session(&mut donor, &source)?;
+    if let Some(first_missing) = missing.first() {
+        return Err(EngineError::Io(format!("Could not copy the session with missing media: {first_missing}")));
+    }
+
+    let mut created = MediaWrites::default();
+    created.mkdir(&folder, true)?;
+    let settings = SaveOptions { pictures: true, preserve_compatible: true, complete_audio: true, exclusive_file: true, ..Default::default() };
+    let (session, _, ready) = write_session_files(donor.session(), path, settings)?;
+    created.commit();
+    e.replace_session(session);
+    e.path = ready.to_str().map(str::to_owned);
+    e.mark_clean();
+    Ok(ready)
+}
+
 /// [`open_session`], following the media paths in it as if they were stored in the session file
 /// `links` (crash recovery: the session written beside the autosave, its paths from the original).
 pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> Result<Vec<String>> {
@@ -202,12 +236,15 @@ fn load_session_media(mut s: Session, path: &Path, links: &Path) -> (Session, Ve
     let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut missing = Vec::new();
     let mut files = DecodedFiles::new();
+    let mut adm = super::adm_link::DecodeCache::default();
     let deferred = super::elastic_copy::sources(&s);
     for src in &s.sources {
         if deferred.contains_key(&src.id) {
             continue;
         }
-        let decoded = if let Some(digest) = super::native_source::digest(&s, src.id) {
+        let decoded = if let Some(channels) = super::adm_link::stored(&s, src.id) {
+            adm.load(channels, src, links)
+        } else if let Some(digest) = super::native_source::digest(&s, src.id) {
             stored_path(&src.path, links).map_err(|why| format!("{}: {why}", src.path)).and_then(|path| {
                 let bytes = super::native_source::verified_bytes(&path, digest).map_err(|error| error.to_string())?;
                 decode_source(&bytes, path.extension().and_then(OsStr::to_str), s.sample_rate.hz())

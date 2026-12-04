@@ -11,7 +11,7 @@ pub(crate) use conform::expand_field_recorder;
 pub(crate) use matching::replace_field_recorder_channel;
 pub use matching::{FieldRecorderChannel, FieldRecorderMatches, FieldRecorderRecording, field_recorder_matches};
 
-const MAX_IXML_BYTES: usize = 256 * 1024;
+pub(super) const MAX_IXML_BYTES: usize = 256 * 1024;
 const MAX_SAVED_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,7 +61,10 @@ pub(super) fn parse_wave(bytes: &[u8], channels: u16) -> Option<FieldRecorderMet
     if !matches!(bytes.get(..4), Some(b"RIFF" | b"RF64")) || bytes.get(8..12)? != b"WAVE" {
         return None;
     }
-    let xml = super::pcm_depth::descriptor(bytes, b"iXML", u32::from_le_bytes)?;
+    parse_ixml(super::pcm_depth::descriptor(bytes, b"iXML", u32::from_le_bytes)?, channels)
+}
+
+pub(super) fn parse_ixml(xml: &[u8], channels: u16) -> Option<FieldRecorderMetadata> {
     if xml.len() > MAX_IXML_BYTES {
         return None;
     }
