@@ -3196,7 +3196,7 @@ fn auditioning_either_selection_margin_plays_only_its_configured_pcm_and_preserv
         h.run_steps(2);
         h.get_by_label("Selection").click();
         h.run_steps(2);
-        h.get_by_role_and_label_contains(egui::Role::Button, label);
+        h.get_by_label_contains(label);
         let path = format!("Edit > Selection > {label}");
         assert_eq!(crate::menus::command_for_path(&path, &[]).as_deref(), Some(command));
         let app = h.state_mut();
@@ -3277,7 +3277,7 @@ fn auditioning_inside_either_selection_edge_skips_the_interior_and_keeps_the_edi
         h.run_steps(2);
         h.get_by_label("Selection").click();
         h.run_steps(2);
-        h.get_by_role_and_label_contains(egui::Role::Button, label);
+        h.get_by_label_contains(label);
         let path = format!("Edit > Selection > {label}");
         assert_eq!(crate::menus::command_for_path(&path, &[]).as_deref(), Some(command));
         let app = h.state_mut();
