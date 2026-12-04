@@ -2,6 +2,7 @@
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
         "Resume Last Latch Pass" => "Reanudar la última pasada de Latch",
+        "Make Highest Priority" => "Dar la máxima prioridad",
         "Suspend Groups" => "Suspender grupos",
         "Import Volume Automation" => "Importar automatización de volumen",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales.",

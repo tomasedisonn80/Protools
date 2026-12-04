@@ -2078,6 +2078,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Surround position for {name}, {location}" => "{location}中{name}的环绕声位置",
         "Suspend Automation" => "暂停自动化",
         "Suspend Groups" => "暂停编组联动",
+        "Make Highest Priority" => "设为最高优先级",
         "Swatch {} RGB {}, {}, {}" => "色样 {} RGB {}, {}, {}",
         "Swing %" => "摇摆 %",
         "Swing (%)" => "摇摆 (%)",

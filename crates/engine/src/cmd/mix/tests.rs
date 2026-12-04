@@ -655,6 +655,38 @@ fn linked_faders_recover_their_offset_and_pcm_after_hitting_the_ceiling() {
     assert_eq!(render(&e), original);
 }
 
+#[test]
+fn overlapping_mix_groups_move_a_shared_fader_once_using_the_groups_own_priority() {
+    let mut session = Session::default();
+    let [a, b, shared, other] = ["First fader", "Second fader", "Shared audio", "Other member"]
+        .map(|name| session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name)));
+    let audio = AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.10; 512]] };
+    let source = crate::io::add_source(&mut session, "Shared audio fixture", audio, None, soundcraft_model::FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Shared tone", source, 0, 0, 512);
+    crate::edit::place_clip(&mut session, shared, clip);
+    let mut e = Engine::new(session);
+    for (track, db) in [(a, -12.0), (b, -6.0), (shared, -18.0), (other, -20.0)] {
+        e.execute("mix.volume", &json!({"track": track, "db": db})).unwrap();
+    }
+    for (name, tracks) in [("Unrelated highest", [a, other]), ("Earlier contender", [b, shared]), ("Later contender", [a, shared])] {
+        e.execute("track.group", &json!({"name": name, "tracks": tracks, "mix_controls": ["volume"]})).unwrap();
+    }
+    let levels = |e: &Engine| [a, b, shared, other].map(|id| e.session().track(id).unwrap().mixer.volume_db);
+    let render = |e: &Engine| soundcraft_mix::render_range(e.session(), Range::new(0, 512), 64);
+    let apply = json!({"tracks": [a, b], "db": 0.0});
+    e.execute("mix.volume", &apply).unwrap();
+    assert_eq!(levels(&e), [0.0, 0.0, -12.0, -8.0]);
+    let earlier = render(&e)[0][200];
+    assert!(earlier > 0.0);
+    e.execute("edit.undo", &json!({})).unwrap();
+    let order = e.execute("track.group_prioritize", &json!({"group": "Later contender"})).unwrap();
+    assert_eq!(order["priority"], 1);
+    e.execute("mix.volume", &apply).unwrap();
+    assert_eq!(levels(&e), [0.0, 0.0, -6.0, -8.0]);
+    let later = render(&e)[0][200];
+    assert!((later / earlier - 10_f32.powf(6.0 / 20.0)).abs() < 1e-6);
+}
+
 /// The fader stops at +12 dB; the reply says what each track got, and when a value was held at a stop.
 #[test]
 fn volume_held_at_the_fader_stop_is_reported() {

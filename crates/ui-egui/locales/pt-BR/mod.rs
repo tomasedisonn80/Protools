@@ -1260,6 +1260,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Commit Preview" => "Aplicar prévia",
         "Delete Active Groups" => "Excluir grupos ativos",
         "Suspend Groups" => "Suspender grupos",
+        "Make Highest Priority" => "Dar a prioridade mais alta",
         "Destination timecode" => "Código de tempo de destino",
         "Destination track" => "Faixa de destino",
         "Donor playlists replace the destination playlists." => "As listas de reprodução de origem substituem as listas de destino.",

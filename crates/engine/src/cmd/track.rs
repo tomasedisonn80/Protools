@@ -53,6 +53,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.group_all", "Link Same-Type Tracks", [], None, "{active?: bool — toggle by default}", always, toggle_all_group),
         cmd!("track.group_suspend", "Suspend Groups", [], None, "{suspended?: bool — toggle by default}", always, suspend_groups),
         cmd!(
+            "track.group_prioritize",
+            "Make Highest Priority",
+            [],
+            None,
+            "{group: id|name} — move the group above other groups",
+            always,
+            prioritize_group
+        ),
+        cmd!(
             "track.group_modify",
             "Modify Group",
             [],
@@ -597,6 +606,18 @@ fn suspend_groups(e: &mut Engine, p: &Value) -> Result<Value> {
         e.session_mut().edit.set_flag(FLAG, suspended);
     }
     Ok(json!({"suspended": suspended}))
+}
+
+fn prioritize_group(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.group_prioritize";
+    let id = find_group(e, p, CMD)?;
+    let index = e.session().groups.iter().position(|group| group.id == id).ok_or_else(|| bad(CMD, "unknown `group`"))?;
+    if index != 0 {
+        let groups = &mut e.session_mut().groups;
+        let group = groups.remove(index);
+        groups.insert(0, group);
+    }
+    Ok(json!({"group": id, "priority": 1}))
 }
 
 /// Change an existing group's name, membership and Edit/Mix linking. Omitted fields keep their value.
