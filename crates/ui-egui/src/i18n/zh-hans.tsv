@@ -1130,6 +1130,7 @@ automation	trim	微调
 	MIDI Merge	MIDI 合并
 	Main Output Format	主输出格式
 	Move Clips	移动片段
+	Copy Insert	复制插入插件
 	Move Insert	移动插入
 	Move Notes	移动音符
 	Move Track	移动轨道

@@ -44,7 +44,10 @@ impl SoundApp {
         if id.starts_with("session.save") {
             self.prepare_session_save(id, &mut params);
         }
-        if id.starts_with("session.save") || id.starts_with("file.bounce") || id == "track.save_preset" {
+        if id.starts_with("session.save")
+            || id.starts_with("file.bounce")
+            || matches!(id, "track.save_preset" | "mix.insert_move" | "mix.insert_copy")
+        {
             // Third-party plugins keep state the session can't see: store it first.
             self.capture_plugin_states();
         }

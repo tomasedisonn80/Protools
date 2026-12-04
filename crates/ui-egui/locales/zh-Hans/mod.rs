@@ -435,6 +435,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Copy" => "复制",
         "Copy Audio Source into Project" => "将音频源复制到项目",
         "Copy Group Membership" => "复制组成员关系",
+        "Copy Insert" => "复制插入插件",
         "Copy Markers in Range" => "复制范围内的标记",
         "Copy Selection to..." => "复制选区到...",
         "Copy Sends" => "复制发送",

@@ -1952,6 +1952,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Mix Window View" => "Visualização da janela de mixagem",
         "Modify Group" => "Modificar grupo",
         "Move Clips" => "Mover clipes",
+        "Copy Insert" => "Copiar inserção",
         "Move Insert" => "Mover insert",
         "Move Notes" => "Mover notas",
         "Move Track" => "Mover faixa",

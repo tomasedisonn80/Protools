@@ -725,6 +725,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Move Edit Right" => "Déplacer l'édition à droite",
         "Move Edit Selection To Marker Lane Above" => "Déplacer la sélection vers la voie de marqueurs au-dessus",
         "Move Edit Selection To Marker Lane Below" => "Déplacer la sélection vers la voie de marqueurs en dessous",
+        "Copy Insert" => "Copier l’insert",
         "Move Insert" => "Déplacer l'insert",
         "Move Notes" => "Déplacer les notes",
         "Move Selection to..." => "Déplacer la sélection vers...",

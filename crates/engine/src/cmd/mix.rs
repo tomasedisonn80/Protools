@@ -12,6 +12,7 @@ use soundcraft_model::{
 };
 
 mod convolution;
+mod insert_transfer;
 mod session_presets;
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -281,7 +282,18 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             insert_params
         ),
-        cmd!("mix.insert_move", "Move Insert", [], None, "{track?, from, to}", has_selection, insert_move),
+        cmd!(
+            "mix.insert_move",
+            "Move Insert",
+            [],
+            None,
+            "{track?, from, to, to_track?} (cross-track destination must be empty)",
+            has_selection,
+            |e, p| insert_transfer::run(e, p, false)
+        ),
+        cmd!("mix.insert_copy", "Copy Insert", [], None, "{track?, from, to, to_track?} (destination must be empty)", has_selection, |e, p| {
+            insert_transfer::run(e, p, true)
+        }),
         cmd!(
             "mix.send",
             "Assign Send",
@@ -1239,37 +1251,6 @@ fn insert_params(e: &mut Engine, p: &Value) -> Result<Value> {
         ins.preset = name;
     }
     Ok(json!({"set": n}))
-}
-
-fn insert_move(e: &mut Engine, p: &Value) -> Result<Value> {
-    let t = tracks_required(e, "mix.insert_move", p)?.first().copied().ok_or_else(|| bad("mix.insert_move", "no track"))?;
-    let from = slot_of(p, "from", INSERT_SLOTS).ok_or_else(|| bad("mix.insert_move", "`from` slot"))?;
-    let to = slot_of(p, "to", INSERT_SLOTS).ok_or_else(|| bad("mix.insert_move", "`to` slot"))?;
-    let s = e.session_mut();
-    if let Some(tr) = s.track_mut(t) {
-        tr.mixer.inserts.swap(from, to);
-        if from != to {
-            let from_key = sidechain::insert_key(&s.edit, t, from);
-            let to_key = sidechain::insert_key(&s.edit, t, to);
-            sidechain::set_insert_key(&mut s.edit, t, from, to_key);
-            sidechain::set_insert_key(&mut s.edit, t, to, from_key);
-            let src = plugin_automation_arm_prefix(t, from);
-            let dst = plugin_automation_arm_prefix(t, to);
-            let mut moved = Vec::new();
-            s.edit.flags.retain(|key| {
-                if let Some(param) = key.strip_prefix(&src) {
-                    moved.push(format!("{dst}{param}"));
-                } else if let Some(param) = key.strip_prefix(&dst) {
-                    moved.push(format!("{src}{param}"));
-                } else {
-                    return true;
-                }
-                false
-            });
-            s.edit.flags.extend(moved);
-        }
-    }
-    Ok(json!({}))
 }
 
 fn send(e: &mut Engine, p: &Value) -> Result<Value> {
