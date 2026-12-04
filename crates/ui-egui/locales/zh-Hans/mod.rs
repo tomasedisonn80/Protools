@@ -768,6 +768,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Import Audio" => "导入音频",
         "Import Configuration" => "导入配置",
         "Import MIDI" => "导入 MIDI",
+        "Import MIDI markers" => "导入 MIDI 标记",
         "Import Timed Text" => "导入定时文本",
         "Import Track Presets" => "导入轨道预设",
         "Import bounce into session" => "将导出的混音导入会话",

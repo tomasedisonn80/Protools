@@ -242,6 +242,7 @@ pub enum Dialog {
         track_kind: &'static str,
         tempo_map: bool,
         key_signatures: bool,
+        markers: bool,
     },
     ImportVideo {
         path: String,
@@ -2292,7 +2293,7 @@ fn relink_audio_form(
 }
 
 fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
-    let Dialog::ImportMidi { path, split_channels, track_kind, tempo_map, key_signatures } = dialog else { return None };
+    let Dialog::ImportMidi { path, split_channels, track_kind, tempo_map, key_signatures, markers } = dialog else { return None };
     let choices = [
         ("instrument", crate::localization::text("Instrument tracks")),
         ("midi", crate::localization::text("MIDI tracks")),
@@ -2307,10 +2308,12 @@ fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
     crate::widgets::checkbox(ui, split_channels, crate::localization::text("Split format 0 by MIDI channel"));
     crate::widgets::checkbox(ui, tempo_map, crate::localization::text("Import tempo and meter"));
     crate::widgets::checkbox(ui, key_signatures, crate::localization::text("Import key signatures"));
+    crate::widgets::checkbox(ui, markers, crate::localization::text("Import MIDI markers"));
     path_prompt_form(app, ui, "file.import_midi", path, "path", enter).map(|(cmd, mut params)| {
         params["split_channels"] = json!(split_channels);
         params["tempo_map"] = json!(tempo_map);
         params["key_signatures"] = json!(key_signatures);
+        params["markers"] = json!(markers);
         params["track_kind"] = json!(track_kind);
         (cmd, params)
     })
@@ -4246,6 +4249,53 @@ mod tests {
                 .and_then(|entry| entry.video.as_ref())
                 .is_some_and(|video| video.color == Some(ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: true }))
         }));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_import_dialog_keeps_named_markers_at_their_musical_positions() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_midi::{PPQ, Smf, write_smf};
+
+        let markers = std::env::temp_dir().join(format!("sc-midi-markers-{}.mid", std::process::id()));
+        let smf = Smf { markers: vec![(0, "Pickup".into()), (3 * PPQ, "Chorus".into())], ..Default::default() };
+        std::fs::write(&markers, write_smf(&smf).unwrap()).unwrap();
+        let picked = markers.clone();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(Engine::default(), None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_midi", "File > Import > MIDI...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Import MIDI markers").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(3);
+
+        let engine = &mut h.state_mut().engine;
+        assert!(engine.session().tracks.is_empty());
+        let initial = engine.session().markers.clone();
+        assert_eq!(initial.iter().map(|m| (m.name.as_str(), m.start)).collect::<Vec<_>>(), [("Pickup", 0), ("Chorus", 72_000)]);
+        assert!(initial.iter().all(|marker| soundcraft_engine::cmd::marker_is_musical(engine.session(), marker.id)));
+        let again = engine.execute("file.import_midi", &json!({"path": markers, "markers": true})).unwrap();
+        assert_eq!(again["markers"], json!([]));
+        assert_eq!(&engine.session().markers, &initial);
+        engine.execute("event.tempo", &json!({"at": 0, "bpm": 60})).unwrap();
+        let current = &engine.session().markers;
+        assert_eq!(
+            current.iter().map(|m| (m.name.as_str(), m.start, m.id)).collect::<Vec<_>>(),
+            [("Pickup", 0, initial[0].id), ("Chorus", 144_000, initial[1].id)]
+        );
+        std::fs::remove_file(markers).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]

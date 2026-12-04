@@ -1,14 +1,15 @@
 use super::{ChannelFormat, Clip, ClipContent, Engine, EngineError, Result, Samples, TrackId, TrackKind};
 
 use soundcraft_midi::{Sequence, SmfTrack};
-use soundcraft_model::ClipId;
-use std::collections::BTreeMap;
+use soundcraft_model::{ClipId, MarkerId, MarkerKind};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Most meter changes a MIDI file may bring into the tempo map; scores have a handful.
 pub(super) const MAX_MIDI_METERS: usize = 10_000;
 /// Most tempo changes a MIDI file may bring into the tempo map: conversions walk the tempo events.
 pub(super) const MAX_MIDI_TEMPOS: usize = 10_000;
 const MAX_MIDI_KEYS: usize = 10_000;
+const MAX_MIDI_MARKERS: usize = 2_048;
 /// Most MIDI tracks a MIDI file may create in the session.
 pub(super) const MAX_MIDI_TRACKS: usize = 512;
 
@@ -33,6 +34,7 @@ pub(crate) struct MidiImportOptions {
     pub split_channels: bool,
     pub destination: MidiImportDestination,
     pub key_signatures: bool,
+    pub markers: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -47,6 +49,7 @@ pub(crate) enum MidiImportDestination {
 pub(crate) struct MidiImport {
     pub tracks: Vec<TrackId>,
     pub clips: Vec<ClipId>,
+    pub markers: Vec<MarkerId>,
 }
 
 pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool, options: MidiImportOptions) -> Result<MidiImport> {
@@ -105,6 +108,7 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
     let base_tick = tempo.samples_to_ticks(at, s.sample_rate);
     let keys =
         options.key_signatures.then(|| prepare_midi_keys(&smf.key_sigs, &tempo, s.sample_rate, base_tick, at)).transpose()?.unwrap_or_default();
+    let markers = options.markers.then(|| prepare_midi_markers(&smf.markers, &tempo, s, base_tick, at)).transpose()?.unwrap_or_default();
     let mut clips = Vec::new();
     for (i, tr) in smf.tracks.iter().enumerate() {
         if tr.sequence.notes.is_empty() && tr.sequence.ctrls.is_empty() {
@@ -127,6 +131,11 @@ pub(crate) fn import_midi(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: 
         s.key_signatures.sort_by_key(|(start, _)| *start);
     }
     let mut out = MidiImport::default();
+    for (start, name) in markers {
+        let marker = s.add_marker(&name, MarkerKind::Marker, start, start);
+        crate::cmd::set_marker_ticks(s, marker);
+        out.markers.push(marker);
+    }
     for (i, tr, len) in clips {
         let mut name = if tr.name.trim().is_empty() { format!("MIDI {}", i + 1) } else { tr.name.clone() };
         soundcraft_model::truncate_chars(&mut name, soundcraft_model::MAX_NAME_CHARS);
@@ -169,6 +178,37 @@ fn midi_import_track(session: &mut soundcraft_model::Session, kind: TrackKind, n
         track.instrument = Some(soundcraft_model::Insert::new(if drums { "drum_synth" } else { "subtractive_synth" }));
     }
     id
+}
+
+fn prepare_midi_markers(
+    events: &[(i64, String)],
+    tempo: &soundcraft_time::TempoMap,
+    session: &soundcraft_model::Session,
+    base_tick: i64,
+    at: Samples,
+) -> Result<Vec<(Samples, String)>> {
+    if events.len() > MAX_MIDI_MARKERS {
+        return Err(EngineError::Io(format!("MIDI file: more than {MAX_MIDI_MARKERS} markers")));
+    }
+    let mut known: BTreeSet<_> = session
+        .markers
+        .iter()
+        .filter(|marker| marker.ruler == 1 && marker.kind == MarkerKind::Marker)
+        .map(|marker| (marker.start, marker.name.clone()))
+        .collect();
+    let mut markers = Vec::new();
+    for (tick, name) in events {
+        let start = tempo.tick_to_samples(base_tick.saturating_add(*tick), session.sample_rate).max(at);
+        if start > soundcraft_time::MAX_POSITION {
+            return Err(EngineError::Io("A MIDI marker is beyond the session timeline".into()));
+        }
+        let mut name = name.trim().to_string();
+        soundcraft_model::truncate_chars(&mut name, soundcraft_model::MAX_NAME_CHARS);
+        if !name.is_empty() && known.insert((start, name.clone())) {
+            markers.push((start, name));
+        }
+    }
+    Ok(markers)
 }
 
 fn prepare_midi_keys(

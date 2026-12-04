@@ -164,7 +164,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "MIDI...",
             ["File", "Import"],
             Some("Cmd+Alt+I"),
-            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi|clip_list (default instrument), key_signatures?: false}",
+            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi|clip_list (default instrument), key_signatures?: false, markers?: false}",
             always,
             |e, p| {
                 let path = str_param(p, "path").ok_or_else(|| bad("file.import_midi", "`path` required"))?.to_string();
@@ -181,13 +181,17 @@ pub fn specs() -> Vec<CommandSpec> {
                     split_channels: bool_or(p, "split_channels", false),
                     destination,
                     key_signatures: bool_or(p, "key_signatures", false),
+                    markers: bool_or(p, "markers", false),
                 };
                 let imported = crate::io::import_midi(e, &bytes, at, bool_or(p, "tempo_map", true), options)?;
+                let mut result = json!({"tracks": imported.tracks});
                 if destination == MidiImportDestination::ClipList {
-                    Ok(json!({"tracks": imported.tracks, "clips": imported.clips}))
-                } else {
-                    Ok(json!({"tracks": imported.tracks}))
+                    result["clips"] = json!(imported.clips);
                 }
+                if options.markers {
+                    result["markers"] = json!(imported.markers);
+                }
+                Ok(result)
             }
         ),
         cmd!(
