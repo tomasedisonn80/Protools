@@ -2592,3 +2592,8 @@ automation	trim	微调
 	Forward	正向
 	Alternating	往返
 	Play forward and then backward without repeating the endpoints.	先正向再反向播放，首尾步不重复。
+	Copy batch {id} progress	复制批次 {id} 的进度
+	Copy batch {id}	复制批次 {id}
+	Priority copy {source}	优先复制 {source}
+	{name} (picture)	{name}（画面）
+	Place Picture at Edit Selection	将画面放置在编辑选区

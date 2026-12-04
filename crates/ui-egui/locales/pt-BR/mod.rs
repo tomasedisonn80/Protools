@@ -1,6 +1,19 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Copy batch {id} progress" => "Progresso do lote de cópias {id}",
+        "Copy batch {id}" => "Lote de cópias {id}",
+        "Priority copy {source}" => "Cópia prioritária de {source}",
+        "{name} (picture)" => "{name} (vídeo)",
+        "Place Picture at Edit Selection" => "Colocar vídeo na seleção de edição",
+        "Subdivision {value}" => "Subdivisão {value}",
+        "Subdivision for Pad {note} · {value}" => "Subdivisão do pad {note} · {value}",
+        "Direction {value}" => "Direção {value}",
+        "Direction for Pad {note} · {value}" => "Direção do pad {note} · {value}",
+        "1/4 triplet" => "Tercina de semínimas",
+        "1/8 triplet" => "Tercina de colcheias",
+        "1/16 triplet" => "Tercina de semicolcheias",
+        "1/32 triplet" => "Tercina de fusas",
         "Mute Beds" => "Silenciar leitos",
         "Mute Objects" => "Silenciar objetos",
         "Commit Height Automation" => "Consolidar automação de altura",
