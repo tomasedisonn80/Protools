@@ -38,7 +38,7 @@ pub(crate) fn unfreeze_track(s: &mut Session, id: TrackId) {
     if let Some(source) = source
         && s.clips_using(source).next().is_none()
         && !s.tracks.iter().any(|track| track.instrument.as_ref().and_then(|instrument| instrument.sample) == Some(source))
-        && !s.room_tone.is_some_and(|tone| tone.source == source)
+        && s.room_tone.is_none_or(|tone| tone.source != source)
         && !s.tracks.iter().any(|track| freeze::cache(s, track).is_some_and(|cache| cache.source == source))
     {
         s.sources.retain(|entry| entry.id != source);
