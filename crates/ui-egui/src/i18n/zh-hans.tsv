@@ -2293,3 +2293,12 @@ automation	trim	微调
 	Beats Only	仅显示拍点
 	Beats and Subdivisions	显示拍点及细分
 	Timeline triggers: {}	时间线触发点：{}
+	Generate Tempo Map from Triggers	根据触发点生成速度图
+	Edit Trigger Assignments	编辑触发点的拍号位置
+	Generate Tempo Map	生成速度图
+	Approve trigger {}	批准触发点 {}
+	Trigger {} bar	触发点 {} 的小节
+	Trigger {} beat	触发点 {} 的拍
+	Tempo map generated from {} triggers	已根据 {} 个触发点生成速度图
+	Bar	小节
+	Beat	拍

@@ -144,3 +144,46 @@ fn beat_analysis_shows_the_beat_or_subdivision_trigger_set_on_the_timeline_witho
     harness.run_steps(2);
     harness.get_by_label("Timeline triggers: 6");
 }
+
+#[test]
+fn corrected_beat_assignment_maps_the_original_hit_without_moving_the_audio_edit() {
+    use soundcraft_model::BeatAnchors;
+    use soundcraft_time::{BarBeat, TICKS_PER_QUARTER};
+    let mut audio = vec![0.0; 120_000];
+    for at in [47_000, 71_900, 97_100] {
+        sine_burst(&mut audio, at, 440.0);
+    }
+    let mut harness = audio_analysis_harness(audio);
+    let before = harness.state().engine.session_arc();
+    let history = harness.state().engine.undo_history();
+    let report = analyze(&mut harness);
+    let hits: Vec<i64> = report["beats"].as_array().unwrap().iter().map(|value| value.as_i64().unwrap()).collect();
+    assert_eq!(hits.len(), 3, "{report}");
+    assert!(hits[0].abs_diff(47_000) < 480);
+
+    harness.get_by_role_and_label(Role::CheckBox, "Edit Trigger Assignments").click();
+    harness.run_steps(3);
+    harness.get_by_role_and_label(Role::SpinButton, "Trigger 1 beat").set_value_accesskit(2.0);
+    harness.run_steps(2);
+    assert!(std::sync::Arc::ptr_eq(&before, &harness.state().engine.session_arc()));
+    assert_eq!(history, harness.state().engine.undo_history());
+
+    harness.get_by_role_and_label(Role::Button, "Generate Tempo Map").click();
+    harness.run_steps(3);
+    harness.get_by_label("Tempo map generated from 3 triggers");
+    let after = harness.state().engine.session_arc();
+    let allocated = after.beat_anchors();
+    assert_eq!(allocated.iter().map(|anchor| anchor.sample).collect::<Vec<_>>(), hits);
+    assert_eq!(after.tempo.bar_beat_at_tick(allocated[0].tick), BarBeat { bar: 1, beat: 2, tick: 0 });
+    assert_eq!(allocated[0].tick, TICKS_PER_QUARTER);
+    for anchor in allocated {
+        assert_eq!(after.tempo.tick_to_samples(anchor.tick, after.sample_rate), anchor.sample);
+    }
+    let (a, b) = (&before.tracks[0].playlists[0].clips[0], &after.tracks[0].playlists[0].clips[0]);
+    assert_eq!((a.id, a.start, a.len), (b.id, b.start, b.len));
+    let source = before.sources[0].id;
+    assert!(std::sync::Arc::ptr_eq(before.pool.get(source).unwrap(), after.pool.get(source).unwrap()));
+    assert!(after.markers.is_empty());
+    harness.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(harness.state().engine.session().tempo, before.tempo);
+}

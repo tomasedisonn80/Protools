@@ -1,7 +1,7 @@
 use crate::{SoundApp, localization};
-use serde_json::Value;
-use soundcraft_model::Session;
-use soundcraft_time::{Range, Samples};
+use serde_json::{Value, json};
+use soundcraft_model::{Session, TrackId};
+use soundcraft_time::{MAX_POSITION, Range, Samples};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum TriggerDetail {
@@ -25,7 +25,17 @@ impl TriggerDetail {
 pub(super) struct BeatPreview {
     document: u64,
     selection: Range,
-    cues: Vec<(Samples, bool)>,
+    tracks: Vec<TrackId>,
+    cues: Vec<Cue>,
+}
+
+#[derive(Clone, Debug)]
+struct Cue {
+    sample: Samples,
+    on_beat: bool,
+    approved: bool,
+    bar: i64,
+    beat: i64,
 }
 
 impl BeatPreview {
@@ -33,13 +43,30 @@ impl BeatPreview {
         let selection = session.edit.selection;
         let source = &report["source_meter"];
         let source_beats = source["numerator"].as_u64().zip(source["bars"].as_u64()).map(|(beats, bars)| beats * bars);
+        let mut approved_beat = None;
         let cues = report["beats"]
             .as_array()?
             .iter()
             .filter_map(Value::as_i64)
-            .map(|sample| (sample, near_full_beat(session, selection, sample, source_beats)))
+            .map(|sample| {
+                let on_beat = near_full_beat(session, selection, sample, source_beats);
+                let (bar, beat) = nearest_project_beat(session, sample);
+                let approved = on_beat && approved_beat != Some((bar, beat));
+                if approved {
+                    approved_beat = Some((bar, beat));
+                }
+                Cue { sample, on_beat, approved, bar, beat }
+            })
             .collect();
-        Some(Self { document, selection, cues })
+        Some(Self { document, selection, tracks: session.edit.selected_tracks.iter().copied().collect(), cues })
+    }
+
+    fn matches(&self, app: &SoundApp) -> bool {
+        let edit = &app.engine.session().edit;
+        app.ui.show_beat_detective
+            && self.document == app.doc_epoch
+            && self.selection == edit.selection
+            && self.tracks.iter().eq(edit.selected_tracks.iter())
     }
 }
 
@@ -48,10 +75,20 @@ pub(crate) fn timeline_triggers(app: &SoundApp) -> impl Iterator<Item = (Samples
     app.ops
         .beat_preview
         .as_ref()
-        .filter(|preview| app.ui.show_beat_detective && preview.document == app.doc_epoch && preview.selection == app.engine.session().edit.selection)
+        .filter(|preview| preview.matches(app))
         .into_iter()
-        .flat_map(|preview| preview.cues.iter().copied())
-        .filter(move |&(_, on_beat)| include_subdivisions || on_beat)
+        .flat_map(|preview| &preview.cues)
+        .filter(move |cue| include_subdivisions || cue.on_beat)
+        .map(|cue| (cue.sample, cue.on_beat))
+}
+
+fn nearest_project_beat(session: &Session, sample: Samples) -> (i64, i64) {
+    let map = &session.tempo;
+    let tick = map.samples_to_ticks(sample, session.sample_rate);
+    let current = map.bar_beat_at_tick(tick);
+    let period = map.meter_at_tick(tick).ticks_per_beat().max(1);
+    let beat = if current.tick < period / 2 { current } else { map.bar_beat_at_tick(tick + period - current.tick) };
+    (beat.bar.saturating_add(session.bar_number_offset()), beat.beat)
 }
 
 fn near_full_beat(session: &Session, selection: Range, sample: Samples, source_beats: Option<u64>) -> bool {
@@ -68,7 +105,7 @@ fn near_full_beat(session: &Session, selection: Range, sample: Samples, source_b
 }
 
 pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
-    if app.ops.beat_preview.is_none() {
+    if app.ops.beat_preview.as_ref().is_none_or(|preview| !preview.matches(app)) {
         return;
     }
     egui::ComboBox::new("beat_trigger_detail", localization::text("Timeline Trigger Detail"))
@@ -80,4 +117,49 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
         });
     let visible = timeline_triggers(app).count();
     ui.label(localization::format_positional("Timeline triggers: {}", &[localization::Arg::new(&visible)]));
+    crate::widgets::checkbox(ui, &mut app.ops.beat_edit_assignments, localization::text("Edit Trigger Assignments"));
+    if app.ops.beat_edit_assignments {
+        edit_assignments(app, ui);
+    }
+}
+
+fn edit_assignments(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let Some(preview) = app.ops.beat_preview.as_mut() else { return };
+    let row_height = ui.spacing().interact_size.y;
+    egui::ScrollArea::vertical().max_height(150.0).id_salt("beat_trigger_assignments").show_rows(ui, row_height, preview.cues.len(), |ui, range| {
+        for (index, cue) in preview.cues.iter_mut().enumerate().skip(range.start).take(range.len()) {
+            assignment_row(ui, index + 1, cue);
+        }
+    });
+    let n = preview.cues.iter().filter(|cue| cue.approved).count();
+    if ui.add_enabled(n >= 2, egui::Button::new(localization::text("Generate Tempo Map"))).clicked() {
+        let triggers = preview
+            .cues
+            .iter()
+            .filter(|cue| cue.approved)
+            .map(|cue| json!({"sample": cue.sample, "bar": cue.bar, "beat": cue.beat}))
+            .collect::<Vec<_>>();
+        let selection = preview.selection;
+        app.ops.beat_map_status =
+            match app.run("event.tempo_map_from_triggers", json!({"start": selection.start, "end": selection.end, "triggers": triggers})) {
+                Ok(_) => localization::format_positional("Tempo map generated from {} triggers", &[localization::Arg::new(&n)]),
+                Err(message) => localization::error_text(&message),
+            };
+    }
+    if !app.ops.beat_map_status.is_empty() {
+        ui.label(&app.ops.beat_map_status);
+    }
+}
+
+fn assignment_row(ui: &mut egui::Ui, index: usize, cue: &mut Cue) {
+    use localization::{Arg, format_positional, text};
+    ui.horizontal(|ui| {
+        crate::widgets::checkbox(ui, &mut cue.approved, format_positional("Approve trigger {}", &[Arg::new(&index)]));
+        ui.label(cue.sample.to_string());
+        ui.label(text("Bar"));
+        ui.add(egui::DragValue::new(&mut cue.bar).range(-MAX_POSITION..=MAX_POSITION))
+            .accessible_name(format_positional("Trigger {} bar", &[Arg::new(&index)]));
+        ui.label(text("Beat"));
+        ui.add(egui::DragValue::new(&mut cue.beat).range(1..=64)).accessible_name(format_positional("Trigger {} beat", &[Arg::new(&index)]));
+    });
 }

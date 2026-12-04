@@ -29,6 +29,10 @@ pub struct OpsState {
     beat_trigger_detail: TriggerDetail,
     #[serde(skip)]
     beat_preview: Option<BeatPreview>,
+    #[serde(skip)]
+    beat_edit_assignments: bool,
+    #[serde(skip)]
+    beat_map_status: String,
     pub tempo_curve: String,
     pub tempo_start: f64,
     pub tempo_end: f64,
@@ -111,6 +115,8 @@ impl Default for OpsState {
             beat_result: String::new(),
             beat_trigger_detail: TriggerDetail::default(),
             beat_preview: None,
+            beat_edit_assignments: false,
+            beat_map_status: String::new(),
             tempo_curve: "linear".into(),
             tempo_start: 100.0,
             tempo_end: 120.0,
@@ -298,6 +304,7 @@ fn analyze_beats(app: &mut SoundApp, separate: bool, set_tempo: bool) {
             "set_tempo": set_tempo,
         }),
     );
+    app.ops.beat_map_status.clear();
     app.ops.beat_preview = result.as_ref().ok().and_then(|report| BeatPreview::new(app.doc_epoch, app.engine.session(), report));
     app.ops.beat_result = result.map_or_else(|error| error, |value| value.to_string());
 }

@@ -17,6 +17,7 @@ use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Ses
 use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap};
 
 mod source_meter;
+mod trigger_map;
 
 /// Most tempo events one curve may write.
 const MAX_TEMPO_EVENTS: i64 = 10_000;
@@ -146,6 +147,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, frequency_band?: full|low|high, source_meter?: {numerator, denominator, bars}, separate?: false, set_tempo?: false}",
             has_range,
             beat_detective
+        ),
+        cmd!(
+            "event.tempo_map_from_triggers",
+            "Generate Tempo Map from Triggers",
+            [],
+            None,
+            "{start?, end?, triggers: [{sample, bar, beat}]} — fits approved triggers while keeping the surrounding tempo map",
+            has_range,
+            trigger_map::apply
         ),
         cmd!(
             "event.identify_beat",
