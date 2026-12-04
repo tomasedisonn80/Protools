@@ -3,6 +3,7 @@
 //! Tests that switch the process-wide Light/Dark palette, and `recovery.rs` (whose autosave locks
 //! leak into child processes other tests start), are separate binaries in `tests/`.
 
+mod aaf_dissolve;
 mod aaf_effect_media;
 mod aaf_export;
 mod aaf_markers;

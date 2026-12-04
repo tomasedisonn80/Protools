@@ -9,6 +9,12 @@ const SWING: &str = "drum_pattern.swing.";
 const OFFSET: &str = "drum_pattern.offset.";
 const SUBDIVISION: &str = "drum_pattern.subdivision.";
 const DIRECTION: &str = "drum_pattern.direction.";
+const PROBABILITY: &str = "drum_pattern.probability.";
+const PITCH: &str = "drum_pattern.pitch.";
+pub const MAX_STEP_PITCH: i8 = 24;
+const SEED: &str = "drum_pattern.seed";
+// Exactly representable as a session parameter.
+pub const MAX_SEED: u32 = 0xFF_FFFF;
 pub const MAX_SWING: u8 = 100;
 /// Timing offsets span up to half a sixteenth note in either direction.
 pub const MAX_OFFSET_TICKS: i16 = (crate::soundcraft_time::TICKS_PER_QUARTER / 8) as i16;
@@ -96,8 +102,58 @@ pub struct DrumPatternLane {
 }
 
 impl DrumPatternLane {
-    pub fn is_step_enabled(self, ordinal: i64) -> bool {
-        self.steps & (1 << self.direction.cell(ordinal, self.length)) != 0
+    pub fn enabled_cell(self, ordinal: i64) -> Option<u8> {
+        let cell = self.direction.cell(ordinal, self.length);
+        (self.steps & (1 << cell) != 0).then_some(cell + 1)
+    }
+}
+
+pub fn seed(insert: &Insert) -> u32 {
+    (insert.params.get(SEED).copied().unwrap_or(0.0) as u32).min(MAX_SEED)
+}
+
+pub fn set_seed(insert: &mut Insert, value: u32) {
+    if value == 0 {
+        insert.params.remove(SEED);
+    } else {
+        insert.params.insert(SEED.into(), value.min(MAX_SEED) as f32);
+    }
+}
+
+pub fn step_probability(insert: &Insert, note: u8, step: u8) -> u8 {
+    step_control(insert, PROBABILITY, note, step).map_or(100, |value| value.round().clamp(0.0, 100.0) as u8)
+}
+
+/// Step numbers in the model and commands are one-based.
+pub fn set_step_probability(insert: &mut Insert, note: u8, step: u8, percent: u8) {
+    set_step_control(insert, PROBABILITY, note, step, (percent < 100).then_some(f32::from(percent)));
+}
+
+pub fn step_pitch(insert: &Insert, note: u8, step: u8) -> i8 {
+    let limit = f32::from(MAX_STEP_PITCH);
+    step_control(insert, PITCH, note, step).map_or(0, |value| value.round().clamp(-limit, limit) as i8)
+}
+
+pub fn set_step_pitch(insert: &mut Insert, note: u8, step: u8, semitones: i8) {
+    set_step_control(insert, PITCH, note, step, (semitones != 0).then_some(f32::from(semitones)));
+}
+
+fn step_control(insert: &Insert, prefix: &str, note: u8, step: u8) -> Option<f32> {
+    use std::io::Write;
+    let mut bytes = [0; 40];
+    let mut remainder = bytes.as_mut_slice();
+    write!(remainder, "{prefix}{note:03}.{step:02}").ok()?;
+    let unused = remainder.len();
+    let key = std::str::from_utf8(&bytes[..bytes.len() - unused]).ok()?;
+    insert.params.get(key).copied().filter(|value| value.is_finite())
+}
+
+fn set_step_control(insert: &mut Insert, prefix: &str, note: u8, step: u8, value: Option<f32>) {
+    let key = format!("{prefix}{note:03}.{step:02}");
+    if let Some(value) = value {
+        insert.params.insert(key, value);
+    } else {
+        insert.params.remove(&key);
     }
 }
 
@@ -173,6 +229,9 @@ pub fn set_lane(insert: &mut Insert, note: u8, lane: Option<DrumPatternLane>) {
         let packed = (length << 16) | u32::from(lane.steps);
         insert.params.insert(key, packed as f32);
     } else {
+        let probability = format!("{PROBABILITY}{note:03}.");
+        let pitch = format!("{PITCH}{note:03}.");
+        insert.params.retain(|key, _| !key.starts_with(&probability) && !key.starts_with(&pitch));
         insert.params.remove(&key);
     }
 }

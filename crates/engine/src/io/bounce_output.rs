@@ -99,6 +99,10 @@ impl BounceSink {
         Ok(())
     }
 
+    pub(super) fn abort(&mut self, error: EngineError) {
+        self.writer = Some(Err(error));
+    }
+
     pub fn failed(&self) -> bool {
         self.writer.as_ref().is_none_or(Result::is_err)
     }

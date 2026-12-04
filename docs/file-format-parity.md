@@ -19,7 +19,7 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 |---|---|---|---|---|
 | Pro Tools session `.ptx` (and `.ptf` from 7–9) | native | ❌ | ❌ | Proprietary, undocumented. Owner decision needed on black-box format study (G-03) |
 | Session templates `.ptxt` | read/write | ❌ | ❌ | We have no templates at all (G-16) |
-| AAF (Advanced Authoring Format) | import/export | 🟡 | ❌ | #40. Strict subset: CompositionMob SourceClip/Filler edits with external mono/stereo PCM WAV; editable clips, handles, relink and timecode mapping. Gain, fades, transitions, embedded essence, split channels, mixed rates and export are unsupported (G-03) |
+| AAF (Advanced Authoring Format) | import/export | 🟡 | ❌ | #40. Strict subset: CompositionMob SourceClip/Filler edits with external mono/stereo PCM WAV; editable clips, handles, relink and timecode mapping. Standard linear audio dissolves import as editable overlapping clips. Custom transition curves, non-audio transitions and nested sequences are outside the supported transition subset. |
 | OMF | import/export | ❌ | ❌ | Legacy, still delivered by some editors |
 | Media Composer–compatible session | export | ❌ | ❌ | AAF variant |
 | ADM BWF (Dolby Atmos master) | import/export | ❌ | ❌ | G-12 |
@@ -57,6 +57,14 @@ The desktop Open Session dialog can open a safe-named copy in a new recovery fol
 **Bounce Mix** can write standalone AAC-LC as M4A. Choose the encoder default,
 a constant bitrate in kbit/s, or a quality setting for variable bitrate.
 Bounce presets preserve the chosen rate control.
+
+Choose **Pack stems into one Broadcast Wave** with at least two named Bounce Mix
+sources to place each source's native channels in consecutive groups in the listed
+order. The WAV speaker mask is zero because the combined channels describe
+multiple stems. The BWF `bext` description starts with `SoundCraft stems v1 `,
+followed by an ASCII JSON array listing each `name`, one-based `first` channel and
+`channels` count. The `bext` timestamp identifies the delivery start. Pack supports
+up to 32 channels and names whose map fits in the 256-byte description.
 
 **Export Clips as Files** can write 16-bit or 24-bit integer WAV, AIFF and FLAC, or 32-bit float WAV and AIFF. The default is 24-bit WAV with dither off. Enable **Dither (TPDF)** for integer outputs when reducing precision.
 

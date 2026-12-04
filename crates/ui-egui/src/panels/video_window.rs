@@ -85,24 +85,65 @@ fn draw_video_surface(app: &SoundApp, painter: &egui::Painter, img: Rect, pic: O
     }
 }
 
+fn picture_import_rate_control(app: &mut SoundApp, ui: &mut egui::Ui, s: &Session) {
+    let text = crate::localization::text;
+    let mut matches = soundcraft_engine::cmd::matches_picture_import_rate(s);
+    ui.horizontal_wrapped(|ui| {
+        if crate::widgets::checkbox(ui, &mut matches, text("Match imported picture rate")).changed() {
+            let _ = app.run("video.import_rate", serde_json::json!({"match": matches}));
+        }
+        if matches {
+            let status = soundcraft_engine::cmd::picture_import_rate(s).map_or_else(
+                || text("The first movie sets the picture rate.").to_owned(),
+                |rate| crate::localized_format!("Import rate: {rate} fps", rate = format!("{rate:.3}")),
+            );
+            let response = ui.label(&status);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &status));
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
+    });
+}
+
+fn picture_raster_control(app: &mut SoundApp, ui: &mut egui::Ui, current: Option<(u32, u32)>) {
+    let text = crate::localization::text;
+    let label = |size| {
+        if let Some((width, height)) = size {
+            crate::localized_format!("{width} × {height}", width = width, height = height)
+        } else {
+            text("Automatic").to_owned()
+        }
+    };
+    egui::ComboBox::from_label(text("Picture raster")).selected_text(label(current)).show_ui(ui, |ui| {
+        for size in [None, Some((320, 180)), Some((640, 480)), Some((1280, 720)), Some((1920, 1080))] {
+            if ui.selectable_label(size == current, label(size)).clicked() && size != current {
+                let _ = app.run("video.picture_raster", serde_json::json!({"size":size}));
+            }
+        }
+    });
+}
+
 fn video(app: &mut SoundApp, ctx: &egui::Context) {
     app.video.poll(ctx);
     let pos = app.position();
     let s = app.engine.session_arc();
     let pic = picture_at(&s, pos);
+    let raster = soundcraft_engine::cmd::picture_raster(&s);
     let on = online(&s);
     let active_picture = pic.as_ref().filter(|pic| on && pic.path.is_ok());
     if let Some(picture) = active_picture
         && let Ok(path) = picture.path
     {
-        app.video.request_frame(ctx, picture.key, path, picture.target.secs_at(pos), picture.fps);
+        app.video.request_frame(ctx, picture.key, path, picture.target.secs_at(pos), picture.fps, raster);
     }
     let rate_mismatch =
         active_picture.and_then(|picture| app.video.nominal_frame_rate(picture.key)).is_some_and(|rate| frame_rate_mismatch(rate, s.frame_rate));
-    let aspect = pic
-        .as_ref()
-        .and_then(|picture| app.video.info(picture.key).and_then(|i| i.as_ref().ok()).map(|i| i.display_aspect() as f32))
-        .or_else(|| first_movie_aspect(&s))
+    let aspect = raster
+        .map(|(width, height)| width as f32 / height as f32)
+        .or_else(|| {
+            pic.as_ref()
+                .and_then(|picture| app.video.info(picture.key).and_then(|i| i.as_ref().ok()).map(|i| i.display_aspect() as f32))
+                .or_else(|| first_movie_aspect(&s))
+        })
         .unwrap_or(16.0 / 9.0)
         .clamp(0.2, 5.0);
     let mut open = true;
@@ -131,6 +172,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 app.video.break_presentation_span();
             }
             main_picture_selector(app, ui, &s);
+            picture_import_rate_control(app, ui, &s);
             ui.horizontal_wrapped(|ui| {
                 crate::widgets::checkbox(ui, &mut burn, crate::localization::text("Timecode burn-in"));
                 ui.checkbox(&mut always_on_top, crate::localization::text("Keep Video on top"));
@@ -162,6 +204,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.selectable_value(&mut stretch, false, text("Fit"));
                 ui.selectable_value(&mut stretch, true, text("Stretch"));
             });
+            picture_raster_control(app, ui, raster);
             let avail = ui.available_rect_before_wrap();
             let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(64.0, 36.0)), Sense::hover());
             let painter = ui.painter_at(r);
@@ -587,6 +630,104 @@ mod tests {
         assert_eq!(visible(&h), Range::new(start, start + 3 * length));
         assert_eq!(h.state().engine.session().track(track).unwrap().clips(), clips);
         assert_eq!(h.state().ui.status, "Picture fitted to the Edit timeline");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_window_presents_two_source_sizes_at_the_chosen_picture_raster() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+
+        struct Pictures(std::path::PathBuf);
+        impl Drop for Pictures {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder = Pictures(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-video-preview-raster").unwrap());
+        let mut engine = soundcraft_engine::Engine::default();
+        for (name, start, width, height) in [("Standard", 0, 4, 3), ("Wide", 48_000, 16, 9)] {
+            let path = folder.0.join(format!("{name}.mp4"));
+            // Original generated picture from the in-tree H.264 fixture writer.
+            let bytes = soundcraft_video::synth::h264_mp4_with(4, 1, width, height, 24, &|_, _, _| [235, 128, 128]).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            engine.execute("file.import_video", &json!({"path":path,"at":start,"import_audio":false})).unwrap();
+        }
+        let sources = engine.session().videos.clone();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, app: &mut crate::SoundApp| {
+                let s = app.engine.session_arc();
+                let pos = app.position();
+                if let Some(picture) = super::picture_at(&s, pos)
+                    && app.video.current(picture.key).is_none()
+                    && let Ok(path) = picture.path
+                {
+                    app.video.deliver_test_frame_at_raster(
+                        ui.ctx(),
+                        picture.key,
+                        path,
+                        picture.target.secs_at(pos),
+                        soundcraft_engine::cmd::picture_raster(&s),
+                    );
+                }
+                super::show(app, ui.ctx());
+            },
+            app,
+        );
+        let preview_size = |app: &crate::SoundApp| {
+            let picture = super::picture_at(app.engine.session(), app.position()).unwrap();
+            app.video.current(picture.key).unwrap().size()
+        };
+        h.run_steps(3);
+        assert_eq!(preview_size(h.state()), [64, 48]);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Picture raster").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        h.get_by_label("320 × 180").click();
+        h.run_steps(4);
+        assert_eq!(preview_size(h.state()), [320, 180]);
+        h.state_mut().run("edit.select", json!({"start":48_000})).unwrap();
+        h.run_steps(3);
+        assert_eq!(preview_size(h.state()), [320, 180]);
+        assert_eq!(h.state().engine.session().videos, sources);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_window_enables_picture_rate_matching_and_reports_the_reference() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = Fixture(std::env::temp_dir().join(format!("sc-video-import-fps-window-{}.mp4", std::process::id())));
+        // Original numbered-luma source at an exact 24 frames per second.
+        std::fs::write(&file.0, soundcraft_video::synth::h264_mp4(4, 1).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.session_mut().frame_rate = FrameRate::Fps25;
+        engine.execute("file.import_video", &json!({"path":file.0, "import_audio":false})).unwrap();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Match imported picture rate").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Status, "Import rate: 24.000 fps");
+        let s = h.state().engine.session();
+        assert!(soundcraft_engine::cmd::matches_picture_import_rate(s));
+        assert_eq!(s.frame_rate, FrameRate::Fps25);
     }
 
     #[test]

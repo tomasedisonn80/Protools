@@ -2373,6 +2373,74 @@ fn automation_latch_punch_preserves_preroll_and_writes_at_the_exact_boundary() {
     assert_eq!(app.run("automation.latch_prime", json!({"action": "list"})).unwrap()["punch_at"], serde_json::Value::Null);
 }
 
+#[test]
+fn resume_last_latch_rejoins_the_saved_punch_without_changing_preroll_pcm() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut s = Session::default();
+    let lead = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch lead"));
+    let other = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unlatched fader"));
+    for id in [lead, other] {
+        let track = s.track_mut(id).unwrap();
+        track.mixer.volume_db = -6.0;
+        track.mixer.automation_mode = AutomationMode::Latch;
+        for (at, db) in [(0, -22.0), (4_000, -18.0), (18_000, -26.0)] {
+            track.lane_mut(&AutoParam::Volume).set_point(at, db);
+        }
+    }
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; 20_000]] };
+    let source = soundcraft_engine::io::add_source(&mut s, "Generated latch tone", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Latch tone", source, 0, 0, 20_000);
+    soundcraft_engine::edit::place_clip(&mut s, lead, clip);
+    let punch = 7_003;
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    let lane = |app: &SoundApp, id| app.engine.session().track(id).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    let render = |app: &SoundApp| soundcraft_mix::render_range(app.engine.session(), Range::new(0, 12_000), 128);
+    let untouched = lane(&app, other);
+    app.run("ui.set", json!({"allow_latch_prime_in_stop": true})).unwrap();
+    app.run("automation.latch_prime", json!({"action": "prime", "track": lead, "param": "volume"})).unwrap();
+    app.run("automation.latch_prime", json!({"action": "set_punch", "at": punch})).unwrap();
+    app.run("transport.play", json!({"from": 1_000})).unwrap();
+    app.handle_transport(0.2);
+    app.write_automation();
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert!(app.can_prepare_saved_latch());
+    let first_pass = lane(&app, lead);
+    assert_eq!(first_pass.value_at(punch, 0.0), -6.0);
+    let first_pcm = render(&app);
+
+    app.run("mix.volume", json!({"track": lead, "db": -12.0})).unwrap();
+    app.run("window.automation", json!({})).unwrap();
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1_400.0, 1_050.0))
+        .build_ui_state(|ui, app| crate::panels::windows::show(app, ui.ctx()), app);
+    h.run_steps(4);
+    h.get_by_label("Resume Last Latch Pass").click();
+    h.run_steps(2);
+    let app = h.state_mut();
+    let prepared = app.run("automation.latch_prime", json!({"action": "list"})).unwrap();
+    assert_eq!(prepared["punch_at"], punch);
+    assert_eq!(prepared["primed"], json!([{"track": lead, "param": "volume"}]));
+    app.run("transport.play", json!({"from": 1_200})).unwrap();
+    app.handle_transport(0.03);
+    app.write_automation();
+    assert!(app.engine.transport.position < punch);
+    assert_eq!(lane(app, lead), first_pass);
+    app.handle_transport(0.15);
+    app.write_automation();
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert_eq!(lane(app, lead).value_at(punch, 0.0), -12.0);
+    assert_eq!(lane(app, other), untouched);
+    let resumed_pcm = render(app);
+    assert_eq!(&resumed_pcm[0][..punch as usize], &first_pcm[0][..punch as usize]);
+    assert!((resumed_pcm[0][9_000] / first_pcm[0][9_000] - 10_f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+}
+
 fn touch_mute_playback_fixture(points: &[(i64, f32)]) -> (soundcraft_model::Session, TrackId, usize) {
     use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Clip, Session, SourceAudio, SourceId, TrackKind};
     use std::sync::Arc;

@@ -238,7 +238,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (replaces source), interleave_stems?: false (pack named mixes into one Broadcast Wave), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
             "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, picture_codec?: mjpeg|h264, picture_bitrate?: kbit/s (H.264 target), color_space?: rec709_limited|rec709_full, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
@@ -927,7 +927,9 @@ fn fold_down_param(p: &Value, id: &str) -> Result<BounceFoldDown> {
 fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     let preset = super::bounce_presets::bounce_params(e.session(), p)?;
     let p = preset.as_ref().unwrap_or(p);
-    if let Some(sources) = p.get("sources") {
+    if !super::bounce_sources::interleave_stems(p)?
+        && let Some(sources) = p.get("sources")
+    {
         return super::bounce_sources::bounce_batch(e, p, sources).map(|batch| batch.run());
     }
     let job = build_bounce_job(e, p)?;
@@ -1044,7 +1046,7 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
 pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let preset = super::bounce_presets::bounce_params(e.session(), p)?;
     let p = preset.as_ref().unwrap_or(p);
-    if p.get("sources").is_some() {
+    if !super::bounce_sources::interleave_stems(p)? && p.get("sources").is_some() {
         return Err(bad("file.bounce_mix", "multiple sources require a bounce batch"));
     }
     build_bounce_job(e, p)
@@ -1052,6 +1054,20 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
 
 fn build_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     let (plan, destination) = plan_bounce(e, p)?;
+    if super::bounce_sources::interleave_stems(p)? {
+        let named = p.get("sources").ok_or_else(|| bad("file.bounce_mix", "choose at least two named mix sources to pack the stems"))?;
+        let sources = super::bounce_sources::parse_sources(e.session(), named)?;
+        if plan.options.format != craft_audio::EncodeFormat::Wav || plan.fold != BounceFoldDown::None || plan.companion_mp3 {
+            return Err(bad("file.bounce_mix", "packed stems require WAV, original channel widths, and no companion MP3"));
+        }
+        let layout = crate::io::PackedLayout::new(e.session(), sources.into_iter().map(|source| (source.source, source.name)))?;
+        let output = BounceOutput { options: &plan.options, sample_rate: plan.rate, companion_mp3: false };
+        let start = || Bounce::new_packed(plan.session, &destination.path, plan.span, output, plan.normalize, layout);
+        return match &destination.project {
+            Some((root, folder)) => crate::io::with_project_bounce_folder(root, Path::new(folder), start),
+            None => start(),
+        };
+    }
     plan.start(&destination.path, destination.project.as_ref(), bounce_bus(e.session(), p.get("source"))?)
 }
 

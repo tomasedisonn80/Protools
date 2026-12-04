@@ -58,6 +58,7 @@ impl SoundApp {
         self.meter_snapshot.output_delay_samples = None;
         self.bus_users_filter = None;
         self.clear_latch_primes();
+        self.saved_latch_pass = None;
         self.held_mutes.clear();
         self.volume_preview = None;
         self.automation_write_end = None;

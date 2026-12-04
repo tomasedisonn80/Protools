@@ -75,7 +75,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             convolution::clear
         ),
-        cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
+        cmd!(
+            "mix.volume",
+            "Set Volume",
+            [],
+            None,
+            "{tracks?, db: -144..12 | delta_db} — overlapping groups follow their list priority",
+            has_selection,
+            volume
+        ),
         cmd!(
             "mix.pan",
             "Set Pan",
@@ -528,13 +536,9 @@ fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
     if s.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
         return ids;
     }
-    if s.edit.flag(soundcraft_model::ALL_MIX_GROUP_ACTIVE)
-        && let Some(source) = s.track(t).filter(|track| !track.inactive && track.kind != soundcraft_model::TrackKind::Video)
-    {
-        ids.extend(s.tracks.iter().filter(|track| track.id != t && !track.inactive && track.kind == source.kind).map(|track| track.id));
-    }
+    ids.extend(same_type_mix_members(s, t));
     for g in &s.groups {
-        if g.active && g.mix && g.members.contains(&t) && g.attributes.iter().any(|a| a == attr) {
+        if links_mix_control(g, t, attr) {
             for m in &g.members {
                 if !ids.contains(m) {
                     ids.push(*m);
@@ -543,6 +547,19 @@ fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
         }
     }
     ids
+}
+
+fn same_type_mix_members(s: &Session, t: TrackId) -> impl Iterator<Item = TrackId> + '_ {
+    let kind = s
+        .track(t)
+        .filter(|track| s.edit.flag(soundcraft_model::ALL_MIX_GROUP_ACTIVE) && !track.inactive && track.kind != soundcraft_model::TrackKind::Video)
+        .map(|track| track.kind);
+    kind.into_iter()
+        .flat_map(move |kind| s.tracks.iter().filter(move |track| track.id != t && !track.inactive && track.kind == kind).map(|track| track.id))
+}
+
+fn links_mix_control(group: &soundcraft_model::Group, track: TrackId, attribute: &str) -> bool {
+    group.active && group.mix && group.members.contains(&track) && group.attributes.iter().any(|name| name == attribute)
 }
 
 /// Apply a change to `t` and its active mix-group siblings.
@@ -618,14 +635,9 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         bounded_volume(db)
     };
-    // Tracks already moved as a group sibling of an earlier target must not move again.
-    let mut done: Vec<TrackId> = Vec::new();
+    let mut assignments = volume_assignments(s, &tracks);
     for t in &tracks {
-        if done.contains(t) {
-            continue;
-        }
-        let linked = grouped_ids(s, *t, "volume");
-        done.extend(linked.iter().copied());
+        let Some(linked) = assignments.remove(t) else { continue };
         let cur = s.track(*t).map_or(0.0, |tr| tr.mixer.volume_db);
         let new = match (abs, delta) {
             (Some(a), _) => a as f32,
@@ -641,6 +653,42 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
     // earlier target and was skipped above.
     let volumes: Vec<Value> = tracks.iter().filter_map(|t| s.track(*t)).map(|tr| json!({"track": tr.id.0, "db": tr.mixer.volume_db})).collect();
     Ok(json!({"tracks": tracks.len(), "volumes": volumes, "clamped": clamped.get()}))
+}
+
+fn volume_assignments(s: &Session, explicit: &[TrackId]) -> std::collections::BTreeMap<TrackId, Vec<TrackId>> {
+    let mut owners = std::collections::BTreeMap::new();
+    if !s.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
+        // A group claims its members only when one of the requested faders can lead it.
+        // A member claimed by an earlier group cannot be moved again by a lower group.
+        for group in &s.groups {
+            let driver = explicit
+                .iter()
+                .copied()
+                .find(|track| links_mix_control(group, *track, "volume") && owners.get(track).is_none_or(|owner| owner == track));
+            if let Some(driver) = driver {
+                for &member in &group.members {
+                    owners.entry(member).or_insert(driver);
+                }
+            }
+        }
+        // The built-in link is a fallback after the explicitly ordered groups.
+        for &track in explicit {
+            if owners.get(&track).is_none_or(|owner| *owner == track) {
+                owners.entry(track).or_insert(track);
+                for id in same_type_mix_members(s, track) {
+                    owners.entry(id).or_insert(track);
+                }
+            }
+        }
+    }
+    for &track in explicit {
+        owners.entry(track).or_insert(track);
+    }
+    let mut assignments = std::collections::BTreeMap::<TrackId, Vec<TrackId>>::new();
+    for (track, owner) in owners {
+        assignments.entry(owner).or_default().push(track);
+    }
+    assignments
 }
 
 const VOLUME_FADER_RANGE: std::ops::RangeInclusive<f32> = -144.0..=12.0;

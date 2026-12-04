@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod audio_relink;
 mod bounce_output;
+mod bounce_stems;
 mod bundle;
 mod cd_image;
 mod collect_source;
@@ -55,6 +56,7 @@ pub use audio_relink::{
 pub(crate) use audio_relink::{confirm_audio_relink, relink_audio_identity, substitute_missing_audio};
 pub use bounce_output::{BounceDelivery, BounceFile};
 use bounce_output::{BounceSink, CompanionMp3};
+pub(crate) use bounce_stems::PackedLayout;
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub(crate) use cd_image::import_cd_track;
@@ -66,8 +68,8 @@ pub use field_recorder::{
 pub(crate) use field_recorder::{expand_field_recorder, replace_field_recorder_channel};
 pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded};
 pub use import::{
-    DecodedImport, ResampleQuality, add_source, decode_import, decode_import_reinterpreted, decode_import_with_format, decode_import_with_quality, import_audio_bytes,
-    load_sampler_bytes, relink_videos,
+    DecodedImport, ResampleQuality, add_source, decode_import, decode_import_reinterpreted, decode_import_with_format, decode_import_with_quality,
+    import_audio_bytes, load_sampler_bytes, relink_videos,
 };
 pub use media_copy::{MediaCopyProgress, copy_media_file};
 pub(crate) use midi::export_midi_with_format;
@@ -838,6 +840,20 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
         },
         Err(verr) => return Err(EngineError::Io(format!("{path}: {verr}"))),
     };
+    if crate::cmd::matches_picture_import_rate(e.session()) {
+        let fps = info.frame_rate;
+        if !fps.is_finite() || fps <= 0.0 {
+            return Err(crate::cmd::bad("file.import_video", format!("{stem}: the movie does not report a usable picture rate")));
+        }
+        if let Some(expected) = crate::cmd::picture_import_rate(e.session())
+            && (expected - fps).abs() > expected.max(fps) * 1e-9
+        {
+            return Err(crate::cmd::bad(
+                "file.import_video",
+                format!("{stem}: the picture rate is {fps:.6} fps, but this project expects {expected:.6} fps"),
+            ));
+        }
+    }
     let len = movie_clip_length(info.duration, e.session().sample_rate);
     let range = Range::new(at, at.saturating_add(len));
     if (require_picture || movie_timecode) && range.end > crate::cmd::MAX_POSITION {
@@ -855,6 +871,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
     let audio = import_audio.then(|| import_movie_audio(e, at));
     let abs = std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
     let s = e.session_mut();
+    crate::cmd::establish_picture_import_rate(s, info.frame_rate);
     let vid = SourceId(s.alloc());
     s.videos.push(soundcraft_model::VideoSource {
         id: vid,
@@ -918,7 +935,8 @@ pub struct Bounce {
     normalize: bool,
     /// Measuring the peak to normalize to, the first of two passes.
     measuring: bool,
-    render: soundcraft_mix::RangeRender,
+    render: BounceRender,
+    packed: Option<PackedLayout>,
     block: Vec<Vec<f32>>,
     done: usize,
     gain: f32,
@@ -927,6 +945,25 @@ pub struct Bounce {
     resample: Option<soundcraft_dsp::offline::StreamingResample>,
     master: BounceSink,
     companion: Option<CompanionMp3>,
+}
+
+enum BounceRoute {
+    Single { bus: Option<BusId>, fold: BounceFoldDown },
+    Packed(PackedLayout),
+}
+
+enum BounceRender {
+    Single(Box<soundcraft_mix::RangeRender>),
+    Packed(bounce_stems::PackedRenderer),
+}
+
+impl BounceRender {
+    fn new(session: &Session, bus: Option<BusId>, span: BounceSpan, packed: Option<&PackedLayout>) -> Self {
+        match packed {
+            Some(packed) => Self::Packed(packed.renderer(session, span)),
+            None => Self::Single(Box::new(soundcraft_mix::RangeRender::new(session, bus, span.audio, BOUNCE_BLOCK_FRAMES))),
+        }
+    }
 }
 
 /// The Broadcast Wave stamp of timeline position `at`: the session's timecode start plus `at`, in
@@ -1019,6 +1056,25 @@ impl Bounce {
         normalize: bool,
         fold: BounceFoldDown,
     ) -> Result<Bounce> {
+        Self::open(s, path, span, output, normalize, BounceRoute::Single { bus, fold })
+    }
+
+    pub(crate) fn new_packed(
+        s: Arc<Session>,
+        path: &Path,
+        span: BounceSpan,
+        output: BounceOutput<'_>,
+        normalize: bool,
+        layout: PackedLayout,
+    ) -> Result<Bounce> {
+        Self::open(s, path, span, output, normalize, BounceRoute::Packed(layout))
+    }
+
+    fn open(s: Arc<Session>, path: &Path, span: BounceSpan, output: BounceOutput<'_>, normalize: bool, route: BounceRoute) -> Result<Bounce> {
+        let (bus, fold, packed) = match route {
+            BounceRoute::Single { bus, fold } => (bus, fold, None),
+            BounceRoute::Packed(layout) => (None, BounceFoldDown::None, Some(layout)),
+        };
         if !s.sample_rate.is_supported() || !output.sample_rate.is_supported() {
             return Err(EngineError::BadParams("file.bounce_mix".into(), "the session and output sample rates must be supported".into()));
         }
@@ -1026,6 +1082,7 @@ impl Bounce {
             return Err(EngineError::BadParams("file.bounce_mix".into(), "bounces are limited to 4 hours".into()));
         }
         let (fmt, channels, fold_from, sum_mono) = bounce_layout(&s, bus, fold);
+        let channels = packed.as_ref().map_or(channels, |layout| usize::from(layout.channels));
         // A WAV bounce says where it starts on the session's timecode, as other DAWs' bounces do,
         // so post and broadcast tools can place it (only WAV has a `bext` chunk to say it in).
         let mut opts = output.options.clone();
@@ -1033,16 +1090,21 @@ impl Bounce {
         let from = s.sample_rate.hz();
         let to = output_rate.hz();
         let output_frames = soundcraft_dsp::offline::resampled_frames(span.delivery.len() as u64, from, to);
-        opts.bwf.get_or_insert_with(|| time_stamp(&s, span.delivery.start, output_rate));
+        let stamp = opts.bwf.get_or_insert_with(|| time_stamp(&s, span.delivery.start, output_rate));
+        if let Some(layout) = &packed {
+            stamp.description.clone_from(&layout.description);
+            stamp.originator = "SoundCraft".into();
+        }
         // The speakers of the format's channels (none for Ambisonics), for the WAV speaker mask.
         let wide = u16::try_from(channels).unwrap_or(u16::MAX);
-        let opts = &opts.with_layout(craft_audio::ChannelLayout::from_mask_and_channels(fmt.channel_mask(), wide));
+        let mask = if packed.is_some() { 0 } else { fmt.channel_mask() };
+        let opts = &opts.with_layout(craft_audio::ChannelLayout::from_mask_and_channels(mask, wide));
         let mut master = BounceSink::open(path, opts, to, wide, output_frames);
         let companion = output.companion_mp3.then(|| CompanionMp3::open(path, fmt, channels, to, output_frames));
         if companion.is_none() {
             master.require_open()?;
         }
-        let render = soundcraft_mix::RangeRender::new(&s, bus, span.audio, BOUNCE_BLOCK_FRAMES);
+        let render = BounceRender::new(&s, bus, span, packed.as_ref());
         let resample = soundcraft_dsp::offline::StreamingResample::new(from, to, channels);
         Ok(Bounce {
             session: s,
@@ -1054,6 +1116,7 @@ impl Bounce {
             normalize,
             measuring: normalize,
             render,
+            packed,
             block: vec![Vec::new(); channels],
             done: 0,
             gain: 1.0,
@@ -1090,6 +1153,9 @@ impl Bounce {
     }
 
     pub fn source_name(&self) -> &str {
+        if self.packed.is_some() {
+            return "Packed stems";
+        }
         self.bus.and_then(|id| self.session.bus(id)).map_or("Main Mix", |bus| bus.name.as_str())
     }
 
@@ -1123,14 +1189,12 @@ impl Bounce {
                 let leading = std::mem::take(&mut self.leading_silence);
                 self.write_silence(leading);
             }
-            match self.render.next_block(&self.session) {
-                Some((chunk, n)) => {
-                    let gain = if self.resample.is_some() { 1.0 } else { self.gain };
-                    fill(&mut self.block, chunk, n, self.fold_from, self.sum_mono, gain);
+            match self.next_block() {
+                Ok(Some(n)) => {
                     self.done += n;
                     self.write_block(n);
                 }
-                None if self.measuring => {
+                Ok(None) if self.measuring => {
                     if self.resample.is_some() {
                         self.finish_pass();
                         if let Some(resample) = &mut self.resample {
@@ -1142,13 +1206,28 @@ impl Bounce {
                     self.peak = 0.0;
                     self.done = 0;
                     self.measuring = false;
-                    self.render = soundcraft_mix::RangeRender::new(&self.session, self.bus, self.span.audio, BOUNCE_BLOCK_FRAMES);
+                    self.render = BounceRender::new(&self.session, self.bus, self.span, self.packed.as_ref());
                 }
-                None => return Some(self.finish()),
+                Ok(None) => return Some(self.finish()),
+                Err(error) => {
+                    self.master.abort(error);
+                    return Some(self.finish());
+                }
             }
             if !more() {
                 return None;
             }
+        }
+    }
+
+    fn next_block(&mut self) -> Result<Option<usize>> {
+        let gain = if self.resample.is_some() { 1.0 } else { self.gain };
+        match &mut self.render {
+            BounceRender::Single(render) => Ok(render.next_block(&self.session).map(|(chunk, frames)| {
+                fill(&mut self.block, chunk, frames, self.fold_from, self.sum_mono, gain);
+                frames
+            })),
+            BounceRender::Packed(render) => render.next(&self.session, &mut self.block, gain),
         }
     }
 

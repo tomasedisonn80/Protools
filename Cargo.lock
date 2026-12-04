@@ -6150,6 +6150,7 @@ version = "0.21.0"
 dependencies = [
  "craft-audio",
  "craft-scraft-format",
+ "serde",
 ]
 
 [[package]]

@@ -125,11 +125,18 @@ pub struct BounceBatch {
     total: usize,
 }
 
+pub(super) fn interleave_stems(params: &Value) -> Result<bool> {
+    params.get("interleave_stems").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(COMMAND, "`interleave_stems` must be a boolean")))
+}
+
 /// Plan the named files without claiming any of them. They share the same session snapshot,
 /// edit range, sample rate, encoder settings and destination folder.
 pub fn bounce_batch_job(engine: &Engine, params: &Value) -> Result<Option<BounceBatch>> {
     let preset = super::bounce_presets::bounce_params(engine.session(), params)?;
     let params = preset.as_ref().unwrap_or(params);
+    if interleave_stems(params)? {
+        return Ok(None);
+    }
     params.get("sources").map(|value| bounce_batch(engine, params, value)).transpose()
 }
 

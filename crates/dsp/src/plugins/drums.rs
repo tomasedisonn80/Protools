@@ -93,6 +93,7 @@ struct DrumVoice {
     noise_amp: f32,
     noise_coef: f32,
     pitch_env: f32,
+    pitch_ratio: f32,
     pitch_coef: f32,
     f_start: f32,
     f_end: f32,
@@ -116,6 +117,7 @@ impl DrumVoice {
             noise_amp: 0.0,
             noise_coef: 0.0,
             pitch_env: 0.0,
+            pitch_ratio: 1.0,
             pitch_coef: 0.0,
             f_start: 0.0,
             f_end: 0.0,
@@ -200,7 +202,7 @@ fn voice_sample(v: &mut DrumVoice, kind: Kind, sr: f32, clap_gap: usize) -> f32 
             let scale = if matches!(kind, Kind::Crash | Kind::Ride) { 1.0 } else { 1.9 };
             let mut metal = 0.0;
             for (m, f) in v.metal.iter_mut().zip(METAL) {
-                *m += f * scale / sr;
+                *m += f * scale * v.pitch_ratio / sr;
                 *m -= m.floor();
                 metal += if *m < 0.5 { 1.0 } else { -1.0 };
             }
@@ -242,8 +244,12 @@ impl DrumSynth {
         self.audible_pads = if solo == 0 { ALL_PADS & !muted } else { solo };
     }
 
-    fn trigger(&mut self, note: u8, vel: u8) {
-        if vel == 0 || !note_audible(note, self.audible_pads, self.solo_active) || self.samples.trigger(note, vel, self.sr) {
+    fn trigger(&mut self, note: u8, vel: u8, semitones: i8) {
+        if vel == 0 || !note_audible(note, self.audible_pads, self.solo_active) {
+            return;
+        }
+        let pitch = if semitones == 0 { 1.0 } else { 2.0f32.powf(f32::from(semitones.clamp(-24, 24)) / 12.0) };
+        if self.samples.trigger(note, vel, self.sr, f64::from(pitch)) {
             return;
         }
         let Some((pad, kind)) = pad_for(note) else { return };
@@ -276,32 +282,33 @@ impl DrumSynth {
         dv.age = counter;
         dv.amp = 1.0;
         dv.pitch_env = 1.0;
+        dv.pitch_ratio = pitch;
         match kind {
             Kind::Kick => {
-                dv.f_start = 170.0 * kick_tune;
-                dv.f_end = 48.0 * kick_tune;
+                dv.f_start = 170.0 * kick_tune * pitch;
+                dv.f_end = 48.0 * kick_tune * pitch;
                 dv.pitch_coef = decay60(120.0, sr);
                 dv.amp_coef = decay60(kick_decay, sr);
                 dv.noise_amp = 0.5;
                 dv.noise_coef = decay60(6.0, sr);
-                dv.filt = Biquad::design(FilterType::LowPass, 3000.0, 0.7, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::LowPass, 3000.0 * pitch, 0.7, 0.0, sr);
             }
             Kind::Snare => {
-                dv.f_start = 260.0 * snare_tune;
-                dv.f_end = 185.0 * snare_tune;
+                dv.f_start = 260.0 * snare_tune * pitch;
+                dv.f_end = 185.0 * snare_tune * pitch;
                 dv.pitch_coef = decay60(40.0, sr);
                 dv.amp_coef = decay60(snare_decay * 0.6, sr);
                 dv.noise_amp = 0.3 + snappy;
                 dv.noise_coef = decay60(snare_decay, sr);
-                dv.filt = Biquad::design(FilterType::HighPass, 1200.0, 0.7, 0.0, sr);
-                dv.filt2 = Biquad::design(FilterType::LowPass, 9000.0, 0.7, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::HighPass, 1200.0 * pitch, 0.7, 0.0, sr);
+                dv.filt2 = Biquad::design(FilterType::LowPass, 9000.0 * pitch, 0.7, 0.0, sr);
             }
             Kind::Clap => {
                 dv.amp = 0.0;
                 dv.noise_amp = 1.0;
                 dv.noise_coef = decay60(250.0, sr);
                 dv.amp_coef = decay60(25.0, sr);
-                dv.filt = Biquad::design(FilterType::BandPass, 1150.0, 1.6, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::BandPass, 1150.0 * pitch, 1.6, 0.0, sr);
             }
             Kind::ClosedHat | Kind::OpenHat | Kind::Crash | Kind::Ride => {
                 let (ms, hp, noise) = match kind {
@@ -313,20 +320,20 @@ impl DrumSynth {
                 dv.amp_coef = decay60(ms, sr);
                 dv.noise_amp = noise;
                 dv.noise_coef = dv.amp_coef;
-                dv.filt = Biquad::design(FilterType::HighPass, hp, 0.7, 0.0, sr);
-                dv.filt2 = Biquad::design(FilterType::HighPass, hp, 0.7, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::HighPass, hp * pitch, 0.7, 0.0, sr);
+                dv.filt2 = Biquad::design(FilterType::HighPass, hp * pitch, 0.7, 0.0, sr);
                 for (i, m) in dv.metal.iter_mut().enumerate() {
                     *m = i as f32 * 0.13;
                 }
             }
             Kind::Tom(base) => {
-                dv.f_start = base * 1.6 * tom_tune;
-                dv.f_end = base * tom_tune;
+                dv.f_start = base * 1.6 * tom_tune * pitch;
+                dv.f_end = base * tom_tune * pitch;
                 dv.pitch_coef = decay60(180.0, sr);
                 dv.amp_coef = decay60(tom_decay, sr);
                 dv.noise_amp = 0.15;
                 dv.noise_coef = decay60(10.0, sr);
-                dv.filt = Biquad::design(FilterType::LowPass, 4000.0, 0.7, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::LowPass, 4000.0 * pitch, 0.7, 0.0, sr);
             }
         }
     }
@@ -428,6 +435,10 @@ impl Plugin for DrumSynth {
         self.events.push(offset, EventKind::On(note, velocity));
     }
 
+    fn drum_hit(&mut self, offset: usize, note: u8, velocity: u8, semitones: i8) {
+        self.events.push(offset, EventKind::DrumHit(note, velocity, semitones));
+    }
+
     fn note_off(&mut self, _offset: usize, _note: u8) {}
 
     fn all_notes_off(&mut self) {
@@ -438,7 +449,8 @@ impl Plugin for DrumSynth {
 impl DrumSynth {
     fn apply(&mut self, kind: EventKind) {
         match kind {
-            EventKind::On(n, v) => self.trigger(n, v),
+            EventKind::On(n, v) => self.trigger(n, v, 0),
+            EventKind::DrumHit(n, v, semitones) => self.trigger(n, v, semitones),
             EventKind::Off(_) | EventKind::Sustain(_) | EventKind::Bend(_) | EventKind::ResetControllers | EventKind::Expression(_) => {}
             EventKind::AllOff => {
                 self.samples.reset();

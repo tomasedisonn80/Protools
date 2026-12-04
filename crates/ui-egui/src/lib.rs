@@ -39,6 +39,8 @@ pub mod palette;
 pub mod panels;
 pub mod preferences;
 mod regular_windows;
+#[cfg(not(target_arch = "wasm32"))]
+mod renderer_link;
 pub mod shortcuts;
 pub mod theme;
 pub mod toolbar;
@@ -612,7 +614,13 @@ struct TrimFader {
 struct LatchedAutomation {
     previous: Option<soundcraft_model::AutomationLane>,
     default: f32,
+    first_at: Option<Samples>,
     last_at: Option<Samples>,
+}
+
+struct SavedLatchPass {
+    punch_at: Samples,
+    controls: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
 }
 
 struct PluginParamDrag {
@@ -635,6 +643,8 @@ struct VolumePreview {
 }
 
 pub struct SoundApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) renderer_link: renderer_link::Client,
     pub engine: Engine,
     /// The session path as of the last frame, and whether the recent list changed since the host
     /// last saved it (see `recent`).
@@ -834,6 +844,7 @@ pub struct SoundApp {
     volume_preview: Option<VolumePreview>,
     /// Latch controls prepared while stopped for the next playback pass.
     latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
+    saved_latch_pass: Option<SavedLatchPass>,
     latched_curves: std::collections::BTreeMap<(TrackId, String), LatchedAutomation>,
     released_latch_pointer: Option<TrackId>,
     /// Selected start sample for the pending Latch write.

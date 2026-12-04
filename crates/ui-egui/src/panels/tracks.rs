@@ -412,6 +412,12 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                     let _ = app.dialogs.open_modify_group(&app.engine, soundcraft_model::GroupId(id));
                     ui.close();
                 }
+                let can_prioritize = app.engine.session().groups.first().is_some_and(|group| group.id.0 != id);
+                let priority = egui::Button::new(crate::localization::text("Make Highest Priority"));
+                if ui.add_enabled(can_prioritize, priority).clicked() {
+                    let _ = app.run("track.group_prioritize", json!({"group": id}));
+                    ui.close();
+                }
                 if ui.button(crate::localization::text("Duplicate Group")).clicked() {
                     let _ = app.run("track.group_duplicate", json!({"group": id}));
                     ui.close();

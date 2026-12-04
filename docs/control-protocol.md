@@ -136,6 +136,18 @@ Choose a specific **Destination video track** and turn on **Replace active pictu
 soundcraft-cli app --port $P file.import_video '{"path":"/media/new-cut.mov","track":"Picture Alternate","replace_playlist":true}'
 ```
 
+Turn on **Match imported picture rate** in the Video window to use the first registered movie's nominal rate for later picture imports. If the project has no movies yet, the first successful picture import sets the rate. Timecode numbering stays independent.
+
+```sh
+soundcraft-cli app --port $P video.import_rate '{"match":true}'
+```
+
+Choose a **Picture raster** in the Video window to use a fixed square-pixel canvas in the viewer and rendered movie delivery. Source pictures are fitted into the canvas with black bars where their aspect ratio differs. Choose **Automatic** to use source dimensions and enable compressed picture passthrough.
+
+```sh
+soundcraft-cli app --port $P video.picture_raster '{"size":[1280,720]}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh
@@ -261,3 +273,27 @@ through the ordinary automation writer during playback.
 Playback Engine lists the machine-control destination independently of the incoming device. Choose a MIDI output and a device ID from 0 to 126, then use **Send MMC Play** or **Send MMC Stop**. The selected device receives a Universal Real-Time MIDI message. Sending a command leaves the local transport in its current state.
 
 Use `setup.midi_machine_control_output` with `destination` and `device_id` for the session setup, then send `transport.mmc_send` with action `play` or `stop`.
+
+### Renderer status connection
+
+The desktop Renderer opens a TCP connection to the endpoint selected in the window. Each request
+and response is a UTF-8 JSON object followed by a newline. A response can contain up to 8,192 bytes,
+including its newline.
+
+The desktop sends `{"type":"hello","version":1}`. A compatible renderer responds with
+`{"type":"renderer","version":1}`. While the connection is active, the desktop sends
+`{"type":"ping"}` and expects `{"type":"pong"}`. If a response times out or the connection ends,
+the Renderer shows the loss and offers to reconnect. Input addresses belong to the session
+and remain available after reconnecting.
+
+A renderer may include a `sample_rates` array of supported sample rates in Hz and a
+`timecode_rates` array of objects containing `numerator`, `denominator`, and
+`drop_frame`. The desktop compares the exact fractional timecode rate and its drop-frame
+numbering. An omitted or empty array leaves that rate unspecified. An incompatibility is
+shown in the Renderer and has no effect on editing the session.
+
+The renderer can announce an `inputs` array in its hello response. Each entry has an integer
+`address`, a `name`, and a channel `format` such as `7.1.2`, `Mono`, or `Stereo`. Address
+zero is the bed. Positive addresses are objects. **Import Renderer Inputs** registers these
+paths in the session. A conflicting name or address is reported while independent inputs
+are imported. A matching input can be imported again without creating another path.

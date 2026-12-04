@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Edit Drum Step Pattern",
         [],
         None,
-        "{track?, action, note?, step?, length?, swing?, offset_ticks?, subdivision?, direction?, enabled?}: enable the sequencer, edit steps, or set lane length, subdivision, direction, swing, or timing",
+        "{track?, action, note?, step?, length?, swing?, offset_ticks?, subdivision?, direction?, seed?, enabled?}: enable the sequencer, edit steps, or set lane length, subdivision, direction, swing, or timing",
         has_selection,
         run
     )]
@@ -76,7 +76,19 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
                 .ok_or_else(|| bad(ID, "Choose forward, reverse, or alternating."))?;
             edit_lane(e, track, p, LaneChange::Direction(direction))
         }
-        _ => Err(bad(ID, "Choose enable, add_lane, remove_lane, set_step, set_length, set_swing, set_offset, set_subdivision, or set_direction.")),
+        Some("set_seed") => {
+            let seed = p
+                .get("seed")
+                .and_then(Value::as_u64)
+                .filter(|seed| *seed <= u64::from(drum_pattern::MAX_SEED))
+                .ok_or_else(|| bad(ID, "Pattern seed must be between 0 and 16777215."))? as u32;
+            drum_pattern::set_seed(instrument(e, track)?, seed);
+            Ok(json!({"track": track, "seed": seed}))
+        }
+        _ => Err(bad(
+            ID,
+            "Choose enable, add_lane, remove_lane, set_step, set_length, set_swing, set_offset, set_subdivision, set_direction, or set_seed.",
+        )),
     }
 }
 

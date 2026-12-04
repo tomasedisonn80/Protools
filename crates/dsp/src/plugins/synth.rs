@@ -11,6 +11,7 @@ pub(crate) const MAX_EVENTS: usize = 512;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum EventKind {
     On(u8, u8),
+    DrumHit(u8, u8, i8),
     Off(u8),
     AllOff,
     Sustain(bool),
@@ -500,6 +501,7 @@ impl SubtractiveSynth {
     fn apply(&mut self, kind: EventKind) {
         match kind {
             EventKind::On(n, v) => self.start_note(0, n, v),
+            EventKind::DrumHit(..) => {}
             EventKind::Off(n) => self.stop_note(0, n),
             EventKind::AllOff => {
                 for v in &mut self.voices {

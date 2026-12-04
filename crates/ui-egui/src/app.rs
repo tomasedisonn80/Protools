@@ -126,6 +126,8 @@ impl SoundApp {
             gesture_acks: VecDeque::new(),
             pending_shots: Vec::new(),
             doc_epoch: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            renderer_link: Default::default(),
             host_geometry: None,
             last_tick: None,
             clock_offset: std::time::Duration::ZERO,
@@ -155,6 +157,7 @@ impl SoundApp {
             held_mutes: std::collections::BTreeMap::new(),
             volume_preview: None,
             latch_primes: std::collections::BTreeSet::new(),
+            saved_latch_pass: None,
             latched_curves: std::collections::BTreeMap::new(),
             released_latch_pointer: None,
             latch_punch_at: None,
