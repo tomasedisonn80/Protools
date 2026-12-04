@@ -193,13 +193,15 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
             return Err(bad(EDIT, "place the analysis event inside the clip"));
         }
         let marker = offset.saturating_add(to_samples((at - clip.start) as f64 / ratio(clip)));
-        if let Err(index) = analysis.markers.binary_search(&marker) {
-            if analysis.markers.len() == MAX_MARKERS {
-                return Err(bad(EDIT, "the clip analysis has reached its marker limit"));
-            }
-            analysis.markers.insert(index, marker);
-            if let Some(score) = confidence {
-                analysis.confidence.insert(marker, score);
+        match analysis.markers.binary_search(&marker) {
+            Ok(_) if p.get("source").is_some() => return Err(bad(EDIT, "another analysis event already occupies that sample")),
+            Ok(_) => {}
+            Err(_) if analysis.markers.len() == MAX_MARKERS => return Err(bad(EDIT, "the clip analysis has reached its marker limit")),
+            Err(index) => {
+                analysis.markers.insert(index, marker);
+                if let Some(score) = confidence {
+                    analysis.confidence.insert(marker, score);
+                }
             }
         }
     } else if p.get("source").is_none() {

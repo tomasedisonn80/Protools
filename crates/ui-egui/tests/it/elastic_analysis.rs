@@ -105,3 +105,34 @@ fn the_analysis_context_menu_applies_a_confidence_threshold() {
     assert_eq!(elastic_events(s, &clip).unwrap().iter().map(|event| event.source).collect::<Vec<_>>(), [events[0].source, events[2].source]);
     assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
 }
+
+#[test]
+fn dragging_an_analysis_event_changes_one_source_position_and_undo_restores_it() {
+    let (mut h, clip) = harness();
+    menu(&mut h, 7500, "Analyze Elastic Events");
+    h.state_mut().run("edit.tool", json!({"tool":"grabber"})).unwrap();
+    h.run_steps(2);
+    let before = h.state().engine.session_arc();
+    let original = elastic_events(&before, &clip).unwrap();
+    let from = point(&h, original[0].at);
+    let to = point(&h, 7200);
+    h.event(Event::PointerMoved(from));
+    h.step();
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.step();
+    h.event(Event::PointerMoved(from.lerp(to, 0.5)));
+    h.step();
+    h.event(Event::PointerMoved(to));
+    h.step();
+    assert_eq!(h.state().engine.session(), before.as_ref());
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.run_steps(3);
+    let s = h.state().engine.session();
+    let moved = elastic_events(s, &clip).unwrap();
+    assert_eq!((moved[0].source, moved[0].at), (6200, 7200));
+    assert_eq!(moved[0].confidence, original[0].confidence);
+    assert_eq!(moved[1].source, original[1].source);
+    assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}

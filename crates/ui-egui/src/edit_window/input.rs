@@ -552,6 +552,9 @@ pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, l
         zoom_pointer(app, ui, &resp, lane, tl);
         return;
     }
+    if track.view == soundcraft_engine::cmd::ELASTIC_ANALYSIS_VIEW && super::elastic_analysis::handle_drag(app, ui, &resp, track, (tl, lane)) {
+        return;
+    }
     let s = app.engine.session_arc();
     let tool = s.edit.tool;
     let mods = ui.input(|i| i.modifiers);

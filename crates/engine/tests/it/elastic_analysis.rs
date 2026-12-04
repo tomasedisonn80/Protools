@@ -105,3 +105,44 @@ fn confidence_hides_weak_onsets_without_discarding_manual_markers_or_changing_au
     assert_eq!(e.session(), before.as_ref());
     assert_eq!(elastic_events(e.session(), &clip).unwrap().len(), 4);
 }
+
+#[test]
+fn moving_one_analysis_event_preserves_neighbor_positions_and_rolls_back_a_collision() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Move events"));
+    let mut samples = vec![0.0; 44_000];
+    for at in [7200, 31_200] {
+        for i in 0..400 {
+            samples[at + i] = (i as f32 * 0.73).sin() * 0.7 * (1.0 - i as f32 / 400.0);
+        }
+    }
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![samples] };
+    let source = io::add_source(&mut s, "Two attacks", audio, None, FileFormat::Wav);
+    let mut clip = Clip::audio(s.new_clip_id(), "Two attacks", source, 2400, 13_000, 38_000);
+    clip.stretch = 1.25;
+    let id = clip.id;
+    place_clip(&mut s, track, clip.clone());
+    let mut e = Engine::new(s);
+    e.execute("clip.analyze_elastic_events", &json!({"clip":id})).unwrap();
+    let before = e.session_arc();
+    let markers = elastic_events(&before, &clip).unwrap();
+    assert_eq!(markers.len(), 2);
+    let pcm = soundcraft_mix::render_range(&before, clip.range(), 243);
+    assert!(e.execute("clip.edit_elastic_event", &json!({"clip":id,"source":markers[0].source,"at":markers[1].at})).is_err());
+    assert_eq!(e.session(), before.as_ref());
+
+    // Move to known original source sample 7216 (timeline sample 19020 with the current trim and ratio).
+    e.execute("clip.edit_elastic_event", &json!({"clip":id,"source":markers[0].source,"at":19_020})).unwrap();
+    let changed = elastic_events(e.session(), &clip).unwrap();
+    assert_eq!((changed[0].source, changed[0].at), (7216, 19_020));
+    assert_eq!(changed[0].confidence, markers[0].confidence);
+    assert_eq!(changed[1].source, markers[1].source);
+    assert_eq!(changed[1].at, markers[1].at);
+    assert!(soundcraft_mix::render_range(e.session(), clip.range(), 244) == pcm);
+    let (bytes, _) = io::session_bundle(e.session()).unwrap();
+    let mut reopened = Engine::default();
+    io::open_session_bytes(&mut reopened, "Corrected transient", &bytes).unwrap();
+    assert_eq!(elastic_events(reopened.session(), &clip).unwrap()[0].source, 7216);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+}
