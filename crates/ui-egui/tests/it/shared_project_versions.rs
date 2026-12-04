@@ -538,3 +538,105 @@ fn automatic_retention_is_per_version_and_keeps_restorable_milestones_offline() 
     drop(h);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn removing_the_middle_checkpoint_keeps_both_neighbors_restorable_offline() {
+    use soundcraft_engine::shared_project::list_checkpoints;
+
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Remove-Checkpoint").unwrap();
+    let share = folder.join("Authorized share");
+    let cache = folder.join("Project cache");
+    std::fs::create_dir(&share).unwrap();
+    std::fs::create_dir(&cache).unwrap();
+    let remote = share.join("Edit.scraft");
+    let mut donor = Engine::default();
+    let session = donor.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Named version edit"));
+    let waveform: Vec<f32> = (0..1624).map(|frame| (frame % 29 - 14) as f32 / 64.0).collect();
+    let source =
+        add_source(session, "Generated dialog", AudioBuffer { sample_rate: 48_000, channels: vec![waveform.clone()] }, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Selected passage", source, 111, 222, 890);
+    place_clip(session, track, clip);
+    donor.execute("session.save_as", &json!({"path":remote})).unwrap();
+    let remote_bytes = std::fs::read(&remote).unwrap();
+
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    let opened = app.run("shared_project.open", json!({"cache_root":cache,"source":remote})).unwrap();
+    let id = opened["entry"]["id"].as_str().unwrap();
+    let named = app.run("shared_project.save_revision", json!({"name":"Dialog edit"})).unwrap()["revision_id"].clone();
+    app.run("shared_project.restore_revision", json!({"revision":named})).unwrap();
+    let mut checkpoints = Vec::new();
+    for name in ["Early trim", "Middle trim", "Final trim"] {
+        app.run("track.rename", json!({"track":track,"name":name})).unwrap();
+        checkpoints.push(app.run("shared_project.save_checkpoint", json!({"name":name})).unwrap()["checkpoint"]["id"].clone());
+    }
+    let [first, middle, last] = <[serde_json::Value; 3]>::try_from(checkpoints).unwrap();
+    let invalid = |project: &str, confirm: bool| json!({"cache_root":cache,"id":project,"revision":named,"checkpoint":middle,"confirm":confirm});
+    assert!(app.run("shared_project.remove_checkpoint", invalid(id, false)).is_err());
+
+    app.run("track.rename", json!({"track":track,"name":"Current delivery"})).unwrap();
+    let current = app.run("shared_project.save_revision", json!({"name":"Current delivery"})).unwrap()["revision_id"].clone();
+    app.run("shared_project.restore_revision", json!({"revision":current})).unwrap();
+    let old_work = app.engine.path.clone();
+    let old_session = app.engine.session_arc();
+    assert!(!app.engine.is_dirty());
+    let offline = folder.join("Disconnected share");
+    std::fs::rename(&share, &offline).unwrap();
+
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1440.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    let show_history = |h: &mut Harness<'_, SoundApp>| {
+        invoke_menu(h.state_mut(), "shared_project.checkpoints", "File > Shared Project Checkpoints...");
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::CheckBox, "Show All Versions").click();
+        h.run_steps(2);
+    };
+    show_history(&mut h);
+    h.get_by_role_and_label(Role::Button, "Remove Milestone Middle trim").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Cancel").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    assert_eq!(list_checkpoints(&cache, id).unwrap().len(), 3);
+    h.get_by_role_and_label(Role::Button, "Remove Milestone Middle trim").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Remove Checkpoint").focus();
+    h.run_steps(3);
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    assert_eq!(h.state().ui.status, "Checkpoint removed.");
+    assert_eq!(h.state().engine.path, old_work);
+    assert!(std::sync::Arc::ptr_eq(&old_session, &h.state().engine.session_arc()));
+    assert!(!h.state().engine.is_dirty());
+    let surviving = list_checkpoints(&cache, id).unwrap();
+    assert_eq!(surviving.iter().map(|item| json!(item.id)).collect::<Vec<_>>(), [last, first]);
+    assert!(h.state_mut().run("shared_project.restore_checkpoint", json!({"checkpoint":middle})).is_err());
+    assert_eq!(h.state_mut().run("shared_project.status", json!({})).unwrap()["revision_id"], current);
+    h.get_by_role_and_label(Role::Button, "Restore Milestone Early trim").click();
+    h.run_steps(3);
+    assert_eq!(h.state().engine.session().track(track).unwrap().name, "Early trim");
+    assert_eq!(h.state().engine.session().pool.get(source).unwrap().buffer.channels[0], waveform);
+    show_history(&mut h);
+    h.get_by_role_and_label(Role::Button, "Restore Milestone Final trim").click();
+    h.run_steps(3);
+    assert_eq!(h.state().engine.session().track(track).unwrap().name, "Final trim");
+    assert_eq!(h.state().engine.session().pool.get(source).unwrap().buffer.channels[0], waveform);
+    assert_eq!(h.state_mut().run("shared_project.status", json!({})).unwrap()["revision_id"], named);
+
+    std::fs::rename(offline, &share).unwrap();
+    h.state_mut().run("shared_project.restore_revision", json!({"revision":named})).unwrap();
+    assert_eq!(h.state().engine.session().track(track).unwrap().name, "Named version edit");
+    h.state_mut().run("shared_project.restore_revision", json!({"revision":current})).unwrap();
+    assert_eq!(h.state().engine.session().track(track).unwrap().name, "Current delivery");
+    assert_eq!(std::fs::read(remote).unwrap(), remote_bytes);
+    drop(h);
+    std::fs::remove_dir_all(folder).unwrap();
+}

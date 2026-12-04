@@ -15,6 +15,7 @@ pub struct SharedProjectCheckpoints {
     versions: BTreeMap<String, String>,
     all_versions: bool,
     milestone: String,
+    removing: Option<Checkpoint>,
     problem: Option<String>,
 }
 
@@ -57,11 +58,16 @@ impl SharedProjectCheckpoints {
             ui.label(text("Open a shared project to manage its checkpoints."));
             return (!ui.button(text("Close")).clicked(), None);
         };
+        if let Some(checkpoint) = self.removing.clone() {
+            self.confirm_removal(app, ui, &root, &id, &checkpoint);
+            return (true, None);
+        }
         if self.active.is_some() {
             self.active_version_actions(app, ui);
             ui.checkbox(&mut self.all_versions, text("Show All Versions"));
         }
         let mut restore = None;
+        let mut remove = None;
         egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
             for (version, checkpoints) in self.by_version() {
                 let label = self
@@ -71,17 +77,61 @@ impl SharedProjectCheckpoints {
                     .unwrap_or_else(|| crate::localized_format!("Version {}", version.get(4..12).unwrap_or(version)));
                 ui.label(label);
                 for checkpoint in checkpoints {
-                    let label = checkpoint_label(checkpoint);
-                    if ui.push_id(&checkpoint.id, |ui| ui.button(label).clicked()).inner {
-                        restore = Some(checkpoint.id.clone());
-                    }
+                    ui.push_id(&checkpoint.id, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui.button(checkpoint_label(checkpoint)).clicked() {
+                                restore = Some(checkpoint.id.clone());
+                            }
+                            if ui.small_button(remove_label(checkpoint)).clicked() {
+                                remove = Some(checkpoint.clone());
+                            }
+                        });
+                    });
                 }
             }
         });
         if let Some(checkpoint) = restore {
             return (false, Some(("shared_project.restore_checkpoint".into(), json!({"cache_root":root,"id":id,"checkpoint":checkpoint}))));
         }
+        if remove.is_some() {
+            self.removing = remove;
+            self.problem = None;
+        }
         (!ui.button(text("Close")).clicked(), None)
+    }
+
+    fn confirm_removal(&mut self, app: &mut SoundApp, ui: &mut Ui, root: &std::path::Path, project: &str, checkpoint: &Checkpoint) {
+        ui.label(if let Some(name) = &checkpoint.name {
+            crate::localized_format!("Remove milestone {} from this version?", name)
+        } else {
+            crate::localized_format!("Remove automatic checkpoint {}?", checkpoint_stamp(checkpoint))
+        });
+        ui.horizontal(|ui| {
+            if ui.button(text("Remove Checkpoint")).clicked() {
+                match app.run(
+                    "shared_project.remove_checkpoint",
+                    json!({
+                        "cache_root":root,"id":project,"revision":checkpoint.revision_id,"checkpoint":checkpoint.id,"confirm":true,
+                    }),
+                ) {
+                    Ok(report) => {
+                        app.ui.status = text(if report["cleanup_pending"] == true {
+                            "Checkpoint removed. Some local files could not be reclaimed."
+                        } else {
+                            "Checkpoint removed."
+                        })
+                        .into();
+                        self.removing = None;
+                        self.refresh();
+                    }
+                    Err(error) => self.problem = Some(crate::localization::error_text(&error)),
+                }
+            }
+            if ui.button(text("Cancel")).clicked() {
+                self.removing = None;
+                self.problem = None;
+            }
+        });
     }
 
     fn by_version(&self) -> BTreeMap<&str, Vec<&Checkpoint>> {
@@ -125,12 +175,22 @@ fn checkpoint_label(checkpoint: &Checkpoint) -> String {
     if let Some(name) = &checkpoint.name {
         return crate::localized_format!("Restore Milestone {}", name);
     }
-    let stamp = i64::try_from(checkpoint.created_at)
+    crate::localized_format!("Restore Automatic Checkpoint {}", checkpoint_stamp(checkpoint))
+}
+
+fn remove_label(checkpoint: &Checkpoint) -> String {
+    if let Some(name) = &checkpoint.name {
+        return crate::localized_format!("Remove Milestone {}", name);
+    }
+    crate::localized_format!("Remove Automatic Checkpoint {}", checkpoint_stamp(checkpoint))
+}
+
+fn checkpoint_stamp(checkpoint: &Checkpoint) -> String {
+    i64::try_from(checkpoint.created_at)
         .ok()
         .and_then(chrono::DateTime::from_timestamp_micros)
         .map(|date| date.format("%Y-%m-%d %H:%M:%S%.3f UTC").to_string())
-        .unwrap_or_else(|| text("Unknown").into());
-    crate::localized_format!("Restore Automatic Checkpoint {}", stamp)
+        .unwrap_or_else(|| text("Unknown").into())
 }
 
 pub(super) fn report(app: &mut SoundApp, value: &Value) {
