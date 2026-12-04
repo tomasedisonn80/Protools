@@ -1412,6 +1412,8 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         || app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
         || app.ui.favorite_plugins != next.favorite_plugins
         || app.ui.insert_default_presets != next.insert_default_presets
+        || app.ui.default_eq != next.default_eq
+        || app.ui.default_dynamics != next.default_dynamics
         || app.ui.group_link_presets != next.group_link_presets
         || app.ui.absolute_group_pan != next.absolute_group_pan
         || app.ui.delay_time_mode != next.delay_time_mode;

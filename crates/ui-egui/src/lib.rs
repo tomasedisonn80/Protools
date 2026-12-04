@@ -131,6 +131,9 @@ pub struct UiState {
     pub favorite_plugins: std::collections::BTreeSet<String>,
     /// Default user presets by catalog ID, applied to newly created inserts.
     pub insert_default_presets: std::collections::BTreeMap<String, InsertDefaultPreset>,
+    /// Catalog IDs offered as quick choices in an audio insert menu.
+    pub default_eq: Option<String>,
+    pub default_dynamics: Option<String>,
     /// Saved mix link patterns shared by the new and existing group dialogs.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub group_link_presets: std::collections::BTreeMap<String, dialogs::GroupLinkPreset>,
@@ -313,6 +316,8 @@ impl Default for UiState {
             recent_sessions: Vec::new(),
             favorite_plugins: Default::default(),
             insert_default_presets: Default::default(),
+            default_eq: None,
+            default_dynamics: None,
             group_link_presets: Default::default(),
             session_locations: Vec::new(),
             session_templates: Default::default(),

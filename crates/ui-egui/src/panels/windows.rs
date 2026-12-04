@@ -824,6 +824,8 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
     snap.workspace_asset_ratings = Default::default();
     snap.workspace_library_roots.clear();
     snap.insert_default_presets.clear();
+    snap.default_eq = None;
+    snap.default_dynamics = None;
     snap.group_link_presets.clear();
     snap.docking_version = crate::docking::LAYOUT_VERSION;
     let mut value = serde_json::to_value(&snap).map_err(|error| error.to_string())?;
@@ -1034,6 +1036,8 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
     st.workspace_library_roots.clone_from(&app.ui.workspace_library_roots);
     st.insert_default_presets = app.ui.insert_default_presets.clone();
+    st.default_eq = app.ui.default_eq.clone();
+    st.default_dynamics = app.ui.default_dynamics.clone();
     st.group_link_presets = app.ui.group_link_presets.clone();
     st.session_locations = app.ui.session_locations.clone();
     st.session_templates = app.ui.session_templates.clone();
