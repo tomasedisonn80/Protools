@@ -700,3 +700,56 @@ fn sequencer_step_pan_places_individual_hits_left_center_and_right() {
     assert!(live[0].iter().any(|sample| sample.abs() > 0.05));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn export_pattern_midi_keeps_rows_velocities_timing_and_selected_length() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-pattern-midi").unwrap();
+    let path = root.join("Sequencer.mid");
+    let (mut harness, _track) = pattern_kit(&root);
+    let output = path.clone();
+    harness.state_mut().services.pick_save = Some(Box::new(move |purpose, suggested| {
+        assert_eq!(purpose, "file.export_drum_pattern");
+        assert_eq!(suggested, Path::new("Drum Pattern.mid"));
+        Some(output.clone())
+    }));
+    for (note, step) in [(36, 1), (36, 4), (38, 2), (38, 3)] {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::SpinButton, "Swing (%) for Pad 36").set_value_accesskit(75.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Subdivision for Pad 38 · 1/16").click();
+    harness.run_steps(2);
+    harness.get_by_label("1/8 triplet").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Timing Offset (ticks) for Pad 38").set_value_accesskit(-40.0);
+    harness.run_steps(2);
+    for (note, step, velocity) in [(36, 4.0, 79.0), (38, 2.0, 53.0)] {
+        let header = format!("Step Settings for Pad {note}");
+        harness.get_by_role_and_label(Role::Button, &header).click();
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::SpinButton, &format!("Step Number for Pad {note}")).set_value_accesskit(step);
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::SpinButton, &format!("Velocity for Pad {note}")).set_value_accesskit(velocity);
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Button, &header).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::SpinButton, "Export Bars").set_value_accesskit(2.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Export Pattern MIDI…").click();
+    harness.run_steps(2);
+
+    let bytes = std::fs::read(path).unwrap();
+    let decoded = soundcraft_midi::read_smf_lenient(&bytes).unwrap();
+    assert!(decoded.warnings.is_empty());
+    assert_eq!((decoded.smf.format, decoded.smf.tracks.len(), decoded.end), (0, 1, 7_680));
+    let notes = &decoded.smf.tracks[0].sequence.notes;
+    assert!(notes.iter().all(|note| note.channel == 9 && note.end() < decoded.end));
+    let events: Vec<_> = notes.iter().map(|note| (note.start, note.pitch, note.velocity)).collect();
+    assert_eq!(
+        events,
+        [(0, 36, 100), (280, 38, 53), (600, 38, 100), (780, 36, 79), (3_840, 36, 100), (4_620, 36, 79), (5_400, 38, 53), (5_720, 38, 100)]
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}

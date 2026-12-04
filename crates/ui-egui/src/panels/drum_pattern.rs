@@ -4,6 +4,7 @@ use serde_json::json;
 use soundcraft_model::{Insert, TrackId, drum_pattern};
 
 const COMMAND: &str = "mix.drum_pattern";
+const EXPORT: &str = "file.export_drum_pattern";
 
 pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert) {
     egui::CollapsingHeader::new(text("Step Sequencer")).show(ui, |ui| {
@@ -19,6 +20,7 @@ pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert
             }
         });
         add_lane(app, ui, track, insert);
+        draw_export(app, ui, track);
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for lane in drum_pattern::lanes(insert) {
                 ui.push_id(lane.note, |ui| {
@@ -27,6 +29,27 @@ pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert
             }
         });
     });
+}
+
+fn draw_export(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId) {
+    let state = ui.scope_id().with(("drum_pattern_export_bars", track));
+    let mut bars = ui.data(|data| data.get_temp::<u8>(state)).unwrap_or(1);
+    ui.horizontal(|ui| {
+        let label = ui.label(text("Export Bars"));
+        ui.add(egui::DragValue::new(&mut bars).range(1..=drum_pattern::MAX_EXPORT_BARS)).labelled_by(label.id);
+        let export = ui.add_enabled(app.services.pick_save.is_some(), egui::Button::new(text("Export Pattern MIDI…")));
+        if export.clicked()
+            && let Some(path) = app.services.pick_save.as_ref().and_then(|pick| pick(EXPORT, std::path::Path::new("Drum Pattern.mid")))
+        {
+            match crate::dialogs::unicode(&path) {
+                Ok(path) => {
+                    let _ = app.run(EXPORT, json!({"track":track,"path":path,"bars":bars}));
+                }
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(state, bars));
 }
 
 fn add_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert) {
@@ -178,6 +201,12 @@ fn draw_step_settings(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, ins
             let mut pan = drum_pattern::step_pan(insert, note, step);
             if ui.add(egui::DragValue::new(&mut pan).range(-100..=100)).labelled_by(label.id).changed() {
                 let _ = app.run("mix.drum_pattern_step", json!({"track":track,"note":note,"step":step,"pan":pan}));
+            }
+            let label = ui.label(text("Velocity"));
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, crate::localized_format!("Velocity for Pad {note}", note = note)));
+            let mut velocity = drum_pattern::step_velocity(insert, note, step);
+            if ui.add(egui::DragValue::new(&mut velocity).range(1..=127)).labelled_by(label.id).changed() {
+                let _ = app.run("mix.drum_pattern_step", json!({"track":track,"note":note,"step":step,"velocity":velocity}));
             }
         });
         ui.data_mut(|data| data.insert_temp(state, step));

@@ -2633,3 +2633,7 @@ automation	trim	微调
 	Record Renderer Motion	录制渲染器运动
 	Pan (%)	声像 (%)
 	Pan (%) for Pad {note}	鼓垫 {note} 的声像 (%)
+	Export Bars	导出小节数
+	Export Pattern MIDI…	导出鼓型 MIDI…
+	Export Drum Pattern MIDI	导出鼓型 MIDI
+	Velocity for Pad {note}	打击垫 {note} 的力度

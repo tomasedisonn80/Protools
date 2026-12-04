@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
         "Edit Drum Step Settings",
         [],
         None,
-        "{track?, note, step, probability?, semitones?, pan?}: edit step probability (0–100%), pitch (±24 semitones), or stereo balance (±100%)",
+        "{track?, note, step, probability?, semitones?, pan?, velocity?}: edit probability, pitch, stereo balance, or MIDI velocity (1–127)",
         has_selection,
         run
     )]
@@ -31,8 +31,9 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
     let semitones =
         optional_value(p, "semitones", -pitch_limit..=pitch_limit, "Pitch must be between -24 and 24 semitones.")?.map(|value| value as i8);
     let pan = optional_value(p, "pan", -100..=100, "Pan must be between -100 and 100 percent.")?.map(|value| value as i8);
-    if probability.is_none() && semitones.is_none() && pan.is_none() {
-        return Err(bad(ID, "Choose probability, semitones, or pan."));
+    let velocity = optional_value(p, "velocity", 1..=127, "Velocity must be between 1 and 127.")?.map(|value| value as u8);
+    if probability.is_none() && semitones.is_none() && pan.is_none() && velocity.is_none() {
+        return Err(bad(ID, "Choose probability, semitones, pan, or velocity."));
     }
     let instrument = e
         .session()
@@ -44,16 +45,18 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
         drum_pattern::step_probability(instrument, note, step),
         drum_pattern::step_pitch(instrument, note, step),
         drum_pattern::step_pan(instrument, note, step),
+        drum_pattern::step_velocity(instrument, note, step),
     );
-    let wanted = (probability.unwrap_or(previous.0), semitones.unwrap_or(previous.1), pan.unwrap_or(previous.2));
+    let wanted = (probability.unwrap_or(previous.0), semitones.unwrap_or(previous.1), pan.unwrap_or(previous.2), velocity.unwrap_or(previous.3));
     if wanted != previous
         && let Some(instrument) = e.session_mut().track_mut(track).and_then(|track| track.instrument.as_mut())
     {
         drum_pattern::set_step_probability(instrument, note, step, wanted.0);
         drum_pattern::set_step_pitch(instrument, note, step, wanted.1);
         drum_pattern::set_step_pan(instrument, note, step, wanted.2);
+        drum_pattern::set_step_velocity(instrument, note, step, wanted.3);
     }
-    Ok(json!({"track":track,"note":note,"step":step,"probability":wanted.0,"semitones":wanted.1,"pan":wanted.2}))
+    Ok(json!({"track":track,"note":note,"step":step,"probability":wanted.0,"semitones":wanted.1,"pan":wanted.2,"velocity":wanted.3}))
 }
 
 fn optional_value(p: &Value, field: &str, range: std::ops::RangeInclusive<i64>, error: &str) -> Result<Option<i64>> {

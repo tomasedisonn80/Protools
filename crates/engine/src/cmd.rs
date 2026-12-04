@@ -25,6 +25,7 @@ mod clip_stretch_input;
 mod clip_tempo;
 pub(crate) mod clip_warp;
 mod drum_pattern;
+mod drum_pattern_export;
 mod drum_pattern_step;
 mod drum_samples;
 mod edit;
@@ -233,6 +234,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(sampler::specs());
         v.extend(drum_samples::specs());
         v.extend(drum_pattern::specs());
+        v.extend(drum_pattern_export::specs());
         v.extend(drum_pattern_step::specs());
         v.extend(video::specs());
         v.extend(zoom_toggle::specs());
