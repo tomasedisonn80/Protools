@@ -344,7 +344,7 @@ fn approved_kick_and_snare_triggers_merge_an_overhead_duplicate_and_reopen_witho
         original_hits.push(result["beats"][0].as_i64().unwrap());
         harness.get_by_role_and_label(Role::Button, "Collect Approved Triggers").click();
         harness.run_steps(2);
-        harness.get_by_label(format!("Saved {expected} triggers · {duplicate} duplicates combined"));
+        harness.get_by_label(&format!("Saved {expected} triggers · {duplicate} duplicates combined"));
     }
     let (bundle, _) = soundcraft_engine::io::session_bundle(harness.state().engine.session()).unwrap();
     let mut reopened = Engine::default();
