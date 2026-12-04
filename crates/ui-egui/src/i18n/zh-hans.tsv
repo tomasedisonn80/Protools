@@ -1863,6 +1863,14 @@ automation	trim	微调
 	{track}, samples {start}–{end}: missing media	{track}，采样 {start}–{end}：缺少媒体
 	Handle length (seconds)	音频余量长度（秒）
 	Estimated source tempo: {bpm:.1} BPM	估算的源速度：{bpm:.1} BPM
+	{beats:.2} beats at {bpm:.1} BPM	{bpm:.1} BPM 下的 {beats:.2} 拍
+	Duration: {seconds:.2} s	时长：{seconds:.2} 秒
+	Showing the first {seconds:.2} s of audio.	显示音频的前 {seconds:.2} 秒。
+	Waveform preview	波形预览
+	Clear Analysis	清除分析
+	Reading waveform…	正在读取波形…
+	Source duration is unavailable.	无法获取源时长。
+	Workspace inspection stopped unexpectedly.	工作区检查意外停止。
 	Field Recorder Metadata	现场录音机元数据
 	Channel {index}	通道 {index}
 	Scene	场次

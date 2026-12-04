@@ -76,33 +76,13 @@ impl ClipTempoInput {
     /// Run the existing spectral detector on a bounded excerpt. Average each decimation block
     /// to reduce the analysis rate on high-rate sources without modifying playback PCM.
     pub fn estimate(&self) -> ClipTempoEstimate {
-        let rate = self.audio.buffer.sample_rate as usize;
-        let factor = rate.div_ceil(MAX_ANALYSIS_RATE);
-        let rate = rate as f64 / factor as f64;
-        // Declared loop bars may begin on the very first source sample. Give the spectral
-        // detector some leading silence to detect that edge, then return original coordinates.
-        let preamble = if self.meter.is_some() { (rate * 0.1) as usize } else { 0 };
-        let channels: Vec<Vec<f32>> = self
-            .audio
-            .buffer
-            .channels
-            .iter()
-            .take(MAX_ANALYSIS_CHANNELS)
-            .filter_map(|channel| channel.get(self.start..self.end.min(channel.len())))
-            .map(|channel| {
-                std::iter::repeat_n(0.0, preamble)
-                    .chain(channel.chunks_exact(factor).map(|block| block.iter().copied().sum::<f32>() / factor as f32))
-                    .collect()
-            })
-            .collect();
-        let onsets = soundcraft_dsp::offline::detect_transients(&channels, rate as f32, 0.5);
-        let edge = (rate * 0.005) as usize;
-        let onsets: Vec<_> = onsets.into_iter().filter(|at| at.saturating_add(edge) >= preamble).map(|at| at.saturating_sub(preamble)).collect();
-        let duration_scale = self.meter.map_or(1.0, ClipSourceMeter::quarters_per_pulse);
-        let interval = pulse_interval(&onsets, rate, duration_scale);
-        let bpm = interval.map(|interval| duration_scale * 60.0 / interval);
-        let bars = self.meter.zip(interval).map_or_else(Vec::new, |(meter, interval)| self.source_bars(&onsets, interval * rate, factor, meter));
-        ClipTempoEstimate { bpm, onsets: onsets.len(), meter: self.meter, bars }
+        let pulse = detect_pulse(&self.audio.buffer, self.start, self.end, self.meter);
+        let bpm = pulse.bpm(self.meter);
+        let bars = self
+            .meter
+            .zip(pulse.interval)
+            .map_or_else(Vec::new, |(meter, interval)| self.source_bars(&pulse.onsets, interval * pulse.rate, pulse.factor, meter));
+        ClipTempoEstimate { bpm, onsets: pulse.onsets.len(), meter: self.meter, bars }
     }
 
     fn source_bars(&self, onsets: &[usize], period: f64, decimation: usize, meter: ClipSourceMeter) -> Vec<ClipSourceBar> {
@@ -139,6 +119,54 @@ impl ClipTempoInput {
             })
             .collect()
     }
+}
+
+/// Estimate the tempo of original disk audio without inserting it into a session.
+pub(crate) fn workspace_source_tempo(audio: &craft_audio::AudioBuffer) -> Option<f64> {
+    if audio.sample_rate == 0 {
+        return None;
+    }
+    let end = audio.frames().min((audio.sample_rate as usize).saturating_mul(MAX_SECONDS));
+    detect_pulse(audio, 0, end, None).bpm(None)
+}
+
+struct DetectedPulse {
+    onsets: Vec<usize>,
+    rate: f64,
+    factor: usize,
+    interval: Option<f64>,
+}
+
+impl DetectedPulse {
+    fn bpm(&self, meter: Option<ClipSourceMeter>) -> Option<f64> {
+        self.interval.map(|interval| meter.map_or(1.0, ClipSourceMeter::quarters_per_pulse) * 60.0 / interval)
+    }
+}
+
+fn detect_pulse(audio: &craft_audio::AudioBuffer, start: usize, end: usize, meter: Option<ClipSourceMeter>) -> DetectedPulse {
+    let rate = audio.sample_rate as usize;
+    let factor = rate.div_ceil(MAX_ANALYSIS_RATE);
+    let rate = rate as f64 / factor as f64;
+    // Declared loop bars may begin on the very first source sample. Give the spectral
+    // detector some leading silence to detect that edge, then return original coordinates.
+    let preamble = if meter.is_some() { (rate * 0.1) as usize } else { 0 };
+    let channels: Vec<Vec<f32>> = audio
+        .channels
+        .iter()
+        .take(MAX_ANALYSIS_CHANNELS)
+        .filter_map(|channel| channel.get(start..end.min(channel.len())))
+        .map(|channel| {
+            std::iter::repeat_n(0.0, preamble)
+                .chain(channel.chunks_exact(factor).map(|block| block.iter().copied().sum::<f32>() / factor as f32))
+                .collect()
+        })
+        .collect();
+    let onsets = soundcraft_dsp::offline::detect_transients(&channels, rate as f32, 0.5);
+    let edge = (rate * 0.005) as usize;
+    let onsets: Vec<_> = onsets.into_iter().filter(|at| at.saturating_add(edge) >= preamble).map(|at| at.saturating_sub(preamble)).collect();
+    let duration_scale = meter.map_or(1.0, ClipSourceMeter::quarters_per_pulse);
+    let interval = pulse_interval(&onsets, rate, duration_scale);
+    DetectedPulse { onsets, rate, factor, interval }
 }
 
 /// Find a dominant cluster of successive attacks. A rhythm needs at least four consistent beat

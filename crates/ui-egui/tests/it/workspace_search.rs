@@ -142,6 +142,132 @@ fn workspace_announces_the_full_count_and_pages_to_media_beyond_two_thousand_ent
     std::fs::remove_dir_all(library).unwrap();
 }
 
+fn write_workspace_audio(path: &Path, samples: Vec<f32>) {
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
+    let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+    std::fs::write(path, bytes).unwrap();
+}
+
+fn browse_workspace(path: &Path) -> Harness<'static, SoundApp> {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.ui.workspace_dir = path.to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+    let mut h = workspace_harness(app);
+    h.run_steps(3);
+    h
+}
+
+#[track_caller]
+fn wait_for_workspace(h: &mut Harness<'_, SoundApp>, ready: impl Fn(&Harness<'_, SoundApp>) -> bool) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !ready(h) {
+        assert!(std::time::Instant::now() < until, "Workspace inspection did not finish");
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
+    let rect = h.query_by_role_and_label(Role::Canvas, "Waveform preview")?.rect();
+    let columns = h.output().shapes.iter().filter_map(|shape| match &shape.shape {
+        egui::Shape::LineSegment { points, .. } if rect.contains_rect(shape.clip_rect) && points.iter().all(|point| rect.contains(*point)) => {
+            Some((points[0].y - points[1].y).abs())
+        }
+        _ => None,
+    });
+    Some(columns.collect())
+}
+
+#[test]
+fn workspace_draws_different_waveforms_and_reloads_a_replaced_file() {
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Waveforms").unwrap();
+    let tone: Vec<f32> = (0..4_800).map(|frame| (frame as f32 * 0.25).sin() * 0.5).collect();
+    let mut transient = vec![0.0; tone.len()];
+    transient[3_698..3_702].copy_from_slice(&[-0.8, -0.4, 0.75, 0.4]);
+    write_workspace_audio(&library.join("Tone.wav"), tone.clone());
+    write_workspace_audio(&library.join("Transient.wav"), transient);
+
+    let mut h = browse_workspace(&library);
+    let original = h.state().engine.session().to_json().unwrap();
+    let active = |h: &Harness<'_, SoundApp>| waveform_activity(h).map(|columns| columns.into_iter().filter(|height| *height > 1.0).count());
+    h.get_by_label("🔊 Tone.wav").click_accesskit();
+    wait_for_workspace(&mut h, |h| active(h).is_some_and(|count| count >= 100));
+    let tone_activity = active(&h).unwrap();
+
+    h.get_by_label("🔊 Transient.wav").click_accesskit();
+    wait_for_workspace(&mut h, |h| active(h).is_some_and(|count| count > 0 && count < tone_activity / 4));
+    let columns = waveform_activity(&h).unwrap();
+    assert!(columns[..columns.len() / 2].iter().all(|height| *height <= 1.0));
+    assert!(columns[columns.len() / 2..].iter().any(|height| *height > 1.0));
+
+    let changing = library.join("Transient.wav");
+    let replacement = library.join("replacement.wav");
+    write_workspace_audio(&replacement, tone);
+    let changed_at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    std::fs::OpenOptions::new().write(true).open(&replacement).unwrap().set_modified(changed_at).unwrap();
+    assert_eq!(std::fs::metadata(&replacement).unwrap().len(), std::fs::metadata(&changing).unwrap().len());
+    std::fs::remove_file(&changing).unwrap();
+    std::fs::rename(replacement, changing).unwrap();
+    wait_for_workspace(&mut h, |h| active(h).is_some_and(|count| count > tone_activity / 2));
+    assert_eq!(h.state().engine.session().to_json().unwrap(), original);
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn workspace_estimates_loop_tempo_keeps_one_shots_in_seconds_and_clears_analysis() {
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Tempo").unwrap();
+    let rate = 48_000;
+    let mut loop_audio = vec![0.0; rate * 4];
+    let mut one_shot = vec![0.0; rate / 2];
+    let pulse: Vec<_> = (0..rate / 350).map(|index| (index as f32 * 0.83).sin() * (1.0 - index as f32 / (rate / 350) as f32)).collect();
+    for beat in 0..8 {
+        let at = rate / 8 + beat * rate / 2;
+        loop_audio[at..at + pulse.len()].copy_from_slice(&pulse);
+    }
+    one_shot[rate / 8..rate / 8 + pulse.len()].copy_from_slice(&pulse);
+    let loop_path = library.join("Loop.wav");
+    write_workspace_audio(&loop_path, loop_audio);
+    write_workspace_audio(&library.join("One Shot.wav"), one_shot);
+    let original_audio = std::fs::read(&loop_path).unwrap();
+
+    let mut h = browse_workspace(&library);
+    let original = h.state().engine.session().to_json().unwrap();
+    h.get_by_label("🔊 Loop.wav").click_accesskit();
+    wait_for_workspace(&mut h, |h| h.query_by_label("Duration: 4.00 s").is_some());
+    h.get_by_label("Analyze Source Tempo").click_accesskit();
+    let duration =
+        |h: &Harness<'_, SoundApp>| h.get_all_by_role(Role::Label).filter_map(|label| label.value()).find(|value| value.contains(" beats at "));
+    wait_for_workspace(&mut h, |h| duration(h).is_some());
+    let musical = duration(&h).unwrap();
+    let (beats, bpm) = musical.split_once(" beats at ").unwrap();
+    assert!((beats.parse::<f64>().unwrap() - 8.0).abs() < 0.1, "{musical}");
+    assert!((bpm.trim_end_matches(" BPM").parse::<f64>().unwrap() - 120.0).abs() < 1.0, "{musical}");
+    h.get_by_label("Clear Analysis").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    wait_for_workspace(&mut h, |h| h.query_by_label("Duration: 4.00 s").is_some());
+    assert!(duration(&h).is_none());
+
+    h.get_by_label("🔊 One Shot.wav").click_accesskit();
+    wait_for_workspace(&mut h, |h| h.query_by_label("Duration: 0.50 s").is_some());
+    h.get_by_label("Analyze Source Tempo").click_accesskit();
+    let no_tempo = "Not enough regular transients to estimate a source tempo.";
+    wait_for_workspace(&mut h, |h| h.query_by_label(no_tempo).is_some());
+    h.get_by_label("Duration: 0.50 s");
+    assert!(duration(&h).is_none());
+    h.get_by_label("Clear Analysis").click_accesskit();
+    h.run_steps(3);
+    assert!(h.query_by_label(no_tempo).is_none());
+
+    let result = h.state_mut().engine.execute("workspace.inspect_audio", &json!({"path": loop_path, "analyze_tempo": true})).unwrap();
+    assert!((result["bpm"].as_f64().unwrap() - 120.0).abs() < 1.0);
+    assert!((result["duration_beats"].as_f64().unwrap() - 8.0).abs() < 0.1);
+    assert_eq!(h.state().engine.session().to_json().unwrap(), original);
+    assert_eq!(std::fs::read(&loop_path).unwrap(), original_audio);
+    assert_eq!(std::fs::read_dir(&library).unwrap().count(), 2);
+    std::fs::remove_dir_all(library).unwrap();
+}
+
 #[test]
 fn workspace_favorite_folders_survive_restart_and_an_unavailable_favorite() {
     use soundcraft_ui_egui::UiState;

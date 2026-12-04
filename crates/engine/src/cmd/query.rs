@@ -31,6 +31,18 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!(v))
         }),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
+        cmd!(query "workspace.inspect_audio", "Inspect Workspace Audio", [], None, "{path, analyze_tempo?: bool} — bounded waveform preview, source duration and optional tempo in BPM", always, |_, p| {
+            let id = "workspace.inspect_audio";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let analyze_tempo = p.get("analyze_tempo").map(|value| value.as_bool().ok_or_else(|| bad(id, "`analyze_tempo` must be true or false"))).transpose()?.unwrap_or(false);
+            let Some(inspection) = crate::io::inspect_workspace_audio(std::path::Path::new(path), analyze_tempo, || false)? else {
+                return Ok(Value::Null);
+            };
+            let mut output = serde_json::to_value(&inspection).map_err(|error| crate::EngineError::Io(error.to_string()))?;
+            output["duration_seconds"] = json!(inspection.duration_seconds());
+            output["duration_beats"] = json!(inspection.duration_beats());
+            Ok(output)
+        }),
         cmd!(query "workspace.search", "Search Workspace", [], None, "{root, query?, by?: filename|preset_tag, audio?: {channels?, sample_rate?}} — audio filters apply to filenames", always, |_, p| {
             let root = str_param(p, "root").filter(|root| !root.is_empty()).ok_or_else(|| bad("workspace.search", "`root` required"))?;
             let root = std::path::Path::new(root);

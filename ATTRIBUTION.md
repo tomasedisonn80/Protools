@@ -22,6 +22,8 @@ are bundled.
 The Workspace acceptance tests generate a short mono AAF sequence with SoundCraft's exporter
 and a directory of short WAV files with `craft-audio` from constant sample values. The generators
 are in `crates/ui-egui/tests/it/workspace_search.rs` by the SoundCraft contributors (MIT OR Apache-2.0).
+The same module synthesizes a sine tone, transients and a repeating click loop in Rust for the
+Workspace waveform and source tempo tests. The generated files are written only to test folders.
 
 The RustCrypto `sha2` 0.10.9 dependency fingerprints native media before a managed copy.
 It is maintained by RustCrypto and licensed MIT OR Apache-2.0.

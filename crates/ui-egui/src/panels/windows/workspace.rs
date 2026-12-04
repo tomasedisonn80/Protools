@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 mod directory;
 mod favorites;
+mod inspection;
 mod preview;
 mod search;
 pub(crate) use preview::WorkspacePreview;
@@ -34,7 +35,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_workspace;
     if !open {
         app.workspace_search.clear();
-        app.workspace_preview.stop(app.player.as_ref());
+        app.workspace_preview.close(app.player.as_ref());
         return;
     }
     let reveal_key = egui::Id::unique("workspace_reveal");
@@ -48,11 +49,12 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ui.separator();
             if !cfg!(target_arch = "wasm32") {
                 if app.workspace_search.presets {
-                    app.workspace_preview.stop(app.player.as_ref());
+                    app.workspace_preview.close(app.player.as_ref());
                     show_preset_search(app, ui, &dir);
                     return;
                 }
                 app.workspace_preview.folder_changed(&dir, app.player.as_ref());
+                app.workspace_preview.inspection_panel(ui);
                 app.workspace_preview.controls(ui, app.player.as_ref());
                 search_field(app, ui, &dir);
                 if app.workspace_search.requested() {
@@ -94,7 +96,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         });
     if !open {
         app.workspace_search.clear();
-        app.workspace_preview.stop(app.player.as_ref());
+        app.workspace_preview.close(app.player.as_ref());
     }
     app.ui.show_workspace = open;
 }

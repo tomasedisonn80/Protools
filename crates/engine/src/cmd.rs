@@ -55,6 +55,7 @@ mod zoom_toggle;
 
 pub use clip::elastic_ratio;
 pub use clip_pitch::selected_pitch_shift;
+pub(crate) use clip_tempo::workspace_source_tempo;
 pub use clip_tempo::{
     ClipSourceBar, ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, declared_clip_meter, declared_clip_tempo, valid_declared_tempo,
 };

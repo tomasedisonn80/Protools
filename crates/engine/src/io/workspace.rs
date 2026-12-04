@@ -223,6 +223,48 @@ fn extension(path: &Path) -> String {
 /// Decode only a bounded prefix for Workspace audition. No session sources or tracks are created.
 /// The callback can cancel between decoder blocks; compressed fallback input is bounded at open.
 pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Result<Option<AudioBuffer>> {
+    decode_workspace_audio(path, &canceled).map(|decoded| decoded.map(|(audio, _)| audio))
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorkspaceAudioInspection {
+    pub waveform: Vec<(f32, f32)>,
+    pub sample_rate: u32,
+    pub preview_frames: usize,
+    pub source_frames: Option<u64>,
+    pub bpm: Option<f64>,
+}
+
+impl WorkspaceAudioInspection {
+    pub fn duration_seconds(&self) -> Option<f64> {
+        self.source_frames.map(|frames| frames as f64 / f64::from(self.sample_rate))
+    }
+
+    pub fn duration_beats(&self) -> Option<f64> {
+        Some(self.duration_seconds()? * self.bpm? / 60.0)
+    }
+}
+
+/// Inspect the original file using the same bounded decoder as audition. Peaks cover the
+/// preview interval. The source length is separate and can be unknown for a longer stream.
+pub fn inspect_workspace_audio(path: &Path, analyze_tempo: bool, canceled: impl Fn() -> bool) -> Result<Option<WorkspaceAudioInspection>> {
+    let Some((audio, source_frames)) = decode_workspace_audio(path, &canceled)? else { return Ok(None) };
+    let preview_frames = audio.frames();
+    let columns = preview_frames.min(256);
+    let mut waveform = vec![(0.0_f32, 0.0_f32); columns];
+    for channel in &audio.channels {
+        let peaks = craft_audio::peaks::Peaks::build(channel);
+        for (column, (low, high)) in waveform.iter_mut().enumerate() {
+            let (a, b) = peaks.minmax(channel, column * preview_frames / columns, (column + 1) * preview_frames / columns);
+            *low = low.min(a.clamp(-1.0, 1.0));
+            *high = high.max(b.clamp(-1.0, 1.0));
+        }
+    }
+    let bpm = if analyze_tempo && !canceled() { crate::cmd::workspace_source_tempo(&audio) } else { None };
+    Ok((!canceled()).then_some(WorkspaceAudioInspection { waveform, sample_rate: audio.sample_rate, preview_frames, source_frames, bpm }))
+}
+
+fn decode_workspace_audio(path: &Path, canceled: &impl Fn() -> bool) -> Result<Option<(AudioBuffer, Option<u64>)>> {
     if canceled() {
         return Ok(None);
     }
@@ -230,9 +272,13 @@ pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Res
     let ext = path.extension().and_then(std::ffi::OsStr::to_str);
     let failed = |error: craft_audio::AudioError| EngineError::Io(format!("{}: {error}", path.display()));
     let mut decoder = Decoder::open(file, ext, &DecodeOptions::default()).map_err(failed)?;
+    let mut source_frames = decoder.length_known().then(|| decoder.info().frames);
     let mut audio = AudioBuffer { sample_rate: 0, channels: Vec::new() };
     while !canceled() {
-        let Some(block) = decoder.next_block().map_err(failed)? else { break };
+        let Some(block) = decoder.next_block().map_err(failed)? else {
+            source_frames = Some(audio.frames() as u64);
+            break;
+        };
         if block.frames() == 0 {
             continue;
         }
@@ -264,7 +310,7 @@ pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Res
     if audio.frames() == 0 {
         return Err(EngineError::Io(format!("{}: no audio to preview", path.display())));
     }
-    Ok(Some(audio))
+    Ok(Some((audio, source_frames)))
 }
 
 #[cfg(test)]

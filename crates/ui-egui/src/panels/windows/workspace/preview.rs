@@ -1,3 +1,4 @@
+use super::inspection::Inspector;
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
 use soundcraft_engine::io::decode_workspace_preview;
@@ -18,6 +19,7 @@ pub(crate) struct WorkspacePreview {
     worker: Option<Worker>,
     playing: Option<PathBuf>,
     error: Option<String>,
+    inspection: Inspector,
 }
 
 struct Request {
@@ -67,6 +69,11 @@ impl WorkspacePreview {
         self.error = None;
     }
 
+    pub(super) fn close(&mut self, player: Option<&Player>) {
+        self.stop(player);
+        self.inspection.clear();
+    }
+
     fn play(&mut self, player: &Player) {
         let Some(path) = self.selected.clone() else { return };
         self.stop(Some(player));
@@ -79,12 +86,7 @@ impl WorkspacePreview {
 
     pub(super) fn controls(&mut self, ui: &mut egui::Ui, player: Option<&Player>) {
         let player = player.filter(|player| !player.silent);
-        let audio_selected = self
-            .selected
-            .as_deref()
-            .and_then(Path::extension)
-            .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|ext| craft_audio::DECODE_EXTENSIONS.iter().any(|supported| ext.eq_ignore_ascii_case(supported)));
+        let audio_selected = self.selected.as_deref().is_some_and(is_audio);
         self.poll(player, ui.ctx());
         ui.horizontal_wrapped(|ui| {
             let preview = ui
@@ -110,6 +112,14 @@ impl WorkspacePreview {
         });
         if let Some(error) = &self.error {
             ui.label(crate::localization::error_text(error));
+        }
+    }
+
+    pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui) {
+        if let Some(path) = self.selected.as_deref().filter(|path| is_audio(path)) {
+            egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path));
+        } else {
+            self.inspection.clear();
         }
     }
 
@@ -153,6 +163,12 @@ impl WorkspacePreview {
             Err(error) => self.error = Some(error),
         }
     }
+}
+
+fn is_audio(path: &Path) -> bool {
+    path.extension()
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|ext| craft_audio::DECODE_EXTENSIONS.iter().any(|supported| ext.eq_ignore_ascii_case(supported)))
 }
 
 fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
