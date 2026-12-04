@@ -208,6 +208,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.pitch_shift",
     "clip.replace_field_recorder_channel",
     "clip.expand_field_recorder",
+    "clip.expand_field_recorder_takes",
     "track.new",
     "track.midi_patch_names",
     "track.midi_program_output",

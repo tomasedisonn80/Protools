@@ -31,6 +31,7 @@ mod external_midi_monitor;
 mod fades;
 mod field_recorder;
 mod field_recorder_expand;
+mod field_recorder_takes;
 pub use fades::FadePreset;
 mod files;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -349,6 +350,7 @@ pub enum Dialog {
     AudioMidiExtraction(audio_midi_extract::AudioMidiExtraction),
     FieldRecorderMatch(field_recorder::FieldRecorderMatch),
     FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion),
+    FieldRecorderTakes(field_recorder_takes::FieldRecorderTakes),
     DisableElastic(TrackId),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
@@ -684,6 +686,7 @@ impl Dialogs {
             Dialog::ImportVideo(_) => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
+            Dialog::FieldRecorderTakes(_) => "field_recorder_takes",
             Dialog::DisableElastic(_) => "disable_elastic",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
@@ -1044,6 +1047,9 @@ impl Dialogs {
                 return true;
             }
             "clip.expand_field_recorder" => Dialog::FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion::new(e)),
+            "clip.expand_field_recorder_takes" => {
+                Dialog::FieldRecorderTakes(field_recorder_takes::FieldRecorderTakes::new(e.session()))
+            }
             "clip.replace_field_recorder_channel" => {
                 let [clip] = e.session().edit.selected_clips.as_slice() else { return false };
                 self.open_field_recorder_match(e, *clip);
@@ -1920,6 +1926,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ImportVideo(_) => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
+        Dialog::FieldRecorderTakes(_) => "Expand Timecode Matches to Alternate Takes",
         Dialog::DisableElastic(_) => "Disable Elastic Audio",
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
@@ -2086,6 +2093,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::AudioMidiExtraction(extraction) => action = extraction.show(ui, enter),
                 Dialog::FieldRecorderExpansion(expansion) => {
                     action = expansion.show(ui, enter).map(|params| ("clip.expand_field_recorder".into(), params));
+                    keep = !ui.button(crate::localization::text("Cancel")).clicked();
+                }
+                Dialog::FieldRecorderTakes(takes) => {
+                    action = takes.show(ui, enter).map(|params| ("clip.expand_field_recorder_takes".into(), params));
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
                 }
                 Dialog::FieldRecorderMatch(matches) => {
@@ -2956,6 +2967,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                             | Dialog::RelinkAudio { .. }
                             | Dialog::FieldRecorderMatch(_)
                             | Dialog::FieldRecorderExpansion(_)
+                            | Dialog::FieldRecorderTakes(_)
                             | Dialog::ScoreSetup { .. }
                             | Dialog::ElasticProperties(_)
                             | Dialog::AudioMidiExtraction(_)

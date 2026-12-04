@@ -68,10 +68,10 @@ pub(crate) use cd_image::import_cd_track;
 pub use collect_source::can_collect_audio_source;
 pub(crate) use collect_source::collect_audio_source;
 pub use field_recorder::{
-    FieldRecorderChannel, FieldRecorderCriteria, FieldRecorderMatches, FieldRecorderMetadata, FieldRecorderRecording, field_recorder_matches,
-    field_recorder_matches_with, field_recorder_metadata,
+    FieldRecorderChannel, FieldRecorderCriteria, FieldRecorderMatches, FieldRecorderMetadata, FieldRecorderRecording, FieldRecorderTimecodeTake,
+    FieldRecorderTimecodeTakes, field_recorder_matches, field_recorder_matches_with, field_recorder_metadata, field_recorder_timecode_takes,
 };
-pub(crate) use field_recorder::{expand_field_recorder, replace_field_recorder_channel};
+pub(crate) use field_recorder::{expand_field_recorder, expand_field_recorder_takes, replace_field_recorder_channel};
 pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded, place_transfer_import};
 pub use import::{
     DecodedImport, ResampleQuality, add_source, decode_import, decode_import_reinterpreted, decode_import_with_format, decode_import_with_quality,

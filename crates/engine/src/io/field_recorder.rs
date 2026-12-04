@@ -5,8 +5,11 @@ use serde::{Deserialize, Serialize};
 use soundcraft_model::{Session, SourceId};
 use std::collections::BTreeMap;
 
+mod alternates;
 mod conform;
 mod matching;
+pub(crate) use alternates::expand_field_recorder_takes;
+pub use alternates::{FieldRecorderTimecodeTake, FieldRecorderTimecodeTakes, field_recorder_timecode_takes};
 pub(crate) use conform::expand_field_recorder;
 pub(crate) use matching::replace_field_recorder_channel;
 pub use matching::{
@@ -16,7 +19,7 @@ pub use matching::{
 pub(super) const MAX_IXML_BYTES: usize = 256 * 1024;
 const MAX_SAVED_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldRecorderMetadata {
     pub scene: Option<String>,
     pub take: Option<String>,

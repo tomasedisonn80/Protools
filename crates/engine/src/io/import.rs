@@ -537,7 +537,8 @@ fn place_import(
         super::native_source::set_digest(s, src, digest);
         super::pcm_depth::set(s, src, details.depth);
     }
-    if let Some(mut metadata) = details.production {
+    if details.production.is_some() || info.time_reference.is_some() {
+        let mut metadata = details.production.unwrap_or_default();
         metadata.has_sync_reference = info.time_reference.is_some();
         super::field_recorder::store(s, src, metadata);
     }

@@ -92,6 +92,14 @@ pub(super) fn guide(session: &Session, id: ClipId) -> Result<Guide<'_>> {
 }
 
 fn guide_with(session: &Session, id: ClipId, criteria: FieldRecorderCriteria) -> Result<Guide<'_>> {
+    let (track, clip, source) = selected_guide(session, id)?;
+    let metadata = field_recorder_metadata(session, source.id).ok_or_else(|| bad("guide source has no field recorder metadata"))?;
+    let reference = source_reference(source, Some(&metadata)).ok_or_else(|| bad("guide source has no original synchronization time reference"))?;
+    criteria.validate(&metadata)?;
+    Ok(Guide { track, clip, source: source.id, metadata, criteria, first_sample: reference + i128::from(clip.source_offset()) })
+}
+
+pub(super) fn selected_guide(session: &Session, id: ClipId) -> Result<(TrackId, &Clip, &Source)> {
     let (track, clip) = session.find_clip(id).ok_or_else(|| bad("guide clip is not on an active playlist"))?;
     if clip.edit_locked || clip.length <= 0 || clip.stretch != 1.0 || clip.source_offset() < 0 {
         return Err(bad("choose an unlocked, unstretched guide edit"));
@@ -100,15 +108,12 @@ fn guide_with(session: &Session, id: ClipId, criteria: FieldRecorderCriteria) ->
     if source.sample_rate != session.sample_rate.hz() {
         return Err(bad("guide audio must be at the session sample rate"));
     }
-    let metadata = field_recorder_metadata(session, source.id).ok_or_else(|| bad("guide source has no field recorder metadata"))?;
-    let reference = source_reference(source, &metadata).ok_or_else(|| bad("guide source has no original synchronization time reference"))?;
-    criteria.validate(&metadata)?;
-    Ok(Guide { track, clip, source: source.id, metadata, criteria, first_sample: reference + i128::from(clip.source_offset()) })
+    Ok((track, clip, source))
 }
 
-fn source_reference(source: &Source, metadata: &FieldRecorderMetadata) -> Option<i128> {
+pub(super) fn source_reference(source: &Source, metadata: Option<&FieldRecorderMetadata>) -> Option<i128> {
     // Older native sessions may already have a nonzero BWF stamp but predate the presence bit.
-    (metadata.has_sync_reference || source.time_reference != 0).then_some(i128::from(source.time_reference))
+    (metadata.is_some_and(|metadata| metadata.has_sync_reference) || source.time_reference != 0).then_some(i128::from(source.time_reference))
 }
 
 pub(super) fn synchronized<'a>(session: &'a Session, guide: &Guide<'_>, source: &'a Source) -> Option<Synchronized<'a>> {
@@ -119,13 +124,25 @@ pub(super) fn synchronized<'a>(session: &'a Session, guide: &Guide<'_>, source: 
     if metadata.extracted_channel || !guide.criteria.matches(&guide.metadata, &metadata) {
         return None;
     }
-    let offset = i64::try_from(guide.first_sample - source_reference(source, &metadata)?).ok()?;
-    let end = usize::try_from(offset.checked_add(guide.clip.length)?).ok()?;
+    let reference = source_reference(source, Some(&metadata))?;
+    let (audio, offset, end) = overlap(session, source, reference, guide.first_sample, guide.clip.length)?;
+    Some(Synchronized { source, audio, metadata, offset, end })
+}
+
+pub(super) fn overlap<'a>(
+    session: &'a Session,
+    source: &Source,
+    reference: i128,
+    first_sample: i128,
+    length: i64,
+) -> Option<(&'a SourceAudio, i64, usize)> {
+    let offset = i64::try_from(first_sample - reference).ok()?;
+    let end = usize::try_from(offset.checked_add(length)?).ok()?;
     if offset < 0 || end as u64 > source.frames {
         return None;
     }
     let audio = session.pool.get(source.id).filter(|audio| audio.buffer.sample_rate == source.sample_rate)?;
-    Some(Synchronized { source, audio, metadata, offset, end })
+    Some((audio, offset, end))
 }
 
 impl Synchronized<'_> {

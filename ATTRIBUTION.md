@@ -117,3 +117,5 @@ here. The subset uses default_fonts; the parent face uses monochrome_emoji_fonts
 | `docs/images/` | SoundCraft contributors | screenshots of SoundCraft rendered from the synthesised demo session | MIT OR Apache-2.0 |
 
 - `crates/ui-egui/tests/it/field_recorder_criteria.rs` — SoundCraft contributors, original generated overlapping BWF takes and production tags for guide matching, MIT/Apache-2.0.
+
+- `crates/ui-egui/tests/it/field_recorder_alternate_takes.rs` — SoundCraft contributors, original BWF signals and a midnight time-reference fixture for alternate guide takes, MIT/Apache-2.0.

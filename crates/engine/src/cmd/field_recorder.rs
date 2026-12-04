@@ -10,6 +10,8 @@ use std::collections::HashMap;
 const REPLACE: &str = "clip.replace_field_recorder_channel";
 const MATCHES: &str = "clip.field_recorder_matches";
 const EXPAND: &str = "clip.expand_field_recorder";
+const MATCH_TAKES: &str = "clip.field_recorder_timecode_takes";
+const EXPAND_TAKES: &str = "clip.expand_field_recorder_takes";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -39,6 +41,28 @@ pub fn specs() -> Vec<CommandSpec> {
             "{clips?: [id], recordings?: [{clip: id, source: id}]} — expand selected guide edits onto new microphone tracks; specify a recording for ambiguous matches",
             ready,
             expand
+        ),
+        cmd!(
+            query "clip.field_recorder_timecode_takes",
+            "Find Timecode-Matched Alternate Takes",
+            [],
+            None,
+            "{clip?: id} — find unlabeled recordings covering the guide at the original time reference",
+            super::always,
+            |engine, params| {
+                let clip = guide_clip(engine, params, MATCH_TAKES)?;
+                serde_json::to_value(io::field_recorder_timecode_takes(engine.session(), clip)?)
+                    .map_err(|error| bad(MATCH_TAKES, error.to_string()))
+            }
+        ),
+        cmd!(
+            "clip.expand_field_recorder_takes",
+            "Expand Timecode Matches to Alternate Takes...",
+            ["Clip"],
+            None,
+            "{clip?: id, recordings: [source IDs]} — add aligned alternate playlists without replacing the active guide",
+            ready,
+            expand_takes
         ),
     ]
 }
@@ -108,4 +132,13 @@ fn expand(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     io::expand_field_recorder(e.session_mut(), &clips, &choices)
         .and_then(|result| serde_json::to_value(result).map_err(|error| bad(EXPAND, error.to_string())))
+}
+
+fn expand_takes(engine: &mut Engine, params: &Value) -> Result<Value> {
+    ready(engine).map_err(|reason| bad(EXPAND_TAKES, reason))?;
+    let clip = guide_clip(engine, params, EXPAND_TAKES)?;
+    let sources: Vec<SourceId> =
+        serde_json::from_value(params["recordings"].clone()).map_err(|_| bad(EXPAND_TAKES, "`recordings` must be a list of source IDs"))?;
+    let playlists = io::expand_field_recorder_takes(engine.session_mut(), clip, &sources)?;
+    Ok(json!({"clip":clip,"playlists":playlists}))
 }
