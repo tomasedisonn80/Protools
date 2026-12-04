@@ -1,12 +1,12 @@
 # Codex-Dex Linux verification
 
-Candidate `8c031051` has Linux regression evidence for **637** of the [1,000 inventoried workflows](parity.md).
-**363** inventory entries remain open.
+Candidate `8c031051` has Linux regression evidence for **639** of the [1,000 inventoried workflows](parity.md).
+**361** inventory entries remain open.
 
 All 18 selected Linux tests passed in the latest checkpoint. Ten new workflows cover editable
 surround curves and timed pan glides, independent drum timing, pull-rate audio import, AAC bounce,
 linked fader and group behavior, and Workspace task controls. The scoped file-access guard also passed.
-Two earlier route-color and CLAP return checks are rerunning with corrected test fixtures.
+The corrected route-color and CLAP return fixtures also passed. The repeat run on `5ed69603` passed all 35 selected Linux tests.
 
 The previous full native Linux desktop and CLI build at `02eaab32` passed an Xvfb playtest. It reopened
 11 tracks, verified both arrangements of the native Edit and Mix windows with Transport visible,
@@ -329,6 +329,7 @@ video, and MIDI. Selected timing and input tests use simulated devices.
 | DX-544 | Preserve editable clip gain in a delivered AAF | `linked_aaf_preserves_editable_mono_and_stereo_gain_with_unattenuated_sidecars` |
 | DX-545 | Render fades into linked AAF handoff media | `linked_aaf_renders_only_the_crossfade_and_keeps_original_surrounding_media` |
 | DX-546 | Export selected track edit lists and a plugin inventory in a configurable session report | `export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults` · `session_report_exports_two_checked_edit_lists_and_inserts_without_markers` |
+| DX-557 | Color-code routing paths consistently across track and send controls | `route_colors_follow_bus_identity_in_track_and_send_controls_after_rename_and_reopen` |
 | DX-558 | See whether a group is fully, partly or additionally selected | `groups_panel_distinguishes_partial_full_and_extra_track_selection` |
 | DX-559 | Filter the group list to Edit or Mix groups | `filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships` |
 | DX-560 | Suspend all group behavior and restore the previous enable states | `suspending_groups_keeps_faders_and_clip_edits_local_until_the_prior_groups_resume` |
@@ -539,6 +540,7 @@ video, and MIDI. Selected timing and input tests use simulated devices.
 | DX-847 | Choose whether Commit renders volume, mute and pan or carries them as editable automation | `commit_can_bake_or_retain_volume_pan_and_mute_automation_with_equivalent_pcm` |
 | DX-848 | Choose independently whether Commit copies sends and group memberships | `commit_independently_copies_send_routing_and_group_memberships` |
 | DX-849 | Place committed tracks together after the last source track | `grouped_commit_places_nonadjacent_sources_in_project_order_after_the_last_source` |
+| DX-851 | Commit tracks receiving a plugin's auxiliary outputs together with their source | `commit_routing_prints_two_aligned_clap_return_stems_only_when_included` |
 | DX-852 | Freeze an auxiliary track from its routed audio | `auxiliary_freeze_caches_routed_impulses_and_insert_tails_with_live_mix_alignment` |
 | DX-853 | Freeze or unfreeze eligible tracks by type across the session | `freeze_by_type_processes_only_eligible_tracks_and_reverses_as_one_transaction` · `track_menu_freezes_the_selected_type_and_shows_the_session_count` |
 | DX-854 | Choose whether track-file bounce includes volume and pan automation | `track_bounce_can_include_or_omit_live_volume_and_pan_automation` · `track_menu_bounce_browses_and_exports_without_committing_a_track` |
