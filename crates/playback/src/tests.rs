@@ -1899,6 +1899,20 @@ fn a_release_taken_by_a_shorter_callback_is_not_played_before_its_note_on() {
 }
 
 #[test]
+fn multiple_loop_wraps_in_one_callback_are_all_delivered_to_the_take() {
+    let (mut st, tx, feed, ..) = keyboard_session();
+    let looped = Range::new(0, 128);
+    tx.send(Cmd::Recording(true, 0)).unwrap();
+    tx.send(Cmd::Play { from: 0, end: None, looped: Some(looped) }).unwrap();
+    let mut out = vec![0.0; 2048];
+    st.fill(&mut out, 2);
+    st.fill(&mut out, 2);
+    let mut recorded = Vec::new();
+    feed.take_recorded(&mut recorded);
+    assert_eq!(recorded.iter().filter(|event| event.is_wrap()).count(), 7);
+}
+
+#[test]
 fn a_short_loop_that_goes_round_several_times_in_a_callback_marks_one_round_between_two_events_a_round_apart() {
     let (mut st, tx, feed, ..) = keyboard_session();
     // The loop is 128 frames, a callback 512: four rounds to a callback.

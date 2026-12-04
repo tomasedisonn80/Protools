@@ -310,11 +310,8 @@ fn place_take(
     }
     let mut out = Vec::new();
     for (offset, kept, clip_start) in kept_passes {
-        if offset > 0
-            && let Some(t) = s.track_mut(tid)
-        {
-            t.playlists.push(soundcraft_model::Playlist::new(format!("{}.{:02}", t.name, t.playlists.len() + 1)));
-            t.active_playlist = t.playlists.len() - 1;
+        if offset > 0 {
+            append_recording_playlist(s, tid);
         }
         for (src, name, span) in &sources {
             let Some(piece) = kept.intersect(span) else { continue };
@@ -325,6 +322,13 @@ fn place_take(
         }
     }
     (out, problems)
+}
+
+pub(super) fn append_recording_playlist(s: &mut Session, tid: TrackId) {
+    if let Some(t) = s.track_mut(tid) {
+        t.playlists.push(soundcraft_model::Playlist::new(format!("{}.{:02}", t.name, t.playlists.len() + 1)));
+        t.active_playlist = t.playlists.len() - 1;
+    }
 }
 
 /// Where a take recording from `start` shows while it holds `len` samples, as it will be placed:

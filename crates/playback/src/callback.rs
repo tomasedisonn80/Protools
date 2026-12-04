@@ -234,7 +234,7 @@ pub(crate) struct AudioState {
     midi_speed: f64,
     /// Times loop recording went back to the start of the loop since the take was last written
     /// to. A short loop goes round several times in one callback.
-    midi_wraps: u8,
+    midi_wraps: u32,
     /// The record pass a command of this callback ended, to be confirmed once the MIDI that
     /// arrived up to that command is written down.
     midi_ended: Option<u64>,
@@ -1061,7 +1061,7 @@ struct TakeWriter<'a> {
     from: i64,
     looped: Option<Range>,
     /// Times the loop went round since the last callback, not yet written to the take.
-    wraps: u8,
+    wraps: u32,
     /// A pass is running.
     running: bool,
     /// The transport is running: a pass begun meanwhile records from when it began.
@@ -1126,7 +1126,7 @@ impl TakeWriter<'_> {
             // Rounds between this entry and now. One from before every round counted here
             // stays at the start of the oldest of them.
             let rounds = l.start.saturating_sub(at).saturating_add(len - 1) / len;
-            u8::try_from(rounds).unwrap_or(u8::MAX).min(self.wraps)
+            u32::try_from(rounds).unwrap_or(u32::MAX).min(self.wraps)
         };
         self.wrapped(self.wraps - back);
         self.wraps = back;
@@ -1137,10 +1137,9 @@ impl TakeWriter<'_> {
         if at >= l.end { l.end.saturating_sub(1).max(l.start) } else { at }
     }
 
-    /// Say that the loop went round `rounds` times. Two marks stand for any more: a note held
-    /// that long covers the whole loop either way.
-    fn wrapped(&mut self, rounds: u8) {
-        for _ in 0..rounds.min(2) {
+    /// Say that the loop went round `rounds` times, one mark per selectable take.
+    fn wrapped(&mut self, rounds: u32) {
+        for _ in 0..rounds {
             self.feed.record_wrap(self.looped.map_or(self.pos, |l| l.end));
         }
     }

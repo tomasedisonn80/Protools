@@ -1777,6 +1777,76 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn a_desktop_midi_loop_take_keeps_each_round_on_its_own_playlist() {
+        use soundcraft_engine::{Engine, io::MidiPass};
+        use soundcraft_model::{ChannelFormat, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_playback::{Player, midi::MidiInputs};
+
+        let mut session = Session::default();
+        let range = Range::new(32_768, 40_960);
+        session.edit.selection = range;
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let instrument = session.track_mut(track).unwrap();
+        instrument.mixer.record_arm = true;
+        instrument.instrument = Some(Insert::new("subtractive_synth"));
+        let engine = Engine::new(session);
+        let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+        let feed = std::sync::Arc::clone(inputs.feed());
+        let port = feed.ports().assign("Fixture keys");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("options.loop_record", json!({"value": true})).unwrap();
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let mut output = vec![0.0; 1024];
+        for _ in 0..3 {
+            callback(&mut output);
+        }
+        // Original notes in two different positions on successive rounds.
+        feed.receive(port, &[0x90, 55, 99]);
+        callback(&mut output);
+        feed.receive(port, &[0x80, 55, 0]);
+        for _ in 0..21 {
+            callback(&mut output);
+        }
+        feed.receive(port, &[0x90, 71, 99]);
+        callback(&mut output);
+        feed.receive(port, &[0x80, 71, 0]);
+        callback(&mut output);
+
+        let pass = app.end_midi_pass().unwrap();
+        let player = app.player.as_ref().unwrap();
+        player.stop();
+        player.end_recording(pass);
+        callback(&mut output);
+        let stopped = app.midi_pass_stopped_at(Some(pass)).unwrap();
+        let (clips, problem) = app.finish_midi_take(range, false, true, MidiPass::Loop { stopped: Some(stopped), marked: true });
+        assert_eq!((clips, problem), (2, None));
+        let mut onsets = Vec::new();
+        let mut audible_blocks = Vec::new();
+        for (index, pitch) in [(0, 55), (1, 71)] {
+            app.run("track.playlist_select", json!({"track": track.0, "index": index})).unwrap();
+            let clip = &app.engine.session().track(track).unwrap().clips()[0];
+            assert_eq!(clip.range(), range);
+            let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+            assert_eq!(sequence.notes.iter().map(|note| note.pitch).collect::<Vec<_>>(), [pitch]);
+            onsets.push(sequence.notes[0].start);
+            let (player, mut render) = Player::callback_fixture(app.engine.session_arc());
+            player.play(range.start, Some(range.end), None);
+            let audible = (0..16).find(|_| {
+                render(&mut output);
+                output.iter().any(|sample| sample.abs() > 0.003)
+            });
+            audible_blocks.push(audible.expect("the selected take plays"));
+        }
+        assert!(onsets[0] < onsets[1], "onsets are relative to each round's start");
+        assert!(audible_blocks[0] < audible_blocks[1], "playback follows the selected take's timing");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_desktop_midi_take_waits_and_places_the_triggering_note_on_the_insertion() {
         use soundcraft_engine::{Engine, io::MidiPass};
         use soundcraft_model::{ChannelFormat, ClipContent, Session, TrackKind};

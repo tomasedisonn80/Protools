@@ -36,6 +36,7 @@ Legend: ✅ works · 🟡 partial · ❌ missing.
 | MIDI Thru, input filter | ✅ | 🟡 MIDI Thru controls whether MIDI input is heard on record-enabled or input-monitored tracks and on the selected instrument when selection monitoring is enabled. Turning it off leaves MIDI capture and clip playback active. The input filter controls which events are recorded. |
 | Start MIDI recording on first note | ✅ | ✅ Enable Record on First MIDI Note in the Transport window, arm a MIDI or instrument track, and press Record. The first note accepted by an armed track starts transport at the record insertion. This mode applies to stopped passes with MIDI or instrument tracks armed. |
 | MIDI Merge and Replace | ✅ | ✅ MIDI Merge in the Transport window adds captured events to the existing MIDI. Turning it off replaces MIDI inside the recorded range. |
+| MIDI loop takes | ✅ | ✅ Loop recording puts each round containing MIDI on a selectable playlist, with note timing relative to the loop start. |
 | MIDI Beat Clock out, MTC generate/chase | ✅ | ❌ |
 | MIDI learn / controller mapping | ✅ (via surfaces and plug-in maps) | ❌ |
 | Virtual MIDI keyboard | ✅ (MIDI Keyboard window) | 🟡 window exists, no live audition path |
