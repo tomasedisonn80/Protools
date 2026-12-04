@@ -50,6 +50,7 @@ mod session_import_matches;
 pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
 mod session_text;
+pub(crate) mod shared_projects;
 mod source_properties;
 mod strip_silence;
 
@@ -117,6 +118,7 @@ pub enum Dialog {
     MidiProgram(midi_program::MidiProgramForm),
     ScoreHandoff(score_handoff::ScoreHandoff),
     ExternalMidiMonitor(external_midi_monitor::ExternalMidiMonitorForm),
+    SharedProjects(shared_projects::SharedProjects),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
@@ -638,6 +640,7 @@ impl Dialogs {
             Dialog::MidiProgram(_) => "midi_program_output",
             Dialog::ScoreHandoff(_) => "score_handoff",
             Dialog::ExternalMidiMonitor(_) => "external_midi_monitor",
+            Dialog::SharedProjects(_) => "shared_projects",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::DeleteFolderTracks(_) => "delete_folder_tracks",
             Dialog::NewSession { .. } => "new_session",
@@ -966,6 +969,7 @@ impl Dialogs {
                 let Some(track) = soundcraft_engine::cmd::midi_patch_track(e) else { return false };
                 Dialog::MidiPatch(midi_patch::MidiPatchPicker::new(e.session(), track))
             }
+            "shared_project.open" | "shared_project.status" => Dialog::SharedProjects(shared_projects::SharedProjects::new(e)),
             "session.new" => Dialog::NewSession {
                 name: "Untitled".into(),
                 sample_rate: 48_000,
@@ -1942,6 +1946,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::MidiProgram(_) => "MIDI Program Output",
         Dialog::ScoreHandoff(_) => "Open Score in Notation App",
         Dialog::ExternalMidiMonitor(_) => "External MIDI Monitor",
+        Dialog::SharedProjects(_) => "Shared Projects",
         Dialog::Loop { .. } => "Clip Looping",
         Dialog::ScoreSetup { .. } => "Score Setup",
         Dialog::SaveChanges { then } if then.0 == "session.revert" => "Revert to Saved",
@@ -1973,6 +1978,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::MidiProgram(program) => (keep, action) = program.form(app, ui, enter),
                 Dialog::ScoreHandoff(form) => keep = form.form(app, ui, enter),
                 Dialog::ExternalMidiMonitor(monitor) => (keep, action) = monitor.form(app, ui, enter),
+                Dialog::SharedProjects(projects) => (keep, action) = projects.form(app, ui),
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
                 }
@@ -2930,6 +2936,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                     || matches!(
                         dialog,
                         Dialog::NewSession { .. }
+                            | Dialog::SharedProjects(_)
                             | Dialog::SessionCredits(_)
                             | Dialog::SaveSessionTemplate { .. }
                             | Dialog::SaveSessionCopy { .. }

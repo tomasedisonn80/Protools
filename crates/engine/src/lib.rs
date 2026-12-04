@@ -27,6 +27,7 @@ mod midi_mirror;
 pub mod no_input;
 pub mod score;
 pub mod session_metadata;
+pub mod shared_project;
 pub mod tap_tempo;
 pub mod tempo_draw;
 pub mod track_names;

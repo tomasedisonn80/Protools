@@ -1,0 +1,145 @@
+use crate::file_access::{self, AutomationRoots};
+use crate::io::{self, PortableSessionOptions};
+use crate::{Engine, EngineError, Result};
+use serde::{Serialize, de::DeserializeOwned};
+use sha2::{Digest, Sha256};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+const MAX_METADATA: u64 = 16_384;
+
+pub(super) fn leaf_path(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| EngineError::Io("Shared project paths must be valid Unicode".into()))
+}
+
+pub(super) fn error(path: &Path, why: impl std::fmt::Display) -> EngineError {
+    EngineError::Io(format!("{}: {why}", path.display()))
+}
+
+pub(super) fn existing_dir(path: &Path, write: bool) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(error(path, "choose an absolute directory"));
+    }
+    file_access::check_read(path).map_err(EngineError::Io)?;
+    if write {
+        file_access::check_write(path).map_err(EngineError::Io)?;
+    }
+    let canonical = std::fs::canonicalize(path).map_err(|why| error(path, why))?;
+    if !canonical.is_dir() {
+        return Err(error(path, "expected a directory"));
+    }
+    Ok(canonical)
+}
+
+pub(super) fn child_dir(parent: &Path, child: &str, create: bool) -> Result<PathBuf> {
+    let path = parent.join(child);
+    if create {
+        file_access::check_write(&path).map_err(EngineError::Io)?;
+        if let Err(why) = std::fs::create_dir(&path)
+            && why.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(error(&path, why));
+        }
+    }
+    file_access::check_read(&path).map_err(EngineError::Io)?;
+    let metadata = std::fs::symlink_metadata(&path).map_err(|why| error(&path, why))?;
+    if !metadata.is_dir() {
+        return Err(error(&path, "expected a managed directory"));
+    }
+    Ok(path)
+}
+
+pub(super) fn read_metadata<T: DeserializeOwned>(path: &Path) -> Result<T> {
+    let (file, resolved) = io::open_checked_file(path)?;
+    if resolved.parent() != path.parent() {
+        return Err(error(path, "metadata points outside its project folder"));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_METADATA + 1).read_to_end(&mut bytes).map_err(|why| error(path, why))?;
+    if bytes.len() as u64 > MAX_METADATA {
+        return Err(error(path, "shared project metadata exceeds the size limit"));
+    }
+    serde_json::from_slice(&bytes).map_err(|why| error(path, why))
+}
+
+pub(super) fn write_metadata(path: &Path, document: &impl Serialize, replace: bool) -> Result<()> {
+    let bytes = serde_json::to_vec_pretty(document).map_err(|why| error(path, why))?;
+    if bytes.len() as u64 > MAX_METADATA {
+        return Err(error(path, "shared project metadata exceeds the size limit"));
+    }
+    if replace { io::replace_with_owned_temp(path, &bytes) } else { io::write_new_session_file(path, &bytes) }
+}
+
+pub(super) fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub(super) fn stamp() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+pub(super) fn parent(path: &Path) -> Result<&Path> {
+    path.parent().ok_or_else(|| error(path, "a parent directory is required"))
+}
+
+pub(super) fn load_complete(path: &Path) -> Result<Engine> {
+    let source = existing_dir(parent(path)?, false)?;
+    let expected = source.join(path.file_name().ok_or_else(|| error(path, "a project filename is required"))?);
+    let resolved = std::fs::canonicalize(path).map_err(|why| error(path, why))?;
+    file_access::check_read(&resolved).map_err(EngineError::Io)?;
+    if resolved != expected || !std::fs::symlink_metadata(&expected).is_ok_and(|item| item.is_file()) {
+        return Err(error(path, "choose a regular SoundCraft project file"));
+    }
+    let scope = AutomationRoots::new(&[&source], &[]).map_err(|why| error(path, why))?;
+    let mut loader = Engine::default();
+    let missing = file_access::confine(scope.as_ref(), || io::open_session_linked(&mut loader, &expected, &expected))?;
+    if let Some(missing) = missing.first() {
+        return Err(error(path, format!("shared project media is unavailable: {missing}")));
+    }
+    Ok(loader)
+}
+
+pub(super) fn copy_portable(engine: &Engine, path: &Path, readers: &[&Path]) -> Result<()> {
+    let destination = existing_dir(parent(path)?, true)?;
+    // Every installed read root was separately authorized by the caller. The writer can only
+    // create files in this newly claimed destination.
+    let readers = readers.iter().map(|reader| existing_dir(reader, false)).collect::<Result<Vec<_>>>()?;
+    let readers: Vec<_> = readers.iter().map(PathBuf::as_path).collect();
+    let scope = AutomationRoots::new(&readers, &[&destination]).map_err(|why| error(path, why))?;
+    let options = PortableSessionOptions { pictures: true, preserve_folders: true, ..Default::default() };
+    file_access::confine(scope.as_ref(), || io::save_portable_session(engine, leaf_path(path)?, options))?;
+    Ok(())
+}
+
+pub(super) struct OwnedDirectory {
+    pub(super) path: PathBuf,
+    keep: bool,
+}
+
+impl OwnedDirectory {
+    pub(super) fn private(parent: &Path, prefix: &str) -> Result<Self> {
+        file_access::check_write(parent).map_err(EngineError::Io)?;
+        let path = crate::autosave::create_unique_folder(parent, prefix).map_err(|why| error(parent, why))?;
+        Ok(Self { path, keep: false })
+    }
+
+    pub(super) fn keep(&mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for OwnedDirectory {
+    fn drop(&mut self) {
+        if !self.keep && file_access::check_write(&self.path).is_ok() {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+pub(super) fn directory_id(path: &Path) -> Result<String> {
+    path.file_name().and_then(|name| name.to_str()).map(str::to_owned).ok_or_else(|| error(path, "invalid managed folder name"))
+}
+
+pub(super) fn valid_id(value: &str, prefix: &str, digits: usize) -> bool {
+    value.strip_prefix(prefix).is_some_and(|hex| hex.len() == digits && hex.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+}

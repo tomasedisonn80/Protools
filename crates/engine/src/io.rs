@@ -311,7 +311,7 @@ fn has_multiple_file_links(metadata: &std::fs::Metadata) -> bool {
 }
 
 /// Open a regular file inside the read scope and verify its identity where the host allows it.
-fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
+pub(crate) fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
     open_checked_file_with(path, false)
 }
 
@@ -613,7 +613,7 @@ fn file_identity(info: &Metadata) -> (u64, u64, i64, i64) {
     (info.dev(), info.ino(), info.ctime(), info.ctime_nsec())
 }
 
-fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
     let fail = |error: io::Error| EngineError::Io(format!("{}: {error}", path.display()));
     let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(fail)?;
@@ -2202,7 +2202,7 @@ fn managed_audio_path(path: &Path, audio_dir: &Path) -> Option<String> {
 
 /// Portable writes may share a directory with other projects. Claim a fresh temporary name
 /// rather than deleting an existing entry to make room for it.
-fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     replace_with_owned_temp_using(path, |file| file.write_all(bytes), || Ok(()))
 }

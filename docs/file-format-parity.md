@@ -184,6 +184,19 @@ durations, velocities and MIDI channels.
 | VST3 / Audio Units / CLAP | — (AAX only) | ✅ hosted (ahead of Pro Tools) |
 | Plug-in settings `.tfx` | read/write | ❌ (our own JSON presets per plugin) |
 
+## Shared projects
+
+**File › Shared Projects** synchronizes a SoundCraft `.scraft` file from an
+explicitly selected shared directory into a local cache folder. The shared
+directory must contain all the project's linked media. Synchronizing creates a
+complete cached snapshot and a separate local working copy. Regular Save
+updates the local working copy.
+
+**Open Offline** opens another working copy from the cached snapshot without
+reading the shared directory, even if it is still connected. The app displays
+the time of the last successful synchronization. A failed sync leaves the last
+complete snapshot available.
+
 ## Revision history
 
 | Date | Change | Summary |

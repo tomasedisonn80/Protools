@@ -229,6 +229,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
     SPECS.get_or_init(|| {
         let mut v = Vec::new();
         v.extend(file::specs());
+        v.extend(crate::shared_project::specs());
         v.extend(bounce_presets::specs());
         v.extend(aaf::specs());
         v.extend(adm::specs());

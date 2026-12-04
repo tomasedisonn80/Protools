@@ -23,7 +23,9 @@ impl SoundApp {
     /// Run a command; errors go to the status line. Returns the result.
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         let _language = crate::localization::enter(self.ui.language);
-        if matches!(id, "session.new" | "session.open" | "session.close" | "session.revert") && bounce::refuses_session_switch(self) {
+        let shared = soundcraft_engine::shared_project::replaces_session(id);
+        let replacing = shared || matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
+        if replacing && bounce::refuses_session_switch(self) {
             return Err(self.ui.status.clone());
         }
         if let Some(r) = menus::run_ui_command(self, id, &params) {
@@ -80,7 +82,6 @@ impl SoundApp {
         if id == "mix.automation_mode" {
             self.apply_trim_mode_change(&mut params);
         }
-        let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         // Capture the preference in the command so recovery uses the naming policy from the edit.
         if id == "edit.separate"
             && self.ui.auto_name_separated_clips
@@ -108,8 +109,11 @@ impl SoundApp {
                     // Note indices and gestures belong to the old session's clips (#443).
                     self.document_replaced();
                 }
-                if id == "session.open" {
+                if id == "session.open" || shared {
                     self.after_open(&v);
+                }
+                if shared {
+                    crate::dialogs::shared_projects::report(self, &v);
                 }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
