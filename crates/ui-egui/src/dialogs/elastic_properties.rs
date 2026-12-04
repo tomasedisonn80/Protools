@@ -464,3 +464,73 @@ mod tests {
         assert_eq!(h.state().0.engine.session().tempo, project_map);
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod linked_warp_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn exterior_warp_dialog_moves_a_linked_drum_event_and_undo_restores_both_tracks() {
+        let mut session = Session::default();
+        let buses = ["Close microphone", "Room microphone"].map(|name| session.add_bus(name, ChannelFormat::Mono));
+        let starts = [1_024, 1_061];
+        let transient = 3_000;
+        let clips = [0, 1].map(|index| {
+            let name = ["Close drum", "Room drum"][index];
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+            session.track_mut(track).unwrap().mixer.output = Route::Bus(buses[index]);
+            let mut pcm = vec![0.0; 6_000];
+            pcm[transient] = [0.8, 0.5][index];
+            let audio = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![pcm] };
+            let source = soundcraft_engine::io::add_source(&mut session, name, audio, None, FileFormat::Wav);
+            let clip = Clip::audio(session.new_clip_id(), name, source, 0, starts[index], 6_000);
+            let id = clip.id;
+            soundcraft_engine::edit::place_clip(&mut session, track, clip);
+            (track, id)
+        });
+        session.edit.selected_clips = vec![clips[0].1];
+        let mut app = SoundApp::new(Engine::new(session), None, crate::Services::default());
+        app.run("track.group", json!({"name": "Phase-aligned drums", "tracks": [clips[0].0, clips[1].0], "edit": true, "mix": false})).unwrap();
+        app.run("clip.warp_anchors", json!({"clip": clips[0].1, "anchors": [2_000]})).unwrap();
+        assert!(app.dialogs.open_for_command(&app.engine, "clip.elastic_properties"));
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(egui::vec2(900.0, 700.0))
+            .build_ui_state(|ui, app| crate::dialogs::show(app, ui.ctx()), app);
+        let peaks = |session: &Session| {
+            buses.map(|bus| {
+                let pcm = soundcraft_mix::render_bus(session, bus, Range::new(0, 8_000), 131);
+                let (index, peak) = pcm[0].iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
+                assert!(peak.abs() > 0.1);
+                index as i64
+            })
+        };
+        let before = peaks(h.state().engine.session());
+        assert_eq!(before, starts.map(|start| start + transient as i64));
+        h.run_steps(3);
+        h.get_by_label("Warp Anchors").click();
+        h.run_steps(2);
+        for (label, value) in [("Transient source offset (samples)", "3000"), ("Target timeline sample", "4500")] {
+            h.get_by_role_and_label(egui::Role::TextInput, label).focus();
+            h.run_steps(2);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+            h.event(egui::Event::Text(value.into()));
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(egui::Role::Button, "Move Exterior Transient").click();
+        h.run_steps(3);
+        assert_eq!(peaks(h.state().engine.session()), [4_500, 4_537]);
+        for (_, clip) in clips {
+            let session = h.state().engine.session();
+            assert!(warp_map(session, session.find_clip(clip).unwrap().1).unwrap().exterior_rendered);
+        }
+        assert!(h.state_mut().engine.undo());
+        assert_eq!(peaks(h.state().engine.session()), before);
+    }
+}

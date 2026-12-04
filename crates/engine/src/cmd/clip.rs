@@ -238,7 +238,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Exterior Transient",
             [],
             None,
-            "{clip?, source: sample offset within original clip, target: timeline position, input_db?: -60..0}",
+            "{clip?, source: sample offset within original clip, target: timeline position, input_db?: -60..0} — moves matching clips on active Edit group members by the same offset",
             has_selection,
             super::clip_warp::move_exterior
         ),
