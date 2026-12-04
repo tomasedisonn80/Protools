@@ -375,3 +375,49 @@ fn freeze_through_first_insert_keeps_later_insert_live_and_preserves_its_edits()
     assert_eq!(e.session().track(track), before.track(track));
     assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live_pcm);
 }
+
+#[test]
+fn frozen_cache_rejects_baked_edits_but_allows_live_faders_later_inserts_and_unrelated_clips() {
+    let (mut e, track, _) = fixture(ChannelFormat::Stereo);
+    let clip = e.session().track(track).unwrap().clips()[0].id;
+    let s = e.session_mut();
+    let other = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Editable"));
+    let source = s.track(track).unwrap().clips()[0].source().unwrap();
+    let other_clip = s.new_clip_id();
+    soundcraft_engine::edit::place_clip(s, other, Clip::audio(other_clip, "Other take", source, 0, 10_000, SIGNAL_FRAMES as i64));
+    s.track_mut(track).unwrap().mixer.inserts[1] = Some(Insert::new("invert"));
+    let range = Range::new(0, 1_024);
+    let live = soundcraft_mix::render_range(e.session(), range, 1024);
+
+    e.execute("track.freeze", &json!({"track": track, "through_slot": 0})).unwrap();
+    let frozen = e.session_arc();
+    let history = e.undo_history().len();
+    for (command, args, reason) in [
+        ("clip.gain", json!({"clips": [clip], "db": -6.0}), "clips on its active playlist"),
+        ("mix.insert_bypass", json!({"track": track, "slot": 0, "value": true}), "cached insert A"),
+        ("mix.trim", json!({"track": track, "db": -3.0}), "its input trim or polarity"),
+    ] {
+        let error = e.execute(command, &args).unwrap_err().to_string();
+        assert!(error.contains(&format!("Unfreeze `Distinct channels` before editing {reason}")), "{error}");
+        assert!(Arc::ptr_eq(&e.session_arc(), &frozen));
+        assert_eq!(e.undo_history().len(), history);
+    }
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live);
+
+    e.execute("clip.gain", &json!({"clips": [other_clip], "db": -8.0})).unwrap();
+    e.execute("clip.rename", &json!({"clip": clip, "name": "New label"})).unwrap();
+    e.execute("mix.volume", &json!({"track": track, "db": -6.0})).unwrap();
+    e.execute("mix.insert_bypass", &json!({"track": track, "slot": 1, "value": true})).unwrap();
+    assert_eq!(e.session().find_clip(other_clip).unwrap().1.gain_db, -8.0);
+    let with_live_changes = soundcraft_mix::render_range(e.session(), range, 1024);
+    assert!(with_live_changes.iter().flatten().zip(live.iter().flatten()).any(|(new, old)| (new - old).abs() > 0.005));
+    e.execute("track.freeze", &json!({"track": track, "value": false})).unwrap();
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &with_live_changes);
+
+    e.execute("track.freeze", &json!({"track": track, "value": true})).unwrap();
+    let error = e.execute("mix.insert_bypass", &json!({"track": track, "slot": 1, "value": false})).unwrap_err().to_string();
+    assert!(error.contains("Unfreeze `Distinct channels` before editing cached insert B"), "{error}");
+    e.execute("track.freeze", &json!({"track": track, "value": false})).unwrap();
+    e.execute("clip.gain", &json!({"clips": [clip], "db": -6.0})).unwrap();
+    assert_eq!(e.session().find_clip(clip).unwrap().1.gain_db, -6.0);
+}
