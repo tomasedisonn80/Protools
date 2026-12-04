@@ -607,6 +607,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Dark" => "深色",
         "Dashboard..." => "仪表板...",
         "Deactivate Input Assignment" => "停用输入分配",
+        "Decay Ratio" => "衰减比率",
+        "Decay Threshold" => "衰减阈值",
         "Deck acknowledged playback at {position}" => "走带机已确认从 {position} 播放",
         "Deck acknowledged {requested} · position {position}" => "走带机已确认 {requested} · 位置 {position}",
         "Deck and local transport aligning to {position}" => "走带机与本地走带正在对齐到 {position}",
