@@ -165,3 +165,56 @@ fn reset_legacy_uniform_timing_preserves_source_offset_and_undo() {
     assert!(engine.undo());
     assert_eq!(engine.session().find_clip(original.id).unwrap().1, &stretched);
 }
+
+#[test]
+fn preview_flags_only_the_out_of_range_segment_and_correction_keeps_the_other_side() {
+    let (mut engine, track, clip) = fixture();
+    engine.execute("track.elastic", &json!({"track": track, "algorithm": "polyphonic"})).unwrap();
+    engine.execute("clip.warp_anchors", &json!({"clip": clip.id, "anchors": [600, 1900, 2900]})).unwrap();
+    move_to(&mut engine, &clip, 150, 3925);
+    let pinned = anchors(&mut engine, &clip);
+    let before = engine.session_arc();
+    let fixed_pcm = pcm(&engine, track, 3700, 6901);
+    let planned = json!({"clip": clip.id, "source": 3996, "target": 7010});
+    let preview = engine.execute("clip.warp_exterior_preview", &planned).unwrap();
+    assert_eq!(preview["processor"], "Polyphonic");
+    assert_eq!(preview["segments"][0]["supported"], true);
+    assert_eq!(preview["segments"][1]["supported"], false);
+    assert_eq!(preview["segments"][1]["source_start"], 3996);
+    assert_eq!(preview["segments"][1]["source_end"], 4000);
+    assert_eq!(preview["segments"][1]["start"], 7010);
+    assert_eq!(preview["segments"][1]["end"], 7010);
+    let failure = engine.execute("clip.warp_exterior", &planned).unwrap_err().to_string();
+    assert!(failure.contains("samples 7010–7010") && failure.contains("Polyphonic supports 0.1–10×"), "{failure}");
+    assert_eq!(engine.session(), before.as_ref());
+
+    let corrected = json!({"clip": clip.id, "source": 3996, "target": 7037});
+    let preview = engine.execute("clip.warp_exterior_preview", &corrected).unwrap();
+    assert!(preview["segments"].as_array().unwrap().iter().all(|segment| segment["supported"] == true));
+    engine.execute("clip.warp_exterior", &corrected).unwrap();
+    assert_eq!(pcm(&engine, track, 3700, 6901), fixed_pcm);
+    assert_eq!(anchors(&mut engine, &clip), pinned);
+    assert_ne!(engine.session().find_clip(clip.id).unwrap().1.end(), before.find_clip(clip.id).unwrap().1.end());
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+}
+
+#[test]
+fn exterior_check_uses_the_selected_processor_limits() {
+    let (mut engine, track, clip) = fixture();
+    engine.execute("clip.warp_anchors", &json!({"clip": clip.id, "anchors": [600, 2900]})).unwrap();
+    let proposal = json!({"clip": clip.id, "source": 3560, "target": 6950});
+    let find = |engine: &mut Engine| engine.execute("clip.warp_exterior_preview", &proposal).unwrap();
+    engine.execute("track.elastic", &json!({"track": track, "algorithm": "monophonic"})).unwrap();
+    let monophonic = find(&mut engine);
+    assert_eq!(monophonic["processor"], "Monophonic");
+    assert_eq!(monophonic["segments"][0]["supported"], false);
+
+    engine.execute("track.elastic", &json!({"track": track, "algorithm": "varispeed"})).unwrap();
+    let varispeed = find(&mut engine);
+    assert_eq!(varispeed["processor"], "Varispeed");
+    assert_eq!(varispeed["segments"][0]["supported"], true);
+    assert_eq!(varispeed["segments"][1]["supported"], true);
+    engine.execute("clip.warp_exterior", &proposal).unwrap();
+    assert_eq!(pcm(&engine, track, 6950, 6951)[0][0], 0.8);
+}

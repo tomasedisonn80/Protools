@@ -11,6 +11,7 @@ use soundcraft_time::{MAX_POSITION, Range, Samples, to_samples};
 const SET: &str = "clip.warp_anchors";
 const QUERY: &str = "clip.warp_map";
 const MOVE: &str = "clip.warp_exterior";
+const PREVIEW: &str = "clip.warp_exterior_preview";
 const RESET: &str = "clip.reset_warp";
 const MAX_ANCHORS: usize = 4096;
 
@@ -238,22 +239,60 @@ impl Exterior {
             Edge::Left => pinned.saturating_sub(target),
             Edge::Right => target.saturating_sub(pinned),
         };
-        let ratio = target_distance as f64 / source_distance;
-        if !(0.1..=10.0).contains(&ratio) {
-            return Err(bad(MOVE, "the destination must stay on the same side of its anchor, within a 0.1–10 stretch ratio"));
+        if target_distance <= 0 {
+            return Err(bad(MOVE, "the destination must stay on the same side of its anchor"));
         }
+        let ratio = target_distance as f64 / source_distance;
         let range = match edge {
             Edge::Left => Range { start: pinned.saturating_sub(to_samples(pin.source as f64 * ratio)), end: clip.end() },
             Edge::Right => Range { start: clip.start, end: pinned.saturating_add(to_samples((warp.source.length - pin.source) as f64 * ratio)) },
         };
-        let exterior = match edge {
-            Edge::Left => range.start < target && target < pinned,
-            Edge::Right => pinned < target && target < range.end,
-        };
-        if range.start < 0 || range.end > MAX_POSITION || !exterior {
-            return Err(bad(MOVE, "the warped clip must fit on the timeline with room for the chosen transient"));
-        }
         Ok(Self { edge, pin, range, transient: Anchor { source, target: target - range.start } })
+    }
+
+    fn segments(&self, clip: &Clip, warp: &Warp) -> [Segment; 2] {
+        let pin = (clip.start + self.pin.target).saturating_sub(self.range.start);
+        self.changed_spans(warp.source.length, pin)
+    }
+
+    fn check_timeline(&self) -> Result<()> {
+        if self.range.start < 0 || self.range.end > MAX_POSITION {
+            return Err(bad(MOVE, "the warped clip must fit on the timeline"));
+        }
+        Ok(())
+    }
+
+    fn preview(&self, s: &Session, track: TrackId, clip: &Clip, warp: &Warp) -> ExteriorWarpPreview {
+        let algorithm = s.track(track).and_then(|track| track.elastic.as_deref());
+        let processor = match algorithm {
+            Some("rhythmic") => "Rhythmic",
+            Some("monophonic") => "Monophonic",
+            Some("x-form") => "Rendered (High Quality)",
+            None | Some("varispeed") => "Varispeed",
+            _ => "Polyphonic",
+        };
+        // Varispeed uses sample interpolation. The pitch-preserving algorithms limit the ratio
+        // internally, so report any request outside the range before it reaches those processors.
+        let (minimum, maximum) = if processor == "Varispeed" { (0.05, 20.0) } else { (0.1, 10.0) };
+        let mut start = match self.edge {
+            Edge::Left => self.range.start,
+            Edge::Right => clip.start + self.pin.target,
+        };
+        let segments = self.segments(clip, warp).map(|segment| {
+            let ratio = segment.target_len as f64 / segment.source_len as f64;
+            let end = start.saturating_add(segment.target_len);
+            let preview = ExteriorWarpSegment {
+                source_start: segment.source_start,
+                source_end: segment.source_start + segment.source_len,
+                start,
+                end,
+                ratio,
+                supported: (minimum..=maximum).contains(&ratio),
+            };
+            start = end;
+            preview
+        });
+        ExteriorWarpPreview { processor, minimum, maximum, segments, fits_timeline: self.check_timeline().is_ok() }
     }
 
     fn changed_spans(&self, source_len: Samples, pinned_target: Samples) -> [Segment; 2] {
@@ -289,6 +328,58 @@ struct Segment {
     target_len: Samples,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct ExteriorWarpSegment {
+    pub source_start: Samples,
+    pub source_end: Samples,
+    pub start: Samples,
+    pub end: Samples,
+    pub ratio: f64,
+    pub supported: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ExteriorWarpPreview {
+    pub processor: &'static str,
+    pub minimum: f64,
+    pub maximum: f64,
+    pub segments: [ExteriorWarpSegment; 2],
+    pub fits_timeline: bool,
+}
+
+impl ExteriorWarpPreview {
+    fn ensure_supported(&self) -> Result<()> {
+        if let Some(segment) = self.segments.iter().find(|segment| !segment.supported) {
+            return Err(bad(
+                MOVE,
+                format!(
+                    "timeline samples {}–{} (source {}–{}) need {:.3}×. {} supports {}–{}×. Choose a different target sample",
+                    segment.start, segment.end, segment.source_start, segment.source_end, segment.ratio, self.processor, self.minimum, self.maximum,
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn preview_exterior_warp(s: &Session, track: TrackId, clip: &Clip, source: Samples, target: Samples) -> Result<ExteriorWarpPreview> {
+    let warp = current_warp(s, clip, PREVIEW)?.ok_or_else(|| bad(PREVIEW, "set at least one Warp anchor before moving an exterior transient"))?;
+    let exterior = Exterior::new(&warp, clip, source, target.clamp(-MAX_POSITION, MAX_POSITION))?;
+    Ok(exterior.preview(s, track, clip, &warp))
+}
+
+pub(super) fn preview(e: &mut Engine, p: &Value) -> Result<Value> {
+    let (track, clip) = selected(e, p, PREVIEW)?;
+    let (source, target) = exterior_params(e, p, PREVIEW)?;
+    Ok(json!(preview_exterior_warp(e.session(), track, clip, source, target)?))
+}
+
+fn exterior_params(e: &Engine, p: &Value, command: &str) -> Result<(Samples, Samples)> {
+    let source = p.get("source").and_then(Value::as_i64).ok_or_else(|| bad(command, "enter the transient's original source sample offset"))?;
+    let target = position_param(e, command, p, "target")?.ok_or_else(|| bad(command, "enter the transient's target position"))?;
+    Ok((source, target))
+}
+
 pub(super) fn ensure_space(s: &Session, track: TrackId, clip: &Clip, range: Range, command: &str) -> Result<()> {
     if s.track(track).is_some_and(|track| {
         track.clips().iter().any(|neighbor| {
@@ -314,8 +405,7 @@ fn render(s: &Session, track: TrackId, clip: &Clip, warp: &Warp, exterior: &Exte
         Edge::Left => exterior.pin.target..clip.length,
         Edge::Right => 0..exterior.pin.target,
     };
-    let pin = clip.start + exterior.pin.target - exterior.range.start;
-    let segments = exterior.changed_spans(warp.source.length, pin);
+    let segments = exterior.segments(clip, warp);
     let algorithm = s.track(track).and_then(|track| track.elastic.as_deref());
     let stretch = algorithm.filter(|mode| *mode != "varispeed").map(|_| more_util::time_stretcher(algorithm));
     let sr = s.sample_rate;
@@ -392,9 +482,10 @@ pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
     ensure_unlocked(clip, MOVE)?;
     let s = e.session();
     let mut warp = current_warp(s, clip, MOVE)?.ok_or_else(|| bad(MOVE, "set at least one Warp anchor before moving an exterior transient"))?;
-    let source = p.get("source").and_then(Value::as_i64).ok_or_else(|| bad(MOVE, "enter the transient's original source sample offset"))?;
-    let target = position_param(e, MOVE, p, "target")?.ok_or_else(|| bad(MOVE, "enter the transient's target position"))?;
+    let (source, target) = exterior_params(e, p, MOVE)?;
     let exterior = Exterior::new(&warp, clip, source, target)?;
+    exterior.preview(s, track, clip, &warp).ensure_supported()?;
+    exterior.check_timeline()?;
     ensure_space(s, track, clip, exterior.range, MOVE)?;
     let audio = render(s, track, clip, &warp, &exterior)?;
 

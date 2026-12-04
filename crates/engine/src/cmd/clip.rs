@@ -214,6 +214,11 @@ pub fn specs() -> Vec<CommandSpec> {
             super::clip_warp::set_anchors
         ),
         cmd!(
+            query "clip.warp_exterior_preview", "Check Exterior Stretch", [], None,
+            "{clip?, source: sample offset within original clip, target: timeline position} — preview per-segment ratios and processor limits",
+            always, super::clip_warp::preview
+        ),
+        cmd!(
             "clip.warp_exterior",
             "Move Exterior Transient",
             [],

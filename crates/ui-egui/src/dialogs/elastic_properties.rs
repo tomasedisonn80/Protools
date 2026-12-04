@@ -1,11 +1,11 @@
 use crate::SoundApp;
-use crate::localization::text;
+use crate::localization::{error_text, text};
 use egui::{Context, Ui};
 use serde_json::json;
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::{
     ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, WarpMap, clip_ids_param, declared_clip_meter, declared_clip_tempo, elastic_ratio,
-    valid_declared_tempo, warp_map,
+    preview_exterior_warp, valid_declared_tempo, warp_map,
 };
 use soundcraft_model::ClipId;
 use std::sync::{Arc, OnceLock};
@@ -49,12 +49,12 @@ impl WarpControls {
         Self { map, anchors, source: String::new(), target: target.to_string() }
     }
 
-    fn show(&mut self, ui: &mut Ui, clip: ClipId) -> Option<DialogCommand> {
+    fn show(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId) -> Option<DialogCommand> {
         if let Some(action) = self.anchor_controls(ui, clip) {
             return Some(action);
         }
         if !self.map.anchors.is_empty()
-            && let Some(action) = self.exterior_controls(ui, clip)
+            && let Some(action) = self.exterior_controls(app, ui, clip)
         {
             return Some(action);
         }
@@ -75,7 +75,7 @@ impl WarpControls {
         None
     }
 
-    fn exterior_controls(&mut self, ui: &mut Ui, clip: ClipId) -> Option<DialogCommand> {
+    fn exterior_controls(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId) -> Option<DialogCommand> {
         ui.label(text("Pinned source offset → timeline sample"));
         egui::ScrollArea::vertical().id_salt("warp_anchor_positions").max_height(66.0).show(ui, |ui| {
             for pin in &self.map.anchors {
@@ -87,13 +87,46 @@ impl WarpControls {
             ui.label(label);
             ui.text_edit_singleline(value).accessible_name(label);
         }
-        let positions = self.source.trim().parse::<i64>().ok().zip(self.target.trim().parse::<i64>().ok());
+        let positions = self.checked_exterior(app, ui, clip);
         if ui.add_enabled(positions.is_some(), egui::Button::new(text("Move Exterior Transient"))).clicked()
             && let Some((source, target)) = positions
         {
             return Some(("clip.warp_exterior".into(), json!({"clip": clip, "source": source, "target": target})));
         }
         None
+    }
+
+    fn checked_exterior(&self, app: &SoundApp, ui: &mut Ui, clip: ClipId) -> Option<(i64, i64)> {
+        let (source, target) = self.source.trim().parse::<i64>().ok().zip(self.target.trim().parse::<i64>().ok())?;
+        let session = app.engine.session();
+        let (track, clip) = session.find_clip(clip)?;
+        let preview = match preview_exterior_warp(session, track, clip, source, target) {
+            Ok(preview) => preview,
+            Err(error) => {
+                ui.colored_label(ui.visuals().warn_fg_color, error_text(&error.to_string()));
+                return None;
+            }
+        };
+        let mut supported = true;
+        for segment in preview.segments.iter().filter(|segment| !segment.supported) {
+            let warning = crate::localized_format!(
+                "Timeline samples {start}–{end} (source {source_start}–{source_end}) need {ratio:.3}×. {processor} supports {minimum}–{maximum}×. Change the target sample.",
+                start = segment.start,
+                end = segment.end,
+                source_start = segment.source_start,
+                source_end = segment.source_end,
+                ratio = segment.ratio,
+                processor = text(preview.processor),
+                minimum = preview.minimum,
+                maximum = preview.maximum,
+            );
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
+            supported = false;
+        }
+        if !preview.fits_timeline {
+            ui.colored_label(ui.visuals().warn_fg_color, text("The warped clip must fit on the timeline."));
+        }
+        (supported && preview.fits_timeline).then_some((source, target))
     }
 }
 
@@ -138,7 +171,7 @@ impl ElasticProperties {
         }
 
         if let Some(warp) = &mut self.warp
-            && let Some(action) = ui.collapsing(text("Warp Anchors"), |ui| warp.show(ui, self.first)).body_returned.flatten()
+            && let Some(action) = ui.collapsing(text("Warp Anchors"), |ui| warp.show(app, ui, self.first)).body_returned.flatten()
         {
             return Some(action);
         }
