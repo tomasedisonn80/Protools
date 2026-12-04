@@ -1163,6 +1163,7 @@ mod assignment_meter_tests {
         app.run("transport.play", json!({})).unwrap();
         app.handle_transport(0.0);
         let mut pump = |app: &mut SoundApp| {
+            app.refresh_playback_monitor();
             callback(&mut [0.0; 512]);
             app.uptime += 0.1;
             app.handle_transport(0.0);
