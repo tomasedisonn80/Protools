@@ -10,7 +10,8 @@ use soundcraft_model::SessionPosition;
 use soundcraft_model::{EditMode, EditState, Session, Tool};
 use soundcraft_time::{FeetFramesValue, GridScale, GridValue, MAX_POSITION, NoteValue, Range, TimeFormat, TimecodeValue, format_length};
 
-pub const HEIGHT: f32 = 78.0;
+// Top padding, the edit modes plus their MIDI readout, and the solid scrollbar.
+pub const HEIGHT: f32 = 4.0 + (52.0 + 1.0 + 15.0) + 10.0;
 
 fn group(ui: &mut Ui, w: f32, h: f32, add: impl FnOnce(&mut Ui, Rect)) {
     let t = Tokens::current();
@@ -26,7 +27,6 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     ui.painter().rect_filled(full, 0.0, t.toolbar_bg);
     ui.add_space(4.0);
     // Solid bar: it takes its own strip under the groups instead of floating over their bottom row.
-    // ponytail: HEIGHT (4 + 64 + the 10 pt bar) is sized for it by hand; taller groups would clip it.
     ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
     egui::ScrollArea::horizontal()
         .id_salt("edit_toolbar_scroll")

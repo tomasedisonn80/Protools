@@ -7,9 +7,10 @@ mod editor_target;
 mod plugin_aux;
 pub(crate) use plugin_aux::menu as plugin_aux_menu;
 pub(crate) mod hosted_sample;
+mod multi_mono;
 #[cfg(test)]
 mod preset_compare_test;
-mod multi_mono;
+mod spatial_automation;
 
 pub(crate) fn plugin_window_id(track: soundcraft_model::TrackId, slot: usize) -> egui::Id {
     egui::Id::unique(("plugin", track.0, slot))
@@ -109,6 +110,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 if !instrument {
                     multi_mono::menu(app, ui, tid, slot, &ins, info);
+                    spatial_automation::menu(app, ui, tid, slot, info);
                     compressor_key_input(app, ui, tid, slot, &ins.plugin);
                     if ins.plugin == soundcraft_dsp::plugins::convolution::ID {
                         impulse_response(app, ui, tid, slot, &ins);

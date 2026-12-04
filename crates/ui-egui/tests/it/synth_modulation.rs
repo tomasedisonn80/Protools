@@ -48,12 +48,12 @@ fn choose(harness: &mut Harness<'_, SoundApp>, name: &str, option: &str) {
     harness.run_steps(2);
 }
 
-fn render_note(session: &Session, frames: usize, block: usize) -> Vec<f32> {
+fn render_note(session: &Session, pitch: u8, frames: usize, block: usize) -> Vec<f32> {
     let mut mix = MixEngine::new(session.sample_rate.hz() as f32, block);
     mix.monitor_only = true;
     let mut pcm = Vec::with_capacity(frames);
     let mut output = vec![vec![0.0; block]; 2];
-    mix.midi.push(LiveMidi { offset: 0, port: 0, status: 0x90, data1: 60, data2: 127 });
+    mix.midi.push(LiveMidi { offset: 0, port: 0, status: 0x90, data1: pitch, data2: 127 });
     let mut position = 0;
     while position < frames {
         let count = block.min(frames - position);
@@ -98,7 +98,7 @@ fn synth_matrix_recalls_independent_envelope_pitch_and_lfo_cutoff_routes() {
     reopened.execute("session.open", &json!({"path":path})).unwrap();
     reopened.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
 
-    let render = |engine: &Engine| render_note(engine.session(), 63_000, 127);
+    let render = |engine: &Engine| render_note(engine.session(), 60, 63_000, 127);
     let both = render(&reopened);
     assert!((frequency(&both[54_000..59_000]) - 523.25).abs() < 2.0);
     assert!(rms(&both[9_000..13_000]) > 8.0 * rms(&both[33_000..37_000]));
@@ -239,5 +239,119 @@ fn synth_arpeggiator_follows_played_order_gate_and_release_at_host_tempo() {
         }
         assert!(rms(&arp[18_800..19_100]) > 0.04);
         assert!(rms(&arp[19_250..]) < 0.000_01);
+    }
+}
+
+fn tone_amplitude(pcm: &[f32], hz: f64) -> f64 {
+    let angle = std::f64::consts::TAU * hz / 48_000.0;
+    let (cosine, sine) = pcm.iter().enumerate().fold((0.0, 0.0), |(cosine, sine), (i, &sample)| {
+        let i = i as f64;
+        let weight = 0.5 - 0.5 * (std::f64::consts::TAU * i / pcm.len() as f64).cos();
+        let (s, c) = (angle * i).sin_cos();
+        (cosine + c * weight * f64::from(sample), sine + s * weight * f64::from(sample))
+    });
+    cosine.hypot(sine) * 4.0 / pcm.len() as f64
+}
+
+fn synth_slider(harness: &mut Harness<'_, SoundApp>, name: &str, value: f64) {
+    harness.get_by_role_and_label(Role::Slider, name).scroll_to_me();
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::Slider, name).set_value_accesskit(value);
+    harness.run_steps(2);
+}
+
+#[test]
+fn synth_noise_level_raises_broadband_floor_and_keeps_the_pitched_oscillator() {
+    let (mut harness, track) = synth();
+    harness.get_by_label("Modulation Matrix").click();
+    harness.run_steps(2);
+    harness.state_mut().engine.execute("mix.instrument_param", &json!({"track": track, "param":"cutoff", "value":12_000.0})).unwrap();
+
+    let render = |harness: &Harness<'_, SoundApp>, block| render_note(harness.state().engine.session(), 60, 30_000, block).split_off(6000);
+    let clean = render(&harness, 127);
+    synth_slider(&mut harness, "Noise Level", 30.0);
+    let quiet_noise = render(&harness, 127);
+    synth_slider(&mut harness, "Noise Level", 60.0);
+    let louder_noise = render(&harness, 997);
+    assert_eq!(louder_noise, render(&harness, 127));
+
+    let tone = |pcm: &[f32]| tone_amplitude(pcm, 261.6256);
+    let floor = |pcm: &[f32], start| ((0..8).map(|i| tone_amplitude(pcm, start + 37.0 * f64::from(i)).powi(2)).sum::<f64>() / 8.0).sqrt();
+    for band in [720.0, 1900.0, 4600.0] {
+        let quiet = floor(&quiet_noise, band);
+        let loud = floor(&louder_noise, band);
+        assert!(quiet > (20.0 * floor(&clean, band)).max(0.000_04), "{band} Hz floor {quiet}");
+        assert!((1.9..2.1).contains(&(loud / quiet)), "{band} Hz level ratio");
+    }
+    assert!(tone(&clean) > 0.05);
+    assert!((0.95..1.05).contains(&(tone(&louder_noise) / tone(&clean))));
+}
+
+#[test]
+fn synth_sub_oscillator_tracks_an_octave_down_and_preserves_both_main_tones() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-synth-sub").unwrap();
+    let (mut harness, track) = synth();
+    harness.get_by_label("Modulation Matrix").click();
+    harness.run_steps(2);
+    for (param, value) in [("osc2_wave", 2.0), ("osc2_semitones", 7.0), ("osc2_detune", 0.0), ("osc_mix", 45.0), ("cutoff", 2_400.0)] {
+        harness.state_mut().engine.execute("mix.instrument_param", &json!({"track":track,"param":param,"value":value})).unwrap();
+    }
+    let notes = [(60, 127), (65, 997)];
+    let render = |session: &Session, note, block| render_note(session, note, 30_000, block).split_off(6000);
+    let clean = notes.map(|(note, block)| render(harness.state().engine.session(), note, block));
+
+    synth_slider(&mut harness, "Sub Oscillator Level", 50.0);
+    let path = root.join("Three oscillators.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
+
+    for ((note, block), baseline) in notes.into_iter().zip(clean) {
+        let fundamental = 440.0 * 2.0f64.powf((f64::from(note) - 69.0) / 12.0);
+        let second = fundamental * 2.0f64.powf(7.0 / 12.0);
+        let sub = fundamental / 2.0;
+        let shifted = render(reopened.session(), note, block);
+        for hz in [fundamental, second] {
+            let before = tone_amplitude(&baseline, hz);
+            assert!(before > 0.035, "{hz} Hz main oscillator");
+            assert!((0.99..1.01).contains(&(tone_amplitude(&shifted, hz) / before)), "{hz} Hz main oscillator level");
+        }
+        let new = tone_amplitude(&shifted, sub);
+        assert!(new > 0.05 && new > 40.0 * tone_amplitude(&baseline, sub), "{sub} Hz sub oscillator");
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn synth_saw_stack_adds_detuned_peaks_at_a_controlled_level() {
+    let (mut harness, track) = synth();
+    harness.get_by_label("Modulation Matrix").click();
+    harness.run_steps(2);
+    for (param, value) in [("osc1_wave", 0.0), ("cutoff", 6_000.0)] {
+        harness.state_mut().engine.execute("mix.instrument_param", &json!({"track":track,"param":param,"value":value})).unwrap();
+    }
+    let render = |harness: &Harness<'_, SoundApp>, block| render_note(harness.state().engine.session(), 84, 72_000, block).split_off(12_000);
+    let single = render(&harness, 127);
+    let mut renders = Vec::new();
+    for (option, block) in [("3 Saws", 127), ("7 Saws", 997)] {
+        harness.get_by_role_and_label(Role::ComboBox, "Osc 1 Saw Stack").scroll_to_me();
+        harness.run_steps(4);
+        choose(&mut harness, "Osc 1 Saw Stack", option);
+        renders.push(render(&harness, block));
+    }
+    let center = 440.0 * 2.0f64.powf(15.0 / 12.0);
+    let partial = |pcm: &[f32], cents| tone_amplitude(pcm, center * 2.0f64.powf(cents / 1200.0));
+    for (samples, count) in renders.iter().zip([3.0f64, 7.0]) {
+        let relative_level = rms(samples) / rms(&single);
+        assert!((0.85..1.15).contains(&relative_level), "{count} saws RMS ratio {relative_level}");
+        let expected_component = partial(&single, 0.0) / count.sqrt();
+        for cents in [-24.0, 0.0, 24.0] {
+            assert!((0.85..1.15).contains(&(partial(samples, cents) / expected_component)), "{count} saws at {cents} cents");
+        }
+    }
+    for cents in [-16.0, -8.0, 8.0, 16.0] {
+        assert!(partial(&renders[1], cents) > 15.0 * partial(&renders[0], cents), "additional saw at {cents} cents");
+        assert!(partial(&renders[1], cents) > 0.85 * partial(&single, 0.0) / 7.0f64.sqrt());
     }
 }

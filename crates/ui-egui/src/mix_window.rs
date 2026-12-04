@@ -4,8 +4,8 @@ use crate::SoundApp;
 use crate::preferences::DelayTimeMode;
 use crate::theme::{Tokens, bold, regular, rgb};
 use crate::widgets::{
-    PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text, raised_key,
-    rec_toggle, selector_box_named, shade, surround_panner, text_toggle, track_fader, vgradient,
+    PannerAccess, PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text,
+    raised_key, rec_toggle, selector_box_named, shade, surround_panner, text_toggle, track_fader, vgradient,
 };
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
@@ -264,14 +264,26 @@ fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: Ch
     let on_path = path.mode != Mode::Free && SurroundPath::supports(fmt);
     let x = if on_path { path.horizontal(pan.y) } else { pan.x };
     let speakers = panner_speakers(fmt);
-    if let Some(edit) = surround_panner(ui, size, &speakers, (x, pan.y), pan.divergence, z, &label) {
+    let access = PannerAccess { label: &label, snap_to_speakers: !on_path };
+    if let Some(edit) = surround_panner(ui, size, &speakers, (x, pan.y), pan.divergence, z, access) {
         let params = match edit {
             PannerEdit::Position(_, y) if on_path => json!({"track": id, "y": y}),
             PannerEdit::Position(x, y) => json!({"track": id, "x": x, "y": y}),
+            PannerEdit::Speaker { x, y, overhead } => {
+                if overhead {
+                    json!({"track": id, "x": x, "y": y, "z": 1.0})
+                } else {
+                    json!({"track": id, "x": x, "y": y})
+                }
+            }
             PannerEdit::Divergence(d) => json!({"track": id, "divergence": d}),
             PannerEdit::Height(h) => json!({"track": id, "z": h}),
         };
-        let _ = app.engine.execute_merged("mix.surround_pan", &params, &format!("span:{id}"));
+        if matches!(edit, PannerEdit::Speaker { .. }) {
+            let _ = app.run("mix.surround_pan", params);
+        } else {
+            let _ = app.engine.execute_merged("mix.surround_pan", &params, &format!("span:{id}"));
+        }
     }
     let mut center = pan.center;
     let mut lfe = pan.lfe_db;
@@ -844,7 +856,7 @@ fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) ->
     let rate = app.engine.session().sample_rate.hz();
     let delay = app.meter_snapshot.tracks.get(&cx.id).and_then(|meter| meter.delay).filter(|_| !cx.track.inactive);
     let mut column = ui.new_child(
-        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 82.0))).layout(egui::Layout::top_down(egui::Align::Min)),
+        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 99.0))).layout(egui::Layout::top_down(egui::Align::Min)),
     );
     column.spacing_mut().item_spacing.y = 0.0;
     let t = Tokens::current();
@@ -908,7 +920,14 @@ fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) ->
         }
     }
     manual_delay_controls(app, &mut column, cx);
-    y + 83.0
+    if cx.track.kind == TrackKind::Audio {
+        let force = app.engine.session().edit.flag(&soundcraft_model::force_monitor_compensation_flag(cx.id));
+        let label = crate::localized_format!("Force delay compensation while monitoring {}", cx.track.name);
+        if text_toggle(&mut column, vec2(cx.inner_w, 17.0), crate::localization::text("Force"), force, t.accent, &label).clicked() {
+            let _ = app.run("mix.force_monitor_compensation", json!({"track": cx.id, "value": !force}));
+        }
+    }
+    y + 100.0
 }
 
 fn manual_delay_controls(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
@@ -1127,6 +1146,74 @@ mod tests {
         h.get_by_label("Bypass manual delay offset for Latent").click();
         h.run_steps(2);
         assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, slow), (-23, false));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn delay_section_forces_compensation_for_a_single_armed_input() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, Insert, Route, Session};
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        session.edit.delay_compensation = true;
+        let live = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Live"));
+        let playback = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Backing"));
+        let mut pcm = vec![0.0; 1024];
+        pcm[48] = 0.125;
+        let source = soundcraft_engine::io::add_source(
+            &mut session,
+            "Generated reference",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Backing impulse", source, 0, 0, 1_024);
+        soundcraft_engine::edit::place_clip(&mut session, playback, clip);
+        let track = session.track_mut(playback).unwrap();
+        track.mixer.pan = vec![1.0];
+        let mut insert = Insert::new("compressor");
+        insert.params.extend([("ratio".into(), 1.0), ("lookahead".into(), 5.0)]);
+        track.mixer.inserts[0] = Some(insert);
+        let track = session.track_mut(live).unwrap();
+        track.mixer.input = Route::Hardware("In 1".into());
+        track.mixer.pan = vec![-1.0];
+        track.mixer.input_monitor = true;
+        track.mixer.record_arm = true;
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        app.run("edit.select", json!({"tracks": [live]})).unwrap();
+        app.run("view.mix_section", json!({"section": "delay_compensation"})).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        let measure = |app: &SoundApp| {
+            let (player, mut pump) = soundcraft_playback::Player::callback_fixture(app.engine.session_arc());
+            player.update_session(app.engine.session_arc());
+            let ring = soundcraft_playback::record::InputRing::new(1, 48_000);
+            let mut input = [0.0; 1_025];
+            input[48] = 0.375;
+            ring.push(&input);
+            player.set_input(ring);
+            player.play(0, None, None);
+            let mut output = [0.0; 2048];
+            pump(&mut output);
+            [0, 1].map(|channel| output.chunks_exact(2).position(|frame| frame[channel] > 0.01).unwrap())
+        };
+        h.run_steps(3);
+        assert_eq!(measure(h.state()), [48, 288]);
+        let command = "Force delay compensation while monitoring Live";
+        h.get_by_label(command).click();
+        h.run_steps(2);
+        assert_eq!(measure(h.state()), [288, 288]);
+        let edit = &h.state().engine.session().edit;
+        assert!(edit.delay_compensation);
+        assert!(!edit.flag(&soundcraft_model::force_monitor_compensation_flag(playback)));
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(measure(h.state()), [48, 288]);
     }
 
     #[test]

@@ -540,6 +540,9 @@ fn field_row(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, head_bg
                         t.text,
                     );
                 }
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localized_format!("Elastic Audio for {}", track.name))
+                });
                 egui::Popup::menu(&resp.function_tip(crate::localization::text("Elastic Audio"))).show(|ui| elastic_menu(app, ui, track));
             }
         }
@@ -547,6 +550,16 @@ fn field_row(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, head_bg
 }
 
 fn elastic_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    if track.elastic.as_deref() == Some("polyphonic") {
+        let current = soundcraft_model::elastic_playback::realtime(app.engine.session(), track.id);
+        for (is_realtime, label, mode) in [(true, "Real-Time", "realtime"), (false, "Rendered", "rendered")] {
+            if ui.selectable_label(current == is_realtime, crate::localization::text(label)).clicked() {
+                let _ = app.run("track.elastic_render_mode", json!({"track": track.id, "mode": mode}));
+                ui.close();
+            }
+        }
+        ui.separator();
+    }
     for alg in soundcraft_engine::feature_names::ELASTIC_ALGORITHMS {
         let current = track.elastic.as_deref().unwrap_or("none") == alg;
         if ui.selectable_label(current, crate::localization::text(soundcraft_engine::feature_names::elastic_label(alg))).clicked() {

@@ -1,4 +1,4 @@
-//! SoundCraft video: open a movie (MP4 / QuickTime MOV) from bytes, report its picture format, and
+//! SoundCraft video: open an MP4, QuickTime MOV or ProRes OP1a MXF movie, report its picture format, and
 //! decode the frame at a time to RGBA for the Video window and the Video track's thumbnails.
 //!
 //! - [`Movie::open`] (bytes) / [`Movie::open_source`] (any random-access [`ByteSource`]).
@@ -10,13 +10,13 @@
 //!   [`VideoError::Unsupported`]. Malformed files return errors; nothing here panics.
 //!
 //! Picture codecs: H.264 / AVC (Baseline, Main, High; progressive 8-bit 4:2:0; CAVLC and CABAC),
-//! Apple ProRes (422 Proxy/LT/Standard/HQ, 4444/XQ) and Motion JPEG (`jpeg`/`mjpa`).
+//! HEVC (Main, Main 10 and Main Still Picture with 4:2:0 chroma), Apple ProRes (422
+//! Proxy/LT/Standard/HQ, 4444/XQ), DNxHD and DNxHR (4:2:2 Y′CbCr in MOV), and Motion JPEG (`jpeg`/`mjpa`).
 //!
 //! ## Origin
 //!
-//! [`bitstream`] and [`isobmff`] are re-exports of `craft_media` from craft-libs. H.264 and ProRes
-//! are re-exports of the shared `craft_video` decoders. [`Movie`], Motion JPEG decoding, pixel
-//! conversion and frame caches are SoundCraft's own.
+//! [`bitstream`] and [`isobmff`] come from `craft_media`. Video decoding uses `craft_video`.
+//! [`Movie`], the timeline pixel conversion and frame caches belong to SoundCraft.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // Codec code indexes fixed-size blocks; index loops read more clearly than iterator chains there.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]
@@ -56,3 +56,6 @@ pub fn probe(bytes: &[u8]) -> Result<MovieInfo> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod dnx_tests;

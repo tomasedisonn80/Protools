@@ -1,6 +1,33 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Copy Object Position Automation" => "Copiar automatización de posición del objeto",
+        "Left–Right" => "Izquierda–derecha",
+        "Front–Back" => "Delante–detrás",
+        "Height" => "Altura",
+        "Select Parameter" => "Elegir parámetro",
+        "Copying replaces the destination curves." => "La copia sustituye las curvas de destino.",
+        "Copy to Track" => "Copiar a la pista",
+        "Copy to Plug-in" => "Copiar al complemento",
+        "Snap to {speaker}" => "Ajustar a {speaker}",
+        "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => {
+            "Arrastra para panoramizar · Mayús y arrastrar: un eje · Alt y arrastrar: divergencia · Doble clic: centro frontal"
+        }
+        "Ambisonic components for {path}" => "Componentes ambisónicos de {path}",
+        "Delivery Groups" => "Grupos de entrega",
+        "Delivery Group" => "Grupo de entrega",
+        "New Group" => "Nuevo grupo",
+        "Group Name" => "Nombre del grupo",
+        "Render Layout" => "Disposición del render",
+        "Render Delivery Group" => "Renderizar grupo de entrega",
+        "Hardware Outputs" => "Salidas físicas",
+        "Output Path Name" => "Nombre de la ruta de salida",
+        "First Device Channel" => "Primer canal del dispositivo",
+        "Add Stereo Output" => "Añadir salida estéreo",
+        "Follow Main Pan" => "Seguir el panorama principal",
+        "Force" => "Forzar",
+        "Force delay compensation while monitoring {}" => "Forzar compensación de retardo durante la monitorización de {}",
+        "Force Monitor Delay Compensation" => "Forzar compensación de retardo de monitorización",
         "Edit note for {}" => "Editar nota de {}",
         "Editing note for {name}" => "Editando nota de {name}",
         "Event Confidence" => "Confianza del evento",
@@ -20,11 +47,15 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Channels: {}" => "Canales: {}",
         "{channel} — {name}" => "{channel} — {name}",
         "Online recording canceled" => "Se canceló la grabación en línea",
-        "Choose a MIDI Timecode source before starting online recording" => "Elige una fuente de código de tiempo MIDI antes de iniciar la grabación en línea",
+        "Choose a MIDI Timecode source before starting online recording" => {
+            "Elige una fuente de código de tiempo MIDI antes de iniciar la grabación en línea"
+        }
         "Record-enable a track before starting online recording" => "Habilita la grabación de una pista antes de iniciar la grabación en línea",
         "Select a non-empty timeline range for online recording" => "Selecciona un intervalo de la línea de tiempo para la grabación en línea",
         "Waiting for moving MIDI Timecode to start recording" => "Esperando código de tiempo MIDI en movimiento para grabar",
-        "Online recording canceled because its timecode settings changed" => "Se canceló la grabación en línea porque cambió el ajuste de código de tiempo",
+        "Online recording canceled because its timecode settings changed" => {
+            "Se canceló la grabación en línea porque cambió el ajuste de código de tiempo"
+        }
         "Locked to MIDI Timecode. Waiting for the selected record start." => "Código de tiempo MIDI bloqueado. Esperando el inicio seleccionado.",
         "MIDI Timecode passed the selected record start" => "El código de tiempo MIDI pasó por el inicio seleccionado",
         "Recording in sync with MIDI Timecode" => "Grabando en sincronía con código de tiempo MIDI",
@@ -77,6 +108,42 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Open a shared project to manage its versions." => "Abre un proyecto compartido para administrar sus versiones.",
         "Active Version" => "Versión activa",
         "Restore {}" => "Restaurar {}",
+        "Shared Project Checkpoints..." => "Puntos de control de proyectos compartidos...",
+        "Shared Project Checkpoints" => "Puntos de control de proyectos compartidos",
+        "Open a shared project to manage its checkpoints." => "Abre un proyecto compartido para administrar sus puntos de control.",
+        "Show All Versions" => "Mostrar todas las versiones",
+        "Milestone Name" => "Nombre del hito",
+        "Save Version Milestone" => "Guardar hito de versión",
+        "Saved milestone {}" => "Hito {} guardado",
+        "Keep {} automatic checkpoints for this version." => "Conservar {} puntos de control automáticos para esta versión.",
+        "Apply Automatic Retention" => "Aplicar retención automática",
+        "Expired {} automatic checkpoint(s)" => "Puntos de control automáticos eliminados: {}",
+        "Restore Milestone {}" => "Restaurar hito {}",
+        "Restore Automatic Checkpoint {}" => "Restaurar punto de control automático {}",
+        "Restored milestone {}" => "Hito {} restaurado",
+        "Restored automatic checkpoint." => "Punto de control automático restaurado.",
+        "Restore Version Checkpoint" => "Restaurar punto de control de versión",
+        "Apply Version Checkpoint Retention" => "Aplicar retención de puntos de control de versión",
+        "Rename {}" => "Cambiar nombre de {}",
+        "Save Version Name" => "Guardar nombre de la versión",
+        "Renamed version to {}" => "Versión renombrada a {}",
+        "Rename Shared Project Version" => "Cambiar nombre de la versión del proyecto compartido",
+        "Save as Shared Project" => "Guardar como proyecto compartido",
+        "Export Standalone Copy" => "Exportar copia independiente",
+        "Project Name" => "Nombre del proyecto",
+        "Shared Project Folder" => "Carpeta del proyecto compartido",
+        "Choose Share Folder…" => "Elegir carpeta compartida…",
+        "Standalone Copy Folder" => "Carpeta de copia independiente",
+        "Choose Export Folder…" => "Elegir carpeta de exportación…",
+        "Save Shared Project" => "Guardar proyecto compartido",
+        "Exported standalone copy to {}" => "Copia independiente exportada a {}",
+        "Save as Shared Project..." => "Guardar como proyecto compartido...",
+        "Export Standalone Copy..." => "Exportar copia independiente...",
+        "Import Tracks from {}" => "Importar pistas de {}",
+        "Choose tracks to copy into this session." => "Elige las pistas que quieres copiar a esta sesión.",
+        "Import Selected Tracks" => "Importar pistas seleccionadas",
+        "Back" => "Volver",
+        "Imported {} version track(s)" => "Pistas importadas de la versión: {}",
         "Version Name" => "Nombre de la versión",
         "Save Named Version" => "Guardar versión con nombre",
         "Saved version {}" => "Se guardó la versión {}",
@@ -99,9 +166,21 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Quality preset" => "Preajuste de calidad",
         "{rate} kbit/s CBR" => "{rate} kbit/s CBR",
         "Choose a bitrate compatible with the MP3 sample rate." => "Elige una tasa de bits compatible con la frecuencia de muestreo MP3.",
+        "Direct Output Assignments" => "Asignaciones de salida directa",
+        "{} +{}" => "{} +{}",
         "Matching Alternate Takes" => "Tomas alternativas coincidentes",
         "Replace with Matching Alternate Take" => "Reemplazar por toma alternativa coincidente",
         "{} — {} (rating {}/5)" => "{} — {} (valoración {}/5)",
+        "Session Launcher" => "Selector de sesiones",
+        "New Session…" => "Nueva sesión…",
+        "Open Session…" => "Abrir sesión…",
+        "I/O Profile" => "Perfil de E/S",
+        "Session defaults" => "Valores predeterminados de la sesión",
+        "Choose I/O Profile…" => "Elegir perfil de E/S…",
+        "Export I/O Profile..." => "Exportar perfil de E/S...",
+        "Import I/O Profile..." => "Importar perfil de E/S...",
+        "I/O profile exported." => "Perfil de E/S exportado.",
+        "I/O profile imported." => "Perfil de E/S importado.",
         "Renderer Monitor Source" => "Fuente del monitor del renderizador",
         "Bounce Monitor Feed…" => "Exportar la señal del monitor…",
         "Monitor output: {}" => "Salida del monitor: {}",
@@ -125,7 +204,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "MIDI Device Definition" => "Definición de dispositivo MIDI",
         "MIDI Bank" => "Banco MIDI",
         "MIDI Program" => "Programa MIDI",
-        "Import a MIDI device definition from Setup to choose named patches." => "Importa una definición de dispositivo MIDI desde Configuración para elegir sonidos por nombre.",
+        "Import a MIDI device definition from Setup to choose named patches." => {
+            "Importa una definición de dispositivo MIDI desde Configuración para elegir sonidos por nombre."
+        }
         "Renderer Presets" => "Preajustes del renderizador",
         "Saved Presets" => "Preajustes guardados",
         "Choose a Preset" => "Elegir un preajuste",
@@ -172,7 +253,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Follow Shared Group Links" => "Usar enlaces compartidos de grupos",
         "Suspend Groups" => "Suspender grupos",
         "Import Volume Automation" => "Importar automatización de volumen",
-        "New tracks, editable clips, and optional timeline markers and volume automation." => "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales.",
+        "New tracks, editable clips, and optional timeline markers and volume automation." => {
+            "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales."
+        }
         "AAC (M4A)" => "AAC (M4A)",
         "Encoder default" => "Valor predeterminado del codificador",
         "Constant bitrate" => "Tasa de bits constante",
@@ -381,7 +464,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Controlled Device Type" => "Tipo de dispositivo controlado",
         "Controllers" => "Controladores",
         "Interpret at session sample rate" => "Interpretar a la frecuencia de la sesión",
-        "Keep every decoded frame. Playback speed and pitch follow the session rate." => "Conserva todas las tramas decodificadas. La velocidad y el tono siguen la frecuencia de la sesión.",
+        "Keep every decoded frame. Playback speed and pitch follow the session rate." => {
+            "Conserva todas las tramas decodificadas. La velocidad y el tono siguen la frecuencia de la sesión."
+        }
         "Convert to session bit depth" => "Convertir a la profundidad de bits de la sesión",
         "Convert Copied Files to Session Format" => "Convertir los archivos copiados al formato de la sesión",
         "Convert Imported WAV Files to Broadcast Wave" => "Convertir los archivos WAV importados a Broadcast Wave",
@@ -2369,7 +2454,7 @@ macro_rules! error_templates {
         fn error_translation(source: &str) -> Option<&'static str> {
             match source {
                 $($source => Some($translation),)*
-                _ => None,
+        _ => None,
             }
         }
 

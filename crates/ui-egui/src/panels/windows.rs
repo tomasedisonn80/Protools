@@ -306,12 +306,13 @@ fn system_usage(app: &mut SoundApp, ctx: &egui::Context) {
 fn task_manager(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_task_manager;
     win(ctx, &mut open, "Task Manager", vec2(360.0, 320.0), |ui| {
+        let importing = app.imports.show_tasks(ui, app.doc_epoch);
         match &app.bounce {
             Some(b) => {
                 ui.label(crate::localized_format!("Bouncing {} ({:.0}%)", b.path().display(), b.progress() * 100.0));
                 ui.add(egui::ProgressBar::new(b.progress()));
             }
-            None if app.media_tasks.is_empty() => {
+            None if app.media_tasks.is_empty() && !importing => {
                 ui.label(crate::localization::text("No background tasks are running."));
             }
             None => {}
@@ -1272,6 +1273,31 @@ fn midi_event_text(e: &soundcraft_mix::LiveMidi) -> String {
     }
 }
 
+fn linear_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_model::linear_timecode_input::source;
+    let session = app.engine.session();
+    let original = source(session);
+    let mut enabled = original.is_some();
+    let mut channel = original.unwrap_or(1);
+    let device_width = app.recorder.as_ref().map(|recorder| recorder.channels);
+    let choices = device_width.and_then(|width| u16::try_from(width).ok()).unwrap_or(u16::MAX).max(channel);
+    ui.checkbox(&mut enabled, crate::localization::text("Use Linear Timecode for Online Transport"));
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::localization::text("LTC Input Channel"));
+        ui.add_enabled(enabled, egui::DragValue::new(&mut channel).range(1..=choices)).labelled_by(label.id);
+    });
+    if enabled && device_width.is_some_and(|width| usize::from(channel) > width) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("The selected LTC input channel is unavailable."));
+    }
+    if enabled && session.frame_rate.nominal() > 30 {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("LTC input supports timecode rates through 30 fps."));
+    }
+    let selected = enabled.then_some(channel);
+    if selected != original {
+        let _ = app.run("setup.linear_timecode_input", json!({"channel":selected}));
+    }
+}
+
 fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
     let source = soundcraft_engine::cmd::midi_timecode_source(app.engine.session());
     let mut selected = source.map(str::to_owned);
@@ -1509,6 +1535,41 @@ fn midi_output_destinations(ui: &egui::Ui) -> Arc<Vec<String>> {
     })
 }
 
+fn linear_timecode_output(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_model::linear_timecode::{destination, supported};
+    let session = app.engine.session();
+    let original = destination(session);
+    let device_channels = app.player.as_ref().filter(|player| !player.silent).map_or(0, |player| player.device_channels);
+    let caption = original.map_or_else(
+        || crate::localization::text("None").to_string(),
+        |channel| crate::localized_format!("Hardware Output {channel}", channel = channel),
+    );
+    let mut selected = original;
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::localization::text("LTC Output Channel"));
+        egui::ComboBox::from_id_salt("ltc-output-channel")
+            .selected_text(caption)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut selected, None, crate::localization::text("None"));
+                for channel in 1..=device_channels {
+                    ui.selectable_value(&mut selected, Some(channel), crate::localized_format!("Hardware Output {channel}", channel = channel));
+                }
+            })
+            .response
+            .labelled_by(label.id);
+    });
+    if selected.is_some_and(|channel| channel > device_channels) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("The selected LTC output channel is unavailable."));
+    }
+    if selected.is_some() && !supported(session.frame_rate) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("LTC supports timecode rates through 30 fps."));
+    }
+    ui.weak(crate::localization::text("Reserves the hardware channel during playback."));
+    if selected != original {
+        let _ = app.run("setup.linear_timecode_output", json!({"channel":selected}));
+    }
+}
+
 fn midi_timecode_output(app: &mut SoundApp, ui: &mut egui::Ui) {
     let session = app.engine.session();
     let original = soundcraft_playback::timecode_output::destination(session);
@@ -1727,7 +1788,9 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         midi_surface(app, ui);
         ui.separator();
         midi_timecode_input(app, ui);
+        ui.collapsing(crate::localization::text("Linear Timecode Input"), |ui| linear_timecode_input(app, ui));
         midi_timecode_output(app, ui);
+        ui.collapsing(crate::localization::text("Linear Timecode Output"), |ui| linear_timecode_output(app, ui));
         ui.collapsing(crate::localization::text("External deck"), |ui| deck::show(app, ui));
     });
     if refresh {
@@ -1952,7 +2015,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 if r.lost_focus() && edit != name {
                     let _ = app.run("setup.io", json!({"action": "rename_bus", "name": name, "new_name": edit}));
                 }
-                ui.label(bus.format.label());
+                ui.vertical(|ui| {
+                    ui.label(bus.format.label());
+                    ambisonic_components(ui, &name, bus.format);
+                });
                 io_path_color::show(app, ui, soundcraft_model::route_color::Path::Bus(bus.id), &name, "set_bus_color");
                 if ui.small_button(crate::localization::text("Delete")).clicked() {
                     let _ = app.run("setup.io", json!({"action": "delete_bus", "name": name}));
@@ -1981,14 +2047,62 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             format.response.labelled_by(main_label.id);
             ui.label(egui::RichText::new(crate::localized_format!("{n} ch", n = main.channels())).small());
         });
-        for o in app.engine.session().outputs.clone() {
+        ambisonic_components(ui, crate::localization::text("Main output"), main);
+        for (index, output) in app.engine.session().outputs.clone().into_iter().enumerate() {
             ui.horizontal(|ui| {
-                ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
-                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(&o.name), &o.name, "set_output_color");
+                let name = &output.name;
+                ui.vertical(|ui| {
+                    ui.label(crate::localized_format!("{} — {} from channel {}", name, output.format.label(), output.first_channel + 1));
+                    ambisonic_components(ui, name, output.format);
+                });
+                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(name), name, "set_output_color");
+                if index > 0 && ui.small_button(crate::localization::text("Delete")).clicked() {
+                    let _ = app.run("setup.io", json!({"action": "delete_output", "name": name}));
+                }
             });
+        }
+        let width = soundcraft_playback::required_output_channels(app.engine.session());
+        let key = ui.scope_id().with("new_stereo_output");
+        let (mut name, mut first): (String, u16) =
+            ui.ctx().memory(|memory| memory.data.get_temp(key)).unwrap_or_else(|| (String::new(), width.saturating_add(1).clamp(1, 1024)));
+        ui.horizontal(|ui| {
+            let name_label = crate::localization::text("Output Path Name");
+            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut name).hint_text(name_label).desired_width(130.0)), name_label);
+            let channel = ui.label(crate::localization::text("First Device Channel"));
+            ui.add(egui::DragValue::new(&mut first).range(1..=1024)).labelled_by(channel.id);
+            if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(crate::localization::text("Add Stereo Output"))).clicked()
+                && app
+                    .run("setup.io", json!({"action": "create_output", "name": name.trim(), "first_channel": first - 1, "format": "stereo"}))
+                    .is_ok()
+            {
+                ui.ctx().memory_mut(|memory| {
+                    memory.data.remove::<(String, u16)>(key);
+                });
+            } else {
+                ui.ctx().memory_mut(|memory| memory.data.insert_temp(key, (name, first)));
+            }
+        });
+        if app.player.as_ref().is_some_and(|player| width > player.device_channels)
+            && ui.button(crate::localization::text("Reconnect audio device")).clicked()
+        {
+            app.reconnect_audio();
         }
     });
     app.ui.show_io_setup = open;
+}
+
+fn ambisonic_components(ui: &mut egui::Ui, path: &str, format: soundcraft_model::ChannelFormat) {
+    if format.is_ambisonic() {
+        let label = crate::localized_format!("Ambisonic components for {path}", path = path);
+        ui.menu_button(label, |ui| {
+            ui.label("ACN / SN3D");
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                for component in soundcraft_model::ambisonic_component_labels(format) {
+                    ui.label(component);
+                }
+            });
+        });
+    }
 }
 
 /// Setup › Keyboard Shortcuts.

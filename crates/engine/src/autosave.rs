@@ -35,6 +35,7 @@ enum Job {
         session: Arc<Session>,
         origin: Option<String>,
         root: PathBuf,
+        retention: Option<usize>,
         reply: Sender<std::result::Result<(), String>>,
     },
     Write(Arc<Session>, Option<String>, Option<Recording>),
@@ -64,9 +65,30 @@ impl Autosaver {
 
     /// Queue an independent session-history checkpoint. Its result does not affect crash recovery.
     pub fn checkpoint(&self, root: PathBuf, session: Arc<Session>, origin: Option<String>) -> Receiver<std::result::Result<(), String>> {
+        self.queue_checkpoint(root, session, origin, None)
+    }
+
+    /// Queue a scheduled checkpoint, applying the automatic history limit if its origin is a named version.
+    pub fn checkpoint_with_retention(
+        &self,
+        root: PathBuf,
+        session: Arc<Session>,
+        origin: Option<String>,
+        keep: usize,
+    ) -> Receiver<std::result::Result<(), String>> {
+        self.queue_checkpoint(root, session, origin, Some(keep))
+    }
+
+    fn queue_checkpoint(
+        &self,
+        root: PathBuf,
+        session: Arc<Session>,
+        origin: Option<String>,
+        retention: Option<usize>,
+    ) -> Receiver<std::result::Result<(), String>> {
         let (reply, result) = channel();
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(Job::Checkpoint { session, origin, root, reply });
+            let _ = jobs.send(Job::Checkpoint { session, origin, root, retention, reply });
         }
         result
     }
@@ -131,9 +153,16 @@ impl Writer {
                 (Some(_), last) => last.map_or(Duration::ZERO, |t| INTERVAL.saturating_sub(t.elapsed())),
             };
             match jobs.recv_timeout(wait) {
-                Ok(Job::Checkpoint { session, origin, root, reply }) => {
-                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write_checkpoint(&root, &session, origin.as_deref())))
-                        .map_or_else(|_| Err("internal error (see the log)".into()), |result| result.map_err(|error| error.to_string()));
+                Ok(Job::Checkpoint { session, origin, root, retention, reply }) => {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        if let (Some(origin), Some(keep)) = (origin.as_deref(), retention)
+                            && crate::shared_project::checkpoints::automatic(&session, Path::new(origin), keep)?
+                        {
+                            return Ok(());
+                        }
+                        write_checkpoint(&root, &session, origin.as_deref())
+                    }))
+                    .map_or_else(|_| Err("internal error (see the log)".into()), |result| result.map_err(|error| error.to_string()));
                     let _ = reply.send(result);
                 }
                 Ok(Job::Write(session, origin, recording)) => self.pending = Some((session, origin, recording)),

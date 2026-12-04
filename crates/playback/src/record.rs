@@ -103,6 +103,8 @@ struct Shared {
     armed: AtomicBool,
     remaining: AtomicU64,
     ring: CaptureRing,
+    ltc: crate::linear_timecode_input::Input,
+    return_timing: Vec<ReturnTiming>,
     /// Samples lost while the ring was full.
     dropped: AtomicUsize,
     /// Input callbacks so far, to tell a device that stopped sending.
@@ -116,7 +118,17 @@ struct Shared {
 impl Shared {
     fn new(ring: CaptureRing) -> Shared {
         let (beats, fault, failed) = (AtomicU64::new(0), AtomicU8::new(0), Mutex::new(None));
-        Shared { armed: AtomicBool::new(false), remaining: AtomicU64::new(u64::MAX), ring, dropped: AtomicUsize::new(0), beats, fault, failed }
+        Shared {
+            armed: AtomicBool::new(false),
+            remaining: AtomicU64::new(u64::MAX),
+            ring,
+            ltc: Default::default(),
+            return_timing: Vec::new(),
+            dropped: AtomicUsize::new(0),
+            beats,
+            fault,
+            failed,
+        }
     }
 
     /// Run the input callback's `work`. After a panic in it, the input is broken and does
@@ -150,7 +162,29 @@ impl Shared {
 #[derive(Clone, Copy)]
 pub enum RoutedInput {
     Bus(BusId, usize),
+    InstrumentReturn { track: TrackId, bus: BusId, channel: usize },
     Device(usize),
+}
+
+const NO_RETURN_DELAY: u64 = u64::MAX;
+const VARIABLE_RETURN_DELAY: u64 = u64::MAX - 1;
+
+struct ReturnTiming {
+    track: TrackId,
+    bus: BusId,
+    delay: AtomicU64,
+}
+
+impl ReturnTiming {
+    fn observe(&self, delay: Option<u64>) {
+        let previous = self.delay.load(Ordering::Relaxed);
+        let current = delay.unwrap_or(VARIABLE_RETURN_DELAY);
+        if previous == NO_RETURN_DELAY {
+            self.delay.store(current, Ordering::Relaxed);
+        } else if previous != current {
+            self.delay.store(VARIABLE_RETURN_DELAY, Ordering::Relaxed);
+        }
+    }
 }
 
 pub(crate) struct RoutedCapture {
@@ -161,16 +195,27 @@ pub(crate) struct RoutedCapture {
 }
 
 impl RoutedCapture {
-    pub(crate) fn write(&mut self, mix: &soundcraft_mix::MixEngine, frames: usize) {
+    pub(crate) fn write(&mut self, mix: &soundcraft_mix::MixEngine, frames: usize, midi_buffer: i64) {
         self.shared.beats.fetch_add(1, Ordering::Relaxed);
         if !self.shared.armed.load(Ordering::Acquire) {
             return;
+        }
+        // The first render can install the MIDI feed after this callback already read input.
+        // No live event could have been scheduled from that unset quantum.
+        if let Ok(midi_buffer) = u64::try_from(midi_buffer)
+            && midi_buffer > 0
+        {
+            for timing in &self.shared.return_timing {
+                timing.observe(mix.bus_signal_delay(timing.bus).and_then(|delay| delay.checked_add(midi_buffer)));
+            }
         }
         let width = self.inputs.len();
         let used = &mut self.block[..width * frames];
         for (out, source) in self.inputs.iter().enumerate() {
             let data = match *source {
-                RoutedInput::Bus(bus, channel) => mix.bus_audio(bus).and_then(|channels| channels.get(channel)),
+                RoutedInput::Bus(bus, channel) | RoutedInput::InstrumentReturn { bus, channel, .. } => {
+                    mix.bus_audio(bus).and_then(|channels| channels.get(channel))
+                }
                 RoutedInput::Device(channel) => mix.input.get(channel),
             };
             for (frame, sample) in used[out..].iter_mut().step_by(width).enumerate() {
@@ -216,6 +261,8 @@ where
     let mut scratch = vec![0.0f32; 8192 * usize::from(config.channels).max(1)];
     let chunk = scratch.len();
     let mut owed = 0;
+    let mut ltc = crate::linear_timecode_input::Receiver::default();
+    let (channels, sample_rate) = (usize::from(config.channels), config.sample_rate);
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
@@ -227,6 +274,7 @@ where
                         *o = f32::from_sample(*x);
                     }
                     mon.push(s);
+                    sh.ltc.observe(&mut ltc, s, channels, sample_rate);
                     if sh.armed.load(Ordering::Acquire) {
                         sh.capture(s, &mut owed);
                     } else {
@@ -273,7 +321,12 @@ impl Recorder {
     pub(crate) fn routed(sample_rate: u32, inputs: Vec<RoutedInput>) -> (Self, RoutedCapture) {
         let channels = inputs.len();
         let capacity = (sample_rate as usize).saturating_mul(channels.saturating_mul(RING_SECONDS)).min(1 << 25);
-        let shared = Arc::new(Shared::new(CaptureRing::new(capacity)));
+        let mut shared = Shared::new(CaptureRing::new(capacity));
+        shared.return_timing.extend(inputs.iter().filter_map(|input| match *input {
+            RoutedInput::InstrumentReturn { track, bus, channel: 0 } => Some(ReturnTiming { track, bus, delay: AtomicU64::new(NO_RETURN_DELAY) }),
+            _ => None,
+        }));
+        let shared = Arc::new(shared);
         let capture = RoutedCapture { shared: Arc::clone(&shared), inputs, block: vec![0.0; channels * super::BLOCK], owed: 0 };
         let recorder = Self {
             shared,
@@ -445,8 +498,10 @@ impl Recorder {
             seen: (0, Instant::now()),
         };
         let mut owed = 0;
+        let mut ltc = crate::linear_timecode_input::Receiver::default();
         (recorder, move |samples| {
             shared.guarded(|| {
+                shared.ltc.observe(&mut ltc, samples, channels, sample_rate);
                 if shared.armed.load(Ordering::Acquire) {
                     shared.capture(samples, &mut owed);
                 } else {
@@ -454,6 +509,22 @@ impl Recorder {
                 }
             });
         })
+    }
+
+    /// Select the physical audio channel and project frame rate used for LTC decoding.
+    pub fn configure_linear_timecode(&self, channel: Option<u16>, rate: soundcraft_time::FrameRate) {
+        self.shared.ltc.configure(channel.filter(|&channel| usize::from(channel) <= self.channels), rate);
+    }
+
+    /// Take the most recent decoded address or discontinuity from the input callback.
+    pub fn take_linear_timecode(&self) -> Option<crate::linear_timecode_input::Report> {
+        self.shared.ltc.take()
+    }
+
+    /// Per-return delay measured across the pass, in session samples. A mixed-age or changed
+    /// route does not yield a single offset that could safely move the take.
+    pub fn instrument_return_alignment(&self) -> impl Iterator<Item = (TrackId, Option<i64>)> + '_ {
+        self.shared.return_timing.iter().map(|timing| (timing.track, i64::try_from(timing.delay.load(Ordering::Relaxed)).ok()))
     }
 
     /// What the take recording onto `track` holds so far.

@@ -131,6 +131,10 @@ pub struct WorkspaceAssetRatings(std::collections::BTreeMap<std::path::PathBuf, 
 pub struct UiState {
     /// File › Open Recent, newest first (see `recent`).
     pub recent_sessions: Vec<String>,
+    /// Show the session launcher when the desktop starts without a document.
+    pub launcher_at_startup: bool,
+    /// Show the session launcher after a successful Close Session.
+    pub launcher_after_close: bool,
     /// Stable catalog IDs favorited in the insert and instrument choosers.
     pub favorite_plugins: std::collections::BTreeSet<String>,
     /// Default user presets by catalog ID, applied to newly created inserts.
@@ -339,6 +343,8 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             recent_sessions: Vec::new(),
+            launcher_at_startup: false,
+            launcher_after_close: false,
             favorite_plugins: Default::default(),
             insert_default_presets: Default::default(),
             default_eq: None,
@@ -718,6 +724,9 @@ pub struct SoundApp {
     computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).
     midi_scan_at: f64,
+    ltc_source: Option<(u16, soundcraft_time::FrameRate)>,
+    ltc_chase_clock: Option<f64>,
+    picture_ltc: Option<(Samples, Option<f64>)>,
     midi_chase_started: bool,
     pub(crate) midi_step: app::LiveStepInput,
     midi_chase_lock_frames: Option<u16>,

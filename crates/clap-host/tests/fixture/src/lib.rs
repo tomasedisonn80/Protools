@@ -95,6 +95,9 @@ static OFFLINE_DESC: clap_plugin_descriptor =
 static REFUSE_DESC: clap_plugin_descriptor =
     clap_plugin_descriptor { id: c"org.soundcraft.test.refuse-offline".as_ptr(), name: c"Fixture Refuses Offline".as_ptr(), ..GAIN_DESC };
 
+static SPATIAL_DESC: clap_plugin_descriptor =
+    clap_plugin_descriptor { id: c"org.soundcraft.test.spatial-panner".as_ptr(), name: c"Fixture Spatial Panner".as_ptr(), ..GAIN_DESC };
+
 static SYNTH_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
     clap_version: CLAP_VERSION,
     id: c"org.soundcraft.test.synth".as_ptr(),
@@ -120,6 +123,7 @@ struct Fx {
     /// `(ports per direction, channels per port)` for the wide fixtures.
     wide: Option<(u32, u32)>,
     gain: f64,
+    position: [f64; 3],
     mode: f64,
     level: f64,
     /// The latency the plugin was activated with, and whether it asked for a restart to change it.
@@ -219,6 +223,7 @@ fn apply(f: &mut Fx, h: &clap_event_header) {
             match e.param_id {
                 7 => f.gain = e.value,
                 3 => f.mode = e.value,
+                30..=32 => f.position[(e.param_id - 30) as usize] = e.value,
                 _ => {}
             }
         }
@@ -368,6 +373,7 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     if f.delayed_effect && !f.offline {
         return CLAP_PROCESS_ERROR;
     }
+    let spatial = std::ptr::eq(f.plugin.desc, &SPATIAL_DESC);
     let mut next = 0u32;
     let mut last_time = 0u32;
     for i in 0..n {
@@ -392,6 +398,12 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
                             return CLAP_PROCESS_ERROR;
                         }
                         std::mem::replace(&mut f.delay[c][f.delay_pos], x * f.gain as f32)
+                    } else if spatial {
+                        let right = ((f.position[0] + 100.0) / 200.0).clamp(0.0, 1.0);
+                        let depth = 1.0 - (f.position[1] + 50.0) / 400.0;
+                        let height = 1.0 - f.position[2] / 800.0;
+                        let side = if c == 0 { 1.0 - right } else { right };
+                        x * (side * depth * height) as f32
                     } else {
                         x * f.gain as f32
                     }
@@ -431,12 +443,16 @@ fn write_name(dst: &mut [c_char], s: &CStr) {
     }
 }
 
-unsafe extern "C" fn params_get_info(_p: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
+unsafe extern "C" fn params_get_info(p: *const clap_plugin, index: u32, info: *mut clap_param_info) -> bool {
     let info = unsafe { &mut *info };
-    let (id, name, flags, min, max, def): (clap_id, &CStr, u32, f64, f64, f64) = match index {
-        0 => (7, c"Gain", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 2.0, 1.0),
-        1 => (3, c"Mode", CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM, 0.0, 2.0, 0.0),
-        2 => (9, c"Secret", CLAP_PARAM_IS_HIDDEN, 0.0, 1.0, 0.0),
+    let spatial = std::ptr::eq(unsafe { fx(p) }.plugin.desc, &SPATIAL_DESC);
+    let (id, name, flags, min, max, def): (clap_id, &CStr, u32, f64, f64, f64) = match (spatial, index) {
+        (true, 0) => (30, c"Horizontal", CLAP_PARAM_IS_AUTOMATABLE, -100.0, 100.0, 0.0),
+        (true, 1) => (31, c"Depth", CLAP_PARAM_IS_AUTOMATABLE, -50.0, 150.0, 50.0),
+        (true, 2) => (32, c"Altitude", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 400.0, 0.0),
+        (false, 0) => (7, c"Gain", CLAP_PARAM_IS_AUTOMATABLE, 0.0, 2.0, 1.0),
+        (false, 1) => (3, c"Mode", CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_ENUM, 0.0, 2.0, 0.0),
+        (false, 2) => (9, c"Secret", CLAP_PARAM_IS_HIDDEN, 0.0, 1.0, 0.0),
         _ => return false,
     };
     info.id = id;
@@ -456,6 +472,7 @@ unsafe extern "C" fn params_get_value(p: *const clap_plugin, id: clap_id, out: *
         7 => f.gain,
         3 => f.mode,
         9 => 0.0,
+        30..=32 => f.position[(id - 30) as usize],
         _ => return false,
     };
     unsafe { *out = v };
@@ -769,7 +786,7 @@ unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
 // ---- factory + entry ----
 
 unsafe extern "C" fn factory_count(_f: *const clap_plugin_factory) -> u32 {
-    10
+    11
 }
 
 unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
@@ -784,6 +801,7 @@ unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *co
         7 => &AUX_DESC,
         8 => &SAMPLE_DESC,
         9 => &STEM_DESC,
+        10 => &SPATIAL_DESC,
         _ => std::ptr::null(),
     }
 }
@@ -792,6 +810,8 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
     let id = unsafe { CStr::from_ptr(id) };
     let (desc, synth, wide) = if id == c"org.soundcraft.test.gain" {
         (&GAIN_DESC as *const _, false, None)
+    } else if id == c"org.soundcraft.test.spatial-panner" {
+        (&SPATIAL_DESC as *const _, false, None)
     } else if id == c"org.soundcraft.test.sample-input" {
         (&SAMPLE_DESC as *const _, true, None)
     } else if id == c"org.soundcraft.test.synth" {
@@ -834,6 +854,7 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         sample_at: 0,
         wide,
         gain: 1.0,
+        position: [0.0, 50.0, 0.0],
         mode: 0.0,
         level: 0.0,
         latency: if id == c"org.soundcraft.test.sample-input" { 0 } else { 3 },

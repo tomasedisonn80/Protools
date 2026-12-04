@@ -123,6 +123,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.new_playlists_at_top", "Add New Playlists", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
+    ("ui.session_launcher", "Session Launcher", "", None),
     ("ui.score_entry", "Score Entry Defaults", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
     ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
@@ -209,6 +210,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.pitch_shift",
     "clip.replace_field_recorder_channel",
     "clip.expand_field_recorder",
+    "clip.expand_field_recorder_takes",
     "track.new",
     "track.midi_patch_names",
     "track.midi_program_output",
@@ -230,6 +232,9 @@ const DIALOG_COMMANDS: &[&str] = &[
     "shared_project.open",
     "shared_project.status",
     "shared_project.revisions",
+    "shared_project.checkpoints",
+    "shared_project.create",
+    "shared_project.export_local",
     "session.missing_plugins",
     "session.save",
     "session.save_as",
@@ -328,6 +333,9 @@ pub fn tree() -> Vec<MenuNode> {
             }
         }
         insert_path(&mut roots, line);
+        if line == "Options > Loop Record" {
+            insert_path(&mut roots, "Options > Color Loop Takes");
+        }
     }
     insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
@@ -568,6 +576,14 @@ fn menu_node(app: &mut SoundApp, ui: &mut egui::Ui, n: &MenuNode, extra: &[(&str
     let id = command_for_path(&n.path, extra);
     let (enabled, checked) = item_state(app, &n.path, id.as_deref());
     let label = live_label(app, id.as_deref()).unwrap_or_else(|| crate::localization::text(&n.label).to_string());
+    if let Some(id @ "options.color_loop_takes") = id.as_deref() {
+        let mut checked = checked;
+        if ui.add_enabled(enabled, egui::Checkbox::new(&mut checked, label)).changed() {
+            invoke_menu(app, id, &n.path);
+            ui.close();
+        }
+        return;
+    }
     let label = if checked { format!("✔ {label}") } else { label };
     let shortcut = id.as_deref().and_then(shortcut_for).unwrap_or("");
     let btn = egui::Button::new(label).shortcut_text(crate::shortcuts::display_shortcut(shortcut, ui.ctx().os().is_mac()));
@@ -617,6 +633,13 @@ fn preferences_menu_enabled(app: &SoundApp) -> bool {
 fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
     let e = &app.engine.session().edit;
     match id {
+        Some("options.solo_mode") => match path.rsplit(" > ").next().unwrap_or_default() {
+            name if name.starts_with("SIP") => e.solo_mode.split('+').next() == Some("sip"),
+            name if name.starts_with("AFL") => e.solo_mode.split('+').next() == Some("afl"),
+            name if name.starts_with("PFL") => e.solo_mode.split('+').next() == Some("pfl"),
+            name if name.starts_with("X-OR") => e.solo_mode.contains("xor"),
+            _ => false,
+        },
         Some("options.loop_playback") => e.loop_playback,
         Some("options.loop_record") => e.loop_record,
         Some("options.quickpunch") => e.quickpunch,
@@ -632,6 +655,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.midi_thru") => soundcraft_model::midi_thru_enabled(e),
         Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
         Some("options.midi_record_bar_bounds") => e.flag("options.midi_record_bar_bounds"),
+        Some("options.color_loop_takes") => e.flag("options.color_loop_takes"),
         Some("options.delay_compensation") => e.delay_compensation,
         Some("clip.gain_bypass") => {
             let session = app.engine.session();
@@ -901,6 +925,16 @@ pub fn invoke_shortcut_dialog(app: &mut SoundApp, id: &str) -> bool {
 /// Commands that open a dialog first: the listed ones, Score Setup, and anything that needs a path.
 fn wants_dialog(id: &str) -> bool {
     DIALOG_COMMANDS.contains(&id) || id == "file.score_setup" || crate::dialogs::takes_path(id)
+}
+
+fn set_session_launcher(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
+    let setting = |name, previous| p.get(name).map_or(Ok(previous), |value| value.as_bool().ok_or_else(|| format!("{name} must be true or false")));
+    let startup = setting("startup", app.ui.launcher_at_startup)?;
+    let after_close = setting("after_close", app.ui.launcher_after_close)?;
+    app.recent_changed |= (startup, after_close) != (app.ui.launcher_at_startup, app.ui.launcher_after_close);
+    app.ui.launcher_at_startup = startup;
+    app.ui.launcher_after_close = after_close;
+    Ok(json!({"startup":startup,"after_close":after_close}))
 }
 
 fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
@@ -1382,6 +1416,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({"value": app.ui.auto_click_track})
         }
         "ui.session_checkpoints" => return Some(set_session_checkpoints(app, p)),
+        "ui.session_launcher" => return Some(set_session_launcher(app, p)),
 
         "ui.sends_default" => {
             // No `level` reads the value back; a `level` that is not a string is an error, so
@@ -1543,6 +1578,37 @@ fn save_logs(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     use crate::{Services, SoundApp};
+
+    #[test]
+    fn color_loop_takes_is_a_keyboard_operable_options_checkbox() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        let mut harness = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(egui::vec2(1_100.0, 800.0))
+            .build_ui_state(|ui, app: &mut SoundApp| menu_bar(app, ui), app);
+        let label = "Color Loop Takes";
+        harness.get_by_label("Options").click();
+        harness.run_steps(3);
+        let option = harness.get_by_role_and_label(egui::Role::CheckBox, label);
+        assert_eq!(option.accesskit_node().toggled(), Some(Toggled::False));
+        option.focus();
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Space);
+        harness.run_steps(3);
+        assert!(harness.state().engine.session().edit.flag("options.color_loop_takes"));
+        harness.get_by_label("Options").click();
+        harness.run_steps(3);
+        assert_eq!(harness.get_by_role_and_label(egui::Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+    }
 
     /// Preferences menu entries follow transport safety and the modal window locks every menu.
     #[test]

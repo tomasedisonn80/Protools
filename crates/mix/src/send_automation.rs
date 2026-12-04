@@ -171,7 +171,18 @@ pub(super) fn apply_gated(
     pos: impl Into<Clock>,
     mut mute: Reader<'_>,
 ) -> f32 {
-    let clock = pos.into();
+    apply_gated_span(src, 0..frames, dst, matrix, gain, pos.into(), &mut mute)
+}
+
+pub(super) fn apply_gated_span(
+    src: &[Vec<f32>],
+    span: std::ops::Range<usize>,
+    dst: &mut [Vec<f32>],
+    matrix: &Matrix,
+    gain: f32,
+    clock: Clock,
+    mute: &mut Reader<'_>,
+) -> f32 {
     let mut peak = 0.0;
     let mut taps = [[(0usize, 0.0f32); MAX_CHANNELS]; MAX_CHANNELS];
     let mut counts = [0usize; MAX_CHANNELS];
@@ -186,7 +197,7 @@ pub(super) fn apply_gated(
             }
         }
     }
-    for i in 0..frames {
+    for i in span {
         if mute.value(clock.at(i)) >= 0.5 {
             continue;
         }

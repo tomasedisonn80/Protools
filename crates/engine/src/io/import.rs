@@ -384,14 +384,24 @@ pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option
         || (craft_audio::detect_container(bytes, None).is_none() && craft_media::mxf::sniff(&bytes[..bytes.len().min(65_536 + 16)]))
     {
         let buf = super::mxf_import::decode(bytes, name)?;
-        let info = ImportInfo::managed_wav(buf.sample_rate);
-        let audio = import_audio_at_rate(name, buf, rate, ResampleQuality::High)?;
-        return place_import(e, name, info, audio, ImportSourceDetails::default(), placement);
+        return place_mxf_audio(e, name, buf, placement);
     }
     let (info, audio) = decode_import_bytes(name, bytes, rate, false)?;
     let production = super::field_recorder::parse_wave(bytes, audio.buffer.num_channels());
     let details = ImportSourceDetails { path, production, ..ImportSourceDetails::default() };
     place_import(e, name, ImportInfo::from(&info), audio, details, placement)
+}
+
+pub(super) fn import_mxf_movie_audio(e: &mut Engine, name: &str, bytes: &[u8], at: Samples) -> Result<Value> {
+    let pcm = super::mxf_import::decode_movie_audio(bytes, name)?;
+    let placement = AudioImportPlacement { target: None, at, source_offset: 0, conform_loop_tempo: false, align_end: false, convert_to_bwf: false };
+    place_mxf_audio(e, name, pcm, placement)
+}
+
+fn place_mxf_audio(e: &mut Engine, name: &str, buffer: AudioBuffer, placement: AudioImportPlacement) -> Result<Value> {
+    let info = ImportInfo::managed_wav(buffer.sample_rate);
+    let audio = import_audio_at_rate(name, buffer, e.session().sample_rate.hz(), ResampleQuality::High)?;
+    place_import(e, name, info, audio, ImportSourceDetails::default(), placement)
 }
 
 #[derive(Clone, Copy)]
@@ -527,7 +537,8 @@ fn place_import(
         super::native_source::set_digest(s, src, digest);
         super::pcm_depth::set(s, src, details.depth);
     }
-    if let Some(mut metadata) = details.production {
+    if details.production.is_some() || info.time_reference.is_some() {
+        let mut metadata = details.production.unwrap_or_default();
         metadata.has_sync_reference = info.time_reference.is_some();
         super::field_recorder::store(s, src, metadata);
     }

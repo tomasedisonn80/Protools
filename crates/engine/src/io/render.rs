@@ -124,7 +124,7 @@ const COMMIT_TAIL_FLOOR: f32 = 0.000_031_623; // -90 dBFS
 
 /// Commit a track's inserts into a new audio track (Track › Commit).
 pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
-    commit_track_with_options(e, t, CommitOptions::default())
+    commit_render(e, t, CommitOptions::default(), None, None)
 }
 
 fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable: bool, bake: bool, through: Option<usize>) -> ChannelFormat {
@@ -145,8 +145,64 @@ fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable:
 mod plugin_returns;
 pub(crate) use plugin_returns::commit_with_plugin_returns;
 
-pub(crate) fn commit_track_with_options(e: &mut Engine, t: TrackId, options: CommitOptions) -> Result<Option<TrackId>> {
-    commit_render(e, t, options, None)
+struct BakedDestination {
+    format: ChannelFormat,
+    routes: Vec<soundcraft_model::Route>,
+}
+
+fn baked_destinations(s: &Session, track: TrackId, options: CommitOptions) -> Vec<BakedDestination> {
+    use soundcraft_model::{Route, output_fanout};
+    let Some(track) = s.track(track).filter(|track| output_fanout::supports(track)) else { return Vec::new() };
+    if options.mix_automation != CommitAutomation::Bake {
+        return Vec::new();
+    }
+    let routes: Vec<_> = output_fanout::routes(s, track).collect();
+    if routes.len() < 2 {
+        return Vec::new();
+    }
+    let mut destinations: Vec<BakedDestination> = Vec::new();
+    for route in routes {
+        let format = match &route {
+            Route::Main => s.main_format(),
+            Route::Bus(id) => match s.bus(*id) {
+                Some(bus) => bus.format,
+                None => continue,
+            },
+            _ => continue,
+        };
+        if let Some(destination) = destinations.iter_mut().find(|destination| destination.format.channels() == format.channels()) {
+            destination.routes.push(route);
+        } else {
+            destinations.push(BakedDestination { format, routes: vec![route] });
+        }
+    }
+    destinations
+}
+
+pub(crate) fn commit_track_with_options(e: &mut Engine, t: TrackId, options: CommitOptions) -> Result<Vec<TrackId>> {
+    let destinations = baked_destinations(e.session(), t, options);
+    if destinations.is_empty() {
+        return Ok(commit_render(e, t, options, None, None)?.into_iter().collect());
+    }
+    let mut results = Vec::new();
+    for (index, destination) in destinations.iter().enumerate() {
+        // An authored send belongs to the source strip. Copy it once even when its direct outputs split.
+        let copy_sends = if index == 0 { options.copy_sends } else { Some(false) };
+        let policy = CommitOptions { source_action: CommitSourceAction::Keep, grouped: true, copy_sends, ..options };
+        if let Some(id) = commit_render(e, t, policy, None, Some(destination))? {
+            results.push(id);
+        }
+    }
+    if !results.is_empty() {
+        let s = e.session_mut();
+        apply_commit_source_action(s, t, options.source_action);
+        if !options.grouped
+            && let Some(anchor) = s.track_index(t)
+        {
+            s.tracks[anchor + 1..].rotate_right(results.len());
+        }
+    }
+    Ok(results)
 }
 
 fn commit_render(
@@ -154,6 +210,7 @@ fn commit_render(
     t: TrackId,
     CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups, precision }: CommitOptions,
     prepared: Option<(Range, Vec<Vec<f32>>)>,
+    destination: Option<&BakedDestination>,
 ) -> Result<Option<TrackId>> {
     let s = e.session();
     let Some(tr) = s.track(t).filter(|track| track.kind.is_audio_path() && track.kind != TrackKind::Master) else {
@@ -164,7 +221,9 @@ fn commit_render(
         return Ok(None);
     }
     let editable = through.is_some() || mix_automation == CommitAutomation::Editable;
-    let fmt = commit_channel_format(s, tr, editable, mix_automation == CommitAutomation::Bake, through);
+    let fmt =
+        destination.map_or_else(|| commit_channel_format(s, tr, editable, mix_automation == CommitAutomation::Bake, through), |path| path.format);
+    let direct_routes: Vec<_> = soundcraft_model::output_fanout::routes(s, tr).collect();
     if fmt.channels() > soundcraft_mix::MAX_CHANNELS {
         return Err(EngineError::BadParams(
             "track.commit".into(),
@@ -173,7 +232,7 @@ fn commit_render(
     }
     let too_long = || EngineError::BadParams("track.commit".into(), format!("`{}` is too long to commit within the offline render limit", tr.name));
     let minimum_tail = s.sample_rate.samples(2.0);
-    let name = format!("{}.cm", tr.name);
+    let name = destination.map_or_else(|| format!("{}.cm", tr.name), |path| format!("{}.cm ({})", tr.name, path.format.label()));
     let mut regions = if layout == CommitLayout::Consolidated { Vec::new() } else { source_regions(tr.clips(), selection) };
     if prepared.is_none() && layout == CommitLayout::MergeTails {
         let prefix = through.map(|through| {
@@ -321,15 +380,27 @@ fn commit_render(
             pl.clips = clips;
         }
     }
-    if source_action != CommitSourceAction::Keep
-        && let Some(source) = s.track_mut(t)
+    if let Some(destination) = destination {
+        soundcraft_model::output_fanout::set(s, nt, &destination.routes);
+        if destination.format == ChannelFormat::Mono {
+            soundcraft_model::output_fanout::set_printed_mono(&mut s.edit, nt);
+        }
+    } else if direct_routes.len() > 1 {
+        soundcraft_model::output_fanout::set(s, nt, &direct_routes);
+    }
+    apply_commit_source_action(s, t, source_action);
+    Ok(Some(nt))
+}
+
+fn apply_commit_source_action(session: &mut Session, track: TrackId, action: CommitSourceAction) {
+    if action != CommitSourceAction::Keep
+        && let Some(source) = session.track_mut(track)
     {
         source.inactive = true;
-        if source_action == CommitSourceAction::HideInactive {
+        if action == CommitSourceAction::HideInactive {
             source.hidden = true;
         }
     }
-    Ok(Some(nt))
 }
 
 fn validate_commit_audio(audio: &[Vec<f32>], format: ChannelFormat, range: Range) -> Result<()> {

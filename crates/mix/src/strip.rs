@@ -102,6 +102,7 @@ pub(crate) struct Strip {
     pub(crate) clips_played: bool,
     pub(crate) muted: bool,
     pub(crate) input_inactive: bool,
+    monitor_alignment_bypassed: bool,
     pub(crate) gr: f32,
     /// Per-clip effect chains (Clip Effects) and a scratch buffer to render clips into.
     pub(crate) clip_fx: HashMap<u64, ClipFx>,
@@ -222,6 +223,16 @@ impl Strip {
         floor.saturating_sub(self.compensation_latency()).saturating_add_signed(self.manual_delay as isize).min(MAX_LATENCY)
     }
 
+    pub(crate) fn set_monitor_alignment_bypassed(&mut self, bypassed: bool) {
+        if bypassed && !self.monitor_alignment_bypassed {
+            // Zero-length delay lines do not advance. Drop old queued audio before suspending them.
+            self.align.clear();
+            self.align_pre.clear();
+            self.out_extra.clear();
+        }
+        self.monitor_alignment_bypassed = bypassed;
+    }
+
     pub(crate) fn clear_key_alignment(&mut self) {
         for slot in self.plugins.iter_mut().flatten() {
             slot.key_alignment.clear();
@@ -278,6 +289,7 @@ impl Strip {
             clips_played: false,
             muted: false,
             input_inactive: false,
+            monitor_alignment_bypassed: false,
             gr: 0.0,
             clip_fx: HashMap::new(),
             clipbuf: Vec::new(),
@@ -399,6 +411,7 @@ pub(crate) struct Block {
     pub(crate) pos: Samples,
     pub(crate) frames: usize,
     pub(crate) any_solo: bool,
+    pub(crate) pre_fader_listen: bool,
     pub(crate) automation_suspended: bool,
     pub(crate) click_track: Option<soundcraft_model::TrackId>,
     pub(crate) console: soundcraft_model::console::ConsoleColoration,
@@ -797,6 +810,10 @@ fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bo
         || live.audition.iter().flatten().any(|event| event.track == track.id)
 }
 
+pub(crate) fn needs_pre_fader_audio(s: &Session, track: &Track, block: Block) -> bool {
+    (block.pre_fader_listen && super::routing::solo_source(s, track)) || track.mixer.sends.iter().flatten().any(|send| send.pre_fader)
+}
+
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
     let Block { pos, frames, any_solo, click_track, .. } = blk;
     strip.console_activity = None;
@@ -860,7 +877,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let soloed_out = solo_muted(s, t, any_solo);
     let vca = t.mixer.vca.and_then(|id| s.track(TrackId(id))).filter(|track| track.kind == TrackKind::Vca);
     strip.muted = t.mixer.mute || soloed_out || vca.is_some_and(|track| track.mixer.mute);
-    if t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
+    if needs_pre_fader_audio(s, t, blk) {
         strip.pre.resize_with(strip.buf.len(), Vec::new);
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
             d.clear();

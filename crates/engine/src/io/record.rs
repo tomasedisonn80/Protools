@@ -74,9 +74,19 @@ pub fn place_recording_with_motion(
     takes: Vec<(TrackId, PathBuf)>,
     motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
 ) -> Vec<soundcraft_model::ClipId> {
+    place_recording_with_return_alignment(e, plan, takes, motion, &[])
+}
+
+pub fn place_recording_with_return_alignment(
+    e: &mut Engine,
+    plan: &Recording,
+    takes: Vec<(TrackId, PathBuf)>,
+    motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
+    alignment: &[(TrackId, Samples)],
+) -> Vec<soundcraft_model::ClipId> {
     let motion = if plan.punch.is_some() { motion } else { &[] };
     if !plan.takes.iter().any(|take| take.split_mono) {
-        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch, motion);
+        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch, motion, alignment);
     }
     let mut tracks = Vec::new();
     for take in &plan.takes {
@@ -96,7 +106,7 @@ pub fn place_recording_with_motion(
         }
         tracks.push((take.track, groups));
     }
-    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch, motion)
+    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch, motion, alignment)
 }
 
 /// Turn recorded take files into clips at `start`, as one undo step ("Record"); each file is the
@@ -107,7 +117,7 @@ pub fn place_recording_with_motion(
 /// `pass` (loop recording), a take becomes one clip per pass (at most 1000), each pass after the
 /// first on a new playlist.
 pub fn add_recording(e: &mut Engine, start: Samples, takes: Vec<(TrackId, PathBuf)>, pass: Option<Samples>) -> Vec<soundcraft_model::ClipId> {
-    add_recording_in(e, start, takes, pass, None, &[])
+    add_recording_in(e, start, takes, pass, None, &[], &[])
 }
 
 /// [`add_recording`] limited to the `punch` range: each clip is cut to it before it's placed, so
@@ -119,6 +129,7 @@ fn add_recording_in(
     pass: Option<Samples>,
     punch: Option<Range>,
     motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
+    alignment: &[(TrackId, Samples)],
 ) -> Vec<soundcraft_model::ClipId> {
     let mut tracks: Vec<(TrackId, Vec<Vec<PathBuf>>)> = Vec::new();
     for (tid, path) in takes {
@@ -127,7 +138,7 @@ fn add_recording_in(
             None => tracks.push((tid, vec![vec![path]])),
         }
     }
-    place_recording_tracks(e, start, tracks, pass, punch, motion)
+    place_recording_tracks(e, start, tracks, pass, punch, motion, alignment)
 }
 
 fn place_recording_tracks(
@@ -137,6 +148,7 @@ fn place_recording_tracks(
     pass: Option<Samples>,
     punch: Option<Range>,
     motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
+    alignment: &[(TrackId, Samples)],
 ) -> Vec<soundcraft_model::ClipId> {
     let before = e.session_arc();
     let hz = e.session().sample_rate.hz();
@@ -164,7 +176,8 @@ fn place_recording_tracks(
         if files.is_empty() {
             continue;
         }
-        let (clips, problems) = place_take(e.session_mut(), tid, files, start, pass, punch);
+        let delay = alignment.iter().find(|(track, _)| *track == tid).map_or(0, |&(_, delay)| delay.max(0));
+        let (clips, problems) = place_take(e.session_mut(), tid, files, start, pass, punch, delay);
         for problem in problems {
             e.message(problem);
         }
@@ -253,11 +266,13 @@ fn place_take(
     start: Samples,
     pass: Option<Samples>,
     punch: Option<Range>,
+    return_delay: Samples,
 ) -> (Vec<soundcraft_model::ClipId>, Vec<String>) {
     let mut problems = Vec::new();
-    if s.track(tid).is_none() {
+    let Some(track) = s.track(tid) else {
         return (Vec::new(), problems);
-    }
+    };
+    let color_start = track.active_playlist;
     let hz = s.sample_rate.hz();
     // The span of the take each file holds.
     let mut len: i64 = 0;
@@ -269,6 +284,7 @@ fn place_take(
             (f, Range::new(from, len))
         })
         .collect();
+    let color_passes = pass.is_some_and(|length| length > 0) && s.edit.flag("options.color_loop_takes");
     let pass = pass.unwrap_or(len).max(1);
     // Work out what each pass keeps first, so a file nothing is placed from isn't read or registered.
     let mut kept_passes = Vec::new();
@@ -285,7 +301,8 @@ fn place_take(
             None => (start, 0, n),
         };
         // What this pass keeps, as a span of the take, and where that span starts on the timeline.
-        kept_passes.push((offset, Range::new(offset.saturating_add(cut), offset.saturating_add(cut).saturating_add(clip_len)), clip_start));
+        let source_start = offset.saturating_add(cut).saturating_add(return_delay);
+        kept_passes.push((offset, Range::new(source_start, source_start.saturating_add(clip_len)), clip_start));
     }
     let mut sources = Vec::new();
     for (file, span) in files {
@@ -326,11 +343,19 @@ fn place_take(
         if offset > 0 {
             append_recording_playlist(s, tid);
         }
+        let color = color_passes.then(|| {
+            let palette = &soundcraft_model::TRACK_COLORS;
+            let pass_index = (offset / pass) as usize;
+            // Skip neighboring hues in the 16-color palette so adjacent takes are easy to tell apart.
+            palette[(color_start + pass_index * 7) % palette.len()]
+        });
         for (src, name, span) in &sources {
             let Some(piece) = kept.intersect(span) else { continue };
             let cid = s.new_clip_id();
             let at = clip_start.saturating_add(piece.start - kept.start);
-            crate::edit::place_clip(s, tid, Clip::audio(cid, name.as_str(), *src, piece.start - span.start, at, piece.len()));
+            let mut clip = Clip::audio(cid, name.as_str(), *src, piece.start - span.start, at, piece.len());
+            clip.color = color;
+            crate::edit::place_clip(s, tid, clip);
             out.push(cid);
         }
     }
@@ -547,9 +572,58 @@ mod record_tests {
         let t = e.session().track(vox).unwrap();
         let passes: Vec<_> = t.playlists.iter().flat_map(|p| p.clips.iter().map(|c| (c.source_offset(), c.start, c.length))).collect();
         assert_eq!(passes, vec![(0, 1_000, 400), (400, 1_000, 400), (800, 1_000, 250)]);
+        assert!(t.playlists.iter().flat_map(|playlist| &playlist.clips).all(|clip| clip.color.is_none()));
         assert_eq!((t.active_playlist, t.playlists[2].name.as_str()), (2, "Vox.03"));
         e.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(e.session().track(vox).unwrap().playlists.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn colored_loop_passes_keep_distinct_playlist_colors_after_reopen() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-colored-loop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut e = Engine::default();
+        let track = armed(&mut e, "Vox", "mono", "In 1");
+        let original_track_color = e.session().track(track).unwrap().color;
+        let first = dir.join("Audio Files/Vox_01.wav");
+        let second = take_part(&first, 2);
+        write_take(&first, 600);
+        write_take(&second, 600);
+        assert_eq!(e.execute("options.color_loop_takes", &json!({"value": true})).unwrap()["value"], true);
+        let take = Take { track, path: first.clone(), channels: 1, split_mono: false };
+        let plan = Recording { start: 1_000, pass: Some(400), punch: None, rate: 48_000, takes: vec![take] };
+        let clips = place_recording(&mut e, &plan, vec![(track, first), (track, second)]);
+        assert_eq!(clips.len(), 4);
+        let colors = |session: &Session| {
+            let t = session.track(track).unwrap();
+            assert_eq!((t.color, t.active_playlist), (original_track_color, 2));
+            assert_eq!(t.playlists.iter().map(|p| p.clips.len()).collect::<Vec<_>>(), [1, 2, 1]);
+            t.playlists
+                .iter()
+                .map(|playlist| {
+                    let color = playlist.clips[0].color.expect("an opt-in take has a color");
+                    assert!(playlist.clips.iter().all(|clip| clip.color == Some(color)));
+                    color
+                })
+                .collect::<Vec<_>>()
+        };
+        let initial = colors(e.session());
+        assert_eq!(initial.iter().collect::<std::collections::HashSet<_>>().len(), 3);
+        for pair in initial.windows(2) {
+            assert!(pair[0].iter().zip(pair[1]).map(|(&a, b)| u32::from(a.abs_diff(b))).sum::<u32>() > 100);
+        }
+        let path = dir.join("Loop Takes.scraft");
+        e.execute("session.save_as", &json!({"path": path})).unwrap();
+        assert!(super::super::open_session(&mut e, &path).unwrap().is_empty());
+        assert_eq!(colors(e.session()), initial);
+        assert!(e.session().edit.flag("options.color_loop_takes"));
+
+        let single = dir.join("Audio Files/Vox_Single.wav");
+        write_take(&single, 100);
+        let clips = add_recording(&mut e, 2_000, vec![(track, single)], None);
+        assert_eq!(clips.len(), 1);
+        assert_eq!(e.session().find_clip(clips[0]).unwrap().1.color, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -781,7 +855,7 @@ mod record_tests {
         let measured = |f: &PathBuf| measure_take_file(f, 48_000).unwrap();
         let mut take: Vec<_> = files.iter().map(measured).collect();
         std::fs::remove_file(&files[2]).unwrap();
-        let (clips, problems) = place_take(e.session_mut(), vox, std::mem::take(&mut take), 0, None, Some(Range::new(100, 500)));
+        let (clips, problems) = place_take(e.session_mut(), vox, std::mem::take(&mut take), 0, None, Some(Range::new(100, 500)), 0);
         assert_eq!((clips.len(), problems), (2, Vec::<String>::new()), "the third file is outside the punch: never read");
         assert_eq!(heard(&e, vox), [vec![0.1, 0.2]]);
 
@@ -790,7 +864,7 @@ mod record_tests {
         write_take_of(&files[2], 300, 0.3);
         let take: Vec<_> = files.iter().map(measured).collect();
         std::fs::remove_file(&files[1]).unwrap();
-        let (clips, problems) = place_take(e.session_mut(), vox, take, 0, None, Some(Range::new(100, 800)));
+        let (clips, problems) = place_take(e.session_mut(), vox, take, 0, None, Some(Range::new(100, 800)), 0);
         assert_eq!(clips.len(), 1, "the take ends at the file that can't be decoded");
         assert!(problems.len() == 1 && problems[0].contains("Vox_01-2.wav"), "{problems:?}");
         assert_eq!(heard(&e, vox), [vec![0.1]]);

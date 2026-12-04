@@ -106,6 +106,7 @@ fn processed_insert_age_is_uncapped_while_pdc_stays_capped_and_overflow_falls_ba
         pos: 0,
         frames: 16,
         any_solo: false,
+        pre_fader_listen: false,
         click_track: None,
         automation_suspended: false,
         console: Default::default(),

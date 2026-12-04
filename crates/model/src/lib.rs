@@ -17,6 +17,12 @@ pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
     edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
 }
 
+/// ACN names in channel order. Loudspeaker paths have no Ambisonic components.
+pub fn ambisonic_component_labels(format: ChannelFormat) -> impl ExactSizeIterator<Item = String> {
+    let count = if format.is_ambisonic() { format.channels() } else { 0 };
+    (0..count).map(|component| format!("ACN {component}"))
+}
+
 pub mod audio_pull;
 mod automation_lanes;
 mod bar_numbering;
@@ -26,11 +32,14 @@ pub mod clip_group;
 pub mod clock_override;
 mod conductor;
 pub mod console;
+pub mod delivery_groups;
 pub mod drum_pattern;
 pub mod drum_samples;
+pub mod elastic_playback;
 pub mod fade_link;
 pub mod freeze;
 pub mod header_selection;
+pub mod linear_timecode;
 pub mod multi_mono;
 
 /// Automation categories the operator can disarm independently during a live write pass.
@@ -82,11 +91,13 @@ impl AutomationWriteType {
     }
 }
 
+pub mod linear_timecode_input;
 pub mod metronome;
 mod midi_external_monitor;
 mod midi_input;
 mod midi_program;
 pub mod object_presentation;
+pub mod output_fanout;
 pub mod playlist_generation;
 pub mod playlist_lane;
 pub mod plugin_aux;
@@ -337,6 +348,21 @@ pub fn ignored_reported_delays(edit: &EditState) -> impl Iterator<Item = TrackId
         .filter_map(|value| value.parse().ok().map(TrackId))
 }
 
+const FORCE_MONITOR_COMPENSATION_PREFIX: &str = "mix.delay.force_monitor.";
+
+pub fn force_monitor_compensation_flag(track: TrackId) -> String {
+    format!("{FORCE_MONITOR_COMPENSATION_PREFIX}{}", track.0)
+}
+
+/// Armed audio tracks whose live monitor path keeps its normal mix alignment.
+pub fn forced_monitor_compensation(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(FORCE_MONITOR_COMPENSATION_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(FORCE_MONITOR_COMPENSATION_PREFIX))
+        .filter_map(|value| value.parse().ok().map(TrackId))
+}
+
 /// Maximum samples in one mixer's compensation delay line.
 pub const MAX_DELAY_COMPENSATION_SAMPLES: i32 = 1 << 20;
 const DELAY_OFFSET_PREFIX: &str = "mix.delay.manual.";
@@ -455,6 +481,26 @@ pub fn inactive_send_slots(edit: &EditState) -> impl Iterator<Item = (TrackId, u
             (slot < SEND_SLOTS).then_some((TrackId(track.parse().ok()?), slot))
         },
     )
+}
+
+const STEREO_SEND_LINK_PREFIX: &str = "mix.send.stereo_pan_link.";
+
+pub fn stereo_send_pan_link_flag(track: TrackId, slot: usize) -> String {
+    format!("{STEREO_SEND_LINK_PREFIX}{}.{slot}", track.0)
+}
+
+/// Explicit stereo links are separate from the existing surround-send pan inheritance so
+/// projects saved before this control retain their stereo send positioning.
+pub fn stereo_send_pan_links(edit: &EditState) -> impl Iterator<Item = (TrackId, usize)> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(STEREO_SEND_LINK_PREFIX), Unbounded))
+        .map_while(|flag| flag.strip_prefix(STEREO_SEND_LINK_PREFIX))
+        .filter_map(|flag| {
+            let (track, slot) = flag.split_once('.')?;
+            let slot: usize = slot.parse().ok()?;
+            (slot < SEND_SLOTS).then_some((TrackId(track.parse().ok()?), slot))
+        })
 }
 
 /// An Aux return can receive a direct send through its matching input bus, or through a new

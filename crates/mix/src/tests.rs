@@ -336,6 +336,45 @@ fn sends_feed_aux_via_bus() {
 }
 
 #[test]
+fn linked_send_meter_reads_each_panned_span_and_its_own_mute_gate() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let bus = s.add_bus("Shared cue", ChannelFormat::Stereo);
+    let source = SourceId(900);
+    let buffer = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.3; 128], vec![0.2; 128]] };
+    s.pool.insert(source, Arc::new(SourceAudio::new(buffer)));
+    let clip = Clip::audio(s.new_clip_id(), "Two tones", source, 0, 0, 128);
+    let owner = s.track_mut(track).unwrap();
+    owner.playlist_mut().unwrap().clips.push(clip);
+    owner.mixer.pan = vec![-1.0, 1.0];
+    let right = owner.lane_mut(&AutoParam::Pan(1));
+    right.set_point(0, -1.0);
+    right.set_point(64, 1.0);
+    for slot in 0..2 {
+        let mut send = soundcraft_model::SendSlot::new(Route::Bus(bus));
+        send.level_db = 0.0;
+        owner.mixer.sends[slot] = Some(send);
+    }
+    s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(track, 0), true);
+    let measure = |s: &Session| {
+        let mut mix = MixEngine::new(48_000.0, 128);
+        let mut main = vec![vec![0.0; 128]; 2];
+        mix.render(s, 0, 128, &mut main);
+        let bus = mix.bus_audio(bus).unwrap();
+        (mix.meters[&track].send_peaks, [[bus[0][16], bus[1][16]], [bus[0][80], bus[1][80]]])
+    };
+    let (peaks, pcm) = measure(&s);
+    assert_eq!(peaks[..2], [0.5, 0.3]);
+    assert_eq!(pcm, [[0.8, 0.2], [0.6, 0.4]]);
+    let mute = s.track_mut(track).unwrap().lane_mut(&AutoParam::SendMute(0));
+    mute.set_point(0, 1.0);
+    mute.set_point(64, 0.0);
+    let (peaks, pcm) = measure(&s);
+    assert_eq!(peaks[..2], [0.3, 0.3]);
+    assert_eq!(pcm, [[0.3, 0.2], [0.6, 0.4]]);
+}
+
+#[test]
 fn send_level_automation_is_capped_at_the_fader_top() {
     // #884: a send lane point past +12 dB (pushed without `set_point`'s clamp) reads as +12.
     let (mut s, t) = session_with_dc(0.5, 4800);
@@ -1654,6 +1693,97 @@ fn disregarding_one_reported_delay_keeps_its_effect_running_and_other_tracks_ali
     assert_eq!(eng.latency, baseline);
     assert_eq!(hits(&out[0]), [64 + baseline]);
     assert_eq!(hits(&out[1]), [64 + baseline]);
+}
+
+#[test]
+fn armed_monitor_alignment_can_be_forced_without_shifting_playback() {
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    let cue = s.add_bus("Monitor send", ChannelFormat::Mono);
+    let backing = s.add_bus("Backing return", ChannelFormat::Mono);
+    let mut clip_pcm = vec![0.0; 1_024];
+    clip_pcm[64] = 0.125;
+    let source = SourceId(900);
+    s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![clip_pcm] })));
+    let [live, delayed, direct] = [("Live", -1.0), ("Delayed", 1.0), ("Dry", 1.0)].map(|(name, pan)| {
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        let clip = Clip::audio(s.new_clip_id(), "Generated backing impulse", source, 0, 0, 1_024);
+        let track = s.track_mut(id).unwrap();
+        track.mixer.pan = vec![pan];
+        track.playlist_mut().unwrap().clips.push(clip);
+        id
+    });
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Backing return"));
+    s.track_mut(direct).unwrap().mixer.output = Route::Bus(backing);
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(backing);
+    s.track_mut(aux).unwrap().mixer.pan = vec![1.0];
+    for (id, millis) in [(live, 1.0), (delayed, 5.0), (aux, 2.0)] {
+        let mut compressor = Insert::new("compressor");
+        compressor.params.extend([("ratio".into(), 1.0), ("lookahead".into(), millis)]);
+        s.track_mut(id).unwrap().mixer.inserts[0] = Some(compressor);
+    }
+    let owner = s.track_mut(live).unwrap();
+    owner.mixer.record_arm = true;
+    owner.mixer.input_monitor = true;
+    owner.mixer.input = Route::Hardware("In 1".into());
+    let mut send = soundcraft_model::SendSlot::new(Route::Bus(cue));
+    send.level_db = 0.0;
+    send.pre_fader = true;
+    owner.mixer.sends[0] = Some(send);
+
+    let measure = |s: &Session| {
+        let mut eng = MixEngine::new(48_000.0, 1_024);
+        eng.input = vec![vec![0.0; 1_024]];
+        eng.input[0][64] = 0.375;
+        let expected_latency = eng.reported_path_latency(s, 0);
+        let inspected = eng.meters[&live].delay.unwrap();
+        let mut out = vec![vec![0.0; 1_024]; 2];
+        eng.render(s, 0, 1_024, &mut out);
+        assert_eq!(eng.latency, expected_latency);
+        assert_eq!(eng.meters[&live].delay, Some(inspected));
+        let cue = impulse_at(&eng.bus_audio(cue).unwrap()[0]);
+        (out, cue, inspected)
+    };
+    let (low, low_cue, low_delay) = measure(&s);
+    assert_eq!(low_delay, StripDelay { reported: 48, compensation: 0 });
+    assert_eq!(impulse_at(&low[0]), [112], "the live insert still has its real lookahead");
+    assert_eq!(impulse_at(&low[1]), [400], "the ordinary playback and return remain aligned");
+    assert_eq!(low[1][400], 0.125 + 0.0625, "the direct track and mono bus return both contribute");
+    assert_eq!(low_cue, [112]);
+
+    let flag = soundcraft_model::force_monitor_compensation_flag(live);
+    s.edit.set_flag(&flag, true);
+    let (aligned, aligned_cue, aligned_delay) = measure(&s);
+    assert_eq!(aligned_delay, StripDelay { reported: 48, compensation: 288 });
+    assert_eq!(impulse_at(&aligned[0]), [400]);
+    assert_eq!(aligned_cue, [304], "the send receives track alignment before the main mix's return delay");
+    assert_eq!(aligned[1], low[1]);
+
+    s.edit.set_flag(&flag, false);
+    s.track_mut(live).unwrap().mixer.record_arm = false;
+    assert_eq!(measure(&s).0, aligned, "an unarmed live-input strip keeps ordinary alignment");
+    let owner = s.track_mut(live).unwrap();
+    owner.mixer.record_arm = true;
+    owner.mixer.input_monitor = false;
+    let (played, _, delay) = measure(&s);
+    assert_eq!(delay, aligned_delay);
+    assert_eq!(played[0][400], 0.125, "an armed strip playing its clips stays on the compensated timeline");
+    assert_eq!(played[1], low[1]);
+
+    s.track_mut(live).unwrap().mixer.input_monitor = true;
+    let mut rolling = MixEngine::new(48_000.0, 1_024);
+    rolling.input = vec![vec![0.0; 1_024]];
+    // These two inputs enter the output and strip delay lines, respectively, in the first block.
+    rolling.input[0][750] = 0.375;
+    rolling.input[0][960] = 0.375;
+    let mut out = vec![vec![0.0; 1_024]; 2];
+    for (pos, forced) in [(0, true), (1_024, false), (2_048, true)] {
+        s.edit.set_flag(&flag, forced);
+        rolling.render(&s, pos, 1_024, &mut out);
+        assert!(impulse_at(&out[0]).is_empty(), "compensation replayed an old input at {pos}");
+        assert!(impulse_at(&rolling.bus_audio(cue).unwrap()[0]).iter().all(|&at| pos == 0 && at == 990));
+        rolling.input[0].fill(0.0);
+    }
 }
 
 #[test]

@@ -403,6 +403,10 @@ struct PreferencesDraft {
     automation_thin_tolerance: f32,
     transport_step: TransportStep,
     checkpoints: CheckpointPreferences,
+    launcher_at_startup: bool,
+    launcher_after_close: bool,
+    launcher_at_startup_edited: bool,
+    launcher_after_close_edited: bool,
     theme_edited: bool,
     reduce_visual_effects_edited: bool,
     function_tooltips_edited: bool,
@@ -520,6 +524,10 @@ impl PreferencesDraft {
             automation_thin_tolerance: app.ui.automation_thin_tolerance,
             transport_step: TransportStep::for_session(app.engine.session()),
             checkpoints: app.ui.historical_checkpoints,
+            launcher_at_startup: app.ui.launcher_at_startup,
+            launcher_after_close: app.ui.launcher_after_close,
+            launcher_at_startup_edited: false,
+            launcher_after_close_edited: false,
             theme_edited: false,
             reduce_visual_effects_edited: false,
             function_tooltips_edited: false,
@@ -664,6 +672,12 @@ impl PreferencesDraft {
         self.sync_unedited_playback(app);
         if !self.checkpoints_edited {
             self.checkpoints = app.ui.historical_checkpoints;
+        }
+        if !self.launcher_at_startup_edited {
+            self.launcher_at_startup = app.ui.launcher_at_startup;
+        }
+        if !self.launcher_after_close_edited {
+            self.launcher_after_close = app.ui.launcher_after_close;
         }
         if !self.transport_step_edited {
             self.transport_step = TransportStep::for_session(app.engine.session());
@@ -822,6 +836,8 @@ impl PreferencesDraft {
         self.automation_thin_tolerance_edited |= self.automation_thin_tolerance != before.automation_thin_tolerance;
         self.transport_step_edited |= self.transport_step != before.transport_step;
         self.checkpoints_edited |= self.checkpoints != before.checkpoints;
+        self.launcher_at_startup_edited |= self.launcher_at_startup != before.launcher_at_startup;
+        self.launcher_after_close_edited |= self.launcher_after_close != before.launcher_after_close;
     }
 }
 
@@ -878,6 +894,8 @@ enum Control {
     ReduceVisualEffects,
     FunctionTooltips,
     DetailedTooltips,
+    LauncherAtStartup,
+    LauncherAfterClose,
     UndoLevels,
     AutoNameSeparatedClips,
     PreserveFadesWhenEditing,
@@ -955,6 +973,8 @@ impl Control {
             Self::ReduceVisualEffects => "Reduce Visual Effects",
             Self::FunctionTooltips => "Function Tool Tips",
             Self::DetailedTooltips => "Detailed Tool Tips",
+            Self::LauncherAtStartup => "Show Dashboard Window at Startup",
+            Self::LauncherAfterClose => "Show Dashboard After Closing a Session",
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
             Self::PreserveFadesWhenEditing => "Preserve Fades when Editing",
@@ -1102,11 +1122,7 @@ const DISPLAY: &[Section] = &[
     },
     Section {
         title: "Warnings & Dialogs",
-        controls: &[
-            Control::Button("Reset “Don’t Show This Again” Settings"),
-            Control::Check("Show Dashboard Window at Startup"),
-            Control::Check("Show Dashboard After Closing a Session"),
-        ],
+        controls: &[Control::Button("Reset “Don’t Show This Again” Settings"), Control::LauncherAtStartup, Control::LauncherAfterClose],
     },
     Section {
         title: "Marker Colors",
@@ -1677,6 +1693,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 app.recent_changed = true;
             }
             let _ = app.run("ui.undo_levels", json!({"levels": draft.undo_levels}));
+            if draft.launcher_at_startup_edited || draft.launcher_after_close_edited {
+                let _ = app.run("ui.session_launcher", json!({"startup":draft.launcher_at_startup,"after_close":draft.launcher_after_close}));
+            }
             if app.ui.english_automatic_names != draft.english_automatic_names {
                 app.ui.english_automatic_names = draft.english_automatic_names;
                 app.recent_changed = true;
@@ -1956,6 +1975,12 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::DetailedTooltips => {
             ui.checkbox(&mut draft.tooltips.details, label(control.label()));
+        }
+        Control::LauncherAtStartup => {
+            ui.checkbox(&mut draft.launcher_at_startup, label(control.label()));
+        }
+        Control::LauncherAfterClose => {
+            ui.checkbox(&mut draft.launcher_after_close, label(control.label()));
         }
         Control::UndoLevels => {
             ui.horizontal(|ui| {

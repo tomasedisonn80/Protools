@@ -52,6 +52,7 @@ mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 pub(crate) mod track_bounce;
+mod wav_recorded_channels;
 mod workspace;
 mod workspace_files;
 
@@ -68,9 +69,10 @@ pub(crate) use cd_image::import_cd_track;
 pub use collect_source::can_collect_audio_source;
 pub(crate) use collect_source::collect_audio_source;
 pub use field_recorder::{
-    FieldRecorderChannel, FieldRecorderMatches, FieldRecorderMetadata, FieldRecorderRecording, field_recorder_matches, field_recorder_metadata,
+    FieldRecorderChannel, FieldRecorderCriteria, FieldRecorderMatches, FieldRecorderMetadata, FieldRecorderRecording, FieldRecorderTimecodeTake,
+    FieldRecorderTimecodeTakes, field_recorder_matches, field_recorder_matches_with, field_recorder_metadata, field_recorder_timecode_takes,
 };
-pub(crate) use field_recorder::{expand_field_recorder, replace_field_recorder_channel};
+pub(crate) use field_recorder::{expand_field_recorder, expand_field_recorder_takes, replace_field_recorder_channel};
 pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded, place_transfer_import};
 pub use import::{
     DecodedImport, ResampleQuality, add_source, decode_import, decode_import_reinterpreted, decode_import_with_format, decode_import_with_quality,
@@ -91,7 +93,10 @@ pub use movie_delivery::{
     MoviePictureCodec,
 };
 pub(crate) use range_copy::{exported_range, splice_automation};
-pub use record::{Recording, Take, add_recording, live_span, place_recording, place_recording_with_motion, take_file_samples, take_part};
+pub use record::{
+    Recording, Take, add_recording, live_span, place_recording, place_recording_with_motion, place_recording_with_return_alignment,
+    take_file_samples, take_part,
+};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options, commit_with_plugin_returns};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
@@ -99,11 +104,13 @@ pub(crate) use session::{
     DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, open_transfer_session,
     save_portable_session,
 };
+pub(crate) use session::save_session_with_import_jobs;
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub(crate) use strip::transients_in_band;
 pub use strip::{
     StripMode, StripNames, StripScan, TransientBand, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in,
 };
+pub(crate) use wav_recorded_channels::{recorded_channel_names, rename_recorded_channel};
 pub(crate) use workspace::create_workspace_catalog_snapshot;
 pub use workspace::parse_catalog_tags;
 pub use workspace::{
@@ -633,10 +640,13 @@ fn write_entry_exists(path: &Path) -> Result<bool> {
     Ok(std::fs::symlink_metadata(path).is_ok())
 }
 
+pub(crate) fn remove_file_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::remove_file(path)
+}
+
 fn discard_bounce_part(path: &Path) {
-    if crate::file_access::check_write(path).is_ok() {
-        let _ = std::fs::remove_file(path);
-    }
+    let _ = remove_file_checked(path);
 }
 
 fn create_dir_new(path: &Path) -> Result<io::Result<()>> {
@@ -656,6 +666,45 @@ pub(crate) fn remove_dir_checked(path: &Path) -> io::Result<()> {
     std::fs::remove_dir(path)
 }
 
+/// A checked advisory lock held for the lifetime of a managed document or cache transaction.
+pub(crate) struct CheckedFile {
+    _lock: std::fs::File,
+}
+
+pub(crate) fn open_usage_lock(path: &Path, exclusive: bool) -> Result<CheckedFile> {
+    let fail = |why: &dyn std::fmt::Display| EngineError::Io(format!("{}: {why}", path.display()));
+    let existing = || {
+        let (file, resolved) = open_checked_file_with(path, exclusive)?;
+        if resolved != path {
+            return Err(fail(&"expected a regular cache usage lock"));
+        }
+        Ok(file)
+    };
+    let file = match path_kind(path) {
+        Ok(PathKind::File) => existing()?,
+        Ok(_) => return Err(fail(&"expected a regular cache usage lock")),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            crate::file_access::check_write(path).map_err(EngineError::Io)?;
+            match std::fs::OpenOptions::new().create_new(true).read(true).write(true).open(path) {
+                Ok(file) => file,
+                Err(why) if why.kind() == io::ErrorKind::AlreadyExists => existing()?,
+                Err(why) => return Err(fail(&why)),
+            }
+        }
+        Err(why) => return Err(fail(&why)),
+    };
+    let result = if exclusive { file.try_lock() } else { file.try_lock_shared() };
+    result.map_err(|why| fail(&why))?;
+    Ok(CheckedFile { _lock: file })
+}
+
+/// Move a selected managed folder within the write scope.
+pub(crate) fn rename_checked(source: &Path, destination: &Path) -> io::Result<()> {
+    crate::file_access::check_write(source).map_err(io::Error::other)?;
+    crate::file_access::check_write(destination).map_err(io::Error::other)?;
+    std::fs::rename(source, destination)
+}
+
 pub(crate) fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
     let fail = |error: io::Error| EngineError::Io(format!("{}: {error}", path.display()));
@@ -667,7 +716,7 @@ pub(crate) fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result
     write()
 }
 
-fn move_file_new(source: &Path, target: &Path) -> Result<io::Result<()>> {
+pub(crate) fn move_file_new(source: &Path, target: &Path) -> Result<io::Result<()>> {
     crate::file_access::check_write(source).map_err(EngineError::Io)?;
     crate::file_access::check_write(target).map_err(EngineError::Io)?;
     Ok(move_new(source, target))
@@ -926,7 +975,13 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
             return Err(crate::cmd::bad("file.import_video", format!("`{}` already has video at this position", track.name)));
         }
     }
-    let audio = import_audio.then(|| import_movie_audio(e, at));
+    let audio = import_audio.then(|| {
+        if craft_media::mxf::sniff(&bytes[..bytes.len().min(65_536 + 16)]) {
+            import::import_mxf_movie_audio(e, &audio_name, &bytes, at)
+        } else {
+            import_movie_audio(e, at)
+        }
+    });
     let abs = std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
     let s = e.session_mut();
     crate::cmd::establish_picture_import_rate(s, info.frame_rate);
@@ -2262,6 +2317,49 @@ pub(crate) fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     replace_with_owned_temp_using(path, |file| file.write_all(bytes), || Ok(()))
 }
 
+/// Atomically edit a selected regular file while retaining its contents on a failed write.
+pub(crate) fn rewrite_checked_file<T>(
+    path: &Path,
+    expected: Option<&WorkspaceFileVersion>,
+    plan: impl FnOnce(&mut std::fs::File) -> Result<T>,
+    copy: impl FnOnce(&mut std::fs::File, &mut std::fs::File, &T) -> io::Result<()>,
+) -> Result<T> {
+    let fail = |why: io::Error| EngineError::Io(format!("{}: {why}", path.display()));
+    if !is_regular_read_entry(path) {
+        return Err(EngineError::Io(format!("{}: select a regular file", path.display())));
+    }
+    let (mut source, target) = open_checked_file_with(path, true)?;
+    source.try_lock().map_err(|why| EngineError::Io(format!("{}: {why}", path.display())))?;
+    let initial = source.metadata().map_err(fail)?;
+    let revision = WorkspaceFileVersion::from_metadata(&initial);
+    let changed = || io::Error::other("the original file changed before replacement");
+    if expected.is_some_and(|expected| expected != &revision) || WorkspaceFileVersion::read(&target)? != revision {
+        return Err(fail(changed()));
+    }
+    if initial.permissions().readonly() {
+        return Err(fail(io::Error::other("the selected file is read-only")));
+    }
+    if has_multiple_file_links(&initial) {
+        return Err(fail(io::Error::other("the selected file has hard links; edit a standalone copy")));
+    }
+    let planned = plan(&mut source)?;
+    replace_with_owned_temp_using(
+        &target,
+        |staged| {
+            copy(&mut source, staged, &planned)?;
+            staged.set_permissions(initial.permissions())
+        },
+        || {
+            if is_regular_read_entry(&target) && WorkspaceFileVersion::read(&target).is_ok_and(|current| current == revision) {
+                Ok(())
+            } else {
+                Err(changed())
+            }
+        },
+    )?;
+    Ok(planned)
+}
+
 fn replace_with_owned_temp_using(
     path: &Path,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
@@ -2330,7 +2428,7 @@ fn replace_with(tmp: &Path, file: &Path, written: std::io::Result<()>) -> Result
     Ok(())
 }
 
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
     let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
 }

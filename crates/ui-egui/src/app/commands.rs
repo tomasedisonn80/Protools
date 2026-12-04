@@ -51,7 +51,10 @@ impl SoundApp {
         }
         if id.starts_with("session.save")
             || id.starts_with("file.bounce")
-            || id == "shared_project.save_revision"
+            || matches!(
+                id,
+                "shared_project.save_revision" | "shared_project.save_checkpoint" | "shared_project.create" | "shared_project.export_local"
+            )
             || matches!(id, "track.save_preset" | "mix.insert_move" | "mix.insert_copy")
         {
             // Third-party plugins keep state the session can't see: store it first.
@@ -118,6 +121,9 @@ impl SoundApp {
                 }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
+                }
+                if id == "session.close" && self.ui.launcher_after_close {
+                    self.dialogs.set(crate::dialogs::Dialog::SessionLauncher);
                 }
                 if (id == "edit.undo" && v["undone"] == true) || (id == "edit.redo" && v["redone"] == true) {
                     self.midi.clear_selection();
@@ -207,6 +213,7 @@ impl SoundApp {
         self.engine.session_backup_limit = self.ui.historical_checkpoints.keep_backups;
         if matches!(command, "session.save" | "session.save_as") && (params.is_null() || params.is_object()) {
             params["window_configurations"] = json!(crate::windows::portable_configurations(&self.ui));
+            params["pending_audio_imports"] = json!(self.imports.pending(self.doc_epoch));
         }
     }
 

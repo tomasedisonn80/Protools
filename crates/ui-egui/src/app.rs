@@ -34,6 +34,13 @@ impl SoundApp {
         self.system_fonts = on;
     }
 
+    /// Offer the session launcher after desktop preferences have loaded.
+    pub fn show_session_launcher_on_startup(&mut self, opening_document: bool) {
+        if self.ui.launcher_at_startup && !opening_document && self.engine.path.is_none() {
+            self.dialogs.set(crate::dialogs::Dialog::SessionLauncher);
+        }
+    }
+
     /// Build an app around an engine and optional player, initialising UI, recording, autosave, control and
     /// synthetic-input state.
     pub fn new(engine: Engine, player: Option<Player>, services: Services) -> Self {
@@ -59,6 +66,9 @@ impl SoundApp {
             midi_activity: Default::default(),
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
+            ltc_source: None,
+            ltc_chase_clock: None,
+            picture_ltc: None,
             midi_chase_started: false,
             midi_step: Default::default(),
             midi_chase_lock_frames: None,
@@ -301,7 +311,8 @@ impl SoundApp {
         self.receive_midi_machine_control();
         self.receive_midi_surface();
         self.receive_midi_timecode();
-        if self.midi_chase_clock.is_some() {
+        self.receive_linear_timecode();
+        if self.midi_chase_clock.is_some() || self.ltc_source.is_some() || self.picture_ltc.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(10));
         }
         self.handle_transport(dt);

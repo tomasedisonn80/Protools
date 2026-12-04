@@ -18,6 +18,7 @@ impl SoundApp {
     /// one's pixels, so every replacement path bumps the epoch.
     pub(crate) fn document_replaced(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        crate::import::resume_saved(self);
         self.plugin_window_ids.clear();
         self.preset_comparisons.clear();
         self.cancel_zoom_once();
@@ -144,7 +145,8 @@ impl SoundApp {
                         .and_then(|file| Path::new(file).parent())
                         .map_or_else(|| autosave_root.join("Checkpoints"), |parent| parent.join("Backups").join("Checkpoints"));
                     let writer = self.autosaver.get_or_insert_with(|| soundcraft_engine::autosave::Autosaver::new(autosave_root));
-                    schedule.pending = Some(writer.checkpoint(root, self.engine.session_arc(), self.engine.path.clone()));
+                    schedule.pending =
+                        Some(writer.checkpoint_with_retention(root, self.engine.session_arc(), self.engine.path.clone(), prefs.keep_backups));
                     schedule.revision = Some(self.engine.revision);
                 }
             }

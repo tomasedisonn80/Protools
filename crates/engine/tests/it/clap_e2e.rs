@@ -7,41 +7,11 @@ use serde_json::json;
 use soundcraft_engine::Engine;
 use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
 use soundcraft_time::Range;
-use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 
-fn install_fixture() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(install_fixture_now);
-}
-
-fn install_fixture_now() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../clap-host/tests/fixture/Cargo.toml");
-    let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("clap-fixture-target");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let st = Command::new(cargo)
-        .args(["build", "--quiet", "--manifest-path"])
-        .arg(&manifest)
-        .arg("--target-dir")
-        .arg(&target)
-        .env_remove("RUSTFLAGS")
-        .status()
-        .unwrap();
-    assert!(st.success());
-    let lib = if cfg!(target_os = "macos") {
-        "libclap_fixture.dylib"
-    } else if cfg!(windows) {
-        "clap_fixture.dll"
-    } else {
-        "libclap_fixture.so"
-    };
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("engine-clap-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(target.join("debug").join(lib), dir.join("Fixture.clap")).unwrap();
-    assert_eq!(soundcraft_clap_host::add_search_dir(&dir), 10);
-}
+#[path = "../../../clap-host/tests/fixture_driver.rs"]
+mod fixture_driver;
+use fixture_driver::install_fixture;
 
 #[test]
 fn clap_insert_renders_through_the_mix() {
@@ -197,4 +167,64 @@ fn audiosuite_host_refusal_and_a_late_processing_error_leave_the_session_untouch
         assert!(Arc::ptr_eq(&before, &engine.session_arc()));
         assert_eq!(engine.undo_history().len(), undo);
     }
+}
+
+#[test]
+fn mapped_object_pan_curves_round_trip_between_a_clap_panner_and_the_native_mixer() {
+    use soundcraft_model::{AutoParam, AutomationPoint, surround_automation::SurroundLane};
+
+    install_fixture();
+    let mut engine = Engine::default();
+    let session = engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Moving Cue"));
+    let audio = Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 5_000]; 2] }));
+    session.pool.insert(SourceId(81), audio);
+    let clip = session.new_clip_id();
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "steady cue", SourceId(81), 0, 0, 5_000));
+    engine.execute("mix.insert", &json!({"track":track,"slot":0,"plugin":"clap:org.soundcraft.test.spatial-panner"})).unwrap();
+    let hosted = ["30", "31", "32"].map(|param| AutoParam::Plugin { slot: 0, param: param.to_owned() });
+    let positions = [0, 2_000, 4_000];
+    let values = [[-100.0, 0.0, 100.0], [-50.0, 50.0, 150.0], [0.0, 200.0, 400.0]];
+    for (parameter, values) in hosted.iter().zip(values) {
+        let track = engine.session_mut().track_mut(track).unwrap();
+        track.lane_mut(parameter).points = positions.into_iter().zip(values).map(|(at, value)| AutomationPoint { at, value }).collect();
+    }
+    let range = Range::new(0, 5_000);
+    let before = soundcraft_mix::render_range(engine.session(), range, 64);
+    assert_eq!(before.len(), 2);
+    assert!(before[0][100] > 0.15 && before[1][100] < 0.02);
+    assert!(before[0][4_400].abs() < 0.0001 && before[1][4_400] > 0.02);
+
+    let command = "automation.transfer_object_pan";
+    let args =
+        |direction, parameters| json!({"track":track,"slot":0,"direction":direction,"parameters":parameters,"reverse_axes":[false,true,false]});
+    let undo_before = engine.undo_history().len();
+    assert!(engine.execute(command, &args("to_track", ["30", "30", "32"])).is_err());
+    assert_eq!(undo_before, engine.undo_history().len());
+    assert_eq!(engine.execute(command, &args("to_track", ["30", "31", "32"])).unwrap()["points"], 9);
+    assert_eq!(undo_before + 1, engine.undo_history().len());
+    let session = engine.session();
+    let path = session.track(track).unwrap();
+    for (at, expected) in [(0, [-1.0, 1.0, 0.0]), (1_000, [-0.5, 0.5, 0.25]), (2_000, [0.0, 0.0, 0.5]), (4_000, [1.0, -1.0, 1.0])] {
+        let measured = SurroundLane::read_position(path, &session.edit, at);
+        assert_eq!([measured.x, measured.y, measured.z], expected);
+    }
+    let original = path.lane(&hosted[0]).unwrap().points.clone();
+    engine.session_mut().track_mut(track).unwrap().lane_mut(&hosted[0]).points[0].value = 80.0;
+    let path = engine.session().track(track).unwrap();
+    assert_eq!(SurroundLane::read_position(path, &engine.session().edit, 0).x, -1.0);
+    assert_ne!(soundcraft_mix::render_range(engine.session(), range, 64), before);
+    assert_eq!(engine.execute(command, &args("to_plugin", ["30", "31", "32"])).unwrap()["points"], 9);
+    assert_eq!(engine.session().track(track).unwrap().lane(&hosted[0]).unwrap().points, original);
+    assert_eq!(soundcraft_mix::render_range(engine.session(), range, 64), before);
+
+    engine.execute("setup.main_format", &json!({"format":"7.1.4"})).unwrap();
+    let path = engine.session_mut().track_mut(track).unwrap();
+    path.mixer.inserts[0].as_mut().unwrap().bypass = true;
+    path.mixer.surround = Some(Default::default());
+    let native = soundcraft_mix::render_range(engine.session(), range, 64);
+    assert_eq!(native.len(), 12);
+    let strongest = |sample: usize| (0..native.len()).max_by(|&a, &b| native[a][sample].abs().total_cmp(&native[b][sample].abs())).unwrap();
+    assert_ne!(strongest(100), strongest(4_400), "the copied position changes the speaker receiving the strongest cue");
+    assert!(native[8..].iter().any(|speaker| speaker[4_400].abs() > 0.05));
 }

@@ -115,3 +115,10 @@ here. The subset uses default_fonts; the parent face uses monochrome_emoji_fonts
 | `assets/app-icon/soundcraft-nightly.icns` | SoundCraft contributors | original, rendered from `icon.svg` with the Nightly badge | MIT OR Apache-2.0 |
 | `assets/app-icon/soundcraft-nightly.ico` | SoundCraft contributors | original, rendered from `icon.svg` with the Nightly badge | MIT OR Apache-2.0 |
 | `docs/images/` | SoundCraft contributors | screenshots of SoundCraft rendered from the synthesised demo session | MIT OR Apache-2.0 |
+
+- `crates/ui-egui/tests/it/field_recorder_criteria.rs` — SoundCraft contributors, original generated overlapping BWF takes and production tags for guide matching, MIT/Apache-2.0.
+
+- `crates/ui-egui/tests/it/field_recorder_alternate_takes.rs` — SoundCraft contributors, original BWF signals and a midnight time-reference fixture for alternate guide takes, MIT/Apache-2.0.
+- `crates/ui-egui/tests/it/shared_project_recovery.rs` — SoundCraft contributors, original shared-session PCM and file fixtures for local cache removal and recovery, MIT/Apache-2.0.
+- `crates/ui-egui/tests/it/workspace_recorded_channel_names.rs` — SoundCraft contributors, original two-channel BWF samples, recorder tags and private chunk for channel-name editing, MIT/Apache-2.0.
+- `crates/ui-egui/tests/it/resume_audio_imports.rs` — SoundCraft contributors, original PCM fixtures for saving and resuming transfer-only audio imports, MIT/Apache-2.0.

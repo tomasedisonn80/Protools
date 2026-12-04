@@ -214,3 +214,92 @@ fn cache_preference_harness(app: SoundApp) -> Harness<'static, SoundApp> {
     h.run_steps(4);
     h
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn local_session_becomes_a_shared_project_and_exports_an_independent_offline_copy() {
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::path::PathBuf;
+
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Project-Transfer").unwrap();
+    let author = folder.join("Author");
+    let share = folder.join("Authorized share");
+    let cache = folder.join("Local cache");
+    let export = folder.join("Local delivery");
+    for entry in [&author, &share, &cache, &export] {
+        std::fs::create_dir(entry).unwrap();
+    }
+    let waveform: Vec<f32> = (0..2048).map(|frame| (frame % 19 - 9) as f32 / 32.0).collect();
+    let mut engine = Engine::default();
+    let session = engine.session_mut();
+    session.name = "Transfer mix".into();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Local draft"));
+    let source = add_source(session, "Author voice", AudioBuffer { sample_rate: 48_000, channels: vec![waveform.clone()] }, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Take 12", source, 123, 333, 768);
+    place_clip(session, track, clip);
+    let author_document = author.join("Transfer mix.scraft");
+    engine.execute("session.save_as", &json!({"path":author_document})).unwrap();
+    let author_document_bytes = std::fs::read(&author_document).unwrap();
+    let author_voice = author.join(&engine.session().source(source).unwrap().path);
+    let author_voice_bytes = std::fs::read(&author_voice).unwrap();
+    let choices = RefCell::new(VecDeque::from([share.clone(), cache.clone(), export.clone()]));
+    let services = Services { pick_folder: Some(Box::new(move |_| choices.borrow_mut().pop_front())), ..Default::default() };
+    let mut app = SoundApp::new(engine, None, services);
+    app.run("track.rename", json!({"track":track,"name":"Ready for shared edit"})).unwrap();
+    assert!(app.engine.is_dirty());
+    invoke_menu(&mut app, "shared_project.create", "File > Save as Shared Project...");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1440.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    for button in ["Choose Share Folder…", "Choose Cache Folder…", "Save Shared Project"] {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, button).click();
+        h.run_steps(3);
+    }
+    let app = h.state_mut();
+    let shared = app.run("shared_project.status", json!({})).unwrap();
+    assert_eq!(shared["mode"], "synchronized", "{}", app.ui.status);
+    let remote_document = share.join("Transfer mix/Transfer mix.scraft");
+    assert_eq!(shared["entry"]["source"], json!(remote_document));
+    assert!(PathBuf::from(app.engine.path.as_deref().unwrap()).starts_with(&cache));
+    let shared_bytes = std::fs::read(&remote_document).unwrap();
+    assert!(std::str::from_utf8(&shared_bytes).unwrap().contains("Ready for shared edit"));
+    assert_eq!(std::fs::read(&author_document).unwrap(), author_document_bytes);
+    assert_eq!(std::fs::read(&author_voice).unwrap(), author_voice_bytes);
+
+    let disconnected = folder.join("Disconnected share");
+    std::fs::rename(&share, &disconnected).unwrap();
+    let id = shared["entry"]["id"].clone();
+    app.run("shared_project.open", json!({"cache_root":cache,"id":id,"offline":true})).unwrap();
+    let working_path = app.engine.path.clone();
+    app.run("track.rename", json!({"track":track,"name":"Finished offline"})).unwrap();
+    invoke_menu(app, "shared_project.export_local", "File > Export Standalone Copy...");
+    h.run_steps(4);
+    for button in ["Choose Export Folder…", "Export Standalone Copy"] {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, button).click();
+        h.run_steps(3);
+    }
+    let app = h.state_mut();
+    let delivered = export.join("Transfer mix/Transfer mix.scraft");
+    assert_eq!(app.ui.status, format!("Exported standalone copy to {}", delivered.display()));
+    assert_eq!(app.engine.path, working_path);
+    assert!(app.engine.is_dirty());
+    assert_eq!(std::fs::read(disconnected.join("Transfer mix/Transfer mix.scraft")).unwrap(), shared_bytes);
+    let mut reopened = Engine::default();
+    app.run("session.close", json!({})).unwrap();
+    std::fs::rename(cache, folder.join("Disconnected cache")).unwrap();
+    reopened.execute("session.open", &json!({"path":delivered})).unwrap();
+    assert_eq!(reopened.session().track(track).unwrap().name, "Finished offline");
+    assert_eq!(reopened.session().pool.get(source).unwrap().buffer.channels[0], waveform);
+    let clip = &reopened.session().track(track).unwrap().playlist().unwrap().clips[0];
+    assert_eq!((clip.source_offset(), clip.start, clip.length), (123, 333, 768));
+    assert_eq!(std::fs::read(&author_document).unwrap(), author_document_bytes);
+    assert_eq!(std::fs::read(&author_voice).unwrap(), author_voice_bytes);
+    std::fs::remove_dir_all(folder).unwrap();
+}

@@ -64,6 +64,7 @@ mod clips;
 mod console;
 mod drum_pattern;
 mod drum_samples;
+mod hardware_sends;
 mod instances;
 mod key_alignment;
 mod live_midi;
@@ -109,7 +110,7 @@ pub use offline::{
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix_span, build_matrix};
 pub use routing::solo_mutes;
-use routing::{RouteSettings, any_solo, processing_order, structure_fingerprint};
+use routing::{FaderListen, RouteSettings, any_solo, processing_order, structure_fingerprint};
 use strip::{Block, BusBuf, LiveInput, SlotCtx, Strip, StripWidths, apply_params, contain_failure, note_insert_latency, process_strip, strip_format};
 #[cfg(test)]
 use strip::{DelayLine, MAX_LATENCY};
@@ -171,8 +172,13 @@ pub struct MixEngine {
     max_block: usize,
     strips: HashMap<TrackId, Strip>,
     busses: HashMap<BusId, BusBuf>,
+    hardware_sends: hardware_sends::HardwareSends,
     main: Vec<Vec<f32>>,
     main_fmt: ChannelFormat,
+    /// Separate control-room solo feed; it never changes the authored outputs.
+    listen: Vec<Vec<f32>>,
+    listen_fmt: ChannelFormat,
+    listen_mode: Option<FaderListen>,
     pub meters: HashMap<TrackId, StripMeter>,
     pub main_meter: StripMeter,
     bus_meters: HashMap<BusId, StripMeter>,
@@ -237,8 +243,12 @@ impl MixEngine {
             max_block,
             strips: HashMap::new(),
             busses: HashMap::new(),
+            hardware_sends: Default::default(),
             main: vec![vec![0.0; max_block]; MAIN_CHANNELS],
             main_fmt: ChannelFormat::Stereo,
+            listen: Vec::new(),
+            listen_fmt: ChannelFormat::Stereo,
+            listen_mode: None,
             meters: HashMap::new(),
             main_meter: StripMeter::default(),
             bus_meters: HashMap::new(),
@@ -408,6 +418,11 @@ impl MixEngine {
         if self.main.len() != main_ch {
             self.main = vec![vec![0.0; mb]; main_ch];
         }
+        let listen = routing::solo_listen(s);
+        if listen.is_some() {
+            self.listen_fmt = routing::listen_format(s);
+            self.listen.resize_with(self.listen_fmt.channels(), || vec![0.0; mb]);
+        }
         let mut cx =
             SlotCtx { sr: self.sample_rate, mb, external: self.external, offline: self.offline, adopt: &mut self.adopt, retired: &mut self.retired };
         let gone: Vec<TrackId> = self.strips.keys().filter(|id| s.track(**id).is_none()).copied().collect();
@@ -445,6 +460,14 @@ impl MixEngine {
                 meter.peaks.fill(0.0);
                 meter.gain_reduction_db = 0.0;
                 meter.delay = None;
+            }
+            if listen == Some(FaderListen::Before) && is_live(t) {
+                strip.pre.resize_with(ch, Vec::new);
+                for samples in &mut strip.pre {
+                    if samples.capacity() < mb {
+                        samples.reserve(mb - samples.len());
+                    }
+                }
             }
             if t.inactive {
                 strip.console_tone.clear();
@@ -582,6 +605,7 @@ impl MixEngine {
             }
         }
         self.busses.retain(|id, _| s.bus(*id).is_some());
+        self.hardware_sends.sync(s, mb);
         self.bus_meters.retain(|id, _| self.busses.contains_key(id));
     }
 
@@ -611,6 +635,7 @@ impl MixEngine {
             pos,
             frames: 0,
             any_solo: false,
+            pre_fader_listen: false,
             automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED),
             click_track: None,
             console: Default::default(),
@@ -641,7 +666,7 @@ impl MixEngine {
         }) {
             let master_delay = self.input_master_delay(track);
             let Some(strip) = self.strips.get(&track.id) else { continue };
-            let compensation = if !pdc || track.kind == TrackKind::Master {
+            let compensation = if !pdc || track.kind == TrackKind::Master || self.bypasses_monitor_alignment(track) {
                 0
             } else if reads_bus(track, bus_monitor) {
                 strip.alignment_delay(returns.saturating_sub(master_delay))
@@ -665,7 +690,8 @@ impl MixEngine {
         let blk = Block {
             pos,
             frames,
-            any_solo: any_solo(s),
+            any_solo: routing::solo_listen(s).is_none() && any_solo(s),
+            pre_fader_listen: self.listen_mode == Some(FaderListen::Before),
             automation_suspended: s.edit.flag(soundcraft_model::AUTOMATION_SUSPENDED),
             click_track,
             console,
@@ -715,7 +741,13 @@ impl MixEngine {
         if click_enabled && click_track.is_none() {
             click::render(s, pos, frames, &mut self.main);
         }
+        self.hardware_sends.sum(frames);
         self.write_output(frames, out);
+    }
+
+    /// The current control-room solo feed, when a listen mode has eligible soloed tracks.
+    pub fn listen_audio(&self) -> Option<&[Vec<f32>]> {
+        self.listen_mode.map(|_| self.listen.as_slice())
     }
 
     /// Whether the last rendered block sent MIDI events from a session clip.
@@ -790,7 +822,14 @@ impl MixEngine {
             self.last_end = pos.saturating_add(frames as i64);
         }
         self.ensure_synced(s);
+        self.listen_mode = routing::solo_listen(s).filter(|_| s.tracks.iter().any(|track| is_live(track) && routing::solo_source(s, track)));
+        if self.listen_mode.is_some() {
+            for channel in &mut self.listen {
+                channel[..frames].fill(0.0);
+            }
+        }
         self.main_meter.console_activity = None;
+        self.hardware_sends.clear(frames);
         for b in self.busses.values_mut() {
             b.age = send_automation::SignalAge::Empty;
             b.mastered = false;
@@ -808,22 +847,41 @@ impl MixEngine {
         let bus_monitor = self.bus_monitor();
         if s.edit.delay_compensation {
             for t in s.tracks.iter().filter(|t| reads_bus(t, bus_monitor) && is_live(t)) {
-                if let Route::Bus(bus) = &t.mixer.output
-                    && !self.route_settings.output(t.id)
-                    && !self.aux_fed.contains(bus)
-                {
-                    self.aux_fed.push(*bus);
+                if self.route_settings.output(t.id) {
+                    continue;
+                }
+                for route in self.route_settings.direct_outputs(t) {
+                    if let Route::Bus(bus) = route
+                        && !self.aux_fed.contains(bus)
+                    {
+                        self.aux_fed.push(*bus);
+                    }
                 }
             }
         }
     }
 
-    fn waits_for_aux_output(&self, track: &Track) -> bool {
-        match &track.mixer.output {
-            Route::Main => true,
-            Route::Bus(bus) => self.aux_fed.contains(bus),
-            _ => false,
+    /// Only an armed Audio strip actively listening to its input skips parallel alignment.
+    /// Its inserts and all compensation for the other playback tracks remain in the graph.
+    fn bypasses_monitor_alignment(&self, track: &Track) -> bool {
+        if track.kind != TrackKind::Audio
+            || !track.mixer.record_arm
+            || track.frozen
+            || self.route_settings.input(track.id)
+            || self.route_settings.force_monitor_compensation(track.id)
+        {
+            return false;
         }
+        let automatic = if self.monitor_only { !self.mute_armed_while_stopped } else { self.recording };
+        match &track.mixer.input {
+            Route::Bus(_) => monitors_bus(track, self.bus_monitor()),
+            Route::None => false,
+            _ => !self.input.is_empty() && (track.mixer.input_monitor || automatic),
+        }
+    }
+
+    fn waits_for_aux_output(&self, track: &Track) -> bool {
+        self.route_settings.direct_outputs(track).any(|route| route_waits_for_aux(route, &self.aux_fed))
     }
 
     /// Delay compensation for the independent strips (`work`), then route them back into the engine.
@@ -862,16 +920,18 @@ impl MixEngine {
         for (i, st) in work.iter_mut() {
             let Some(t) = s.tracks.get(*i) else { continue };
             let ch = st.buf.len();
-            let align = if pdc { st.alignment_delay(lmax_t) } else { 0 };
+            let align_monitor = !self.bypasses_monitor_alignment(t);
+            st.set_monitor_alignment_bypassed(!align_monitor);
+            let align = if pdc && align_monitor { st.alignment_delay(lmax_t) } else { 0 };
             st.align.set(align, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
-            if t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
+            if strip::needs_pre_fader_audio(s, t, blk) {
                 st.align_pre.set(align, ch);
                 st.align_pre.process(&mut st.pre, frames);
                 st.send_pre_age = st.send_pre_age.delayed(st.align_pre.len);
             }
-            st.out_extra.set(if self.waits_for_aux_output(t) { lmax_a } else { 0 }, ch);
+            st.out_extra.set(if align_monitor && self.waits_for_aux_output(t) { lmax_a } else { 0 }, ch);
         }
         for (i, st) in work.iter_mut() {
             if let Some(t) = s.tracks.get(*i) {
@@ -901,12 +961,14 @@ impl MixEngine {
                 st.scratch.resize(self.max_block, 0.0);
             }
             let compensated = lmax_a.saturating_sub(self.input_master_delay(t));
+            let align_monitor = !self.bypasses_monitor_alignment(t);
+            st.set_monitor_alignment_bypassed(!align_monitor);
             let live_in = self.live_input(midi_thru);
-            st.key_program_budget = pdc.then(|| st.alignment_delay(compensated));
+            st.key_program_budget = pdc.then(|| if align_monitor { st.alignment_delay(compensated) } else { 0 });
             st.frozen_input_delay = self.track_latency;
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();
-            let tail_alignment = if pdc { st.alignment_delay(compensated).saturating_sub(st.key_program_delay) } else { 0 };
+            let tail_alignment = if pdc && align_monitor { st.alignment_delay(compensated).saturating_sub(st.key_program_delay) } else { 0 };
             st.align.set(tail_alignment, ch);
             st.align.process(&mut st.buf, frames);
             st.send_post_age = st.send_post_age.delayed(st.align.len);
@@ -1005,6 +1067,26 @@ impl MixEngine {
             .unwrap_or(0)
     }
 
+    /// Enable physical sends for a device of this width. Offline renders leave this at zero.
+    pub fn set_hardware_output_channels(&mut self, channels: usize) {
+        if self.hardware_sends.set_channels(channels) {
+            self.synced = (0, 0, 0, None);
+        }
+    }
+
+    /// This render's independent sends in physical channel order, before device conversion.
+    pub fn hardware_send_audio(&self) -> &[Vec<f32>] {
+        self.hardware_sends.audio()
+    }
+
+    /// Measured signal delay of an unmixed-age bus on the latest render.
+    pub fn bus_signal_delay(&self, bus: BusId) -> Option<u64> {
+        match self.busses.get(&bus)?.age {
+            send_automation::SignalAge::Known(age) => Some(age),
+            _ => None,
+        }
+    }
+
     /// The current block on a mixer bus, after all source faders, sends and auxiliary returns.
     pub fn bus_audio(&self, bus: BusId) -> Option<&[Vec<f32>]> {
         self.busses.get(&bus).map(|bus| bus.buf.as_slice())
@@ -1051,6 +1133,7 @@ impl MixEngine {
         }
         let src_fmt = strip_format(t, strip.buf.len());
         let inactive_sends = self.route_settings.sends(t.id);
+        let stereo_send_pan_links = self.route_settings.stereo_send_pan_links(t.id);
         let lfe_only = self.route_settings.surround_lfe_only(t.id);
         let side = self.route_settings.side_contribution(t.id);
         let trajectory = self.route_settings.surround_path(t.id);
@@ -1068,9 +1151,18 @@ impl MixEngine {
             let src = if snd.pre_fader { &strip.pre } else { &strip.buf };
             let age = if snd.pre_fader { strip.send_pre_age } else { strip.send_post_age };
             let clock = age.clock(pos);
-            let Route::Bus(b) = &snd.target else { continue };
-            let Some(dst) = self.busses.get_mut(b) else { continue };
-            let automate_send = !automation_suspended && !src_fmt.is_ambisonic() && !dst.fmt.is_ambisonic();
+            let (dst_fmt, dst, bus_age) = match &snd.target {
+                Route::Bus(bus) => match self.busses.get_mut(bus) {
+                    Some(bus) => (bus.fmt, bus.buf.as_mut_slice(), Some(&mut bus.age)),
+                    None => continue,
+                },
+                Route::Hardware(name) => match self.hardware_sends.target(name) {
+                    Some((format, output)) => (format, output, None),
+                    None => continue,
+                },
+                _ => continue,
+            };
+            let automate_send = !automation_suspended && !src_fmt.is_ambisonic() && !dst_fmt.is_ambisonic();
             let mute = automate_send.then(|| send_automation::Reader::for_send(t, AutoParam::SendMute, i, clock.at(0), edit)).flatten();
             if mute.is_none() && snd.mute {
                 continue;
@@ -1080,12 +1172,38 @@ impl MixEngine {
             if gain <= 0.0 {
                 continue;
             }
-            dst.age.include(age);
-            let pan = (automate_send && src.len() == 1 && dst.fmt == ChannelFormat::Stereo)
+            if let Some(bus_age) = bus_age {
+                bus_age.include(age);
+            }
+            if dst_fmt == ChannelFormat::Stereo && src.len() <= 2 && stereo_send_pan_links.get(i).copied().unwrap_or_default() {
+                let mut mute = mute;
+                let mut start = 0;
+                while start < frames {
+                    let (at, end) = pan_segment(t, pos, start, frames, automation_suspended, false);
+                    let stereo = stereo_pan_positions(t, src.len(), at, automation_suspended, edit);
+                    let matrix = build_matrix(
+                        src_fmt,
+                        src.len(),
+                        dst_fmt,
+                        dst.len(),
+                        &PanSpec { stereo, surround: None, spatial: None, object: None, path: None, divergence: None },
+                        law,
+                    );
+                    let span_peak = if let Some(mute) = &mut mute {
+                        send_automation::apply_gated_span(src, start..end, dst, &matrix, gain, clock, mute)
+                    } else {
+                        pan::apply_send_matrix_span(src, start..end, dst, &matrix, gain)
+                    };
+                    *peak = peak.max(span_peak);
+                    start = end;
+                }
+                continue;
+            }
+            let pan = (automate_send && src.len() == 1 && dst_fmt == ChannelFormat::Stereo)
                 .then(|| send_automation::Reader::for_send(t, AutoParam::SendPan, i, clock.at(0), edit))
                 .flatten();
             if let Some(pan) = pan {
-                *peak = send_automation::apply_mono_stereo(src, frames, &mut dst.buf, gain, law, clock, pan, mute);
+                *peak = send_automation::apply_mono_stereo(src, frames, dst, gain, law, clock, pan, mute);
                 continue;
             }
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
@@ -1095,116 +1213,157 @@ impl MixEngine {
             let mut m = build_matrix(
                 src_fmt,
                 src.len(),
-                dst.fmt,
-                dst.buf.len(),
+                dst_fmt,
+                dst.len(),
                 &PanSpec { stereo, surround, spatial: None, object: None, path, divergence: None },
                 law,
             );
             if let Some(side) = side.filter(|_| snd.follow_main_pan && snd.surround.is_none() && surround.is_some()) {
-                pan::side_mix(&mut m, dst.fmt, side, None);
+                pan::side_mix(&mut m, dst_fmt, side, None);
             }
             if let Some(mute) = mute {
-                *peak = send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
+                *peak = send_automation::apply_gated(src, frames, dst, &m, gain, clock, mute);
             } else {
-                *peak = pan::apply_send_matrix(src, frames, &mut dst.buf, &m, gain);
+                *peak = pan::apply_send_matrix(src, frames, dst, &m, gain);
             }
         }
-        let src: &[Vec<f32>] = match &t.mixer.output {
-            Route::Main | Route::Bus(_) if strip.out_extra.len > 0 => {
-                if strip.outbuf.len() != strip.buf.len() {
-                    strip.outbuf = vec![Vec::new(); strip.buf.len()];
-                }
-                for (d, src) in strip.outbuf.iter_mut().zip(strip.buf.iter()) {
-                    d.clear();
-                    d.extend_from_slice(src.get(..frames).unwrap_or(&[]));
-                }
-                strip.out_extra.process(&mut strip.outbuf, frames);
-                &strip.outbuf
+        if let Some(mode) = self.listen_mode
+            && !strip.muted
+            && routing::solo_source(session, t)
+        {
+            let tap = match mode {
+                FaderListen::After => &strip.buf,
+                FaderListen::Before => &strip.pre,
+            };
+            pan_track_output(session, t, tap, (&mut self.listen, self.listen_fmt, false), &self.route_settings, blk, law);
+        }
+        if strip.out_extra.len > 0 {
+            if strip.outbuf.len() != strip.buf.len() {
+                strip.outbuf = vec![Vec::new(); strip.buf.len()];
             }
-            _ => &strip.buf,
-        };
+            for (d, src) in strip.outbuf.iter_mut().zip(strip.buf.iter()) {
+                d.clear();
+                d.extend_from_slice(src.get(..frames).unwrap_or(&[]));
+            }
+            strip.out_extra.process(&mut strip.outbuf, frames);
+        }
         // Keep the output delay line current while the assignment is off.
         if self.route_settings.output(t.id) {
             return;
         }
-        let dry_object_output = matches!(t.mixer.output, Route::Bus(bus) if self.route_settings.is_renderer_object(bus));
-        let (dst, dst_fmt) = match &t.mixer.output {
-            Route::Main => (&mut self.main, self.main_fmt),
-            Route::Bus(b) => match self.busses.get_mut(b) {
-                Some(d) => {
-                    d.age.include(strip.send_post_age.delayed(strip.out_extra.len));
-                    (&mut d.buf, d.fmt)
+        for route in self.route_settings.direct_outputs(t) {
+            let delayed = strip.out_extra.len > 0 && route_waits_for_aux(route, &self.aux_fed);
+            let src = if delayed { &strip.outbuf } else { &strip.buf };
+            let dry_object_output = matches!(route, Route::Bus(bus) if self.route_settings.is_renderer_object(*bus));
+            let (dst, dst_fmt) = match route {
+                Route::Main => (&mut self.main, self.main_fmt),
+                Route::Bus(bus) => {
+                    let Some(destination) = self.busses.get_mut(bus) else { continue };
+                    let delay = if delayed { strip.out_extra.len } else { 0 };
+                    destination.age.include(strip.send_post_age.delayed(delay));
+                    (&mut destination.buf, destination.fmt)
                 }
-                None => return,
-            },
-            _ => return,
-        };
-        let object = self.route_settings.object_presentation(t.id);
-        let divergence = self.route_settings.surround_divergence(t.id).filter(|_| soundcraft_model::surround_path::SurroundPath::supports(dst_fmt));
-        let surround_lanes = SurroundAutomation::new(t, edit, automation_suspended);
-        let automate_surround = dst_fmt.channels() > 2 && !dst_fmt.is_ambisonic() && surround_lanes.active();
-        let output_pan = if object.is_some() || divergence.is_some() || automate_surround {
-            Some(track_surround.unwrap_or_else(|| SurroundPan::from_stereo(t.mixer.pan.first().copied().unwrap_or(0.0))))
-        } else if lfe_only {
-            None
-        } else {
-            track_surround
-        };
-        let widened_mono = t.kind == TrackKind::Audio && t.channels() == 1 && src.len() == 2;
-        let mut start = 0;
-        while start < frames {
-            let (at, end) = pan_segment(t, pos, start, frames, automation_suspended, automate_surround);
-            let pan = pan_at(t, 0, at, automation_suspended, edit);
-            let stereo = if widened_mono {
-                // Preserve the stereo effect at the mono panner's center and move both sides
-                // toward the chosen side as the mono panner goes off center.
-                [(2.0 * pan - 1.0).max(-1.0), (2.0 * pan + 1.0).min(1.0)]
-            } else {
-                [pan, pan_at(t, 1, at, automation_suspended, edit)]
+                _ => continue,
             };
-            let position = output_pan.map(|base| {
-                if automate_surround {
-                    let mut pan = surround_lanes.at(at, base);
-                    pan.z = self.route_settings.height_mode(t.id).elevation(pan);
-                    pan
-                } else {
-                    base
-                }
-            });
-            let spec = PanSpec {
-                stereo,
-                surround: position.as_ref(),
-                spatial: self.route_settings.spatial_cluster(t.id),
-                object,
-                path: trajectory,
-                divergence,
-            };
-            let destinations = dst.len();
-            let matrix = |panner: &PanSpec<'_>| {
-                if dry_object_output && src.len() == destinations {
-                    return pan::identity_matrix(destinations);
-                }
-                let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);
-                if let Some(side) = side.filter(|_| panner.surround.is_some() || panner.spatial.is_some()) {
-                    pan::side_mix(&mut matrix, dst_fmt, side, panner.object.map(|object| object.zone));
-                }
-                if lfe_only
-                    && object.is_none()
-                    && let Some(pan) = t.mixer.surround
-                {
-                    pan::add_lfe(&mut matrix, dst_fmt, destinations, src.len(), pan.lfe_db);
-                }
-                matrix
-            };
-            if let Some(cluster) = spec.spatial.filter(|cluster| {
-                cluster.orbit != soundcraft_model::spatial_cluster::Orbit::Stationary && destinations > 2 && !dst_fmt.is_ambisonic()
-            }) {
-                pan::apply_orbit(src, dst, session, (pos, start..end), cluster, |at| matrix(&PanSpec { spatial: Some(at), ..spec }));
-            } else {
-                apply_matrix_span(src, start..end, dst, &matrix(&spec), 1.0);
-            }
-            start = end;
+            pan_track_output(session, t, src, (dst, dst_fmt, dry_object_output), &self.route_settings, blk, law);
         }
+    }
+}
+
+fn route_waits_for_aux(route: &Route, aux_fed: &[BusId]) -> bool {
+    match route {
+        Route::Main => true,
+        Route::Bus(bus) => aux_fed.contains(bus),
+        _ => false,
+    }
+}
+
+fn pan_track_output(
+    session: &Session,
+    t: &Track,
+    src: &[Vec<f32>],
+    destination: (&mut [Vec<f32>], ChannelFormat, bool),
+    settings: &RouteSettings,
+    block: Block,
+    law: PanLaw,
+) {
+    let (dst, dst_fmt, dry_object_output) = destination;
+    let Block { pos, frames, automation_suspended, .. } = block;
+    if src.len() == 1 && dst.len() == 1 && settings.printed_mono(t.id) {
+        apply_matrix_span(src, 0..frames, dst, &pan::identity_matrix(1), 1.0);
+        return;
+    }
+    let edit = &session.edit;
+    let src_fmt = strip_format(t, src.len());
+    let lfe_only = settings.surround_lfe_only(t.id);
+    let side = settings.side_contribution(t.id);
+    let trajectory = settings.surround_path(t.id);
+    let track_surround =
+        t.mixer.surround.or_else(|| trajectory.map(|_| SurroundPan::from_stereo(t.mixer.pan.first().copied().unwrap_or(0.0)))).map(|mut pan| {
+            pan.z = settings.height_mode(t.id).elevation(pan);
+            pan
+        });
+    let object = settings.object_presentation(t.id);
+    let divergence = settings.surround_divergence(t.id).filter(|_| soundcraft_model::surround_path::SurroundPath::supports(dst_fmt));
+    let surround_lanes = SurroundAutomation::new(t, edit, automation_suspended);
+    let automate_surround = dst_fmt.channels() > 2 && !dst_fmt.is_ambisonic() && surround_lanes.active();
+    let output_pan = if object.is_some() || divergence.is_some() || automate_surround {
+        Some(track_surround.unwrap_or_else(|| SurroundPan::from_stereo(t.mixer.pan.first().copied().unwrap_or(0.0))))
+    } else if lfe_only {
+        None
+    } else {
+        track_surround
+    };
+    let mut start = 0;
+    while start < frames {
+        let (at, end) = pan_segment(t, pos, start, frames, automation_suspended, automate_surround);
+        let stereo = stereo_pan_positions(t, src.len(), at, automation_suspended, edit);
+        let position = output_pan.map(|base| {
+            if automate_surround {
+                let mut pan = surround_lanes.at(at, base);
+                pan.z = settings.height_mode(t.id).elevation(pan);
+                pan
+            } else {
+                base
+            }
+        });
+        let spec = PanSpec { stereo, surround: position.as_ref(), spatial: settings.spatial_cluster(t.id), object, path: trajectory, divergence };
+        let destinations = dst.len();
+        let matrix = |panner: &PanSpec<'_>| {
+            if dry_object_output && src.len() == destinations {
+                return pan::identity_matrix(destinations);
+            }
+            let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);
+            if let Some(side) = side.filter(|_| panner.surround.is_some() || panner.spatial.is_some()) {
+                pan::side_mix(&mut matrix, dst_fmt, side, panner.object.map(|object| object.zone));
+            }
+            if lfe_only
+                && object.is_none()
+                && let Some(pan) = t.mixer.surround
+            {
+                pan::add_lfe(&mut matrix, dst_fmt, destinations, src.len(), pan.lfe_db);
+            }
+            matrix
+        };
+        if let Some(cluster) = spec
+            .spatial
+            .filter(|cluster| cluster.orbit != soundcraft_model::spatial_cluster::Orbit::Stationary && destinations > 2 && !dst_fmt.is_ambisonic())
+        {
+            pan::apply_orbit(src, dst, session, (pos, start..end), cluster, |at| matrix(&PanSpec { spatial: Some(at), ..spec }));
+        } else {
+            apply_matrix_span(src, start..end, dst, &matrix(&spec), 1.0);
+        }
+        start = end;
+    }
+}
+
+fn stereo_pan_positions(t: &Track, channels: usize, at: Samples, suspended: bool, edit: &soundcraft_model::EditState) -> [f32; 2] {
+    let pan = pan_at(t, 0, at, suspended, edit);
+    if t.kind == TrackKind::Audio && t.channels() == 1 && channels == 2 {
+        // A stereo effect on a mono track keeps both sides at center and moves them together toward an edge.
+        [(2.0 * pan - 1.0).max(-1.0), (2.0 * pan + 1.0).min(1.0)]
+    } else {
+        [pan, pan_at(t, 1, at, suspended, edit)]
     }
 }
 

@@ -814,18 +814,25 @@ pub struct PannerSpeaker {
     pub height: bool,
 }
 
+pub struct PannerAccess<'a> {
+    pub label: &'a str,
+    pub snap_to_speakers: bool,
+}
+
 /// What the user did on a [`surround_panner`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PannerEdit {
     /// The puck moved (x, y).
     Position(f32, f32),
+    /// Exact speaker coordinates. A floor snap preserves the current elevation.
+    Speaker { x: f32, y: f32, overhead: bool },
     /// Divergence changed (Alt-drag on the square, or the slider).
     Divergence(f32),
     /// Elevation changed (height formats).
     Height(f32),
 }
 
-/// Pro Tools-style X/Y surround panner: a square room with speaker dots and a draggable puck.
+/// Surround panner with a square room, speaker positions and a draggable puck.
 /// Drag moves the puck; double-click returns it to front centre; Alt-drag (or the slider below)
 /// sets divergence; height layouts get a second slider for elevation. Returns the edit, if any.
 pub fn surround_panner(
@@ -835,13 +842,13 @@ pub fn surround_panner(
     puck: (f32, f32),
     divergence: f32,
     z: Option<f32>,
-    label: &str,
+    access: PannerAccess<'_>,
 ) -> Option<PannerEdit> {
     let t = Tokens::current();
     let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
     let mut edit = surround_puck_keys(ui, &resp, puck);
     resp.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), access.label);
         info.current_text_value =
             Some(crate::localized_format!("Horizontal {x}, depth {y}", x = (puck.0 * 100.0).round(), y = (puck.1 * 100.0).round()));
         info
@@ -871,22 +878,51 @@ pub fn surround_panner(
             painter.text(lp, Align2::CENTER_CENTER, s.label, regular(7.5), t.text_dim);
         }
     }
-    let alt = ui.input(|i| i.modifiers.alt);
+    let modifiers = ui.input(|i| i.modifiers);
+    let axis_id = resp.id.with("position axis");
+    let constraint = resp.total_drag_delta().filter(|_| modifiers.shift && !modifiers.alt).map(|travel| {
+        ui.data_mut(|data| {
+            let axis = data
+                .get_temp::<PanAxis>(axis_id)
+                .unwrap_or_else(|| if travel.x.abs() >= travel.y.abs() { PanAxis::Horizontal(puck.1) } else { PanAxis::Depth(puck.0) });
+            data.insert_temp(axis_id, axis);
+            axis
+        })
+    });
+    if constraint.is_none() {
+        ui.data_mut(|data| data.remove::<PanAxis>(axis_id));
+    }
     if resp.double_clicked() {
         edit = Some(PannerEdit::Position(0.0, 1.0));
-    } else if resp.dragged() && alt {
+    } else if resp.dragged() && modifiers.alt {
         let d = (divergence - resp.drag_delta().y * 0.01).clamp(0.0, 1.0);
         edit = Some(PannerEdit::Divergence(d));
     } else if (resp.dragged() || resp.clicked())
-        && !alt
+        && !modifiers.alt
         && let Some(p) = resp.interact_pointer_pos()
     {
         let x = ((p.x - c.x) / half).clamp(-1.0, 1.0);
         let y = ((c.y - p.y) / half).clamp(-1.0, 1.0);
+        let (x, y) = match constraint {
+            Some(PanAxis::Horizontal(depth)) => (x, depth),
+            Some(PanAxis::Depth(horizontal)) => (horizontal, y),
+            None => (x, y),
+        };
         edit = Some(PannerEdit::Position(x, y));
     }
+    if access.snap_to_speakers {
+        resp.context_menu(|ui| {
+            for speaker in speakers.iter().filter(|speaker| !speaker.height || z.is_some()) {
+                let label = crate::localized_format!("Snap to {speaker}", speaker = speaker.label);
+                if ui.button(label).clicked() {
+                    edit = Some(PannerEdit::Speaker { x: speaker.x, y: speaker.y, overhead: speaker.height });
+                    ui.close();
+                }
+            }
+        });
+    }
     let (px, py) = match edit {
-        Some(PannerEdit::Position(x, y)) => (x, y),
+        Some(PannerEdit::Position(x, y) | PannerEdit::Speaker { x, y, .. }) => (x, y),
         _ => puck,
     };
     let pp = to_screen(px, py);
@@ -898,7 +934,7 @@ pub fn surround_panner(
         painter.circle(pp, 5.0 + div * half, Color32::from_rgba_unmultiplied(80, 160, 230, 28), Stroke::new(1.0, Color32::from_rgb(70, 130, 190)));
     }
     painter.circle(pp, 5.0, t.counter_text, Stroke::new(1.0, Color32::BLACK));
-    let tip = crate::localization::text("Surround pan: drag the puck · double-click: front centre · Alt-drag: divergence");
+    let tip = crate::localization::text("Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre");
     let _ = resp.function_tip(tip);
     // Sliders below: divergence, then elevation for height formats.
     let mut sliders: Vec<(&str, f32, u8)> = vec![("div", div, 0)];
@@ -928,6 +964,12 @@ pub fn surround_panner(
             sresp.function_tip(crate::localization::text(if kind == 0 { "Divergence (0 = point source)" } else { "Elevation (height speakers)" }));
     }
     edit
+}
+
+#[derive(Clone, Copy)]
+enum PanAxis {
+    Horizontal(f32),
+    Depth(f32),
 }
 
 fn surround_puck_keys(ui: &Ui, response: &egui::Response, puck: (f32, f32)) -> Option<PannerEdit> {

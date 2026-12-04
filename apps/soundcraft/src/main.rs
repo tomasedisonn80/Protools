@@ -167,13 +167,14 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
             let d = match purpose {
                 "session.open" | "file.import_session_data" | "shared_project.open" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "setup.midi_studio_import" => d.add_filter("SoundCraft MIDI Studio", &["json"]),
+                "setup.io_profile_import" => d.add_filter("SoundCraft I/O Profile", &["json"]),
                 "workspace.catalog_open" => d.add_filter("SoundCraft Media Catalog", &["json"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
                 "setup.import_midi_patch_names" => d.add_filter("MIDI Name Document", &["midnam"]),
                 "file.import_clip_groups" => d.add_filter("SoundCraft Clip Group", &["scgrp"]),
                 "file.import_audio" => d.add_filter("Audio", audio_import_extensions()),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
-                "file.import_video" => d.add_filter("Video", &["mov", "mp4", "m4v"]),
+                "file.import_video" => d.add_filter("Video", &["mov", "mp4", "m4v", "mxf"]),
                 "track.load_preset"
                 | "track.import_presets"
                 | "track.preset_receiver"
@@ -190,7 +191,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
             } else if purpose == "file.import_audio" {
                 dialog.add_filter("Audio", audio_import_extensions())
             } else if purpose == "file.import_video" {
-                dialog.add_filter("Video", &["mov", "mp4", "m4v"])
+                dialog.add_filter("Video", &["mov", "mp4", "m4v", "mxf"])
             } else {
                 dialog.add_filter("Audio", craft_audio::DECODE_EXTENSIONS)
             };
@@ -209,6 +210,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "ui.save_logs" => rfd::FileDialog::new().add_filter("ZIP archive", &["zip"]),
                 "track.save_preset" => rfd::FileDialog::new().add_filter("SoundCraft Track Preset", &["json"]),
                 "setup.midi_studio_export" => rfd::FileDialog::new().add_filter("SoundCraft MIDI Studio", &["json"]),
+                "setup.io_profile_export" => rfd::FileDialog::new().add_filter("SoundCraft I/O Profile", &["json"]),
                 "workspace.catalog_create" => rfd::FileDialog::new().add_filter("SoundCraft Media Catalog", &["json"]),
                 "file.export_renderer_preset" => rfd::FileDialog::new().add_filter("SoundCraft Renderer Preset", &["json"]),
                 "file.export_aaf_report" | "session.export_missing_plugins" => rfd::FileDialog::new().add_filter("JSON report", &["json"]),
@@ -465,6 +467,7 @@ fn main() -> eframe::Result {
             {
                 app.services.at_exit = Some(Box::new(finish_at_exit));
             }
+            app.show_session_launcher_on_startup(demo || !files.is_empty());
             for f in &files {
                 dialogs::open_path(&mut app, f);
             }

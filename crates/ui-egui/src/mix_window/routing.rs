@@ -31,7 +31,11 @@ pub(super) fn route_menu_row(ui: &mut Ui, highlighted: bool, label: &str, color:
 }
 
 pub(crate) fn output_name(app: &SoundApp, track: &Track) -> String {
-    let name = route_name(app, &track.mixer.output);
+    let session = app.engine.session();
+    let mut routes = soundcraft_model::output_fanout::routes(session, track);
+    let name = route_name(app, &routes.next().unwrap_or_else(|| track.mixer.output.clone()));
+    let count = routes.count();
+    let name = if count == 0 { name } else { crate::localized_format!("{} +{}", name, count) };
     if soundcraft_model::supports_output_deactivation(track) && app.engine.session().edit.flag(&soundcraft_model::inactive_output_flag(track.id)) {
         crate::localized_format!("{} (inactive)", name)
     } else {
@@ -189,6 +193,40 @@ fn toggle_assignment(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) 
     true
 }
 
+fn direct_outputs_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
+    use soundcraft_model::output_fanout;
+    let session = app.engine.session_arc();
+    let Some(track) = session.track(id).filter(|track| output_fanout::supports(track)) else { return };
+    ui.menu_button(crate::localization::text("Direct Output Assignments"), |ui| {
+        let mut assigned: Vec<_> = output_fanout::routes(&session, track).collect();
+        let mut changed = false;
+        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+            for route in std::iter::once(Route::Main).chain(session.busses.iter().map(|bus| Route::Bus(bus.id))) {
+                let mut on = assigned.contains(&route);
+                if ui.checkbox(&mut on, route_name(app, &route)).changed() {
+                    if on {
+                        assigned.push(route);
+                    } else {
+                        assigned.retain(|assignment| *assignment != route);
+                    }
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            let args: Vec<_> = assigned
+                .into_iter()
+                .filter_map(|route| match route {
+                    Route::Main => Some(json!("main")),
+                    Route::Bus(id) => Some(json!(id)),
+                    _ => None,
+                })
+                .collect();
+            let _ = app.run("track.output_assignments", json!({"track": id, "outputs": args}));
+        }
+    });
+}
+
 /// Input or output menu: no route and buses on both, plus the main output (outputs) or inputs 1-8
 /// (inputs). Its search field takes typing at once and finds any of them, not just the buses.
 fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, input: bool) {
@@ -214,11 +252,20 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
     }
     if let Some(Route::Bus(bus)) = current
         && let Some(bus) = app.engine.session().bus(*bus)
-        && ui.button(crate::localized_format!("Show tracks using {}", bus.name)).clicked()
     {
-        let _ = app.run("view.bus_users", json!({"bus": bus.id.0}));
-        ui.close();
-        return;
+        if ui.button(crate::localization::text("Rename bus…")).clicked() {
+            app.dialogs.open_rename_bus(bus.id, &bus.name);
+            ui.close();
+            return;
+        }
+        if ui.button(crate::localized_format!("Show tracks using {}", bus.name)).clicked() {
+            let _ = app.run("view.bus_users", json!({"bus": bus.id.0}));
+            ui.close();
+            return;
+        }
+    }
+    if !input {
+        direct_outputs_menu(app, ui, id);
     }
     let search = MenuSearch::show(ui, selector.with(("route-search", id.0, input)), hint);
     let session = app.engine.session();
@@ -481,13 +528,13 @@ mod bus_master_tests {
             soundcraft_engine::edit::place_clip(&mut session, track, clip);
         }
         let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
-        let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
-            .with_size(egui::vec2(1_600.0, 1_000.0))
-            .build_ui_state(|ui, app| {
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1_600.0, 1_000.0)).build_ui_state(
+            |ui, app| {
                 app.logic(ui.ctx());
                 super::super::content(app, ui);
-            }, app);
+            },
+            app,
+        );
         h.run_steps(4);
         h.get_by_role_and_label(egui::Role::ComboBox, "Output for Bus Control").click();
         h.run_steps(3);
@@ -583,5 +630,166 @@ mod bus_master_tests {
         }
         assert!(h.state_mut().engine.undo());
         assert_eq!(render(h.state().engine.session()), reference);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod direct_output_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind, output_fanout};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn direct_output_chooser_fans_out_compensated_pcm_and_removes_only_the_clicked_path() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        session.edit.delay_compensation = true;
+        let [first, second] = ["Direct A", "Direct B"].map(|name| session.add_bus(name, ChannelFormat::Stereo));
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Source"));
+        let source = soundcraft_engine::io::add_source(
+            &mut session,
+            "Original direct-output impulse",
+            craft_audio::AudioBuffer {
+                sample_rate: 48_000,
+                channels: [0.5, -0.25].map(|level| (0..2048).map(|index| if index == 523 { level } else { 0.0 }).collect()).into(),
+            },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Impulse", source, 0, 0, 2048);
+        soundcraft_engine::edit::place_clip(&mut session, track, clip);
+        let mut engine = soundcraft_engine::Engine::new(session);
+        engine.execute("edit.select", &json!({"tracks": [track]})).unwrap();
+        engine.execute("track.output", &json!({"track": track, "output": "Direct A"})).unwrap();
+        engine.execute("mix.volume", &json!({"track": track, "db": -6.0206})).unwrap();
+        engine
+            .execute("mix.insert", &json!({"track": track, "slot": 0, "plugin": "compressor", "params": {"threshold":0.0, "lookahead":4.0}}))
+            .unwrap();
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .build_ui_state(
+                move |ui, app: &mut SoundApp| {
+                    let button = ui.button("Track output");
+                    route_popup(app, &button, track, false);
+                },
+                app,
+            );
+        h.run_steps(3);
+        let buses = |app: &SoundApp| [first, second].map(|bus| soundcraft_mix::render_bus(app.engine.session(), bus, Range::new(0, 1024), 128));
+        let [baseline, empty] = buses(h.state());
+        assert_eq!(baseline[0].iter().position(|sample| sample.abs() > 0.05), Some(523));
+        assert!((baseline[0][523] - 0.25).abs() < 1e-6);
+        assert_eq!(empty, vec![vec![0.0; 1024]; 2]);
+
+        let select = |h: &mut Harness<'_, SoundApp>, label: &str| {
+            if h.query_by_role_and_label(egui::Role::CheckBox, label).is_none() {
+                h.get_by_label("Track output").click();
+                h.run_steps(3);
+                h.get_by_label("Direct Output Assignments").hover();
+                h.run_steps(6);
+            }
+            h.get_by_role_and_label(egui::Role::CheckBox, label).click();
+            h.run_steps(3);
+        };
+        select(&mut h, "Direct B");
+        assert_eq!(buses(h.state()), [baseline.clone(), baseline.clone()]);
+        let session = h.state().engine.session();
+        assert!(session.track(track).unwrap().mixer.sends.iter().all(Option::is_none));
+
+        for command in ["track.output_active", "mix.mute"] {
+            let inactive = command == "track.output_active";
+            let params = |enable: bool| if inactive { json!({"track": track, "active": enable}) } else { json!({"track": track, "value": !enable}) };
+            h.state_mut().run(command, params(false)).unwrap();
+            assert_eq!(buses(h.state()), [empty.clone(), empty.clone()]);
+            h.state_mut().run(command, params(true)).unwrap();
+            assert_eq!(buses(h.state()), [baseline.clone(), baseline.clone()]);
+        }
+        select(&mut h, "Direct A");
+        assert_eq!(buses(h.state()), [empty, baseline]);
+        let session = h.state().engine.session();
+        assert_eq!(output_fanout::routes(session, session.track(track).unwrap()).collect::<Vec<_>>(), [Route::Bus(second)]);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod rename_path_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn routing_selector_renames_the_shared_bus_without_changing_assignments_or_pcm() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let bus = session.add_bus("Shared old name", ChannelFormat::Stereo);
+        let [first, second] = ["Source A", "Source B"].map(|name| session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name)));
+        let receiver = session.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Return"));
+        session.track_mut(receiver).unwrap().mixer.input = Route::Bus(bus);
+        for (track, levels) in [(first, [0.3, -0.2]), (second, [0.1, 0.15])] {
+            let file = soundcraft_engine::io::add_source(
+                &mut session,
+                "Original shared path",
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: levels.map(|level| vec![level; 2048]).into() },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = Clip::audio(session.new_clip_id(), "Shared program", file, 0, 0, 2048);
+            soundcraft_engine::edit::place_clip(&mut session, track, clip);
+            session.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
+        }
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
+        app.ui.mix_views = vec!["io".into()];
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1200.0, 850.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .build_ui_state(
+                |ui, app: &mut SoundApp| {
+                    super::super::content(app, ui);
+                    crate::dialogs::show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        let measure = |session: &Session| {
+            let pcm = soundcraft_mix::render_range(session, Range::new(0, 128), 128);
+            [pcm[0][40], pcm[1][40]]
+        };
+        let original = measure(h.state().engine.session());
+        assert!((original[0] - 0.4).abs() < 1e-6);
+        assert!((original[1] + 0.05).abs() < 1e-6);
+        h.get_by_label("Output for Source A").click();
+        h.run_steps(3);
+        h.get_by_label("Rename bus…").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::TextInput, "Name").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("Renamed shared path".to_owned()));
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(4);
+
+        for label in ["Output for Source A", "Output for Source B", "Input for Return"] {
+            assert_eq!(h.get_by_label(label).value().as_deref(), Some("Renamed shared path"));
+        }
+        let session = h.state().engine.session();
+        assert_eq!(session.bus(bus).unwrap().name, "Renamed shared path");
+        for source in [first, second] {
+            assert_eq!(session.track(source).unwrap().mixer.output, Route::Bus(bus));
+        }
+        assert_eq!(session.track(receiver).unwrap().mixer.input, Route::Bus(bus));
+        assert_eq!(measure(session), original);
+        assert!(h.state_mut().engine.undo());
+        assert_eq!(h.state().engine.session().bus(bus).unwrap().name, "Shared old name");
+        assert_eq!(measure(h.state().engine.session()), original);
     }
 }

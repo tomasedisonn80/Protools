@@ -9,7 +9,7 @@ const MOTION: &str = "file.apply_adm_motion";
 const EXPORT: &str = "file.export_adm";
 const BUNDLE: &str = "file.export_adm_bundle";
 
-pub(super) fn specs() -> [CommandSpec; 5] {
+pub(super) fn specs() -> [CommandSpec; 6] {
     [
         cmd!(query "file.preview_adm", "Inspect ADM Master", [], None,
         "{path} — list ADM timing, beds, objects and physical channel assignments", always, |_, params| {
@@ -34,6 +34,8 @@ pub(super) fn specs() -> [CommandSpec; 5] {
             stopped,
             apply_motion
         ),
+        cmd!(noundo "file.render_adm_group", "Render Delivery Group", [], None,
+            "{group: id, path, format?: stereo|5.1|7.1.4, start?, end?} — aligned speaker delivery for the selected group", always, render_group),
         cmd!(noundo "file.export_adm", "Selected Tracks as ADM Master…", ["File", "Export"], None,
             "{path, tracks?, start?, end?} — BW64 PCM and editable position metadata", has_selection, export),
         cmd!(noundo "file.export_adm_bundle", "ADM Master and Re-renders…", ["File", "Export"], None,
@@ -121,4 +123,23 @@ fn export_with_renders(engine: &Engine, params: &Value, command: &str) -> Result
         Vec::new()
     };
     crate::adm::export_master(engine.session(), &file, &tracks, range, &formats)
+}
+
+fn render_group(engine: &mut Engine, params: &Value) -> Result<Value> {
+    use soundcraft_model::ChannelFormat;
+    const ID: &str = "file.render_adm_group";
+    let group = params["group"].as_u64().and_then(|id| u16::try_from(id).ok()).ok_or_else(|| bad(ID, "choose a delivery group"))?;
+    let format = match str_param(params, "format").unwrap_or("5.1") {
+        "stereo" => ChannelFormat::Stereo,
+        "5.1" => ChannelFormat::Surround51,
+        "7.1.4" => ChannelFormat::Atmos714,
+        _ => return Err(bad(ID, "choose stereo, 5.1, or 7.1.4")),
+    };
+    let range = range_param(engine, ID, params)?;
+    let path = str_param(params, "path").map(Path::new).ok_or_else(|| bad(ID, "choose a destination WAV"))?;
+    let path = if path.extension().is_none() { path.with_extension("wav") } else { path.to_path_buf() };
+    if !path.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("wav")) {
+        return Err(bad(ID, "the output file must use the .wav extension"));
+    }
+    crate::adm::render_group(engine.session(), &path, group, range, format)
 }

@@ -194,6 +194,15 @@ durations, velocities and MIDI channels.
 
 ## Shared projects
 
+**File › Save as Shared Project** publishes the current local session and its
+media as a new SoundCraft project in an authorized shared directory and opens
+its synchronized working copy. It includes current edits and leaves the local
+original in place. Both the share and the local cache are selected explicitly.
+
+**File › Export Standalone Copy** writes the current shared working copy and its
+media into a new ordinary session folder. It works while the share is offline.
+Each command requires an unused project name in the destination folder.
+
 **File › Shared Projects** synchronizes a SoundCraft `.scraft` file from an
 explicitly selected shared directory into a local cache folder. The shared
 directory must contain all the project's linked media. Synchronizing creates a
@@ -210,6 +219,45 @@ the authorized shared directory. Each version keeps a stable ID and creation
 time. Restoring a version opens a new local working copy, preserving the
 previous working copy and every named version. Version history requires access
 to the shared directory.
+
+**Import Tracks from a named version** copies checked tracks and their audio into
+the open session as an undoable edit. The version and destination need the same
+sample rate. Audio, MIDI, instrument, and other non-video editable tracks are
+available. The master and video tracks stay with the named version. The next
+Save writes imported media into the working session's own audio folder.
+
+**Rename** in Shared Project Versions updates the selected version's display
+name. Its version ID, creation time, note, session file and media stay intact.
+
+Scheduled checkpoints for an open named version live in that shared project's
+local cache under the version's stable ID. The backup count in Preferences
+limits automatic checkpoints for each version. **File › Shared Project
+Checkpoints** can apply that count immediately, save a manual milestone, or
+restore a retained snapshot into a separate working copy. Manual milestones
+retain their content and media independently of the automatic limit. The
+shared directory can stay disconnected while you use cached checkpoints.
+
+## I/O profiles
+
+**Setup › Export I/O Profile** writes a SoundCraft JSON profile tagged
+`soundcraft-io-profile` with schema version 1. It records bus names, channel
+layouts, output names, zero-based hardware starting channels and optional
+path colors. **Import I/O Profile** adds compatible named paths to the current
+session and preserves existing track routes, session settings and path order.
+If a path name already has different assignments or a different width, the
+app rejects the import before changing the session.
+
+The **I/O Profile** field in New Session applies a chosen JSON file before
+saving. Blank sessions take the profile's path order and hardware assignments.
+Saved templates and the demo add compatible profile paths while retaining
+their existing routing. Leave the field blank to use the session defaults.
+
+## Session launcher
+
+Display preferences independently control the session launcher's startup and
+after-close behavior. A startup file argument opens directly. From the
+launcher, **New Session** opens the normal creation form and **Open Session**
+chooses an existing session file.
 
 ## Revision history
 

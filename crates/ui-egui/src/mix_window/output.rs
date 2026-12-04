@@ -282,6 +282,76 @@ mod tests {
     }
 
     #[test]
+    fn snapping_to_a_rear_speaker_moves_pcm_and_preserves_the_floor_snap_height() {
+        use soundcraft_model::{ChannelFormat, Speaker};
+
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, target, other) = surround_fixture();
+        h.state_mut().run("setup.main_format", json!({"format":"7.1.4"})).unwrap();
+        h.state_mut().run("mix.surround_pan", json!({"track":target,"x":0.7,"y":0.7,"z":0.3})).unwrap();
+        h.run_steps(4);
+        let initial = kick_mixer(&h, target).surround.unwrap();
+        let unaffected = kick_mixer(&h, other);
+        let before = surround_frame(h.state());
+        let at = h.get_by_label("Surround position for Surround fixture, Output window").rect().center();
+        h.event(egui::Event::PointerMoved(at));
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Snap to Lrs").click();
+        h.run_steps(3);
+        let format = ChannelFormat::from_id("7.1.4").unwrap();
+        let speakers = crate::mix_window::panner_speakers(format);
+        let rear = speakers.iter().find(|speaker| speaker.label == "Lrs").unwrap();
+        let position = kick_mixer(&h, target).surround.unwrap();
+        assert_eq!((position.x, position.y, position.z), (rear.x, rear.y, initial.z));
+        let channel = format.speakers().iter().position(|speaker| *speaker == Speaker::Lrs).unwrap();
+        let after = surround_frame(h.state());
+        assert!(after[channel].abs() > 0.12 && after[channel].abs() > before[channel].abs() + 0.10);
+        assert_eq!(kick_mixer(&h, other), unaffected);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(kick_mixer(&h, target).surround, Some(initial));
+    }
+
+    #[test]
+    fn shift_drag_locks_a_surround_axis_and_an_ordinary_drag_moves_both() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, target, _) = surround_fixture();
+        h.state_mut().run("mix.surround_pan", json!({"track":target,"x":-0.35,"y":0.25})).unwrap();
+        h.run_steps(2);
+        let panel = h.get_by_label("Surround position for Surround fixture, Output window").rect();
+        let half = panel.width() * 0.5 - 6.0;
+        let at_position = |x: f32, y: f32| panel.center() + egui::vec2(x * half, -y * half);
+        let drag = |h: &mut Harness<'_, SoundApp>, from: egui::Pos2, moves: [egui::Vec2; 2], modifiers| {
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.event(egui::Event::PointerMoved(from));
+            h.step();
+            h.event(egui::Event::PointerButton { pos: from, button: egui::PointerButton::Primary, pressed: true, modifiers });
+            h.step();
+            for travel in moves {
+                h.event(egui::Event::PointerMoved(from + travel));
+                h.step();
+            }
+            h.event(egui::Event::PointerButton { pos: from + moves[1], button: egui::PointerButton::Primary, pressed: false, modifiers });
+            h.run_steps(2);
+        };
+        let start = at_position(-0.35, 0.25);
+        drag(&mut h, start, [egui::vec2(18.0, 9.0), egui::vec2(25.0, 32.0)], egui::Modifiers::SHIFT);
+        let horizontal = kick_mixer(&h, target).surround.unwrap();
+        assert!(horizontal.x > 0.15);
+        assert_eq!(horizontal.y, 0.25);
+        drag(&mut h, at_position(horizontal.x, horizontal.y), [egui::vec2(4.0, -10.0), egui::vec2(9.0, -18.0)], egui::Modifiers::SHIFT);
+        let depth = kick_mixer(&h, target).surround.unwrap();
+        assert_eq!(depth.x, horizontal.x);
+        assert!(depth.y > 0.6);
+        drag(&mut h, at_position(depth.x, depth.y), [egui::vec2(-8.0, 8.0), egui::vec2(-18.0, 17.0)], egui::Modifiers::NONE);
+        let free = kick_mixer(&h, target).surround.unwrap();
+        assert!(free.x < depth.x - 0.3 && free.y < depth.y - 0.3);
+    }
+
+    #[test]
     fn surround_center_control_switches_to_phantom_center_and_survives_reopen() {
         let _palette = crate::theme::lock_test_palette();
         let (mut h, target, _) = surround_fixture();

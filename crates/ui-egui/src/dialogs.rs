@@ -31,17 +31,18 @@ mod external_midi_monitor;
 mod fades;
 mod field_recorder;
 mod field_recorder_expand;
+mod field_recorder_takes;
 pub use fades::FadePreset;
+mod adm_import;
 mod files;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod group_key_tests;
 mod group_link_presets;
-mod adm_import;
 mod import_presets;
 mod marker_numbering;
-mod midi_studio;
 mod midi_patch;
 mod midi_program;
+mod midi_studio;
 mod missing_audio;
 mod recording_recovery;
 mod score_handoff;
@@ -50,6 +51,8 @@ mod session_import_matches;
 pub(crate) mod session_import_profiles;
 pub(crate) mod session_templates;
 mod session_text;
+mod shared_project_checkpoints;
+mod shared_project_transfer;
 mod shared_project_versions;
 pub(crate) mod shared_projects;
 mod source_properties;
@@ -120,6 +123,8 @@ pub enum Dialog {
     ScoreHandoff(score_handoff::ScoreHandoff),
     ExternalMidiMonitor(external_midi_monitor::ExternalMidiMonitorForm),
     SharedProjects(shared_projects::SharedProjects),
+    SharedProjectCheckpoints(shared_project_checkpoints::SharedProjectCheckpoints),
+    SharedProjectTransfer(shared_project_transfer::SharedProjectTransfer),
     SharedProjectVersions(shared_project_versions::SharedProjectVersions),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
@@ -127,6 +132,7 @@ pub enum Dialog {
     ClipGroupGain(clip_group_gain::GroupGain),
     NumberMarkers(marker_numbering::NumberMarkers),
     BatchTrackRename(batch_track_rename::BatchTrackRename),
+    SessionLauncher,
     NewSession {
         name: String,
         sample_rate: u32,
@@ -137,6 +143,7 @@ pub enum Dialog {
         location: String,
         template_path: String,
         template_category: Option<String>,
+        io_profile: String,
     },
     SaveSessionTemplate {
         path: String,
@@ -239,6 +246,10 @@ pub enum Dialog {
     },
     RenameTrack {
         id: TrackId,
+        name: String,
+    },
+    RenameBus {
+        id: BusId,
         name: String,
     },
     EditAlternatePlaylist {
@@ -353,6 +364,7 @@ pub enum Dialog {
     AudioMidiExtraction(audio_midi_extract::AudioMidiExtraction),
     FieldRecorderMatch(field_recorder::FieldRecorderMatch),
     FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion),
+    FieldRecorderTakes(field_recorder_takes::FieldRecorderTakes),
     DisableElastic(TrackId),
     ImportPresets(import_presets::ImportPresets),
     PresetReceiver {
@@ -647,9 +659,12 @@ impl Dialogs {
             Dialog::ScoreHandoff(_) => "score_handoff",
             Dialog::ExternalMidiMonitor(_) => "external_midi_monitor",
             Dialog::SharedProjects(_) => "shared_projects",
+            Dialog::SharedProjectCheckpoints(_) => "shared_project_checkpoints",
+            Dialog::SharedProjectTransfer(transfer) => transfer.dialog_name(),
             Dialog::SharedProjectVersions(_) => "shared_project_versions",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::DeleteFolderTracks(_) => "delete_folder_tracks",
+            Dialog::SessionLauncher => "session_launcher",
             Dialog::NewSession { .. } => "new_session",
             Dialog::SaveSessionTemplate { .. } => "save_session_template",
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
@@ -669,6 +684,7 @@ impl Dialogs {
             Dialog::BounceMovie { .. } => "bounce_movie",
             Dialog::ExportClips { .. } => "export_clips",
             Dialog::RenameTrack { .. } => "rename_track",
+            Dialog::RenameBus { .. } => "rename_bus",
             Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "rename_alternate_playlist",
             Dialog::EditAlternatePlaylist { rename: None, .. } => "delete_alternate_playlist",
             Dialog::RenameClip { .. } => "rename_clip",
@@ -689,6 +705,7 @@ impl Dialogs {
             Dialog::ImportVideo(_) => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
+            Dialog::FieldRecorderTakes(_) => "field_recorder_takes",
             Dialog::DisableElastic(_) => "disable_elastic",
             Dialog::TrackPreset { include_members: Some(_), .. } => "folder_preset",
             Dialog::TrackPreset { .. } => "track_preset",
@@ -748,6 +765,7 @@ impl Dialogs {
                     | Dialog::AutoRename { .. }
                     | Dialog::Spot(_)
                     | Dialog::Group { .. }
+                    | Dialog::SessionLauncher
                     | Dialog::SessionCredits(_)
                     | Dialog::RecoverRecording(_)
                     | Dialog::MissingAudioFinder(_)
@@ -759,6 +777,10 @@ impl Dialogs {
 
     pub fn open_rename_track(&mut self, id: TrackId, name: &str) {
         self.set(Dialog::RenameTrack { id, name: name.to_string() });
+    }
+
+    pub(crate) fn open_rename_bus(&mut self, id: BusId, name: &str) {
+        self.set(Dialog::RenameBus { id, name: name.into() });
     }
 
     pub(crate) fn open_edit_alternate_playlist(&mut self, track: TrackId, index: usize, name: &str, rename: bool) {
@@ -1007,6 +1029,10 @@ impl Dialogs {
                 Dialog::MidiPatch(midi_patch::MidiPatchPicker::new(e.session(), track))
             }
             "shared_project.open" | "shared_project.status" => Dialog::SharedProjects(shared_projects::SharedProjects::new(e)),
+            "shared_project.create" | "shared_project.export_local" => {
+                Dialog::SharedProjectTransfer(shared_project_transfer::SharedProjectTransfer::new(e, id == "shared_project.create"))
+            }
+            "shared_project.checkpoints" => Dialog::SharedProjectCheckpoints(shared_project_checkpoints::SharedProjectCheckpoints::new(e)),
             "shared_project.revisions" => Dialog::SharedProjectVersions(shared_project_versions::SharedProjectVersions::new(e)),
             "session.new" => Dialog::NewSession {
                 name: "Untitled".into(),
@@ -1018,6 +1044,7 @@ impl Dialogs {
                 location: String::new(),
                 template_path: String::new(),
                 template_category: None,
+                io_profile: String::new(),
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::ImportMidi {
@@ -1078,6 +1105,7 @@ impl Dialogs {
                 return true;
             }
             "clip.expand_field_recorder" => Dialog::FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion::new(e)),
+            "clip.expand_field_recorder_takes" => Dialog::FieldRecorderTakes(field_recorder_takes::FieldRecorderTakes::new(e.session())),
             "clip.replace_field_recorder_channel" => {
                 let [clip] = e.session().edit.selected_clips.as_slice() else { return false };
                 self.open_field_recorder_match(e, *clip);
@@ -1451,6 +1479,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "track.save_preset"
             | "setup.midi_studio_export"
             | "clip.save_effects_preset"
+            | "setup.io_profile_export"
             | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_mxf_audio"
@@ -1469,7 +1498,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "file.import_clip_groups" => &["scgrp"],
         "setup.import_midi_patch_names" => &["midnam"],
         "file.import_cd_track" => &["cue"],
-        "setup.midi_studio_import" => &["json"],
+        "setup.midi_studio_import" | "setup.io_profile_import" => &["json"],
         _ => &[],
     };
     // Import Audio picks several files at once; every other open dialog takes one.
@@ -1518,7 +1547,12 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         None => {}
     }
     let file = match cmd {
-        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" | "file.export_adm" | "file.export_adm_bundle" => std::path::PathBuf::from(path.as_str()),
+        "file.export_session_text"
+        | "file.bounce_movie"
+        | "setup.midi_studio_export"
+        | "setup.io_profile_export"
+        | "file.export_adm"
+        | "file.export_adm_bundle" => std::path::PathBuf::from(path.as_str()),
         "track.bounce" => {
             let path = std::path::PathBuf::from(path.as_str());
             if path.extension().is_none() { path.with_extension("wav") } else { path }
@@ -1912,6 +1946,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::NewTracks(_) => "New Tracks",
         Dialog::DuplicateTracks(_) => "Duplicate Tracks",
         Dialog::DeleteFolderTracks(_) => "Delete Folder Tracks",
+        Dialog::SessionLauncher => "Session Launcher",
         Dialog::NewSession { .. } => "New Session",
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
@@ -1931,6 +1966,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::BounceMovie { .. } => "Bounce Movie",
         Dialog::ExportClips { .. } => "Export Clips as Files...",
         Dialog::RenameTrack { .. } => "Rename Track",
+        Dialog::RenameBus { .. } => "Rename bus…",
         Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "Rename Alternate Playlist",
         Dialog::EditAlternatePlaylist { rename: None, .. } => "Delete Alternate Playlist",
         Dialog::RenameClip { .. } => "Rename Clip",
@@ -1955,6 +1991,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ImportVideo(_) => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
+        Dialog::FieldRecorderTakes(_) => "Expand Timecode Matches to Alternate Takes",
         Dialog::DisableElastic(_) => "Disable Elastic Audio",
         Dialog::TrackPreset { include_members: Some(_), .. } => "Save Folder Preset",
         Dialog::TrackPreset { .. } => "Save Track Preset",
@@ -1986,6 +2023,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ScoreHandoff(_) => "Open Score in Notation App",
         Dialog::ExternalMidiMonitor(_) => "External MIDI Monitor",
         Dialog::SharedProjects(_) => "Shared Projects",
+        Dialog::SharedProjectCheckpoints(_) => "Shared Project Checkpoints",
+        Dialog::SharedProjectTransfer(transfer) => transfer.title(),
         Dialog::SharedProjectVersions(_) => "Shared Project Versions",
         Dialog::Loop { .. } => "Clip Looping",
         Dialog::ScoreSetup { .. } => "Score Setup",
@@ -2019,6 +2058,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::ScoreHandoff(form) => keep = form.form(app, ui, enter),
                 Dialog::ExternalMidiMonitor(monitor) => (keep, action) = monitor.form(app, ui, enter),
                 Dialog::SharedProjects(projects) => (keep, action) = projects.form(app, ui),
+                Dialog::SharedProjectCheckpoints(checkpoints) => (keep, action) = checkpoints.form(app, ui),
+                Dialog::SharedProjectTransfer(transfer) => (keep, action) = transfer.form(app, ui),
                 Dialog::SharedProjectVersions(versions) => (keep, action) = versions.form(app, ui),
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
@@ -2026,6 +2067,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::DeleteFolderTracks(tracks) => {
                     draw_delete_folder_tracks(ui, tracks, &mut keep, &mut action);
                 }
+                Dialog::SessionLauncher => keep = session_launcher_form(app, ui),
                 dialog @ Dialog::NewSession { .. } => {
                     action = new_session_form(app, ui, dialog, enter);
                 }
@@ -2084,6 +2126,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     name_field(ui, name);
                     action = buttons(ui, "OK", enter).then(|| ("track.rename".into(), json!({"track": id.0, "name": name})));
                 }
+                Dialog::RenameBus { id, name } => {
+                    name_field(ui, name);
+                    if buttons_enabled(ui, "OK", enter, !name.trim().is_empty()) {
+                        action = Some(("setup.io".into(), json!({"action": "rename_bus", "bus": id, "new_name": name})));
+                    }
+                }
                 Dialog::EditAlternatePlaylist { track, index, original, rename } => {
                     action = alternate_playlist_form(ui, *track, *index, original, rename.as_mut(), enter);
                 }
@@ -2139,8 +2187,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     action = expansion.show(ui, enter).map(|params| ("clip.expand_field_recorder".into(), params));
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
                 }
+                Dialog::FieldRecorderTakes(takes) => {
+                    action = takes.show(ui, enter).map(|params| ("clip.expand_field_recorder_takes".into(), params));
+                    keep = !ui.button(crate::localization::text("Cancel")).clicked();
+                }
                 Dialog::FieldRecorderMatch(matches) => {
-                    action = matches.show(ui, enter).map(|params| ("clip.replace_field_recorder_channel".into(), params));
+                    action = matches.show(ui, app.engine.session(), enter).map(|params| ("clip.replace_field_recorder_channel".into(), params));
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
                 }
 
@@ -2663,7 +2715,7 @@ fn import_video_form(app: &mut SoundApp, ui: &mut egui::Ui, form: &mut ImportVid
             }
         } else if let Some(pick) = &app.services.pick_open
             && ui.button(text("Browse…")).clicked()
-            && let Some(file) = pick("file.import_video", &["mov", "mp4", "m4v"])
+            && let Some(file) = pick("file.import_video", &["mov", "mp4", "m4v", "mxf"])
         {
             match unicode(&file) {
                 Ok(file) => *path = file.to_owned(),
@@ -2961,6 +3013,20 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
         let recovering = cmd == "session.open" && params.get("recover_to").is_some();
         let result = if cmd == "session.open" { run_or_ask(app, cmd, params) } else { run_then(app, cmd, params) };
         match result {
+            Ok(v) if cmd == "shared_project.restore_checkpoint" => shared_project_checkpoints::report(app, &v),
+            Ok(v) if cmd == "shared_project.export_local" => {
+                app.ui.status = crate::localized_format!("Exported standalone copy to {}", v["path"].as_str().unwrap_or_default());
+            }
+            Ok(v) if cmd == "shared_project.import_revision_tracks" => {
+                let count = v["tracks"].as_array().map_or(0, Vec::len);
+                app.ui.status = crate::localized_format!("Imported {} version track(s)", count);
+            }
+            Ok(_) if cmd == "setup.io_profile_export" => {
+                app.ui.status = crate::localization::text("I/O profile exported.").into();
+            }
+            Ok(_) if cmd == "setup.io_profile_import" => {
+                app.ui.status = crate::localization::text("I/O profile imported.").into();
+            }
             Ok(v) if cmd == "file.export_clips" => {
                 app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
             }
@@ -2990,11 +3056,14 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
             Err(e) => {
                 app.ui.status = e;
                 return recovering
+                    || matches!(cmd, "setup.io_profile_export" | "setup.io_profile_import")
                     || matches!(
                         dialog,
                         Dialog::NewSession { .. }
                             | Dialog::SharedProjects(_)
                             | Dialog::SharedProjectVersions(_)
+                            | Dialog::SharedProjectCheckpoints(_)
+                            | Dialog::SharedProjectTransfer(_)
                             | Dialog::SessionCredits(_)
                             | Dialog::SaveSessionTemplate { .. }
                             | Dialog::SaveSessionCopy { .. }
@@ -3007,6 +3076,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                             | Dialog::RelinkAudio { .. }
                             | Dialog::FieldRecorderMatch(_)
                             | Dialog::FieldRecorderExpansion(_)
+                            | Dialog::FieldRecorderTakes(_)
                             | Dialog::ScoreSetup { .. }
                             | Dialog::ElasticProperties(_)
                             | Dialog::AudioMidiExtraction(_)
@@ -3312,8 +3382,34 @@ fn new_tracks_form(app: &mut SoundApp, ui: &mut egui::Ui, tracks: &mut new_track
     tracks.show(app, ui, enter)
 }
 
+fn session_launcher_form(app: &mut SoundApp, ui: &mut egui::Ui) -> bool {
+    let text = crate::localization::text;
+    ui.set_min_width(240.0);
+    ui.vertical_centered_justified(|ui| {
+        if ui.button(text("New Session…")).clicked() {
+            !app.dialogs.open_for_command(&app.engine, "session.new")
+        } else if ui.button(text("Open Session…")).clicked() {
+            !app.dialogs.open_for_command(&app.engine, "session.open")
+        } else {
+            !ui.button(text("Close")).clicked()
+        }
+    })
+    .inner
+}
+
 fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::NewSession { name, sample_rate, bit_depth, recording_format, split_mono, demo, location, template_path, template_category } = dialog
+    let Dialog::NewSession {
+        name,
+        sample_rate,
+        bit_depth,
+        recording_format,
+        split_mono,
+        demo,
+        location,
+        template_path,
+        template_category,
+        io_profile,
+    } = dialog
     else {
         return None;
     };
@@ -3347,6 +3443,7 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         ui.add_enabled_ui(!saved_template, |ui| {
             crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
         });
+        new_session_io_profile(app, ui, io_profile);
         new_session_location(app, ui, location);
     }
     if saved_template {
@@ -3364,6 +3461,9 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         }
         if !location.trim().is_empty() {
             params["location"] = json!(location.trim());
+        }
+        if !io_profile.trim().is_empty() {
+            params["io_profile"] = json!(io_profile.trim());
         }
         return Some(("session.new".into(), params));
     }
@@ -3898,6 +3998,26 @@ fn recording_format_choice(ui: &mut egui::Ui, recording_format: &mut RecordingFo
                 }
             },
         );
+    });
+}
+
+fn new_session_io_profile(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String) {
+    let label = crate::localization::text("I/O Profile");
+    ui.label(label);
+    ui.horizontal(|ui| {
+        crate::widgets::named_text_field(
+            ui.add(egui::TextEdit::singleline(path).desired_width(280.0).hint_text(crate::localization::text("Session defaults"))),
+            label,
+        );
+        if let Some(pick) = &app.services.pick_open
+            && ui.button(crate::localization::text("Choose I/O Profile…")).clicked()
+            && let Some(file) = pick("setup.io_profile_import", &["json"])
+        {
+            match unicode(&file) {
+                Ok(file) => *path = file.into(),
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
     });
 }
 

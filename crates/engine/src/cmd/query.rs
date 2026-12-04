@@ -100,6 +100,27 @@ pub fn specs() -> Vec<CommandSpec> {
             catalog.assets.retain(|asset| query.matches(asset));
             serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),
+        cmd!(query "workspace.recorded_channel_names", "Inspect Recorded Channel Names", [], None, "{path} — inspect named iXML channels", always, |_, p| {
+            let id = "workspace.recorded_channel_names";
+            let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` is required"))?;
+            let info = crate::io::recorded_channel_names(std::path::Path::new(path))?;
+            serde_json::to_value(info).map_err(|why| crate::EngineError::Io(why.to_string()))
+        }),
+        cmd!(noundo "workspace.rename_recorded_channel", "Save Recorded Channel Name", [], None,
+            "{path, channel, expected_name, name, expected_revision?} — atomically update the iXML track name",
+            always, |_, p| {
+                let id = "workspace.rename_recorded_channel";
+                let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` is required"))?;
+                let channel = p["channel"].as_u64().and_then(|index| u16::try_from(index).ok()).filter(|index| *index > 0)
+                    .ok_or_else(|| bad(id, "`channel` must be a one-based channel index"))?;
+                let old = str_param(p, "expected_name").ok_or_else(|| bad(id, "`expected_name` must be text"))?;
+                let name = str_param(p, "name").ok_or_else(|| bad(id, "`name` must be text"))?;
+                let revision = p.get("expected_revision").map(|value| serde_json::from_value(value.clone())
+                    .map_err(|_| bad(id, "`expected_revision` must be a file revision"))).transpose()?;
+                crate::io::rename_recorded_channel(std::path::Path::new(path), channel, old, name, revision.as_ref())?;
+                Ok(json!({"channel": channel, "name": name.trim()}))
+            }
+        ),
         cmd!(query "workspace.file_comment", "Read Embedded File Comment", [], None, "{path} — read the current Broadcast Wave description, if present", always, |_, p| {
             let id = "workspace.file_comment";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;

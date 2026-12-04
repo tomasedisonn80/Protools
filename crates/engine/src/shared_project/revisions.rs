@@ -6,13 +6,17 @@ use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Engine, EngineError, Result, cmd, file_access, io};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use soundcraft_model::{Session, TrackId};
 use std::path::{Path, PathBuf};
 
 pub(super) const RESTORE: &str = "shared_project.restore_revision";
 const SAVE: &str = "shared_project.save_revision";
 const LIST: &str = "shared_project.revisions";
+const RENAME: &str = "shared_project.rename_revision";
 const NOTE: &str = "shared_project.set_revision_note";
 const MAX_NOTE_BYTES: usize = 2048;
+const INSPECT: &str = "shared_project.inspect_revision";
+const IMPORT: &str = "shared_project.import_revision_tracks";
 const STORE: &str = ".soundcraft-revisions";
 const RECORD: &str = "revision.json";
 const OWNER: &str = "owner.json";
@@ -39,12 +43,23 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(query "shared_project.revisions", "Shared Project Versions...", ["File"], None, "{cache_root?, id?}", available, query),
         cmd!(noundo "shared_project.save_revision", "Save Named Version", [], None, "{cache_root?, id?, name, note?: text}", available, save),
+        cmd!(noundo "shared_project.rename_revision", "Rename Shared Project Version", [], None, "{cache_root?, id?, revision, name}", available, rename),
         cmd!(noundo "shared_project.set_revision_note", "Set Shared Project Version Note", [], None, "{cache_root?, id?, revision, note}", available, set_note),
         cmd!(noundo "shared_project.restore_revision", "Restore Named Version", [], None, "{cache_root?, id?, revision}", available, restore),
+        cmd!(query "shared_project.inspect_revision", "Inspect Named Version", [], None, "{cache_root?, id?, revision}", available, inspect),
+        cmd!(
+            "shared_project.import_revision_tracks",
+            "Import Named Version Tracks",
+            [],
+            None,
+            "{cache_root?, id?, revision, tracks:[TrackId]}",
+            available,
+            import
+        ),
     ]
 }
 
-fn context(engine: &Engine, params: &Value, command: &str) -> Result<(PathBuf, CacheEntry)> {
+pub(super) fn context(engine: &Engine, params: &Value, command: &str) -> Result<(PathBuf, CacheEntry)> {
     let (root, id) = if params.get("cache_root").is_some() || params.get("id").is_some() {
         let root = parameter_path(params, "cache_root", command)?;
         let id = str_param(params, "id").ok_or_else(|| bad(command, "`id` is required"))?;
@@ -60,6 +75,24 @@ fn context(engine: &Engine, params: &Value, command: &str) -> Result<(PathBuf, C
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name == name.trim() && name.chars().count() <= 96 && !name.chars().any(char::is_control)
+}
+
+pub(super) fn version_name<'a>(params: &'a Value, command: &str) -> Result<&'a str> {
+    str_param(params, "name")
+        .map(str::trim)
+        .filter(|name| valid_name(name))
+        .ok_or_else(|| bad(command, "choose a version name of up to 96 characters"))
+}
+
+fn rename(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let id = str_param(params, "revision").ok_or_else(|| bad(RENAME, "choose a named version"))?;
+    let name = version_name(params, RENAME)?;
+    let (root, entry) = context(engine, params, RENAME)?;
+    let revision = update_revision(&root, &entry.id, id, |revision| {
+        revision.name = name.to_owned();
+        Ok(())
+    })?;
+    Ok(json!({"revision_id":revision.id,"revision":revision}))
 }
 
 fn valid_note(note: &str) -> bool {
@@ -123,10 +156,7 @@ fn history(entry: &CacheEntry, create: bool) -> Result<Option<PathBuf>> {
 
 fn with_history_lock<T>(dir: &Path, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     let lock = dir.join(LOCK);
-    if io::path_kind(&lock).is_ok_and(|kind| kind != io::PathKind::File) {
-        return Err(error(&lock, "expected a regular revision lock"));
-    }
-    io::with_exclusive_file(&lock, operation)
+    files::transaction(&lock, operation)
 }
 
 fn read_revision(dir: &Path, revision: &str) -> Result<(Revision, PathBuf)> {
@@ -171,14 +201,52 @@ fn query(engine: &mut Engine, params: &Value) -> Result<Value> {
     }))
 }
 
+fn with_revision_document<T>(
+    engine: &mut Engine,
+    params: &Value,
+    command: &str,
+    read: impl FnOnce(&mut Engine, &Session, &Path) -> Result<T>,
+) -> Result<T> {
+    let revision = str_param(params, "revision").ok_or_else(|| bad(command, "choose a named version"))?;
+    let (_, entry) = context(engine, params, command)?;
+    let dir = history(&entry, false)?.ok_or_else(|| bad(command, "there are no named versions for this shared project"))?;
+    let (_, folder) = read_revision(&dir, revision)?;
+    let path = entry.document_path(&folder)?;
+    if !matches!(io::path_kind(&path), Ok(io::PathKind::File)) {
+        return Err(error(&path, "expected a regular named version document"));
+    }
+    let scope = file_access::AutomationRoots::new(&[&folder], &[]).map_err(|why| error(&path, why))?;
+    file_access::confine(scope.as_ref(), || {
+        let content = io::read_session_text(&path)?;
+        let mut document = Session::from_json(&content).map_err(|why| error(&path, why))?;
+        crate::no_input::upgrade_legacy_inputs(&mut document);
+        read(engine, &document, &path)
+    })
+}
+
+fn inspect(engine: &mut Engine, params: &Value) -> Result<Value> {
+    with_revision_document(engine, params, INSPECT, |_, document, _| {
+        let tracks: Vec<_> = document
+            .tracks
+            .iter()
+            .filter(|track| cmd::revision_track_supported(track))
+            .map(|track| json!({"id":track.id,"name":track.name,"kind":track.kind}))
+            .collect();
+        Ok(json!({"tracks":tracks}))
+    })
+}
+
+fn import(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let tracks: Vec<TrackId> = serde_json::from_value(params.get("tracks").cloned().unwrap_or(Value::Null))
+        .map_err(|_| bad(IMPORT, "choose tracks by their saved version IDs"))?;
+    with_revision_document(engine, params, IMPORT, |engine, donor, path| cmd::import_revision_tracks(engine, donor, path, &tracks))
+}
+
 fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
     if engine.transport.recording {
         return Err(bad(SAVE, "stop recording before saving a named version"));
     }
-    let name = str_param(params, "name")
-        .map(str::trim)
-        .filter(|name| valid_name(name))
-        .ok_or_else(|| bad(SAVE, "choose a version name of up to 96 characters"))?;
+    let name = version_name(params, SAVE)?;
     let note = if params.get("note").is_some() { note_param(params, SAVE)? } else { String::new() };
     let (root, entry) = context(engine, params, SAVE)?;
     let (active_root, active_id, _) =
@@ -215,8 +283,9 @@ fn restore(engine: &mut Engine, params: &Value) -> Result<Value> {
     let (root, entry) = context(engine, params, RESTORE)?;
     let history = history(&entry, false)?.ok_or_else(|| bad(RESTORE, "there are no named versions for this shared project"))?;
     let (version, snapshot) = read_revision(&history, revision)?;
+    let lease = super::recovery::cache_lease(&root, &entry.id, false)?;
     let dir = cache_entry_dir(&root, &entry.id)?;
-    let work = with_lock(&dir, || working_copy(&dir, &entry, &entry.document_path(&snapshot)?, OpenMode::Revision, Some(revision)))?;
+    let work = with_lock(&dir, || working_copy(&dir, &entry, &entry.document_path(&snapshot)?, OpenMode::Revision, Some(revision), lease))?;
     let mut report = adopt(engine, entry, work, OpenMode::Revision, Some(revision.to_owned()))?;
     report["revision"] = json!(version);
     Ok(report)

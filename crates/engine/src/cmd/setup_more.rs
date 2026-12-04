@@ -5,7 +5,7 @@ use super::{CommandSpec, always, bad, command_specs, i64_or, str_param, track_pa
 use super::more_util::{set_text, store_value, text, text_value, toggle_flag, values_with_prefix};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{BusId, ChannelFormat, EditState, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
+use soundcraft_model::{BusId, ChannelFormat, ClipContent, EditState, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
 use soundcraft_time::Timecode;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -103,6 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         option!("options.midi_follow_selection", "Monitor MIDI on Selected Instrument", "options.midi_follow_selection"),
         option!("options.midi_record_bar_bounds", "Fit MIDI Recordings to Bars", "options.midi_record_bar_bounds"),
+        option!("options.color_loop_takes", "Color Loop Takes", "options.color_loop_takes"),
         option!("options.auto_spot_clips", "Auto-Spot Clips", "options.auto_spot_clips"),
         option!("options.keyboard_lock", "Edit/Tool Mode Keyboard Lock", "options.edit_tool_mode_keyboard_lock"),
         option!("options.calibration_mode", "Calibration Mode", "options.calibration_mode"),
@@ -145,7 +146,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "I/O...",
             ["Setup"],
             None,
-            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|rename_output|delete_output|set_output_color, name?, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
+            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|rename_output|delete_output|set_output_color, name?, bus?: ID for rename_bus, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
             always,
             io_setup
         ),
@@ -261,7 +262,11 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.midi_machine_control", "MIDI Machine Control...", ["Setup", "MIDI"], None, "{source?: port name or null, device_id?: 0..127} — receive transport commands from a MIDI port", always, configure_machine_control),
         cmd!(noundo "setup.midi_machine_control_output", "MIDI Machine Control Output", ["Setup", "MIDI"], None,
             "{destination?: port name or null, device_id?: 0..126} — set the addressed output", always, configure_machine_control_output),
+        cmd!(noundo "setup.linear_timecode_output", "Linear Timecode Output", [], None,
+            "{channel?: positive hardware channel number or null} — send LTC during playback", always, configure_linear_timecode_output),
         cmd!(noundo "setup.midi_timecode_output", "MIDI Timecode Output...", ["Setup", "MIDI"], None, "{destination?: port name or null} — send project timecode to the selected port", always, configure_timecode_output),
+        cmd!(noundo "setup.linear_timecode_input", "Linear Timecode Input", [], None,
+            "{channel?: positive hardware channel number or null} — choose the LTC input for online transport", always, configure_linear_timecode_input),
         cmd!(noundo "setup.midi_timecode_input", "MIDI Timecode Input...", ["Setup", "MIDI"], None, "{source?: port name or null} — source for online transport", always, configure_timecode_input),
         cmd!(noundo "setup.midi_playback_offset", "Global MIDI Playback Offset", [], None,
         "{samples?: integer} — query or set the session's signed MIDI playback offset in samples", always, |e, p| {
@@ -458,6 +463,30 @@ fn recording_time(e: &mut Engine, p: &Value) -> Result<Value> {
     serde_json::to_value(report).map_err(|error| EngineError::Io(error.to_string()))
 }
 
+fn configure_linear_timecode_output(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::linear_timecode::{OUTPUT_CHANNEL_KEY, destination};
+    if let Some(channel) = p.get("channel") {
+        let selected = if channel.is_null() {
+            None
+        } else {
+            Some(
+                channel
+                    .as_u64()
+                    .and_then(|value| u16::try_from(value).ok())
+                    .filter(|&value| value > 0)
+                    .ok_or_else(|| bad("setup.linear_timecode_output", "channel must be a positive hardware output number or null"))?,
+            )
+        };
+        let output = &mut e.session_mut().edit.values;
+        if let Some(selected) = selected {
+            output.insert(OUTPUT_CHANNEL_KEY.into(), f64::from(selected));
+        } else {
+            output.remove(OUTPUT_CHANNEL_KEY);
+        }
+    }
+    Ok(json!({"channel": destination(e.session())}))
+}
+
 fn configure_timecode_output(e: &mut Engine, p: &Value) -> Result<Value> {
     let key = "midi.timecode.output";
     if let Some(destination) = p.get("destination") {
@@ -610,6 +639,32 @@ pub fn midi_timecode_source(session: &Session) -> Option<&str> {
 /// Signed project-sample correction applied after resolving the incoming address.
 pub fn external_timecode_offset(session: &Session) -> soundcraft_time::Samples {
     session.edit.value("sync.external_offset", 0.0) as soundcraft_time::Samples
+}
+
+fn configure_linear_timecode_input(e: &mut Engine, params: &Value) -> Result<Value> {
+    use soundcraft_model::linear_timecode_input::{INPUT_CHANNEL_KEY, source};
+    if let Some(channel) = params.get("channel") {
+        let selected = if channel.is_null() {
+            None
+        } else {
+            Some(
+                channel
+                    .as_u64()
+                    .and_then(|value| u16::try_from(value).ok())
+                    .filter(|&value| value > 0)
+                    .ok_or_else(|| bad("setup.linear_timecode_input", "channel must be a positive hardware input number or null"))?,
+            )
+        };
+        if selected != source(e.session()) {
+            let values = &mut e.session_mut().edit.values;
+            if let Some(selected) = selected {
+                values.insert(INPUT_CHANNEL_KEY.into(), f64::from(selected));
+            } else {
+                values.remove(INPUT_CHANNEL_KEY);
+            }
+        }
+    }
+    Ok(json!({"channel": source(e.session())}))
 }
 
 fn configure_timecode_input(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -840,12 +895,26 @@ fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn io_state(s: &Session) -> Value {
     use soundcraft_model::route_color::Path;
-    let buses: Vec<_> =
-        s.busses.iter().map(|bus| json!({"id":bus.id,"name":bus.name,"format":bus.format,"color":Path::Bus(bus.id).effective(s),"explicit_color":Path::Bus(bus.id).color(&s.edit)})).collect();
-    let outputs: Vec<_> = s.outputs.iter().map(|output| {
-        json!({"name":output.name,"first_channel":output.first_channel,"format":output.format,"color":Path::Output(&output.name).color(&s.edit)})
-    }).collect();
-    json!({"busses": buses, "outputs": outputs})
+    let components = |format| soundcraft_model::ambisonic_component_labels(format).collect::<Vec<_>>();
+    let buses: Vec<_> = s
+        .busses
+        .iter()
+        .map(|bus| {
+            let path = Path::Bus(bus.id);
+            json!({"id":bus.id,"name":bus.name,"format":bus.format,"color":path.effective(s),"explicit_color":path.color(&s.edit),
+            "ambisonic_components":components(bus.format)})
+        })
+        .collect();
+    let outputs: Vec<_> = s
+        .outputs
+        .iter()
+        .map(|output| {
+            json!({"name":output.name,"first_channel":output.first_channel,"format":output.format,"color":Path::Output(&output.name).color(&s.edit),
+            "ambisonic_components":components(output.format)})
+        })
+        .collect();
+    let main = s.main_format();
+    json!({"busses":buses,"outputs":outputs,"main_output":{"format":main,"ambisonic_components":components(main)}})
 }
 
 /// Disconnect every track input, output and send that used bus `bid`.
@@ -857,9 +926,10 @@ fn unroute_bus(s: &mut Session, bid: BusId) {
         if t.mixer.output == Route::Bus(bid) {
             t.mixer.output = Route::None;
         }
-        for slot in &mut t.mixer.sends {
+        for (index, slot) in t.mixer.sends.iter_mut().enumerate() {
             if slot.as_ref().is_some_and(|x| x.target == Route::Bus(bid)) {
                 *slot = None;
+                s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(t.id, index), false);
             }
         }
     }
@@ -872,7 +942,14 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     if action == "list" {
         return Ok(io_state(e.session()));
     }
-    let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "`name` required"))?.to_string();
+    let name = if action == "rename_bus"
+        && let Some(bus) = p.get("bus")
+    {
+        let bus = bus.as_u64().map(BusId).ok_or_else(|| bad(id, "`bus` must be a bus ID"))?;
+        e.session().bus(bus).ok_or_else(|| bad(id, "the bus is no longer available"))?.name.clone()
+    } else {
+        str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "`name` required"))?.to_string()
+    };
     let new_name = str_param(p, "new_name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
     let format = match str_param(p, "format") {
         Some(f) => ChannelFormat::from_id(f).ok_or_else(|| bad(id, format!("unknown format `{f}`")))?,
@@ -888,15 +965,18 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         "rename_bus" => {
             let to = new_name.ok_or_else(|| bad(id, "`new_name` required"))?;
-            if s.bus_by_name(&to).is_some() {
-                return Err(bad(id, format!("a bus named `{to}` exists")));
+            let target = s.bus_by_name(&name).map(|bus| bus.id).ok_or_else(|| bad(id, format!("no bus `{name}`")))?;
+            if s.bus_by_name(&to).is_some_and(|bus| bus.id != target) {
+                return Err(bad(id, format!("a bus named `{to}` already exists")));
             }
-            let b = s.busses.iter_mut().find(|b| b.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no bus `{name}`")))?;
-            b.name = to;
+            if let Some(bus) = s.busses.iter_mut().find(|bus| bus.id == target) {
+                bus.name = to;
+            }
         }
         "delete_bus" => {
             let bid: BusId = s.bus_by_name(&name).map(|b| b.id).ok_or_else(|| bad(id, format!("no bus `{name}`")))?;
             s.busses.retain(|b| b.id != bid);
+            soundcraft_model::output_fanout::remove_bus(&mut s.edit, bid);
             Path::Bus(bid).set(&mut s.edit, None);
             unroute_bus(s, bid);
         }
@@ -916,8 +996,13 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             let old = std::mem::replace(&mut o.name, to.clone());
             rename_output(&mut s.edit, &old, &to);
             for t in &mut s.tracks {
-                if t.mixer.output == Route::Hardware(old.clone()) {
+                if matches!(&t.mixer.output, Route::Hardware(name) if *name == old) {
                     t.mixer.output = Route::Hardware(to.clone());
+                }
+                for send in t.mixer.sends.iter_mut().flatten() {
+                    if matches!(&send.target, Route::Hardware(name) if *name == old) {
+                        send.target = Route::Hardware(to.clone());
+                    }
                 }
             }
         }
@@ -925,6 +1010,15 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             let index = s.outputs.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
             let removed = s.outputs.remove(index);
             Path::Output(&removed.name).set(&mut s.edit, None);
+            for track in &mut s.tracks {
+                for (slot, send) in track.mixer.sends.iter_mut().enumerate() {
+                    if send.as_ref().is_some_and(|send| matches!(&send.target, Route::Hardware(name) if *name == removed.name)) {
+                        *send = None;
+                        s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(track.id, slot), false);
+                        s.edit.set_flag(&soundcraft_model::inactive_send_flag(track.id, slot), false);
+                    }
+                }
+            }
         }
         "set_bus_color" | "set_output_color" => {
             let value = p.get("color").ok_or_else(|| bad(id, "provide one RGB color or null to clear it"))?;
@@ -1166,6 +1260,79 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let out = import_new_tracks(s, &other, picked, &map, folders);
     Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
+}
+
+pub(crate) fn import_revision_tracks(e: &mut Engine, donor: &Session, path: &Path, selected: &[TrackId]) -> Result<Value> {
+    let command = "shared_project.import_revision_tracks";
+    if e.transport.recording {
+        return Err(bad(command, "stop recording before importing version tracks"));
+    }
+    let unique: std::collections::BTreeSet<_> = selected.iter().copied().collect();
+    if unique.is_empty() || unique.len() != selected.len() {
+        return Err(bad(command, "choose one or more distinct tracks"));
+    }
+    if donor.sample_rate != e.session().sample_rate {
+        return Err(bad(command, "the version and destination must use the same sample rate"));
+    }
+    let picked: Vec<_> = donor.tracks.iter().filter(|track| unique.contains(&track.id) && revision_track_supported(track)).cloned().collect();
+    if picked.len() != unique.len() {
+        return Err(bad(command, "a selected track is unavailable in this named version"));
+    }
+    let needed = session_playlists::donor_source_ids(&picked, true, true, true);
+    let mut destination = e.session().clone();
+    let first_source = destination.sources.len();
+    let (sources, missing) = import_session_sources(&mut destination, donor, path, &needed, false)?;
+    session_playlists::require_audio(needed.len(), sources.len(), &missing)?;
+    // The detached buffers become ordinary managed sources on the next destination save.
+    for source in &mut destination.sources[first_source..] {
+        source.path.clear();
+        source.unsaved = true;
+    }
+    for &id in sources.values() {
+        crate::io::split_source::remove(&mut destination, id);
+    }
+    let mut picked = picked;
+    for track in &mut picked {
+        track.frozen = false;
+    }
+    import_revision_groups(&mut destination, donor, &mut picked);
+    for insert in picked.iter_mut().flat_map(|track| track.mixer.inserts.iter_mut().flatten()) {
+        insert.sample = insert.sample.and_then(|source| sources.get(&source.0).copied());
+    }
+    let tracks = import_new_tracks(&mut destination, donor, picked, &sources, session_folders::FolderImport::default());
+    *e.session_mut() = destination;
+    Ok(json!({"tracks":tracks,"sources":sources.len()}))
+}
+
+fn import_revision_groups(destination: &mut Session, donor: &Session, tracks: &mut [Track]) {
+    use soundcraft_model::clip_group::{FADE_IN_PREFIX, FADE_OUT_PREFIX, GAIN_PREFIX, PARENT_PREFIX, RANGE_PREFIX, lineage};
+
+    let groups: std::collections::BTreeSet<_> = tracks
+        .iter()
+        .flat_map(|track| track.playlists.iter().flat_map(|playlist| &playlist.clips))
+        .filter_map(|clip| clip.group)
+        .flat_map(|group| lineage(&donor.edit, group))
+        .collect();
+    let remapped: BTreeMap<_, _> = groups.into_iter().map(|group| (group, destination.alloc())).collect();
+    for (&old, &new) in &remapped {
+        for prefix in [RANGE_PREFIX, FADE_IN_PREFIX, FADE_OUT_PREFIX, GAIN_PREFIX] {
+            let key = format!("{prefix}{old}=");
+            if let Some(value) = donor.edit.flags.range(key.clone()..).next().and_then(|entry| entry.strip_prefix(&key)) {
+                destination.edit.flags.insert(format!("{prefix}{new}={value}"));
+            }
+        }
+        if let Some(parent) = lineage(&donor.edit, old).nth(1).and_then(|parent| remapped.get(&parent)) {
+            destination.edit.flags.insert(format!("{PARENT_PREFIX}{new}={parent}"));
+        }
+    }
+    for clip in tracks.iter_mut().flat_map(|track| track.playlists.iter_mut().flat_map(|playlist| &mut playlist.clips)) {
+        clip.group = clip.group.and_then(|group| remapped.get(&group).copied());
+    }
+}
+
+pub(crate) fn revision_track_supported(track: &Track) -> bool {
+    !matches!(track.kind, TrackKind::Master | TrackKind::Video)
+        && track.playlists.iter().flat_map(|playlist| &playlist.clips).all(|clip| !matches!(clip.content, ClipContent::Video { .. }))
 }
 
 fn import_new_tracks(

@@ -1266,6 +1266,7 @@ edit	Switch Track Region Focus	切换轨道区域焦点
 edit	Show both track regions to switch focus.	显示两个轨道区域后即可切换焦点。
 edit	Resize pinned track area	调整固定轨道区域大小
 edit	Auto-Adjust Pinned Area for Tracks	自动调整固定轨道区域
+mix	Follow Main Pan	跟随主声像
 mix	Send {} assignment meter for {}	发送 {} 分配电平（{}）
 mix	Show Send Assignment Level Meter	显示发送分配电平表
 	Pin Track	固定轨道
@@ -2902,3 +2903,119 @@ edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
 	Event Confidence	事件置信度
 	The cache folder is unavailable.	缓存文件夹不可用。
 	Cache location unavailable: {error}	缓存位置不可用：{error}
+	Copy Object Position Automation	复制对象位置自动化
+	Left–Right	左–右
+	Front–Back	前–后
+	Height	高度
+	Select Parameter	选择参数
+	Copying replaces the destination curves.	复制会替换目标曲线。
+	Copy to Track	复制到轨道
+	Copy to Plug-in	复制到插件
+	Noise Level	噪声电平
+	Sub Oscillator Level	次振荡器电平
+	Osc 1 Saw Stack	振荡器 1 锯齿波叠加
+	Single Saw	单个锯齿波
+	3 Saws	3 个锯齿波
+	5 Saws	5 个锯齿波
+	7 Saws	7 个锯齿波
+	Linear Timecode Output	线性时间码输出
+	LTC Output Channel	LTC 输出声道
+	Hardware Output {channel}	硬件输出 {channel}
+	The selected LTC output channel is unavailable.	所选 LTC 输出声道不可用。
+	LTC supports timecode rates through 30 fps.	LTC 支持最高 30 帧/秒的时间码速率。
+	Reserves the hardware channel during playback.	播放期间独占此硬件声道。
+mix	Direct Output Assignments	直接输出分配
+mix	{} +{}	{} +{}
+	Save as Shared Project	存为共享项目
+	Export Standalone Copy	导出独立副本
+	Project Name	项目名称
+	Shared Project Folder	共享项目文件夹
+	Choose Share Folder…	选择共享文件夹…
+	Standalone Copy Folder	独立副本文件夹
+	Choose Export Folder…	选择导出文件夹…
+	Save Shared Project	保存共享项目
+	Exported standalone copy to {}	已将独立副本导出到 {}
+	Save as Shared Project...	存为共享项目...
+	Export Standalone Copy...	导出独立副本...
+	Import Tracks from {}	从 {} 导入轨道
+	Choose tracks to copy into this session.	选择要复制到此会话的轨道。
+	Import Selected Tracks	导入所选轨道
+	Back	返回
+	Imported {} version track(s)	已导入 {} 条版本轨道
+	Linear Timecode Input	线性时间码输入
+	Use Linear Timecode for Online Transport	使用线性时间码驱动联机传输
+	LTC Input Channel	LTC 输入声道
+	The selected LTC input channel is unavailable.	所选 LTC 输入声道不可用。
+	LTC input supports timecode rates through 30 fps.	LTC 输入支持最高 30 帧/秒的时间码速率。
+	Waiting for Linear Timecode	正在等待线性时间码
+	Linear Timecode signal lost. Waiting for a stable signal.	线性时间码信号丢失。正在等待稳定信号。
+	Linear Timecode discontinuity. Waiting for a stable signal.	线性时间码不连续。正在等待稳定信号。
+	Incoming Linear Timecode is outside the session timeline.	传入的线性时间码超出会话时间线。
+	Linear Timecode synchronized at {address}	线性时间码已同步至 {address}
+	Rename {}	重命名 {}
+	Save Version Name	保存版本名称
+	Renamed version to {}	版本已重命名为 {}
+	Rename Shared Project Version	重命名共享项目版本
+	Snap to {speaker}	吸附到 {speaker}
+	Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre	拖动声像 · Shift 拖动：限制至单轴 · Alt 拖动：发散 · 双击：前方中央
+	Shared Project Checkpoints...	共享项目检查点...
+	Shared Project Checkpoints	共享项目检查点
+	Open a shared project to manage its checkpoints.	打开共享项目以管理其检查点。
+	Show All Versions	显示所有版本
+	Milestone Name	里程碑名称
+	Save Version Milestone	保存版本里程碑
+	Saved milestone {}	已保存里程碑 {}
+	Keep {} automatic checkpoints for this version.	此版本保留 {} 个自动检查点。
+	Apply Automatic Retention	应用自动保留规则
+	Expired {} automatic checkpoint(s)	已清理 {} 个自动检查点
+	Restore Milestone {}	恢复里程碑 {}
+	Restore Automatic Checkpoint {}	恢复自动检查点 {}
+	Restored milestone {}	已恢复里程碑 {}
+	Restored automatic checkpoint.	已恢复自动检查点。
+	Restore Version Checkpoint	恢复版本检查点
+	Apply Version Checkpoint Retention	应用版本检查点保留规则
+	Reference Picture to Linear Timecode	使用线性时间码同步画面
+	Waiting for picture reference	正在等待画面参考信号
+	Picture reference locked	画面参考已锁定
+	Picture reference locked at {address}	画面参考已锁定至 {address}
+	Ambisonic components for {path}	{path} 的全景声分量
+	Add {}	添加 {}
+	Alt-drag to warp within the time selection	按住 Alt 拖动，仅在时间选区内变形
+	Channel {channel} — {name}	通道 {channel} — {name}
+	Clear {} Local Cache…	清除 {} 的本地缓存…
+	Cleared the local cache for {}.	已清除 {} 的本地缓存。
+	Promote to Warp Anchor	转换为变形锚点
+	Remove the local working copies and synchronized media for {}?	移除 {} 的本地工作副本和已同步的媒体？
+	Restore {} from Share	从共享位置恢复 {}
+	Roll {roll}	卷号 {roll}
+	Source offset: {} samples	源偏移：{} 个采样
+	Hardware Outputs	硬件输出
+	Output Path Name	输出路径名称
+	First Device Channel	设备起始通道
+	Add Stereo Output	添加立体声输出
+	Force	强制
+	Force delay compensation while monitoring {}	监听 {} 时强制延迟补偿
+	Force Monitor Delay Compensation	强制监听延迟补偿
+	An instrument return kept its recorded timing because its delay changed or could not be measured.	乐器返回的延迟发生变化或无法测量，已保留其录制时间。
+	Export I/O Profile...	导出 I/O 配置…
+	Import I/O Profile...	导入 I/O 配置…
+	I/O profile exported.	已导出 I/O 配置。
+	I/O profile imported.	已导入 I/O 配置。
+	I/O Profile	I/O 配置
+	Session defaults	会话默认设置
+	Choose I/O Profile…	选择 I/O 配置…
+	Session Launcher	会话启动器
+	New Session…	新建会话…
+	Open Session…	打开会话…
+	Show Dashboard Window at Startup	启动时显示会话启动器
+	Show Dashboard After Closing a Session	关闭会话后显示会话启动器
+	Delivery Groups	交付组
+	Delivery Group	交付组
+	New Group	新建组
+	Group Name	组名称
+	Render Layout	渲染布局
+	Render Delivery Group	渲染交付组
+	Elastic Audio for {}	{} 的弹性音频
+	Audio Imports	音频导入
+	Some saved audio imports could not resume. Reopen the session when the files are available.	部分已保存的音频导入无法恢复。文件可用后请重新打开会话。
+	The audio import needs a valid absolute path.	音频导入需要有效的绝对路径。

@@ -1,4 +1,4 @@
-//! Saved source anchors and destructive copies of just the warped exterior audio.
+//! Saved source anchors and local rendering of warped audio.
 
 use super::{bad, clip_ids_param, more_util, position_param};
 use crate::{Engine, Result, io};
@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use soundcraft_model::{Clip, ClipContent, ClipId, FileFormat, Session, SourceId, TrackId};
 use soundcraft_time::{MAX_POSITION, Range, Samples, to_samples};
+
+pub(super) mod analysis;
+pub(super) mod interior;
+pub(crate) mod live;
+pub(crate) mod tempo;
 
 const SET: &str = "clip.warp_anchors";
 const QUERY: &str = "clip.warp_map";
@@ -38,6 +43,19 @@ struct Warp {
     rendered: Option<SourceId>,
     #[serde(default)]
     exterior_events: [Option<Anchor>; 2],
+    #[serde(default)]
+    follow: Option<tempo::Follow>,
+}
+
+impl Warp {
+    fn points(&self) -> impl Iterator<Item = Anchor> + '_ {
+        [Anchor { source: 0, target: 0 }]
+            .into_iter()
+            .chain(self.exterior_events[0])
+            .chain(self.anchors.iter().copied())
+            .chain(self.exterior_events[1])
+            .chain([Anchor { source: self.source.length, target: self.target_length }])
+    }
 }
 
 fn prefix(id: ClipId) -> String {
@@ -58,8 +76,9 @@ fn read(s: &Session, id: ClipId) -> Option<Warp> {
     (valid_positions(warp.anchors.iter().map(|pin| pin.source), warp.source.length)
         && valid_positions(warp.anchors.iter().map(|pin| pin.target), warp.target_length)
         && !warp.anchors.is_empty()
-        && warp.anchors.len() <= MAX_ANCHORS)
-        .then_some(warp)
+        && warp.anchors.len() <= MAX_ANCHORS
+        && warp.follow.as_ref().is_none_or(|follow| follow.valid(warp.source.length)))
+    .then_some(warp)
 }
 
 fn valid_positions(points: impl Iterator<Item = Samples>, length: Samples) -> bool {
@@ -78,11 +97,16 @@ fn encode(warp: &Warp, command: &str) -> Result<String> {
 }
 
 fn store(s: &mut Session, id: ClipId, encoded: String) {
-    forget(s, id);
+    forget_record(s, id);
     s.edit.flags.insert(prefix(id) + &encoded);
 }
 
 pub(super) fn forget(s: &mut Session, id: ClipId) {
+    soundcraft_model::elastic_playback::clear(&mut s.edit, id);
+    forget_record(s, id);
+}
+
+fn forget_record(s: &mut Session, id: ClipId) {
     s.edit.flags.remove(&rendered_key(id));
     let key = prefix(id);
     if let Some(existing) = s.edit.flags.range(key.clone()..).next().filter(|entry| entry.starts_with(&key)).cloned() {
@@ -97,8 +121,13 @@ pub(super) fn original(s: &Session, id: ClipId) -> Option<(SourceId, Samples, Sa
 }
 
 pub(crate) fn has_rendered_warp(s: &Session, id: ClipId) -> bool {
-    // The marker is maintained alongside the map, so drawing a clip does not parse its anchors.
-    s.edit.flags.contains(&rendered_key(id))
+    // The markers are maintained alongside the map so callers need not decode its anchors.
+    s.edit.flags.contains(&rendered_key(id)) || (has_anchors(s, id) && has_live_recipe(s, id))
+}
+
+fn has_live_recipe(s: &Session, id: ClipId) -> bool {
+    let key = format!("{}{}=", soundcraft_model::elastic_playback::PLAN, id.0);
+    s.edit.flags.range(key.clone()..).next().is_some_and(|flag| flag.starts_with(&key))
 }
 
 fn rendered_key(id: ClipId) -> String {
@@ -152,6 +181,15 @@ pub(crate) fn convert_copy_rate(s: &mut Session, scale: crate::io::copy_rate::Co
             point.source = scale.at(old_offset.saturating_add(point.source))? - warp.source.offset;
             point.target = scale.at(point.target)?;
         }
+        if let Some(follow) = &mut warp.follow {
+            follow.start_sample = scale.at(follow.start_sample)?;
+            for pin in &mut follow.pins {
+                pin.source = scale.at(old_offset.saturating_add(pin.source))? - warp.source.offset;
+            }
+            if !follow.valid(warp.source.length) {
+                return Err(bad(COMMAND, "the new sample rate cannot represent the musical Warp anchors"));
+            }
+        }
         if !valid_positions(warp.anchors.iter().map(|point| point.source), warp.source.length)
             || !valid_positions(warp.anchors.iter().map(|point| point.target), warp.target_length)
         {
@@ -172,6 +210,9 @@ fn current_warp(s: &Session, clip: &Clip, command: &str) -> Result<Option<Warp>>
     };
     let valid = match warp.rendered {
         Some(source) => matches!(clip.content, ClipContent::Audio { source: current, offset: 0 } if current == source) && clip.stretch == 1.0,
+        None if has_live_recipe(s, clip.id) => {
+            matches!(clip.content, ClipContent::Audio { source, offset } if source == warp.source.id && offset == warp.source.offset)
+        }
         None => {
             let current = basis(s, clip)?;
             current.id == warp.source.id && current.offset == warp.source.offset && current.length == warp.source.length
@@ -193,17 +234,19 @@ pub struct WarpAnchor {
 pub struct WarpMap {
     pub anchors: Vec<WarpAnchor>,
     pub source_length: Samples,
+    pub source_offset: Samples,
     pub start: Samples,
     pub end: Samples,
     pub exterior_rendered: bool,
     pub timing_edited: bool,
+    pub follows_session_tempo: bool,
 }
 
 pub fn warp_map(s: &Session, clip: &Clip) -> Result<WarpMap> {
     let warp = current_warp(s, clip, QUERY)?;
-    let source_length = match &warp {
-        Some(warp) => warp.source.length,
-        None => basis(s, clip)?.length,
+    let source = match &warp {
+        Some(warp) => warp.source,
+        None => basis(s, clip)?,
     };
     let anchors = warp
         .iter()
@@ -212,11 +255,15 @@ pub fn warp_map(s: &Session, clip: &Clip) -> Result<WarpMap> {
         .collect();
     Ok(WarpMap {
         anchors,
-        source_length,
+        source_length: source.length,
+        source_offset: source.offset,
         start: clip.start,
         end: clip.end(),
-        exterior_rendered: warp.is_some_and(|warp| warp.rendered.is_some()),
+        exterior_rendered: warp
+            .as_ref()
+            .is_some_and(|warp| warp.rendered.is_some() || soundcraft_model::elastic_playback::PlaybackPlan::for_clip(s, clip).is_some()),
         timing_edited: crate::edit::clip_needs_elastic_resolution(s, clip),
+        follows_session_tempo: warp.is_some_and(|warp| warp.follow.is_some()),
     })
 }
 
@@ -229,7 +276,7 @@ pub(super) fn set_anchors(e: &mut Engine, p: &Value) -> Result<Value> {
     let (_, clip) = selected(e, p, SET)?;
     ensure_unlocked(clip, SET)?;
     let s = e.session();
-    if current_warp(s, clip, SET)?.is_some_and(|warp| warp.rendered.is_some()) {
+    if current_warp(s, clip, SET)?.is_some() && has_rendered_warp(s, clip.id) {
         return Err(bad(SET, "reset Warp timing before changing the source anchors"));
     }
     let points = p
@@ -247,7 +294,8 @@ pub(super) fn set_anchors(e: &mut Engine, p: &Value) -> Result<Value> {
     if !valid_positions(anchors.iter().map(|pin| pin.source), source.length) || !valid_positions(anchors.iter().map(|pin| pin.target), clip.length) {
         return Err(bad(SET, "anchor offsets must be in ascending order, distinct, and inside both source and target spans"));
     }
-    let warp = Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2] };
+    let warp =
+        Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2], follow: None };
     let encoded = encode(&warp, SET)?;
     let id = clip.id;
     store(e.session_mut(), id, encoded);
@@ -433,6 +481,8 @@ pub(super) fn reprocess(s: &mut Session, clip: &mut Clip, algorithm: &str, comma
     let audio = render_saved_warp(s, clip, &warp, algorithm, command)?;
     let source = io::add_source(s, &format!("{}-Warp", clip.name), audio, None, FileFormat::Wav);
     clip.content = ClipContent::Audio { source, offset: 0 };
+    clip.stretch = 1.0;
+    soundcraft_model::elastic_playback::clear(&mut s.edit, clip.id);
     warp.rendered = Some(source);
     store(s, clip.id, encode(&warp, command)?);
     s.edit.flags.insert(rendered_key(clip.id));
@@ -473,13 +523,7 @@ fn render_saved_warp(s: &Session, clip: &Clip, warp: &Warp, algorithm: &str, com
 }
 
 fn transfer_segments(warp: &Warp, start: Samples, algorithm: &str, command: &str) -> Result<Vec<Segment>> {
-    let points = [Anchor { source: 0, target: 0 }]
-        .into_iter()
-        .chain(warp.exterior_events[0])
-        .chain(warp.anchors.iter().copied())
-        .chain(warp.exterior_events[1])
-        .chain([Anchor { source: warp.source.length, target: warp.target_length }])
-        .collect::<Vec<_>>();
+    let points: Vec<_> = warp.points().collect();
     let (processor, minimum, maximum) = processor_limits(Some(algorithm));
     points
         .windows(2)
@@ -637,7 +681,7 @@ fn peer_warp(s: &Session, clip: &Clip, leader: &Warp) -> Result<Warp> {
     if !valid_positions(anchors.iter().map(|pin| pin.target), clip.length) {
         return Err(bad(MOVE, "the grouped clip is too short for the Warp anchors"));
     }
-    Ok(Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2] })
+    Ok(Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2], follow: None })
 }
 
 pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -689,7 +733,7 @@ fn apply_exterior(
     exterior.check_timeline()?;
     ensure_space(s, track, clip, exterior.range, MOVE)?;
     let gain = input_db.map_or_else(|| super::clip_stretch_input::gain(s, clip.id), |db| soundcraft_dsp::db_to_gain(db as f32));
-    let audio = render(s, track, clip, &warp, &exterior, gain)?;
+    let audio = if soundcraft_model::elastic_playback::realtime(s, track) { None } else { Some(render(s, track, clip, &warp, &exterior, gain)?) };
 
     let mut next = clip.clone();
     set_range(&mut next, exterior.range);
@@ -704,20 +748,34 @@ fn apply_exterior(
     warp.original_start_delta = warp.original_start_delta.saturating_add(shift);
     warp.target_length = next.length;
 
+    if let Some(db) = input_db {
+        super::clip_stretch_input::store(s, next.id, db);
+    }
+    install_rendered(s, track, next, warp, audio, MOVE)
+}
+
+fn install_rendered(s: &mut Session, track: TrackId, mut next: Clip, mut warp: Warp, audio: Option<AudioBuffer>, command: &str) -> Result<()> {
+    tempo::recapture(s, &next, &mut warp, command)?;
+    match audio {
+        Some(audio) => save_rendered(s, &mut next, warp, audio, command)?,
+        None => live::save_live(s, &mut next, warp, command)?,
+    }
+    replace(s, track, next);
+    Ok(())
+}
+
+fn save_rendered(s: &mut Session, next: &mut Clip, mut warp: Warp, audio: AudioBuffer, command: &str) -> Result<()> {
+    soundcraft_model::elastic_playback::clear(&mut s.edit, next.id);
     let source = io::add_source(s, &format!("{}-Warp", next.name), audio, None, FileFormat::Wav);
     warp.rendered = Some(source);
-    let encoded = encode(&warp, MOVE)?;
+    let encoded = encode(&warp, command)?;
     next.content = ClipContent::Audio { source, offset: 0 };
     next.stretch = 1.0;
     let id = next.id;
-    if let Some(db) = input_db {
-        super::clip_stretch_input::store(s, id, db);
-    }
     super::clip::clear_legacy_warp(s, id);
     s.edit.values.remove(&format!("clip.len0.{}", id.0));
     store(s, id, encoded);
     s.edit.flags.insert(rendered_key(id));
-    replace(s, track, next);
     Ok(())
 }
 
@@ -767,6 +825,7 @@ pub(super) fn reset(e: &mut Engine, p: &Value) -> Result<Value> {
             warp.target_length = warp.source.length;
             warp.rendered = None;
             warp.exterior_events = [None; 2];
+            warp.follow = None;
             (next, Some(encode(&warp, RESET)?))
         }
         None => (reset_legacy(s, clip)?, None),
@@ -775,6 +834,7 @@ pub(super) fn reset(e: &mut Engine, p: &Value) -> Result<Value> {
 
     let id = clip.id;
     let s = e.session_mut();
+    soundcraft_model::elastic_playback::clear(&mut s.edit, id);
     super::clip::clear_legacy_warp(s, id);
     s.edit.values.remove(&format!("clip.len0.{}", id.0));
     if let Some(encoded) = retained {

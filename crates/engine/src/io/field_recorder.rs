@@ -5,19 +5,26 @@ use serde::{Deserialize, Serialize};
 use soundcraft_model::{Session, SourceId};
 use std::collections::BTreeMap;
 
+mod alternates;
 mod conform;
 mod matching;
+pub(crate) use alternates::expand_field_recorder_takes;
+pub use alternates::{FieldRecorderTimecodeTake, FieldRecorderTimecodeTakes, field_recorder_timecode_takes};
 pub(crate) use conform::expand_field_recorder;
 pub(crate) use matching::replace_field_recorder_channel;
-pub use matching::{FieldRecorderChannel, FieldRecorderMatches, FieldRecorderRecording, field_recorder_matches};
+pub use matching::{
+    FieldRecorderChannel, FieldRecorderCriteria, FieldRecorderMatches, FieldRecorderRecording, field_recorder_matches, field_recorder_matches_with,
+};
 
 pub(super) const MAX_IXML_BYTES: usize = 256 * 1024;
 const MAX_SAVED_BYTES: usize = 64 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldRecorderMetadata {
     pub scene: Option<String>,
     pub take: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roll: Option<String>,
     /// Channel names indexed by their one-based position in the audio file.
     pub channels: BTreeMap<u16, String>,
     /// Distinguishes midnight samples from a source without a stored BWF reference.
@@ -81,26 +88,31 @@ pub(super) fn parse_ixml(xml: &[u8], channels: u16) -> Option<FieldRecorderMetad
     }
     let scene = field(&root, "SCENE");
     let take = field(&root, "TAKE");
+    let roll = field(&root, "TAPE").or_else(|| field(&root, "SOUND_ROLL"));
     let mut names = BTreeMap::new();
     if let Some(track_list) = root.child("TRACK_LIST") {
         for track in track_list.children("TRACK") {
             // INTERLEAVE_INDEX describes the position in this file. CHANNEL_INDEX can instead
             // identify an input on a recorder with more inputs than the written file.
-            let position = track.child_text("INTERLEAVE_INDEX").or_else(|| track.child_text("CHANNEL_INDEX"));
-            if let Some(index) = position.and_then(|text| text.trim().parse::<u16>().ok()).filter(|index| (1..=channels).contains(index))
+            if let Some(index) = ixml_channel_index(track).filter(|index| (1..=channels).contains(index))
                 && let Some(name) = field(track, "NAME")
             {
                 names.entry(index).or_insert(name);
             }
         }
     }
-    (scene.is_some() || take.is_some() || !names.is_empty()).then_some(FieldRecorderMetadata {
+    (scene.is_some() || take.is_some() || roll.is_some() || !names.is_empty()).then_some(FieldRecorderMetadata {
         scene,
         take,
+        roll,
         channels: names,
         has_sync_reference: false,
         extracted_channel: false,
     })
+}
+
+pub(super) fn ixml_channel_index(track: &El) -> Option<u16> {
+    track.child_text("INTERLEAVE_INDEX").or_else(|| track.child_text("CHANNEL_INDEX"))?.trim().parse().ok()
 }
 
 fn field(element: &El, name: &str) -> Option<String> {
@@ -139,6 +151,7 @@ mod tests {
         let expected = FieldRecorderMetadata {
             scene: Some("37B & 38".into()),
             take: Some("04".into()),
+            roll: None,
             channels: [(1, "Long Boom".into()), (2, "Close Lav".into())].into(),
             has_sync_reference: false,
             extracted_channel: false,

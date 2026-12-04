@@ -3,7 +3,7 @@ use soundcraft_model::object_presentation::{self, ObjectPresentation};
 use soundcraft_model::surround_divergence::SurroundDivergence;
 use soundcraft_model::surround_path::{self, Mode, SurroundPath};
 use soundcraft_model::{
-    INSERT_SLOTS, plugin_aux, sidechain,
+    INSERT_SLOTS, output_fanout, plugin_aux, sidechain,
     spatial_cluster::{self, SpatialCluster},
 };
 use soundcraft_model::{
@@ -18,8 +18,12 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct RouteSettings {
     sends: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
+    stereo_send_pan_links: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
     inputs: HashSet<TrackId>,
     outputs: HashSet<TrackId>,
+    additional_outputs: HashMap<TrackId, Vec<Route>>,
+    printed_mono: HashSet<TrackId>,
+    forced_monitor_compensation: HashSet<TrackId>,
     surround_lfe_only: HashSet<TrackId>,
     spatial_clusters: HashMap<TrackId, SpatialCluster>,
     height_modes: HashMap<TrackId, HeightMode>,
@@ -38,10 +42,26 @@ impl RouteSettings {
         for (track, slot) in soundcraft_model::inactive_send_slots(&s.edit) {
             self.sends.entry(track).or_default()[slot] = true;
         }
+        self.stereo_send_pan_links.clear();
+        for (track, slot) in soundcraft_model::stereo_send_pan_links(&s.edit) {
+            self.stereo_send_pan_links.entry(track).or_default()[slot] = true;
+        }
         self.inputs.clear();
         self.inputs.extend(soundcraft_model::inactive_inputs(&s.edit));
         self.outputs.clear();
         self.outputs.extend(soundcraft_model::inactive_outputs(&s.edit));
+        self.printed_mono.clear();
+        self.printed_mono.extend(output_fanout::printed_mono_tracks(&s.edit));
+        self.additional_outputs.clear();
+        for (id, route) in output_fanout::entries(&s.edit) {
+            if s.track(id).is_some_and(|track| output_fanout::supports(track) && track.mixer.output != route)
+                && (route == Route::Main || matches!(route, Route::Bus(bus) if s.bus(bus).is_some()))
+            {
+                self.additional_outputs.entry(id).or_default().push(route);
+            }
+        }
+        self.forced_monitor_compensation.clear();
+        self.forced_monitor_compensation.extend(soundcraft_model::forced_monitor_compensation(&s.edit));
         self.surround_lfe_only.clear();
         self.surround_lfe_only.extend(soundcraft_model::surround_lfe_only_tracks(&s.edit));
         self.plugin_aux.clear();
@@ -107,8 +127,24 @@ impl RouteSettings {
         self.sends.get(&track).copied().unwrap_or_default()
     }
 
+    pub(crate) fn stereo_send_pan_links(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
+        self.stereo_send_pan_links.get(&track).copied().unwrap_or_default()
+    }
+
     pub(crate) fn output(&self, track: TrackId) -> bool {
         self.outputs.contains(&track)
+    }
+
+    pub(crate) fn direct_outputs<'a>(&'a self, track: &'a Track) -> impl Iterator<Item = &'a Route> + 'a {
+        std::iter::once(&track.mixer.output).chain(self.additional_outputs.get(&track.id).into_iter().flatten())
+    }
+
+    pub(crate) fn printed_mono(&self, track: TrackId) -> bool {
+        self.printed_mono.contains(&track)
+    }
+
+    pub(crate) fn force_monitor_compensation(&self, track: TrackId) -> bool {
+        self.forced_monitor_compensation.contains(&track)
     }
 
     pub(crate) fn input(&self, track: TrackId) -> bool {
@@ -187,13 +223,30 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         b.id.hash(&mut h);
         b.format.hash(&mut h);
     }
+    for output in &s.outputs {
+        (output.name.as_str(), output.first_channel, output.format).hash(&mut h);
+    }
     s.main_format().hash(&mut h);
+    if let Some(mode) = solo_listen(s) {
+        mode.hash(&mut h);
+        listen_format(s).hash(&mut h);
+    }
     for slot in soundcraft_model::inactive_send_slots(&s.edit) {
         slot.hash(&mut h);
+    }
+    "stereo_send_pan_links".hash(&mut h);
+    for link in soundcraft_model::stereo_send_pan_links(&s.edit) {
+        link.hash(&mut h);
     }
     "inactive_inputs".hash(&mut h);
     for track in soundcraft_model::inactive_inputs(&s.edit) {
         track.hash(&mut h);
+    }
+    for track in output_fanout::printed_mono_tracks(&s.edit) {
+        track.hash(&mut h);
+    }
+    for entry in output_fanout::entries(&s.edit) {
+        entry.hash(&mut h);
     }
     "inactive_outputs".hash(&mut h);
     for track in soundcraft_model::inactive_outputs(&s.edit) {
@@ -201,6 +254,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     }
     "surround_lfe_only".hash(&mut h);
     for track in soundcraft_model::surround_lfe_only_tracks(&s.edit) {
+        track.hash(&mut h);
+    }
+    "forced_monitor_compensation".hash(&mut h);
+    for track in soundcraft_model::forced_monitor_compensation(&s.edit) {
         track.hash(&mut h);
     }
     "ignored_reported_delays".hash(&mut h);
@@ -350,9 +407,9 @@ fn acyclic_aux_depths(s: &Session, auxes: &[usize], inactive: &RouteSettings) ->
 
 fn aux_output_busses<'a>(t: &'a Track, inactive: &'a RouteSettings) -> impl Iterator<Item = BusId> + 'a {
     let mask = inactive.sends(t.id);
-    (!inactive.output(t.id))
-        .then_some(&t.mixer.output)
-        .into_iter()
+    inactive
+        .direct_outputs(t)
+        .filter(move |_| !inactive.output(t.id))
         .chain(
             t.mixer
                 .sends
@@ -405,7 +462,8 @@ pub(crate) fn receives_solo(s: &Session, t: &Track) -> bool {
         return false;
     }
     s.tracks.iter().any(|source| {
-        ((source.mixer.output == Route::Bus(*b) && !soundcraft_model::inactive_outputs(&s.edit).any(|track| track == source.id))
+        ((!soundcraft_model::inactive_outputs(&s.edit).any(|track| track == source.id)
+            && (source.mixer.output == Route::Bus(*b) || output_fanout::additional(&s.edit, source.id).any(|route| route == Route::Bus(*b))))
             || source.mixer.sends.iter().enumerate().any(|(slot, send)| {
                 send.as_ref().is_some_and(|send| send.target == Route::Bus(*b))
                     && !soundcraft_model::inactive_send_slots(&s.edit).any(|inactive| inactive == (source.id, slot))
@@ -420,8 +478,26 @@ fn soloed(s: &Session, t: &Track) -> bool {
 }
 
 /// `t` makes the solo: it plays and is soloed, by itself or through its VCA. A VCA passes no audio, so it is no source.
-fn solo_source(s: &Session, t: &Track) -> bool {
+pub(crate) fn solo_source(s: &Session, t: &Track) -> bool {
     !t.inactive && t.kind != TrackKind::Vca && soloed(s, t)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FaderListen {
+    After,
+    Before,
+}
+
+pub(crate) fn solo_listen(session: &Session) -> Option<FaderListen> {
+    match session.edit.solo_mode.split('+').next() {
+        Some("afl") => Some(FaderListen::After),
+        Some("pfl") => Some(FaderListen::Before),
+        _ => None,
+    }
+}
+
+pub(crate) fn listen_format(session: &Session) -> soundcraft_model::ChannelFormat {
+    soundcraft_model::renderer_monitor::bus(session).map_or_else(|| session.main_format(), |bus| bus.format)
 }
 
 /// The solo is on: a track makes it ([`solo_source`]). A soloed VCA with no members solos nothing.
@@ -437,7 +513,7 @@ pub(crate) fn solo_muted(s: &Session, t: &Track, any_solo: bool) -> bool {
 
 /// [`solo_muted`] for displays, such as the implied-mute shade of a track's Mute key.
 pub fn solo_mutes(s: &Session, t: &Track) -> bool {
-    solo_muted(s, t, any_solo(s))
+    solo_listen(s).is_none() && solo_muted(s, t, any_solo(s))
 }
 
 #[cfg(test)]

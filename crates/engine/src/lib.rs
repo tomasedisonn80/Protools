@@ -27,6 +27,8 @@ mod midi_mirror;
 pub mod no_input;
 pub mod score;
 pub mod session_metadata;
+mod pending_audio_imports;
+pub use pending_audio_imports::PendingAudioImport;
 pub mod shared_project;
 pub mod tap_tempo;
 pub mod tempo_draw;
@@ -296,6 +298,9 @@ pub struct Engine {
     pub journal: std::collections::VecDeque<(String, Value)>,
     /// Path of the session file, if saved.
     pub path: Option<String>,
+    /// Shared cache use is held while this document is open.
+    shared_cache_lease: Option<io::CheckedFile>,
+    pending_audio_imports: Vec<PendingAudioImport>,
     /// Revision counter; bumps on every document change but zoom/scroll (UI caches key on it).
     pub revision: u64,
     dirty: bool,
@@ -334,6 +339,7 @@ impl Engine {
         install_panic_hook();
         no_input::upgrade_legacy_inputs(&mut session);
         soundcraft_model::header_selection::initialize(&mut session.edit);
+        let pending_audio_imports = pending_audio_imports::take(&mut session);
         let doc = Arc::new(session);
         Engine {
             saved: Arc::clone(&doc),
@@ -349,6 +355,8 @@ impl Engine {
             deck: deck::DeckControl::default(),
             journal: std::collections::VecDeque::new(),
             path: None,
+            shared_cache_lease: None,
+            pending_audio_imports,
             revision: 1,
             dirty: false,
             dirty_at: Cell::new((0, false)),
@@ -406,7 +414,7 @@ impl Engine {
             self.take_serial_deck_offline();
         }
         let clock = deck::DeckClock::from(self.session());
-        let available = available && !self.online_midi_clock_configured();
+        let available = available && !self.online_timecode_configured();
         let accept_remote = available && !self.transport.recording;
         let stopped_clock = (accept_remote && !self.transport.playing).then_some(clock);
         let arms = self.deck.forward_remote(accept_remote, stopped_clock, &mut self.transport_requests);
@@ -487,11 +495,12 @@ impl Engine {
     }
 
     pub fn deck_auto_edit_permitted(&self, policy: u64) -> bool {
-        cmd::serial_deck_online(self.session()) && !self.online_midi_clock_configured() && self.deck.permits_auto_edit(policy)
+        cmd::serial_deck_online(self.session()) && !self.online_timecode_configured() && self.deck.permits_auto_edit(policy)
     }
 
-    fn online_midi_clock_configured(&self) -> bool {
-        self.session().edit.flag("options.transport_online") && cmd::midi_timecode_source(self.session()).is_some()
+    fn online_timecode_configured(&self) -> bool {
+        self.session().edit.flag("options.transport_online")
+            && (cmd::midi_timecode_source(self.session()).is_some() || soundcraft_model::linear_timecode_input::source(self.session()).is_some())
     }
 
     pub fn session_arc(&self) -> Arc<Session> {
@@ -523,6 +532,8 @@ impl Engine {
     /// Replace the whole document (open / new); clears history. A session saved before "no
     /// input" existed is upgraded ([`no_input::upgrade_legacy_inputs`]).
     pub fn replace_session(&mut self, mut s: Session) {
+        self.shared_cache_lease = None;
+        self.pending_audio_imports = pending_audio_imports::take(&mut s);
         self.cancel_deck_transport();
         self.use_local_deck_transport();
         no_input::upgrade_legacy_inputs(&mut s);
@@ -540,6 +551,11 @@ impl Engine {
         self.video_timing.clear();
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
+    }
+
+    /// Hand off the pending requests read from the last native session to a desktop scheduler.
+    pub fn take_pending_audio_imports(&mut self) -> Vec<PendingAudioImport> {
+        std::mem::take(&mut self.pending_audio_imports)
     }
 
     /// Number of controls in the current automation snapshot.
@@ -733,6 +749,7 @@ impl Engine {
             let result = (spec.run)(self, params)?;
             if !Arc::ptr_eq(&before, &self.doc) {
                 midi_mirror::reconcile(self, &before, id)?;
+                cmd::clip_warp::tempo::reconcile(self, &before, id)?;
             }
             Ok(result)
         }));
@@ -749,7 +766,9 @@ impl Engine {
         let mut protected_edit_rejected = false;
         let result = result.and_then(|value| {
             let s = &self.doc;
-            if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close")
+            let replaces_document =
+                shared_project::replaces_session(id) || matches!(id, "session.open" | "session.new" | "session.revert" | "session.close");
+            if !replaces_document
                 && !Arc::ptr_eq(&before, s)
                 && s.has_beat_anchors()
                 && (s.tempo != before.tempo || s.sample_rate != before.sample_rate)
@@ -757,7 +776,8 @@ impl Engine {
             {
                 return Err(cmd::bad(id, "this edit would detach a saved beat anchor"));
             }
-            if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close" | "session.save" | "session.save_as")
+            if !replaces_document
+                && !matches!(id, "session.save" | "session.save_as")
                 && !Arc::ptr_eq(&before, s)
                 && let Some(reason) = io::freeze::invalidated(&before, s).or_else(|| cmd::locked_picture_edit(&before, s))
             {

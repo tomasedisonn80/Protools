@@ -1,9 +1,9 @@
 //! Subtractive Synth: 16-voice polyphonic, two PolyBLEP oscillators, resonant state-variable
-//! filter (TPT form) with its own ADSR, amp ADSR, optional glide.
+//! filter (TPT form) with its own ADSR, amp ADSR, optional glide, noise, and a sub oscillator.
 
 use crate::osc::{Osc, Waveform};
 use crate::params::{Params, choice, lin, log, param_plumbing, toggle};
-use crate::util::{Lfo, Smoother, frames_in, ms_to_samples, note_hz, sane_channels, sane_sr, sort_events};
+use crate::util::{Lfo, Rng, Smoother, frames_in, ms_to_samples, note_hz, sane_channels, sane_sr, sort_events};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Transport, Unit, db_to_gain};
 
 mod arpeggiator;
@@ -133,8 +133,15 @@ const ARP_ENABLE: usize = LFO_PHASE + 1;
 const ARP_ORDER: usize = LFO_PHASE + 2;
 const ARP_DIVISION: usize = LFO_PHASE + 3;
 const ARP_GATE: usize = LFO_PHASE + 4;
+const NOISE_LEVEL: usize = ARP_GATE + 1;
+const SUB_LEVEL: usize = NOISE_LEVEL + 1;
+const SAW_STACK: usize = SUB_LEVEL + 1;
+const SAW_STACK_CHOICES: &[&str] = &["Single Saw", "3 Saws", "5 Saws", "7 Saws"];
+// The widest pair is present in every stack. Larger stacks fill in 16- and 8-cent pairs.
+const SAW_DETUNE: [f32; 6] = [0.9862327, 1.0139595, 0.9908006, 1.0092849, 0.9953897, 1.0046316];
+const SAW_PHASES: [f32; 6] = [1.0 / 3.0, 2.0 / 3.0, 1.0 / 5.0, 4.0 / 5.0, 1.0 / 7.0, 6.0 / 7.0];
 
-static SYNTH_PARAMS: [ParamInfo; ARP_GATE + 1] = [
+static SYNTH_PARAMS: [ParamInfo; SAW_STACK + 1] = [
     choice("osc1_wave", "Osc 1", WAVES, 0),
     choice("osc2_wave", "Osc 2", WAVES, 0),
     lin("osc2_semitones", "Osc 2 Pitch", -24.0, 24.0, 0.0, Unit::Semitones),
@@ -176,6 +183,9 @@ static SYNTH_PARAMS: [ParamInfo; ARP_GATE + 1] = [
     choice("arp_order", "Arpeggiator Order", ARP_ORDERS, 0),
     choice("arp_division", "Arpeggiator Subdivision", LFO_DIVISIONS, 3),
     lin("arp_gate", "Arpeggiator Gate", 1.0, 100.0, 50.0, Unit::Percent),
+    lin("noise_level", "Noise Level", 0.0, 100.0, 0.0, Unit::Percent),
+    lin("sub_level", "Sub Oscillator Level", 0.0, 100.0, 0.0, Unit::Percent),
+    choice("saw_stack", "Osc 1 Saw Stack", SAW_STACK_CHOICES, 0),
 ];
 
 pub static SYNTH_INFO: PluginInfo = PluginInfo {
@@ -308,7 +318,10 @@ struct Voice {
     freq: f32,
     target: f32,
     osc1: Osc,
+    saw_stack: [Osc; SAW_DETUNE.len()],
     osc2: Osc,
+    sub: Osc,
+    noise: Rng,
     mod_lfo: Lfo,
     amp: Adsr,
     filt: Adsr,
@@ -329,7 +342,10 @@ impl Voice {
             freq: 440.0,
             target: 440.0,
             osc1: Osc::new(seed),
+            saw_stack: [Osc::new(seed); SAW_DETUNE.len()],
             osc2: Osc::new(seed.wrapping_mul(7919)),
+            sub: Osc::new(seed),
+            noise: Rng::new(seed ^ 0xA3C5_9AC3),
             mod_lfo: Lfo::new(),
             amp: Adsr::new(),
             filt: Adsr::new(),
@@ -374,6 +390,10 @@ pub struct SubtractiveSynth {
     counter: u64,
     level: Smoother,
     cutoff: Smoother,
+    noise_level: Smoother,
+    sub_level: Smoother,
+    saw_voices: usize,
+    saw_gain: f32,
     sustain: bool,
     bend: f32,
     expression: [Expression; 16],
@@ -407,6 +427,10 @@ impl SubtractiveSynth {
             counter: 0,
             level: Smoother::new(0.5),
             cutoff: Smoother::new(2000.0),
+            noise_level: Smoother::new(0.0),
+            sub_level: Smoother::new(0.0),
+            saw_voices: 0,
+            saw_gain: 1.0,
             sustain: false,
             bend: 1.0,
             expression: Default::default(),
@@ -427,6 +451,10 @@ impl SubtractiveSynth {
         self.glide_coef = if glide < 0.5 { 0.0 } else { crate::util::time_coef(glide / 3.0, sr) };
         self.level.set(db_to_gain(v(19)));
         self.cutoff.set(v(5));
+        self.noise_level.set(v(NOISE_LEVEL) * 0.01);
+        self.sub_level.set(v(SUB_LEVEL) * 0.01);
+        self.saw_voices = if wave(self.p.choice(0)) == Waveform::Saw { self.p.choice(SAW_STACK) * 2 } else { 0 };
+        self.saw_gain = ((1 + self.saw_voices) as f32).sqrt().recip();
         self.matrix.update(&self.p, MOD_FIRST);
         let division = (self.p.choice(LFO_MODE) == 1).then(|| self.p.choice(LFO_DIVISION));
         self.mod_lfo.configure(v(LFO_RATE), division, self.p.choice(LFO_RESTART_MODE) == 1, v(LFO_PHASE), sr);
@@ -474,7 +502,11 @@ impl SubtractiveSynth {
             v.freq = if was_active && glide { v.freq } else { start };
             if !was_active {
                 v.osc1.reset();
+                for (oscillator, phase) in v.saw_stack.iter_mut().zip(SAW_PHASES) {
+                    oscillator.phase = phase;
+                }
                 v.osc2.phase = 0.37;
+                v.sub.reset();
                 v.svf = Svf::default();
             }
             v.mod_lfo.reset();
@@ -609,6 +641,8 @@ impl SubtractiveSynth {
         let k = 2.0 - 1.95 * (self.p.v(6) / 100.0);
         let env_oct = self.p.v(7) / 100.0 * 6.0;
         let cutoff = self.cutoff.next();
+        let noise_level = self.noise_level.next();
+        let sub_level = self.sub_level.next();
         let nyq = sr * 0.45;
         let master = self.expression[0];
         let audible = self.matrix.uses_lfo();
@@ -631,10 +665,23 @@ impl SubtractiveSynth {
             let bend = self.bend * master.bend * member.bend;
             // Full-scale modulation is one octave of pitch or four octaves of cutoff.
             let bend = if pitch == 0.0 { bend } else { bend * 2.0f32.powf(pitch.clamp(-4.0, 4.0)) };
-            let s1 = v.osc1.next(w1, v.freq * bend / sr);
+            let increment = v.freq * bend / sr;
+            let mut s1 = v.osc1.next(w1, increment);
+            if self.saw_voices != 0 {
+                for (oscillator, detune) in v.saw_stack.iter_mut().zip(SAW_DETUNE).take(self.saw_voices) {
+                    s1 += oscillator.next(Waveform::Saw, increment * detune);
+                }
+                s1 *= self.saw_gain;
+            }
             let s2 = v.osc2.next(w2, v.freq * bend * ratio2 / sr);
             let mix = (mix + oscillator_mix).clamp(0.0, 1.0);
-            let raw = s1 * (1.0 - mix) + s2 * mix;
+            let mut raw = s1 * (1.0 - mix) + s2 * mix;
+            if noise_level > 0.0 {
+                raw += v.noise.bipolar() * noise_level;
+            }
+            if sub_level > 0.0 {
+                raw += v.sub.next(Waveform::Sine, v.freq * bend * 0.5 / sr) * sub_level;
+            }
             let fc = (cutoff * master.timbre * member.timbre * 2f32.powf(env_oct * fe + 4.0 * filter)).clamp(20.0, nyq);
             let g = (std::f32::consts::PI * fc / sr).tan();
             let y = v.svf.process(raw, g, k, filter_type);
@@ -652,6 +699,8 @@ impl Plugin for SubtractiveSynth {
         self.ch = sane_channels(channels);
         self.level.set_time(20.0, self.sr);
         self.cutoff.set_time(20.0, self.sr);
+        self.noise_level.set_time(20.0, self.sr);
+        self.sub_level.set_time(20.0, self.sr);
         self.update();
         self.reset();
     }
@@ -664,6 +713,8 @@ impl Plugin for SubtractiveSynth {
         self.last_freq = None;
         self.level.snap();
         self.cutoff.snap();
+        self.noise_level.snap();
+        self.sub_level.snap();
         self.sustain = false;
         self.bend = 1.0;
         self.expression = Default::default();

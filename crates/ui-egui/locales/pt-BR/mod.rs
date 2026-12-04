@@ -1,6 +1,61 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "An instrument return kept its recorded timing because its delay changed or could not be measured." => "O retorno do instrumento manteve o tempo gravado porque seu atraso mudou ou não pôde ser medido.",
+        "Elastic Audio for {}" => "Áudio elástico para {}",
+        "Audio Imports" => "Importações de áudio",
+        "Some saved audio imports could not resume. Reopen the session when the files are available." => "Não foi possível retomar algumas importações de áudio salvas. Reabra a sessão quando os arquivos estiverem disponíveis.",
+        "The audio import needs a valid absolute path." => "A importação de áudio precisa de um caminho absoluto válido.",
+        "Copy Object Position Automation" => "Copiar automação da posição do objeto",
+        "Left–Right" => "Esquerda–direita",
+        "Front–Back" => "Frente–trás",
+        "Height" => "Altura",
+        "Select Parameter" => "Selecionar parâmetro",
+        "Copying replaces the destination curves." => "A cópia substitui as curvas de destino.",
+        "Copy to Track" => "Copiar para a faixa",
+        "Copy to Plug-in" => "Copiar para o plug-in",
+        "Snap to {speaker}" => "Ajustar para {speaker}",
+        "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => {
+            "Arraste para posicionar · Shift e arraste: um eixo · Alt e arraste: divergência · Clique duplo: centro frontal"
+        }
+        "Ambisonic components for {path}" => "Componentes ambissônicos de {path}",
+        "Hardware Output {channel}" => "Saída de hardware {channel}",
+        "LTC Input Channel" => "Canal de entrada LTC",
+        "LTC Output Channel" => "Canal de saída LTC",
+        "LTC input supports timecode rates through 30 fps." => "A entrada LTC aceita taxas de timecode de até 30 fps.",
+        "LTC supports timecode rates through 30 fps." => "O LTC aceita taxas de timecode de até 30 fps.",
+        "Linear Timecode Input" => "Entrada de timecode linear",
+        "Linear Timecode Output" => "Saída de timecode linear",
+        "Linear Timecode synchronized at {address}" => "Timecode linear sincronizado em {address}",
+        "Picture reference locked at {address}" => "Referência de vídeo sincronizada em {address}",
+        "Reserves the hardware channel during playback." => "Reserva o canal de hardware durante a reprodução.",
+        "The selected LTC input channel is unavailable." => "O canal de entrada LTC selecionado está indisponível.",
+        "The selected LTC output channel is unavailable." => "O canal de saída LTC selecionado está indisponível.",
+        "Use Linear Timecode for Online Transport" => "Usar timecode linear para o transporte on-line",
+        "Add {}" => "Adicionar {}",
+        "Alt-drag to warp within the time selection" => "Alt e arraste para deformar dentro da seleção de tempo",
+        "Channel {channel} — {name}" => "Canal {channel} — {name}",
+        "Clear {} Local Cache…" => "Limpar o cache local de {}…",
+        "Cleared the local cache for {}." => "O cache local de {} foi limpo.",
+        "Promote to Warp Anchor" => "Converter em ponto de deformação",
+        "Remove the local working copies and synchronized media for {}?" => "Remover as cópias de trabalho locais e as mídias sincronizadas de {}?",
+        "Restore {} from Share" => "Restaurar {} do compartilhamento",
+        "Roll {roll}" => "Rolo {roll}",
+        "Source offset: {} samples" => "Deslocamento na origem: {} amostras",
+        "Delivery Groups" => "Grupos de entrega",
+        "Delivery Group" => "Grupo de entrega",
+        "New Group" => "Novo grupo",
+        "Group Name" => "Nome do grupo",
+        "Render Layout" => "Configuração do render",
+        "Render Delivery Group" => "Renderizar grupo de entrega",
+        "Hardware Outputs" => "Saídas físicas",
+        "Output Path Name" => "Nome do caminho de saída",
+        "First Device Channel" => "Primeiro canal do dispositivo",
+        "Add Stereo Output" => "Adicionar saída estéreo",
+        "Follow Main Pan" => "Seguir pan principal",
+        "Force" => "Forçar",
+        "Force delay compensation while monitoring {}" => "Forçar a compensação de atraso ao monitorar {}",
+        "Force Monitor Delay Compensation" => "Forçar a compensação de atraso de monitoramento",
         "Edit note for {}" => "Editar nota de {}",
         "Editing note for {name}" => "Editando nota de {name}",
         "Event Confidence" => "Confiança do evento",
@@ -20,11 +75,15 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Channels: {}" => "Canais: {}",
         "{channel} — {name}" => "{channel} — {name}",
         "Online recording canceled" => "Gravação online cancelada",
-        "Choose a MIDI Timecode source before starting online recording" => "Escolha uma fonte de código de tempo MIDI antes de iniciar a gravação online",
+        "Choose a MIDI Timecode source before starting online recording" => {
+            "Escolha uma fonte de código de tempo MIDI antes de iniciar a gravação online"
+        }
         "Record-enable a track before starting online recording" => "Arme uma faixa antes de iniciar a gravação online",
         "Select a non-empty timeline range for online recording" => "Selecione um intervalo não vazio na linha do tempo para gravar online",
         "Waiting for moving MIDI Timecode to start recording" => "Aguardando código de tempo MIDI em movimento para gravar",
-        "Online recording canceled because its timecode settings changed" => "Gravação online cancelada porque as configurações de código de tempo mudaram",
+        "Online recording canceled because its timecode settings changed" => {
+            "Gravação online cancelada porque as configurações de código de tempo mudaram"
+        }
         "Locked to MIDI Timecode. Waiting for the selected record start." => "Sincronizado ao código de tempo MIDI. Aguardando o início selecionado.",
         "MIDI Timecode passed the selected record start" => "O código de tempo MIDI passou do início de gravação selecionado",
         "Recording in sync with MIDI Timecode" => "Gravando em sincronia com o código de tempo MIDI",
@@ -77,6 +136,42 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Open a shared project to manage its versions." => "Abra um projeto compartilhado para gerenciar as versões.",
         "Active Version" => "Versão ativa",
         "Restore {}" => "Restaurar {}",
+        "Shared Project Checkpoints..." => "Pontos de controle de projetos compartilhados...",
+        "Shared Project Checkpoints" => "Pontos de controle de projetos compartilhados",
+        "Open a shared project to manage its checkpoints." => "Abra um projeto compartilhado para gerenciar seus pontos de controle.",
+        "Show All Versions" => "Mostrar todas as versões",
+        "Milestone Name" => "Nome do marco",
+        "Save Version Milestone" => "Salvar marco da versão",
+        "Saved milestone {}" => "Marco {} salvo",
+        "Keep {} automatic checkpoints for this version." => "Manter {} pontos de controle automáticos para esta versão.",
+        "Apply Automatic Retention" => "Aplicar retenção automática",
+        "Expired {} automatic checkpoint(s)" => "Pontos de controle automáticos removidos: {}",
+        "Restore Milestone {}" => "Restaurar marco {}",
+        "Restore Automatic Checkpoint {}" => "Restaurar ponto de controle automático {}",
+        "Restored milestone {}" => "Marco {} restaurado",
+        "Restored automatic checkpoint." => "Ponto de controle automático restaurado.",
+        "Restore Version Checkpoint" => "Restaurar ponto de controle da versão",
+        "Apply Version Checkpoint Retention" => "Aplicar retenção de pontos de controle da versão",
+        "Rename {}" => "Renomear {}",
+        "Save Version Name" => "Salvar nome da versão",
+        "Renamed version to {}" => "Versão renomeada para {}",
+        "Rename Shared Project Version" => "Renomear versão do projeto compartilhado",
+        "Save as Shared Project" => "Salvar como projeto compartilhado",
+        "Export Standalone Copy" => "Exportar cópia independente",
+        "Project Name" => "Nome do projeto",
+        "Shared Project Folder" => "Pasta do projeto compartilhado",
+        "Choose Share Folder…" => "Escolher pasta compartilhada…",
+        "Standalone Copy Folder" => "Pasta da cópia independente",
+        "Choose Export Folder…" => "Escolher pasta de exportação…",
+        "Save Shared Project" => "Salvar projeto compartilhado",
+        "Exported standalone copy to {}" => "Cópia independente exportada para {}",
+        "Save as Shared Project..." => "Salvar como projeto compartilhado...",
+        "Export Standalone Copy..." => "Exportar cópia independente...",
+        "Import Tracks from {}" => "Importar faixas de {}",
+        "Choose tracks to copy into this session." => "Escolha as faixas para copiar nesta sessão.",
+        "Import Selected Tracks" => "Importar faixas selecionadas",
+        "Back" => "Voltar",
+        "Imported {} version track(s)" => "Faixas importadas da versão: {}",
         "Version Name" => "Nome da versão",
         "Save Named Version" => "Salvar versão nomeada",
         "Saved version {}" => "Versão {} salva",
@@ -99,9 +194,21 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Quality preset" => "Predefinição de qualidade",
         "{rate} kbit/s CBR" => "{rate} kbit/s CBR",
         "Choose a bitrate compatible with the MP3 sample rate." => "Escolha uma taxa de bits compatível com a taxa de amostragem do MP3.",
+        "Direct Output Assignments" => "Atribuições de saída direta",
+        "{} +{}" => "{} +{}",
         "Matching Alternate Takes" => "Tomadas alternativas correspondentes",
         "Replace with Matching Alternate Take" => "Substituir pela tomada alternativa correspondente",
         "{} — {} (rating {}/5)" => "{} — {} (avaliação {}/5)",
+        "Session Launcher" => "Seletor de sessões",
+        "New Session…" => "Nova sessão…",
+        "Open Session…" => "Abrir sessão…",
+        "I/O Profile" => "Perfil de E/S",
+        "Session defaults" => "Padrões da sessão",
+        "Choose I/O Profile…" => "Escolher perfil de E/S…",
+        "Export I/O Profile..." => "Exportar perfil de E/S...",
+        "Import I/O Profile..." => "Importar perfil de E/S...",
+        "I/O profile exported." => "Perfil de E/S exportado.",
+        "I/O profile imported." => "Perfil de E/S importado.",
         "Clip Group" => "Grupo de clipes",
         "At 0% for {name}" => "Em 0% para {name}",
         "At 100% for {name}" => "Em 100% para {name}",
@@ -129,7 +236,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "MIDI Device Definition" => "Definição de dispositivo MIDI",
         "MIDI Bank" => "Banco MIDI",
         "MIDI Program" => "Programa MIDI",
-        "Import a MIDI device definition from Setup to choose named patches." => "Importe uma definição de dispositivo MIDI na Configuração para escolher timbres por nome.",
+        "Import a MIDI device definition from Setup to choose named patches." => {
+            "Importe uma definição de dispositivo MIDI na Configuração para escolher timbres por nome."
+        }
         "Choose playback storage outside the transfer-only folder." => "Escolha um local de reprodução fora da pasta exclusiva para transferências.",
         "Delay Send (%) for Pad {note}" => "Envio de atraso (%) do pad {note}",
         "{count} · {rate} fps" => "{count} · {rate} fps",
@@ -171,7 +280,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pan (%) for Pad {note}" => "Panorama (%) do pad {note}",
         "Velocity for Pad {note}" => "Velocidade do pad {note}",
         "Defer media work during playback" => "Adiar tarefas de mídia durante a reprodução",
-        "Pause media copies and Workspace indexing while the session plays or records." => "Pausa as cópias de mídia e a indexação do Workspace enquanto a sessão reproduz ou grava.",
+        "Pause media copies and Workspace indexing while the session plays or records." => {
+            "Pausa as cópias de mídia e a indexação do Workspace enquanto a sessão reproduz ou grava."
+        }
         "Share Object Audio" => "Compartilhar áudio do objeto",
         "Make Metadata Controller" => "Tornar controlador dos metadados",
         "Object Metadata Controller" => "Controlador dos metadados do objeto",
@@ -184,9 +295,13 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Step Settings for Pad {note}" => "Configurações de passo do pad {note}",
         "Import Renderer Inputs" => "Importar entradas do renderizador",
         "Imported {count} renderer inputs" => "{count} entradas do renderizador importadas",
-        "Skipped renderer input {name} because its name or address is already used" => "A entrada {name} foi ignorada porque o nome ou endereço já está em uso",
+        "Skipped renderer input {name} because its name or address is already used" => {
+            "A entrada {name} foi ignorada porque o nome ou endereço já está em uso"
+        }
         "Renderer does not support the session sample rate of {rate} Hz" => "O renderizador não aceita a taxa de amostragem da sessão de {rate} Hz",
-        "Renderer does not support the session timecode rate of {rate} fps" => "O renderizador não aceita a taxa de código de tempo da sessão de {rate} fps",
+        "Renderer does not support the session timecode rate of {rate} fps" => {
+            "O renderizador não aceita a taxa de código de tempo da sessão de {rate} fps"
+        }
         "Renderer accepts the session rates" => "O renderizador aceita as taxas da sessão",
         "Renderer Endpoint" => "Endereço do renderizador",
         "Disconnect Renderer" => "Desconectar renderizador",
@@ -253,7 +368,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Step {step} for Pad {note}" => "Passo {step} do pad {note}",
         "Recording the remote Auto Edit range" => "Gravando o intervalo remoto de edição automática",
         "Import Volume Automation" => "Importar automação de volume",
-        "New tracks, editable clips, and optional timeline markers and volume automation." => "Novas faixas, clipes editáveis e marcadores da linha do tempo e automação de volume opcionais.",
+        "New tracks, editable clips, and optional timeline markers and volume automation." => {
+            "Novas faixas, clipes editáveis e marcadores da linha do tempo e automação de volume opcionais."
+        }
         "AAC (M4A)" => "AAC (M4A)",
         "Encoder default" => "Padrão do codificador",
         "Constant bitrate" => "Taxa de bits constante",
@@ -1302,7 +1419,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Clear Punch" => "Limpar ponto de entrada",
         "Color notes by velocity" => "Colorir notas pela velocidade",
         "Interpret at session sample rate" => "Interpretar na taxa de amostragem da sessão",
-        "Keep every decoded frame. Playback speed and pitch follow the session rate." => "Preserva todos os quadros decodificados. A velocidade e a afinação seguem a taxa da sessão.",
+        "Keep every decoded frame. Playback speed and pitch follow the session rate." => {
+            "Preserva todos os quadros decodificados. A velocidade e a afinação seguem a taxa da sessão."
+        }
         "Convert to session bit depth" => "Converter para a profundidade de bits da sessão",
         "Convert audio files" => "Converter arquivos de áudio",
         "Copying pan requires a mono track sending to a stereo bus." => {
@@ -3527,7 +3646,7 @@ macro_rules! error_templates {
         fn error_translation(source: &str) -> Option<&'static str> {
             match source {
                 $($source => Some($translation),)*
-                _ => None,
+        _ => None,
             }
         }
 

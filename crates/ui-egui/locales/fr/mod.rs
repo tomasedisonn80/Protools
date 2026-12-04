@@ -1,6 +1,33 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Copy Object Position Automation" => "Copier l’automation de position de l’objet",
+        "Left–Right" => "Gauche–droite",
+        "Front–Back" => "Avant–arrière",
+        "Height" => "Hauteur",
+        "Select Parameter" => "Choisir un paramètre",
+        "Copying replaces the destination curves." => "La copie remplace les courbes de destination.",
+        "Copy to Track" => "Copier vers la piste",
+        "Copy to Plug-in" => "Copier vers le plug-in",
+        "Snap to {speaker}" => "Aligner sur {speaker}",
+        "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => {
+            "Glisser pour déplacer · Maj et glisser : un axe · Alt et glisser : divergence · Double-clic : centre avant"
+        }
+        "Ambisonic components for {path}" => "Composantes ambisoniques de {path}",
+        "Delivery Groups" => "Groupes de livraison",
+        "Delivery Group" => "Groupe de livraison",
+        "New Group" => "Nouveau groupe",
+        "Group Name" => "Nom du groupe",
+        "Render Layout" => "Disposition du rendu",
+        "Render Delivery Group" => "Rendre le groupe de livraison",
+        "Hardware Outputs" => "Sorties physiques",
+        "Output Path Name" => "Nom du chemin de sortie",
+        "First Device Channel" => "Premier canal du périphérique",
+        "Add Stereo Output" => "Ajouter une sortie stéréo",
+        "Follow Main Pan" => "Suivre le panoramique principal",
+        "Force" => "Forcer",
+        "Force delay compensation while monitoring {}" => "Forcer la compensation du retard pendant l’écoute de {}",
+        "Force Monitor Delay Compensation" => "Forcer la compensation du retard d’écoute",
         "Edit note for {}" => "Modifier la note de {}",
         "Editing note for {name}" => "Modification de la note de {name}",
         "Event Confidence" => "Confiance des événements",
@@ -20,7 +47,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Channels: {}" => "Canaux : {}",
         "{channel} — {name}" => "{channel} — {name}",
         "Online recording canceled" => "Enregistrement en ligne annulé",
-        "Choose a MIDI Timecode source before starting online recording" => "Choisissez une source de code temporel MIDI avant l’enregistrement en ligne",
+        "Choose a MIDI Timecode source before starting online recording" => {
+            "Choisissez une source de code temporel MIDI avant l’enregistrement en ligne"
+        }
         "Record-enable a track before starting online recording" => "Armez une piste avant l’enregistrement en ligne",
         "Select a non-empty timeline range for online recording" => "Sélectionnez une plage temporelle non vide avant l’enregistrement en ligne",
         "Waiting for moving MIDI Timecode to start recording" => "En attente d’un code temporel MIDI défilant pour enregistrer",
@@ -77,6 +106,42 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Open a shared project to manage its versions." => "Ouvrez un projet partagé pour gérer ses versions.",
         "Active Version" => "Version active",
         "Restore {}" => "Restaurer {}",
+        "Shared Project Checkpoints..." => "Points de contrôle des projets partagés...",
+        "Shared Project Checkpoints" => "Points de contrôle des projets partagés",
+        "Open a shared project to manage its checkpoints." => "Ouvrez un projet partagé pour gérer ses points de contrôle.",
+        "Show All Versions" => "Afficher toutes les versions",
+        "Milestone Name" => "Nom du jalon",
+        "Save Version Milestone" => "Enregistrer un jalon de version",
+        "Saved milestone {}" => "Jalon {} enregistré",
+        "Keep {} automatic checkpoints for this version." => "Conserver {} points de contrôle automatiques pour cette version.",
+        "Apply Automatic Retention" => "Appliquer la rétention automatique",
+        "Expired {} automatic checkpoint(s)" => "Points de contrôle automatiques supprimés : {}",
+        "Restore Milestone {}" => "Restaurer le jalon {}",
+        "Restore Automatic Checkpoint {}" => "Restaurer le point de contrôle automatique {}",
+        "Restored milestone {}" => "Jalon {} restauré",
+        "Restored automatic checkpoint." => "Point de contrôle automatique restauré.",
+        "Restore Version Checkpoint" => "Restaurer un point de contrôle de version",
+        "Apply Version Checkpoint Retention" => "Appliquer la rétention des points de contrôle de version",
+        "Rename {}" => "Renommer {}",
+        "Save Version Name" => "Enregistrer le nom de la version",
+        "Renamed version to {}" => "Version renommée en {}",
+        "Rename Shared Project Version" => "Renommer la version du projet partagé",
+        "Save as Shared Project" => "Enregistrer comme projet partagé",
+        "Export Standalone Copy" => "Exporter une copie autonome",
+        "Project Name" => "Nom du projet",
+        "Shared Project Folder" => "Dossier du projet partagé",
+        "Choose Share Folder…" => "Choisir le dossier partagé…",
+        "Standalone Copy Folder" => "Dossier de la copie autonome",
+        "Choose Export Folder…" => "Choisir le dossier d’exportation…",
+        "Save Shared Project" => "Enregistrer le projet partagé",
+        "Exported standalone copy to {}" => "Copie autonome exportée vers {}",
+        "Save as Shared Project..." => "Enregistrer comme projet partagé...",
+        "Export Standalone Copy..." => "Exporter une copie autonome...",
+        "Import Tracks from {}" => "Importer les pistes de {}",
+        "Choose tracks to copy into this session." => "Choisissez les pistes à copier dans cette session.",
+        "Import Selected Tracks" => "Importer les pistes sélectionnées",
+        "Back" => "Retour",
+        "Imported {} version track(s)" => "Pistes importées depuis la version : {}",
         "Version Name" => "Nom de version",
         "Save Named Version" => "Enregistrer une version nommée",
         "Saved version {}" => "Version {} enregistrée",
@@ -99,9 +164,23 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Quality preset" => "Préréglage de qualité",
         "{rate} kbit/s CBR" => "{rate} kbit/s CBR",
         "Choose a bitrate compatible with the MP3 sample rate." => "Choisissez un débit compatible avec la fréquence d’échantillonnage du MP3.",
+        "Direct Output Assignments" => "Affectations de sorties directes",
+        "{} +{}" => "{} +{}",
         "Matching Alternate Takes" => "Prises alternatives correspondantes",
         "Replace with Matching Alternate Take" => "Remplacer par une prise alternative correspondante",
         "{} — {} (rating {}/5)" => "{} — {} (note {}/5)",
+        "Session Launcher" => "Lanceur de sessions",
+        "New Session…" => "Nouvelle session…",
+        "Open Session…" => "Ouvrir une session…",
+        "Show Dashboard Window at Startup" => "Afficher le lanceur de sessions au démarrage",
+        "Show Dashboard After Closing a Session" => "Afficher le lanceur après la fermeture d’une session",
+        "I/O Profile" => "Profil d’E/S",
+        "Session defaults" => "Réglages par défaut de la session",
+        "Choose I/O Profile…" => "Choisir un profil d’E/S…",
+        "Export I/O Profile..." => "Exporter un profil d’E/S...",
+        "Import I/O Profile..." => "Importer un profil d’E/S...",
+        "I/O profile exported." => "Profil d’E/S exporté.",
+        "I/O profile imported." => "Profil d’E/S importé.",
         "Renderer Monitor Source" => "Source du moniteur de rendu",
         "Bounce Monitor Feed…" => "Exporter le signal du moniteur…",
         "Monitor output: {}" => "Sortie du moniteur : {}",
@@ -125,7 +204,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "MIDI Device Definition" => "Définition du périphérique MIDI",
         "MIDI Bank" => "Banque MIDI",
         "MIDI Program" => "Programme MIDI",
-        "Import a MIDI device definition from Setup to choose named patches." => "Importez une définition de périphérique MIDI depuis Configuration pour choisir les sons par leur nom.",
+        "Import a MIDI device definition from Setup to choose named patches." => {
+            "Importez une définition de périphérique MIDI depuis Configuration pour choisir les sons par leur nom."
+        }
         "Renderer Presets" => "Préréglages du moteur de rendu",
         "Saved Presets" => "Préréglages enregistrés",
         "Choose a Preset" => "Choisir un préréglage",
@@ -172,7 +253,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Follow Shared Group Links" => "Utiliser les liaisons partagées des groupes",
         "Suspend Groups" => "Suspendre les groupes",
         "Import Volume Automation" => "Importer l’automation du volume",
-        "New tracks, editable clips, and optional timeline markers and volume automation." => "Nouvelles pistes, clips modifiables et, en option, marqueurs de montage et automation du volume.",
+        "New tracks, editable clips, and optional timeline markers and volume automation." => {
+            "Nouvelles pistes, clips modifiables et, en option, marqueurs de montage et automation du volume."
+        }
         "AAC (M4A)" => "AAC (M4A)",
         "Encoder default" => "Valeur par défaut de l’encodeur",
         "Constant bitrate" => "Débit constant",
@@ -479,7 +562,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Continuous" => "Continu",
         "Contributors" => "Contributeurs",
         "Interpret at session sample rate" => "Interpréter à la fréquence de la session",
-        "Keep every decoded frame. Playback speed and pitch follow the session rate." => "Conserver toutes les trames décodées. La vitesse et la hauteur suivent la fréquence de la session.",
+        "Keep every decoded frame. Playback speed and pitch follow the session rate." => {
+            "Conserver toutes les trames décodées. La vitesse et la hauteur suivent la fréquence de la session."
+        }
         "Convert to session bit depth" => "Convertir à la résolution de la session",
         "Convert Aux to Routing Folder" => "Convertir l'aux en dossier de routage",
         "Convert Clip Gain to Volume Automation" => "Convertir le gain de clip en automation de volume",
@@ -1726,7 +1811,7 @@ macro_rules! error_templates {
         fn error_translation(source: &str) -> Option<&'static str> {
             match source {
                 $($source => Some($translation),)*
-                _ => None,
+        _ => None,
             }
         }
 

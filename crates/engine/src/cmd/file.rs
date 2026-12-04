@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), location?: existing parent folder, create_click_track?: false, renderer_monitor_default?: profile}", always, new_session),
+        cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), io_profile?: SoundCraft profile file, location?: existing parent folder, create_click_track?: false, renderer_monitor_default?: profile}", always, new_session),
         cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, playback_root?: parent folder for a new playback copy, recover_to?: new folder for safe media copies and rename report}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             if let Some(root) = p.get("playback_root") {
@@ -120,14 +120,14 @@ pub fn specs() -> Vec<CommandSpec> {
             let path = str_param(p, "path").map(str::to_string).or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;
             refuse_replacing(e, "session.save", &crate::io::session_file(&path), p)?;
             crate::window_layouts::store(e, "session.save", p.get("window_configurations"))?;
-            let written = crate::io::save_session(e, &path)?;
+            let written = crate::io::save_session_with_import_jobs(e, &path, p.get("pending_audio_imports"))?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
         cmd!(noundo "session.save_as", "Save Session As...", ["File"], Some("Cmd+Shift+S"), "{path, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_as", "`path` required"))?.to_string();
             refuse_replacing(e, "session.save_as", &crate::io::session_file(&path), p)?;
             crate::window_layouts::store(e, "session.save_as", p.get("window_configurations"))?;
-            let written = crate::io::save_session(e, &path)?;
+            let written = crate::io::save_session_with_import_jobs(e, &path, p.get("pending_audio_imports"))?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
         cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), active_playlists_only?: false (omit inactive playlists and unused media), compact_handles_ms?: number (copy used audio with this much trim padding on each side), omit_elastic_renders?: false (rebuild reproducible Warp audio on open), include_picture?: false, preserve_folders?: false, sample_rate?: integer Hz (defaults to session rate), format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
@@ -793,6 +793,11 @@ fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {
             "32" | "32f" => soundcraft_model::BitDepthSetting::Float32,
             _ => soundcraft_model::BitDepthSetting::Int24,
         };
+    }
+    if let Some(path) = p.get("io_profile") {
+        let path = path.as_str().filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(id, "`io_profile` must be a file path"))?;
+        let profile = super::io_profiles::read(std::path::Path::new(path), id)?;
+        profile.create(&mut s, !demo && template_path.is_none(), id)?;
     }
     if bool_or(p, "create_click_track", false) {
         super::track::create_routed_click(&mut s);

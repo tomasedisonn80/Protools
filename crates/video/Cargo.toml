@@ -15,8 +15,8 @@ threads = ["craft-video/threads"]
 
 [dependencies]
 craft-audio = { workspace = true, features = ["aac-encode"] }
-craft-media.workspace = true
-craft-video.workspace = true
+craft-media = { workspace = true, features = ["mxf"] }
+craft-video = { workspace = true, features = ["dnx", "hevc-decode"] }
 thiserror.workspace = true
 serde.workspace = true
 

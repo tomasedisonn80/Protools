@@ -35,7 +35,7 @@ impl WorkspaceFileVersion {
         Ok(Self::from_metadata(&info))
     }
 
-    pub(super) fn from_metadata(info: &Metadata) -> Self {
+    pub(in crate::io) fn from_metadata(info: &Metadata) -> Self {
         Self {
             bytes: info.len(),
             modified: info.modified().ok(),
