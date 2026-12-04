@@ -360,6 +360,7 @@ struct PreferencesDraft {
     midi_controller_pencil_ms: u16,
     midi_merge_release: MidiMergeRelease,
     global_midi_playback_offset: i64,
+    clip_auto_fade_ms: f64,
     new_tracks_tick_timebase: bool,
     new_playlists_at_top: bool,
     show_target_playlists_after_send: bool,
@@ -408,6 +409,7 @@ struct PreferencesDraft {
     midi_controller_pencil_ms_edited: bool,
     midi_merge_release_edited: bool,
     global_midi_playback_offset_edited: bool,
+    clip_auto_fade_edited: bool,
     new_tracks_tick_timebase_edited: bool,
     new_playlists_at_top_edited: bool,
     show_target_playlists_after_send_edited: bool,
@@ -467,6 +469,7 @@ impl PreferencesDraft {
             midi_controller_pencil_ms: app.ui.midi_controller_pencil_ms,
             midi_merge_release: MidiMergeRelease::of(&app.engine.session().edit),
             global_midi_playback_offset: soundcraft_mix::global_midi_playback_offset(app.engine.session()),
+            clip_auto_fade_ms: soundcraft_mix::automatic_clip_fade_ms(app.engine.session()),
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
             new_playlists_at_top: app.ui.new_playlists_at_top,
             show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
@@ -515,6 +518,7 @@ impl PreferencesDraft {
             midi_controller_pencil_ms_edited: false,
             midi_merge_release_edited: false,
             global_midi_playback_offset_edited: false,
+            clip_auto_fade_edited: false,
             new_tracks_tick_timebase_edited: false,
             new_playlists_at_top_edited: false,
             show_target_playlists_after_send_edited: false,
@@ -592,6 +596,9 @@ impl PreferencesDraft {
         }
         if !self.midi_controller_pencil_ms_edited {
             self.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
+        }
+        if !self.clip_auto_fade_edited {
+            self.clip_auto_fade_ms = soundcraft_mix::automatic_clip_fade_ms(app.engine.session());
         }
         if !self.global_midi_playback_offset_edited {
             self.global_midi_playback_offset = soundcraft_mix::global_midi_playback_offset(app.engine.session());
@@ -743,6 +750,7 @@ impl PreferencesDraft {
         self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
         self.midi_controller_pencil_ms_edited |= self.midi_controller_pencil_ms != before.midi_controller_pencil_ms;
         self.global_midi_playback_offset_edited |= self.global_midi_playback_offset != before.global_midi_playback_offset;
+        self.clip_auto_fade_edited |= self.clip_auto_fade_ms != before.clip_auto_fade_ms;
         self.midi_merge_release_edited |= self.midi_merge_release != before.midi_merge_release;
         self.midi_clip_double_click_separate_edited |= self.midi_clip_double_click_separate != before.midi_clip_double_click_separate;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
@@ -841,6 +849,7 @@ enum Control {
     AutoNameMemoryLocations,
     AutoMarkerColor,
     ClipGainNudge,
+    ClipAutoFade,
     AudioClipDoubleClick,
     MidiClipDoubleClick,
     ControllerPencilResolution,
@@ -912,6 +921,7 @@ impl Control {
             Self::EnglishAutomaticNames => "Default Automatic Naming to English",
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
+            Self::ClipAutoFade => "Clip Auto Fade In/Out Length",
             Self::ClipGainNudge => "Clip Gain Nudge Value",
             Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
             Self::MidiClipDoubleClick => "Double-Clicking a MIDI Clip Opens",
@@ -1117,7 +1127,7 @@ const OPERATION: &[Section] = &[
         title: "Miscellaneous",
         controls: &[
             Control::Check("Mouse Wheel Scrolling Snaps to Track"),
-            Control::Value("Clip Auto Fade In/Out Length", "0 ms"),
+            Control::ClipAutoFade,
             Control::Value("Local Waveform Cache Versions", "0"),
         ],
     },
@@ -1682,6 +1692,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 };
                 let _ = app.run("transport.step", params);
             }
+            if draft.clip_auto_fade_edited {
+                let _ = app.run("setup.clip_auto_fade", json!({"ms": draft.clip_auto_fade_ms}));
+            }
             if draft.global_midi_playback_offset_edited {
                 let _ = app.run("setup.midi_playback_offset", json!({"samples": draft.global_midi_playback_offset}));
             }
@@ -1860,6 +1873,18 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoMarkerColor => {
             ui.checkbox(&mut draft.auto_marker_color, label(control.label()));
+        }
+        Control::ClipAutoFade => {
+            ui.horizontal(|ui| {
+                let field = ui.label(label(control.label()));
+                ui.add(
+                    egui::DragValue::new(&mut draft.clip_auto_fade_ms)
+                        .range(0.0..=soundcraft_mix::MAX_AUTO_CLIP_FADE_MS)
+                        .suffix(label(" ms"))
+                        .max_decimals(2),
+                )
+                .labelled_by(field.id);
+            });
         }
         Control::ClipGainNudge => {
             egui::ComboBox::new(id, label(control.label())).selected_text(format!("{} dB", draft.clip_gain_nudge_db)).show_ui(ui, |ui| {

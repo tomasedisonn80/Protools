@@ -442,6 +442,7 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
     let frames = out.len() as i128;
     let index = |samples: Samples| ((i128::from(samples) * frames + distance - 1) / distance) as usize;
     let channels = t.channels();
+    let fade_length = s.sample_rate.samples(automatic_clip_fade_ms(s) / 1_000.0);
     let speakers = t.format.speakers();
     let clips = only.map_or(t.clips(), std::slice::from_ref);
     for clip in clips.iter().filter(|clip| !clip.muted) {
@@ -452,6 +453,7 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
         let first = index(first);
         let stretch = clip_stretch(clip);
         let bypassed = clip_gain::bypassed(&s.edit, clip.id);
+        let (fade_in, fade_out) = automatic_fades(clip, t.clips(), fade_length);
         let position = |i: usize| {
             let delta = (i as i128 * distance / frames) as Samples;
             if forward { range.start + delta } else { range.end - 1 - delta }
@@ -463,7 +465,7 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
             let offset_at = |i| position(first + block * GAIN_BLOCK + i);
             let gains = &mut work[..target.len()];
             for (i, gain) in gains.iter_mut().enumerate() {
-                *gain = clip_gain::at(clip, offset_at(i) - clip.start, bypassed);
+                *gain = clip_gain::at_with_fades(clip, offset_at(i) - clip.start, fade_in, fade_out, bypassed);
             }
             apply_group_gain(s, clip, gains, offset_at);
             for (c, source) in audio.buffer.channels.iter().cycle().take(channels).enumerate() {
@@ -488,7 +490,43 @@ fn render_scrub(s: &Session, track: TrackId, only: Option<&Clip>, from: Samples,
     }
 }
 
+pub const AUTO_CLIP_FADE_KEY: &str = "clip.auto_fade_ms";
+pub const MAX_AUTO_CLIP_FADE_MS: f64 = 1_000.0;
+
+/// The session's non-destructive boundary ramp. Missing settings leave legacy sessions unchanged.
+pub fn automatic_clip_fade_ms(s: &Session) -> f64 {
+    s.edit.values.get(AUTO_CLIP_FADE_KEY).copied().filter(|value| value.is_finite()).unwrap_or(0.0).clamp(0.0, MAX_AUTO_CLIP_FADE_MS)
+}
+
+pub(crate) fn automatic_fades(clip: &Clip, lane: &[Clip], frames: Samples) -> (soundcraft_model::Fade, soundcraft_model::Fade) {
+    use soundcraft_model::{Fade, FadeShape};
+
+    if frames <= 0 || clip.fade_in.len > 0 && clip.fade_out.len > 0 {
+        return (clip.fade_in, clip.fade_out);
+    }
+    let overlapping =
+        |edge| lane.iter().any(|other| other.id != clip.id && other.is_audio() && !other.muted && other.start < edge && edge < other.end());
+    let front = clip.fade_in.len == 0 && !overlapping(clip.start);
+    let back = clip.fade_out.len == 0 && !overlapping(clip.end());
+    let room = |opposing| clip.length.saturating_sub(opposing).max(0);
+    let input = if front { frames.min(if back { clip.length / 2 } else { room(clip.fade_out.len) }) } else { clip.fade_in.len };
+    let output = if back { frames.min(room(input)) } else { clip.fade_out.len };
+    let fade = |len| Fade { len, shape: FadeShape::Linear, curvature: 0.0 };
+    (if front { fade(input) } else { clip.fade_in }, if back { fade(output) } else { clip.fade_out })
+}
+
 pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize, buf: &mut [Vec<f32>], _scratch: &mut [f32]) {
+    render_clip_with_fades(s, clip, pos, frames, buf, (clip.fade_in, clip.fade_out));
+}
+
+pub(crate) fn render_clip_with_fades(
+    s: &Session,
+    clip: &Clip,
+    pos: Samples,
+    frames: usize,
+    buf: &mut [Vec<f32>],
+    (fade_in, fade_out): (soundcraft_model::Fade, soundcraft_model::Fade),
+) {
     let ClipContent::Audio { source, offset } = clip.content else { return };
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
     let Some(isect) = clip.range().intersect(&block) else { return };
@@ -502,18 +540,17 @@ pub(crate) fn render_clip(s: &Session, clip: &Clip, pos: Samples, frames: usize,
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
     let bypassed = clip_gain::bypassed(&s.edit, clip.id);
     let relative = |index| pos.saturating_add(index as Samples).saturating_sub(clip.start);
-    let varying =
-        (!bypassed && !clip.gain_env.is_empty()) || relative(i0) < clip.fade_in.len || relative(i1) > clip.length.saturating_sub(clip.fade_out.len);
+    let varying = (!bypassed && !clip.gain_env.is_empty()) || relative(i0) < fade_in.len || relative(i1) > clip.length.saturating_sub(fade_out.len);
     // Evaluate at the actual sample so range edits and nonlinear fades don't depend on how a
     // caller partitions its render blocks. Calculate the shared gain only once for all channels.
     const GAIN_BLOCK: usize = 128;
     let mut gains = [0.0; GAIN_BLOCK];
-    let fixed = clip_gain::at(clip, relative(i0), bypassed);
+    let fixed = clip_gain::at_with_fades(clip, relative(i0), fade_in, fade_out, bypassed);
     for start in (i0..i1).step_by(GAIN_BLOCK) {
         let gains = &mut gains[..(i1 - start).min(GAIN_BLOCK)];
         if varying {
             for (i, gain) in gains.iter_mut().enumerate() {
-                *gain = clip_gain::at(clip, relative(start + i), bypassed);
+                *gain = clip_gain::at_with_fades(clip, relative(start + i), fade_in, fade_out, bypassed);
             }
         } else {
             gains.fill(fixed);

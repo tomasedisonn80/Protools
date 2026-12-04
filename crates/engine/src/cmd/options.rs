@@ -116,6 +116,7 @@ pub fn specs() -> Vec<CommandSpec> {
             session_setup
         ),
         cmd!(noundo "setup.preferences", "Preferences...", ["Setup"], None, "{}", always, |e, _| Ok(json!({"edit": e.session().edit.clone()}))),
+        cmd!(noundo "setup.clip_auto_fade", "Automatic Clip Fade Length", [], None, "{ms?: 0..1000} — playback ramp on clip edges without an explicit fade", always, clip_auto_fade),
         cmd!(noundo "setup.reset_edit_state", "Reset Edit Settings", [], None, "{}", always, |e, _| {
             let s = e.session_mut();
             let keep = (s.edit.selection, s.edit.selected_tracks.clone());
@@ -164,6 +165,26 @@ fn record_mode(e: &mut Engine, p: &Value, mode: &str) -> Result<Value> {
     let on = p.get("value").and_then(Value::as_bool).unwrap_or(s.edit.record_mode != mode);
     s.edit.record_mode = if on { mode.to_string() } else { "normal".into() };
     Ok(json!({"record_mode": s.edit.record_mode}))
+}
+
+fn clip_auto_fade(e: &mut Engine, p: &Value) -> Result<Value> {
+    let before = soundcraft_mix::automatic_clip_fade_ms(e.session());
+    let Some(value) = p.get("ms") else {
+        return Ok(json!({"ms": before}));
+    };
+    let ms = value
+        .as_f64()
+        .filter(|ms| ms.is_finite() && (0.0..=soundcraft_mix::MAX_AUTO_CLIP_FADE_MS).contains(ms))
+        .ok_or_else(|| bad("setup.clip_auto_fade", "enter a fade length from 0 to 1000 ms"))?;
+    if ms != before {
+        let values = &mut e.session_mut().edit.values;
+        if ms == 0.0 {
+            values.remove(soundcraft_mix::AUTO_CLIP_FADE_KEY);
+        } else {
+            values.insert(soundcraft_mix::AUTO_CLIP_FADE_KEY.to_owned(), ms);
+        }
+    }
+    Ok(json!({"ms": ms}))
 }
 
 fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {

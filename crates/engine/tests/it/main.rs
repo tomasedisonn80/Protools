@@ -2,6 +2,7 @@
 
 mod audio_midi;
 mod audiosuite_preview;
+mod automatic_clip_fades;
 mod bounce;
 mod clap_e2e;
 mod clip_group_processing;
