@@ -225,9 +225,12 @@ impl CatalogPane {
                     if playback_shortcut(ui, &row, path, available) {
                         continue;
                     }
-                    let open = available && row_opened(ui, &row);
-                    if open || row_selected(ui, &row, follow) {
-                        let toggle = !open && row.clicked() && ui.input(|input| input.modifiers.command);
+                    let keyboard_toggle = row.has_focus()
+                        && !ui.ctx().any_popup_open()
+                        && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
+                    let open = !keyboard_toggle && available && row_opened(ui, &row);
+                    if keyboard_toggle || open || row_selected(ui, &row, follow) {
+                        let toggle = keyboard_toggle || !open && row.clicked() && ui.input(|input| input.modifiers.command);
                         if !toggle {
                             self.selected_assets.clear();
                         }
@@ -788,10 +791,12 @@ mod tests {
             let mut h = catalog_browser(&library, &catalog);
             h.get_by_label(names[0]).click();
             h.run_steps(3);
-            for name in &names[1..3] {
-                h.get_by_label(name).click_modifiers(egui::Modifiers::COMMAND);
-                h.run_steps(3);
-            }
+            h.get_by_label(names[1]).click_modifiers(egui::Modifiers::COMMAND);
+            h.run_steps(3);
+            h.get_by_label(names[2]).focus();
+            h.run_steps(2);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Enter);
+            h.run_steps(3);
             let note = "Use for the dialogue edit";
             h.get_by_role_and_label(Role::TextInput, "Catalog Comment for Selection").focus();
             h.run_steps(2);
@@ -814,6 +819,7 @@ mod tests {
             }
             reopened.get_by_label(names[0]).click();
             wait_for(&mut reopened, "Catalog Comment");
+            assert_eq!(reopened.get_by_role_and_label(Role::TextInput, "Catalog Comment").value().as_deref(), Some(note));
             assert_eq!(read_catalog(), expected);
             for (path, bytes) in paths.iter().zip(originals) {
                 assert_eq!(std::fs::read(path).unwrap(), bytes);
