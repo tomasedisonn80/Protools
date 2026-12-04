@@ -56,7 +56,14 @@ impl Contents {
             })
             .map(|route| (route.port, route.bus))
             .collect();
-        Some(Self { insert, lanes, flags, key, auxiliary, mono_settings: soundcraft_model::multi_mono::settings(&session.edit, address.track, address.slot) })
+        Some(Self {
+            insert,
+            lanes,
+            flags,
+            key,
+            auxiliary,
+            mono_settings: soundcraft_model::multi_mono::settings(&session.edit, address.track, address.slot),
+        })
     }
 
     fn write(self, session: &mut Session, address: Address) {

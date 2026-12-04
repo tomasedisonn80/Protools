@@ -476,4 +476,32 @@ mod tests {
         assert!(peak(&solo[36_000..]) > 0.05);
         assert_eq!(pattern(2.0, 0.0), muted);
     }
+
+    #[test]
+    fn pad_mute_and_solo_gate_assigned_pcm_without_restarting_the_voice() {
+        use std::sync::Arc;
+        let mut drums = DrumSynth::new();
+        drums.set_param("level", 0.0);
+        drums.prepare(48_000.0, 16, 2);
+        for (note, gain) in [(36, 0.125), (60, 0.25)] {
+            let sample = crate::SampleBuffer { sample_rate: 48_000.0, channels: vec![(0..64).map(|index| gain + index as f32 / 256.0).collect()] };
+            drums.set_pad_sample(note, PadSample::Audio(Arc::new(sample)));
+        }
+        let play = |drums: &mut DrumSynth| {
+            let mut audio = vec![vec![0.0; 16]; 2];
+            drums.process(&mut audio, 16);
+            assert_eq!(audio[0], audio[1]);
+            audio[0][0]
+        };
+        drums.note_on(0, 36, 127);
+        drums.note_on(0, 60, 127);
+        assert_eq!(play(&mut drums), 0.375);
+        drums.set_param(PAD_SOLO, 1.0);
+        assert_eq!(play(&mut drums), 0.125 + 16.0 / 256.0);
+        drums.set_param(PAD_SOLO, 0.0);
+        drums.set_param(PAD_MUTE, 1.0);
+        assert_eq!(play(&mut drums), 0.25 + 32.0 / 256.0);
+        drums.set_param(PAD_MUTE, 0.0);
+        assert_eq!(play(&mut drums), 0.375 + 96.0 / 256.0);
+    }
 }
