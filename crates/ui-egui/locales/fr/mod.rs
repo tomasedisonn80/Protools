@@ -927,6 +927,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pause" => "Pause",
         "Peak" => "Crête",
         "Peak dB" => "Crête (dB)",
+        "Analyze clips together" => "Analyser les clips ensemble",
         "Pencil" => "Crayon",
         "Peripherals..." => "Périphériques...",
         "PFL (Pre Fader Listen)" => "PFL (écoute pré-fader)",

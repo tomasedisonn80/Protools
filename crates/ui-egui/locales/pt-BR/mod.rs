@@ -841,6 +841,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Parent folder" => "Pasta superior",
         "Paste" => "Colar",
         "Peak dB" => "Pico (dB)",
+        "Analyze clips together" => "Analisar clips em conjunto",
         "Place on New Track" => "Colocar em nova faixa",
         "Place on Selected Track" => "Colocar na faixa selecionada",
         "Play (Space)" => "Reproduzir (Espaço)",

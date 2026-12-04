@@ -20,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AudioSuite Process",
             [],
             None,
-            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, retain_tails?: bool, reverse_effect?: bool, preserve_clip_gain?: bool, stereo_pair?: bool, all_occurrences?: bool, sources?: [id], use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, whole_source?: bool, retain_tails?: bool, reverse_effect?: bool, preserve_clip_gain?: bool, stereo_pair?: bool, all_occurrences?: bool, normalize_scope?: clip | selection, sources?: [id], use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
             has_selection,
             process
         ),
@@ -307,6 +307,7 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
     };
     let scope = ClipScope::from_options(e, p, &name, reverse_effect)?;
     let region = RegionMode::from_options(p, &name, scope, use_in_playlist)?;
+    let shared_normalization = normalization_scope(p, &name, region)?;
     let editable_gain = editable_clip_gain(p, &name, matches!(region, RegionMode::Clips | RegionMode::AllOccurrences), use_in_playlist)?;
     if soundcraft_dsp::is_generator(&name) && p.get("clips").is_none() && p.get("clip").is_none() {
         let r = range_param(e, "audiosuite.process", p)?;
@@ -380,6 +381,12 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
     // (pitch_shift resamples its stretched result back to the input length)
     let grows = if name == "pitch_shift" { 1.0 } else { growth(&name, ratio, semitones, sr.as_f64(), to, selection).max(1.0) };
     validate_budget(e.session(), &ids, scope, most, grows, sample_budget, use_in_playlist)?;
+    let shared_peak = shared_normalization.then(|| selection_peak(e.session(), &ids, scope));
+    let render = |mut audio: Vec<Vec<f32>>| {
+        let Some(peak) = shared_peak else { return render(audio) };
+        soundcraft_dsp::offline::normalize_with_peak(&mut audio, get("target_db", -0.1), peak);
+        Ok(audio)
+    };
     let mut sources = Vec::new();
     for id in ids {
         let Some((track, clip)) = e.session().find_clip(id).map(|(t, c)| (t, c.clone())) else { continue };
@@ -423,6 +430,25 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
     } else {
         Ok(json!({"processed": sources.len(), "process": name, "sources": sources}))
     }
+}
+
+fn normalization_scope(p: &Value, name: &str, region: RegionMode) -> Result<bool> {
+    match p.get("normalize_scope").map(Value::as_str) {
+        None | Some(Some("clip")) => Ok(false),
+        Some(Some("selection")) if name == "normalize" && matches!(region, RegionMode::Clips) => Ok(true),
+        Some(Some("selection")) => Err(bad("audiosuite.process", "selection analysis requires normalization with separate clips")),
+        _ => Err(bad("audiosuite.process", "normalize_scope must be clip or selection")),
+    }
+}
+
+fn selection_peak(s: &Session, ids: &[ClipId], scope: ClipScope) -> f32 {
+    ids.iter()
+        .filter_map(|id| s.find_clip(*id).filter(|(_, clip)| clip.is_audio()))
+        .map(|(track, clip)| {
+            let input = render_input(s, track, clip, Handles::for_clip(s, clip, scope), true);
+            soundcraft_dsp::offline::peak(&input)
+        })
+        .fold(0.0, f32::max)
 }
 
 fn validate_budget(s: &Session, ids: &[ClipId], scope: ClipScope, limit: usize, growth: f64, mut budget: usize, replace: bool) -> Result<()> {

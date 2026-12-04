@@ -1380,6 +1380,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pause" => "暂停",
         "Peak" => "峰值",
         "Peak dB" => "峰值 dB",
+        "Analyze clips together" => "一起分析片段",
         "Peak signal change from saturation, shown as a percentage of full scale" => "饱和引起的信号峰值变化，以满量程百分比表示",
         "Peak {db:.1} dBTP at {time:.2} s" => "真峰值 {db:.1} dBTP，位于 {time:.2} 秒",
         "Pencil" => "铅笔工具",

@@ -82,19 +82,22 @@ pub fn channel_peak(x: &[f32]) -> f32 {
 /// Peak-normalizes to `target_db` dBFS, either all channels together or each on its own.
 /// Silent channels are left alone.
 pub fn normalize(ch: &mut [Vec<f32>], target_db: f32, per_channel: bool) {
-    let target = db_to_gain(if target_db.is_nan() { 0.0 } else { target_db.clamp(-144.0, 24.0) });
     if per_channel {
         for c in ch.iter_mut() {
             let p = peak(std::slice::from_ref(c));
-            if p > 0.0 {
-                scale_to(c.iter_mut(), target, p);
-            }
+            normalize_with_peak(std::slice::from_mut(c), target_db, p);
         }
     } else {
         let p = peak(ch);
-        if p > 0.0 {
-            scale_to(ch.iter_mut().flatten(), target, p);
-        }
+        normalize_with_peak(ch, target_db, p);
+    }
+}
+
+/// Applies the normalization gain from a previously measured peak magnitude.
+pub fn normalize_with_peak(ch: &mut [Vec<f32>], target_db: f32, p: f32) {
+    if p > 0.0 {
+        let target = db_to_gain(if target_db.is_nan() { 0.0 } else { target_db.clamp(-144.0, 24.0) });
+        scale_to(ch.iter_mut().flatten(), target, p);
     }
 }
 

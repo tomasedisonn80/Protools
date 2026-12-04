@@ -131,6 +131,17 @@ fn occurrence_targets(app: &SoundApp, options: &mut Value) {
     }
 }
 
+fn shared_normalization_checkbox(ui: &mut egui::Ui, key: egui::Id, process: &str, compatible: bool) -> bool {
+    if process != "normalize" {
+        return false;
+    }
+    let key = key.with("normalize_scope");
+    let mut shared = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    ui.add_enabled(compatible, egui::Checkbox::new(&mut shared, crate::localization::text("Analyze clips together")));
+    ui.data_mut(|data| data.insert_temp(key, shared));
+    compatible && shared
+}
+
 /// Process-parameter window for the chosen AudioSuite process, with its controls and Render action.
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
@@ -206,6 +217,7 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             use_in_playlist && !continuous && !whole_source && handle_seconds == 0.0 && !retain_tails && stereo_pair.is_none(),
         );
         let preserve_clip_gain = editable_gain_checkbox(ui, &process, !continuous && stereo_pair.is_none() && !all_occurrences && use_in_playlist);
+        let shared_normalization = shared_normalization_checkbox(ui, key, &process, !continuous && stereo_pair.is_none() && !all_occurrences);
         let hint = if continuous && !use_in_playlist {
             crate::localization::text("Adds one file per selected audio track to the Clip List.")
         } else if continuous {
@@ -234,6 +246,9 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             options["whole_source"] = json!(whole_source);
             options["retain_tails"] = json!(retain_tails);
             options["preserve_clip_gain"] = json!(preserve_clip_gain);
+            if shared_normalization {
+                options["normalize_scope"] = json!("selection");
+            }
             if let Some(tracks) = stereo_pair {
                 options["stereo_pair"] = json!(true);
                 options["tracks"] = json!(tracks);
@@ -320,6 +335,69 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_model::{ChannelFormat, Clip, Fade, FadeShape, FileFormat, Session, TrackKind};
     use soundcraft_time::Range;
+
+    #[test]
+    fn normalize_together_uses_one_peak_for_separate_exported_clips() {
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Normalization fixture"));
+        let rate = s.sample_rate.hz();
+        let clips: Vec<_> = [("Loud", 0.8, 0), ("Quiet", -0.2, 2_000)]
+            .into_iter()
+            .map(|(name, peak, start)| {
+                let mut pcm = vec![0.0; 1_000];
+                pcm[70] = peak;
+                let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![pcm] };
+                let source = soundcraft_engine::io::add_source(&mut s, name, audio, None, FileFormat::Wav);
+                let id = s.new_clip_id();
+                soundcraft_engine::edit::place_clip(&mut s, track, Clip::audio(id, name, source, 0, start, 1_000));
+                id
+            })
+            .collect();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, crate::Services::default());
+        app.run("edit.select", json!({"clips": clips})).unwrap();
+        let dry = app.engine.session_arc();
+        crate::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Other > Normalize");
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1_400.0, 900.0))
+            .build_ui_state(|ui, app| audiosuite_window(app, ui.ctx()), app);
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::CheckBox, "Use in playlist").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::CheckBox, "Analyze clips together").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Render").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Analyze clips together").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Render").click();
+        h.run_steps(3);
+        let staged = h.state().engine.session();
+        assert_eq!(staged.tracks, dry.tracks);
+        assert_eq!(staged.sources.len(), dry.sources.len() + 4);
+
+        let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-normalize-scope").unwrap();
+        let path = folder.join("Normalize.scraft");
+        soundcraft_engine::io::save_session(&mut h.state_mut().engine, path.to_str().unwrap()).unwrap();
+        let mut reopened = soundcraft_engine::Engine::default();
+        soundcraft_engine::io::open_session(&mut reopened, &path).unwrap();
+        let s = reopened.session();
+        let outputs = &s.sources[dry.sources.len()..];
+        assert_eq!(outputs.len(), 4);
+        for pair in outputs.chunks_exact(2) {
+            assert_ne!(pair[0].path, pair[1].path);
+        }
+        let target = 10_f32.powf(-0.1 / 20.0);
+        for (source, value) in outputs.iter().zip([target, -target / 4.0, target, -target]) {
+            let path = &source.path;
+            assert!(folder.join(path).is_file());
+            let pcm = &s.pool.get(source.id).unwrap().buffer.channels[0];
+            assert_eq!(pcm.len(), 1_000);
+            assert!((pcm[70] - value).abs() < 1e-5, "{path}: {} vs {value}", pcm[70]);
+            assert!(pcm.iter().enumerate().all(|(i, value)| i == 70 || *value == 0.0));
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn audition_monitors_the_offline_effect_then_returns_to_the_playing_session() {

@@ -1551,6 +1551,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pause" => "Pausa",
         "Peak" => "Pico",
         "Peak dB" => "Pico (dB)",
+        "Analyze clips together" => "Analizar clips en conjunto",
         "Pencil" => "Lápiz",
         "Peripherals..." => "Periféricos...",
         "PFL (Pre Fader Listen)" => "PFL (escucha pre-fader)",
