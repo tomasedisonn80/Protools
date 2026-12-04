@@ -1677,6 +1677,18 @@ pub(crate) fn write_linked_audio_export(
     Ok(published)
 }
 
+/// Commit all the new re-renders and their ADM master, removing this job's files on failure.
+pub(crate) fn write_adm_delivery(path: &Path, wave: &[u8], renders: Vec<(PathBuf, Vec<u8>, usize)>) -> Result<()> {
+    let mut created = MediaWrites::default();
+    for (path, bytes, _) in renders {
+        write_new_session_file(&path, &bytes)?;
+        created.files.push(path);
+    }
+    write_new_session_file(path, wave)?;
+    created.commit();
+    Ok(())
+}
+
 /// A file can stay put for all the sources that name it, unless their audio differs.
 fn divergent_source_paths(session: &Session) -> Vec<bool> {
     use std::collections::{HashMap, HashSet};

@@ -73,6 +73,7 @@ mod track_bounce;
 mod track_more;
 mod transcript;
 mod transport;
+pub(crate) use surround::set_main_format;
 pub use transport::{dynamic_playback_range, dynamic_playback_start, midi_machine_control_online, serial_deck_online};
 mod video;
 mod video_frames;

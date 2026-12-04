@@ -4,7 +4,9 @@ use crate::{EngineError, Result, io};
 use craft_audio::{AudioBuffer, BitDepth, EncodeFormat, EncodeOptions};
 use craft_xml::Writer;
 use serde_json::{Value, json};
-use soundcraft_model::{Session, Speaker, Track, TrackId, TrackKind, object_presentation, surround_automation::SurroundLane};
+use soundcraft_model::{
+    ChannelFormat, Clip, FileFormat, Session, Speaker, Track, TrackId, TrackKind, object_presentation, surround_automation::SurroundLane,
+};
 use soundcraft_time::{Range, Samples};
 use std::{collections::BTreeSet, path::Path};
 
@@ -25,7 +27,7 @@ struct Channel {
     format: String,
 }
 
-pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Range) -> Result<Value> {
+pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Range, renders: &[ChannelFormat]) -> Result<Value> {
     if range.is_empty() || range.start < 0 {
         return Err(EngineError::Io("Choose a nonempty range at or after the session start".into()));
     }
@@ -90,9 +92,79 @@ pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Rang
     wave[..4].copy_from_slice(b"BW64");
     let riff_size = (wave.len() - 8) as u64;
     wave[20..28].copy_from_slice(&riff_size.to_le_bytes());
-    io::write_new_session_file(path, &wave)?;
-    Ok(json!({"path":path,"channels":physical,"frames":audio.frames(),"sample_rate":rate,"time_reference":stamp,
+    let rendered = render_versions(session, &components, &audio, range, stamp, path, renders)?;
+    let versions: Vec<_> = rendered.iter().map(|(path, _, channels)| json!({"path":path,"channels":channels,"frames":audio.frames()})).collect();
+    io::write_adm_delivery(path, &wave, rendered)?;
+    Ok(json!({"path":path,"channels":physical,"frames":audio.frames(),"sample_rate":rate,"time_reference":stamp,"renders":versions,
         "objects":components.iter().filter(|part|part.object).count(),"beds":components.iter().filter(|part|!part.object).count()}))
+}
+
+fn render_versions(
+    session: &Session,
+    components: &[Component<'_>],
+    audio: &AudioBuffer,
+    original: Range,
+    stamp: u64,
+    master: &Path,
+    formats: &[ChannelFormat],
+) -> Result<Vec<(std::path::PathBuf, Vec<u8>, usize)>> {
+    if formats.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut scene = Session::new(&session.name, session.sample_rate);
+    let local = Range::new(0, original.len());
+    let mut first = 0;
+    for component in components {
+        let take = component.channels.len();
+        let channel_audio = AudioBuffer { sample_rate: audio.sample_rate, channels: audio.channels[first..first + take].to_vec() };
+        first += take;
+        let source = io::add_source(&mut scene, "ADM print", channel_audio, None, FileFormat::Wav);
+        let track = scene.add_track(TrackKind::Audio, component.track.format, Some(&component.track.name));
+        let clip = scene.new_clip_id();
+        crate::edit::place_clip(&mut scene, track, Clip::audio(clip, component.track.name.clone(), source, 0, 0, local.len()));
+        if component.object {
+            let motion = points(session, component.track, original)?;
+            scene.edit.set_flag(&format!("object.{track}"), true);
+            let presentation = object_presentation::ObjectPresentation::read(&session.edit, component.track.id);
+            presentation.store(&mut scene.edit, track);
+            if let Some(track) = scene.track_mut(track) {
+                let fields = [SurroundLane::LeftRight, SurroundLane::FrontBack, SurroundLane::Height];
+                for (axis, field) in fields.into_iter().enumerate() {
+                    if let Some(param) = soundcraft_model::AutoParam::parse(field.id()) {
+                        let lane = track.lane_mut(&param);
+                        for (at, position) in &motion {
+                            lane.set_point(*at, position[axis]);
+                        }
+                    }
+                }
+                track.mixer.surround = Some(SurroundLane::read_position(component.track, &session.edit, original.start));
+            }
+        }
+    }
+    let stem = master
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|stem| !stem.is_empty())
+        .ok_or_else(|| EngineError::Io("The ADM master needs a file name".into()))?;
+    let opts = EncodeOptions::new(EncodeFormat::Wav)
+        .with_bit_depth(BitDepth::Int24)
+        .with_bwf(craft_audio::BwfInfo { description: session.name.clone(), ..Default::default() }.with_time_reference(stamp));
+    let surround = ChannelFormat::Surround51;
+    crate::cmd::set_main_format(&mut scene, surround);
+    let speaker_audio = soundcraft_mix::render_range(&scene, local, 1024);
+    if speaker_audio.len() != surround.channels() || speaker_audio.iter().any(|channel| channel.len() != audio.frames()) {
+        return Err(EngineError::Io("The ADM re-render exceeded the offline limit".into()));
+    }
+    let mut files = Vec::new();
+    for &format in formats {
+        let channels =
+            if format == ChannelFormat::Stereo { soundcraft_mix::fold_down_stereo(surround, &speaker_audio) } else { speaker_audio.clone() };
+        let rendered = AudioBuffer { sample_rate: audio.sample_rate, channels };
+        let path = master.with_file_name(format!("{stem} {}.wav", format.label()));
+        let encoded = craft_audio::encode(&rendered, &opts).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+        files.push((path, encoded, format.channels()));
+    }
+    Ok(files)
 }
 
 fn metadata(session: &Session, components: &[Component<'_>], channels: u16, range: Range) -> Result<(String, Vec<u8>)> {

@@ -7,8 +7,9 @@ const IMPORT: &str = "file.import_adm";
 const PREVIEW: &str = "file.preview_adm";
 const MOTION: &str = "file.apply_adm_motion";
 const EXPORT: &str = "file.export_adm";
+const BUNDLE: &str = "file.export_adm_bundle";
 
-pub(super) fn specs() -> [CommandSpec; 4] {
+pub(super) fn specs() -> [CommandSpec; 5] {
     [
         cmd!(query "file.preview_adm", "Inspect ADM Master", [], None,
         "{path} — list ADM timing, beds, objects and physical channel assignments", always, |_, params| {
@@ -35,6 +36,9 @@ pub(super) fn specs() -> [CommandSpec; 4] {
         ),
         cmd!(noundo "file.export_adm", "Selected Tracks as ADM Master…", ["File", "Export"], None,
             "{path, tracks?, start?, end?} — BW64 PCM and editable position metadata", has_selection, export),
+        cmd!(noundo "file.export_adm_bundle", "ADM Master and Re-renders…", ["File", "Export"], None,
+            "{path, tracks?, start?, end?, renders?: [stereo, 5.1]} — write the shared master and speaker versions", has_selection,
+            |engine, params| export_with_renders(engine, params, BUNDLE)),
     ]
 }
 
@@ -80,10 +84,41 @@ fn args<'a>(engine: &Engine, params: &'a Value, id: &str) -> Result<(&'a str, so
 }
 
 fn export(engine: &mut Engine, params: &Value) -> Result<Value> {
-    let path = str_param(params, "path").ok_or_else(|| bad(EXPORT, "`path` required"))?;
-    let tracks = tracks_required(engine, EXPORT, params)?;
-    let range = range_param(engine, EXPORT, params)?;
+    export_with_renders(engine, params, EXPORT)
+}
+
+fn export_with_renders(engine: &Engine, params: &Value, command: &str) -> Result<Value> {
+    use soundcraft_model::ChannelFormat::{Stereo, Surround51};
+    let path = str_param(params, "path").ok_or_else(|| bad(command, "`path` required"))?;
+    let tracks = tracks_required(engine, command, params)?;
+    let range = range_param(engine, command, params)?;
     let path = Path::new(path);
     let file = if path.extension().is_none() { path.with_extension("wav") } else { path.to_path_buf() };
-    crate::adm::export_master(engine.session(), &file, &tracks, range)
+    let formats = if command == BUNDLE {
+        match params.get("renders") {
+            None => vec![Stereo, Surround51],
+            Some(value) => {
+                let values = value
+                    .as_array()
+                    .filter(|values| (1..=2).contains(&values.len()))
+                    .ok_or_else(|| bad(command, "choose stereo, 5.1, or both re-renders"))?;
+                let mut formats = Vec::new();
+                for value in values {
+                    let format = match value.as_str() {
+                        Some("stereo") => Stereo,
+                        Some("5.1") => Surround51,
+                        _ => return Err(bad(command, "supported ADM re-renders are stereo and 5.1")),
+                    };
+                    if formats.contains(&format) {
+                        return Err(bad(command, "a re-render layout can only be requested once"));
+                    }
+                    formats.push(format);
+                }
+                formats
+            }
+        }
+    } else {
+        Vec::new()
+    };
+    crate::adm::export_master(engine.session(), &file, &tracks, range, &formats)
 }

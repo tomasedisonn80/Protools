@@ -222,6 +222,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "file.import_audio",
     "file.import_adm",
     "file.export_adm",
+    "file.export_adm_bundle",
     "file.import_midi",
     "file.import_session_data",
     "session.open",

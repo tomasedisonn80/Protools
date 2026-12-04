@@ -225,3 +225,8 @@ the logical channels into managed files while the master is available.
 metadata. Other selected tracks retain their defined speaker layouts as beds.
 The broadcast timestamp uses the selection start and the session timecode
 origin. The export opens in a new file and includes the session timecode rate.
+
+**File › Export › ADM Master and Re-renders** writes the master, a 5.1 mix,
+and a stereo fold-down from the same printed stems. All three files share the
+sample rate, range and broadcast timestamp. A failed delivery leaves previously
+existing files intact and removes this delivery’s partial outputs.
