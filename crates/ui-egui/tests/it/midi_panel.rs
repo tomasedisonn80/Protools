@@ -318,6 +318,75 @@ fn each_pencil_note_uses_the_current_insertion_velocity() {
     assert_eq!((note_velocity(60), note_velocity(61), note_velocity(62)), (30, 20, 90));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn edit_toolbar_tracks_routed_keys_and_updates_its_chord_as_notes_change() {
+    use soundcraft_playback::{Player, midi::MidiInputs};
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"name": "Fixture instrument", "kind": "instrument"})).unwrap();
+    app.run("mix.record_arm", json!({"tracks": ["Fixture instrument"], "value": true})).unwrap();
+    app.run("track.input", json!({"tracks": ["Fixture instrument"], "input": "MIDI:3:Fixture keys"})).unwrap();
+    let (player, mut callback) = Player::callback_fixture(app.engine.session_arc());
+    let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into(), "Fixture pads".into()]);
+    let feed = std::sync::Arc::clone(inputs.feed());
+    let keyboard = feed.ports().assign("Fixture keys");
+    let pads = feed.ports().assign("Fixture pads");
+    player.set_midi(std::sync::Arc::clone(&feed));
+    app.player = Some(player);
+    app.midi_inputs = Some(inputs);
+    let mut h = Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1024.0, 768.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    let mut output = vec![0.0; 1024];
+    h.run_steps(4);
+    assert!(!h.state().ui.show_midi_editor);
+    h.get_by_role_and_label(Role::Status, "MIDI Input");
+
+    // Original fixture: a major triad that becomes a minor triad, then a single note.
+    feed.receive(pads, &[0x92, 65, 100]);
+    feed.receive(keyboard, &[0x91, 66, 100]);
+    feed.receive(keyboard, &[0x92, 60, 100]);
+    callback(&mut output);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "Held notes · C3");
+
+    for pitch in [64, 67] {
+        feed.receive(keyboard, &[0x92, pitch, 100]);
+    }
+    callback(&mut output);
+    h.run_steps(2);
+    let major = h.get_by_role_and_label(Role::Status, "Chord · C").rect();
+    assert!(major.bottom() > major.top() && major.right() < 512.0, "the readout is visible without scrolling");
+    assert!(h.output().shapes.iter().any(|paint| {
+        matches!(&paint.shape, egui::Shape::Text(text) if text.galley.text() == "Chord · C"
+            && paint.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
+    }));
+
+    feed.receive(keyboard, &[0x92, 64, 0]);
+    feed.receive(keyboard, &[0x92, 63, 100]);
+    callback(&mut output);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "Chord · Cm");
+    assert!(h.query_by_role_and_label(Role::Status, "Chord · C").is_none());
+
+    for pitch in [60, 67] {
+        feed.receive(keyboard, &[0x82, pitch, 0]);
+    }
+    callback(&mut output);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "Held notes · D#3");
+    feed.receive(keyboard, &[0x82, 63, 0]);
+    callback(&mut output);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "MIDI Input");
+    assert!(h.query_by_label_contains("Held notes ·").is_none());
+}
+
 #[test]
 fn routed_live_keys_show_a_note_a_chord_and_unrecognized_notes_until_release() {
     use soundcraft_playback::midi::MidiInputs;

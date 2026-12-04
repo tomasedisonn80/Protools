@@ -816,6 +816,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "MIDI Editors to Back" => "将 MIDI 编辑器移到后面",
         "MIDI Editors to Front" => "将 MIDI 编辑器移到前面",
         "MIDI Event List" => "MIDI 事件列表",
+        "MIDI Input" => "MIDI 输入",
         "MIDI Input Devices..." => "MIDI 输入设备...",
         "MIDI Input Display" => "MIDI 输入显示",
         "MIDI Input Filter..." => "MIDI 输入过滤器...",

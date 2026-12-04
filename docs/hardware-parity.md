@@ -37,6 +37,7 @@ Legend: ✅ works · 🟡 partial · ❌ missing.
 | Start MIDI recording on first note | ✅ | ✅ Enable Record on First MIDI Note in the Transport window, arm a MIDI or instrument track, and press Record. The first note accepted by an armed track starts transport at the record insertion. This mode applies to stopped passes with MIDI or instrument tracks armed. |
 | MIDI Merge and Replace | ✅ | ✅ MIDI Merge in the Transport window adds captured events to the existing MIDI. Turning it off replaces MIDI inside the recorded range. |
 | MIDI loop takes | ✅ | ✅ Loop recording puts each round containing MIDI on a selectable playlist, with note timing relative to the loop start. |
+| Live chord and note display | ✅ | ✅ The Edit toolbar shows the chord or individual keys held on MIDI inputs routed to armed or monitored tracks. |
 | MIDI Beat Clock out, MTC generate/chase | ✅ | ❌ |
 | MIDI learn / controller mapping | ✅ (via surfaces and plug-in maps) | ❌ |
 | Virtual MIDI keyboard | ✅ (MIDI Keyboard window) | 🟡 window exists, no live audition path |

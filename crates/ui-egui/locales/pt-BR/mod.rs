@@ -1227,6 +1227,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "MIDI Operations Window" => "Janela de operações MIDI",
         "MIDI Studio..." => "Estúdio MIDI...",
         "MIDI Thru" => "MIDI Thru",
+        "MIDI Input" => "Entrada MIDI",
         "Record on First MIDI Note" => "Gravar na primeira nota MIDI",
         "Record on First MIDI Note requires only MIDI or instrument tracks to be record-enabled." => {
             "Para gravar na primeira nota MIDI, habilite para gravação apenas pistas MIDI ou de instrumento."

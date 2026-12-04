@@ -32,7 +32,11 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
-                edit_modes(app, ui);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    edit_modes(app, ui);
+                    live_midi_status(app, ui);
+                });
                 zoom_group(app, ui);
                 tools(app, ui);
                 counters(app, ui);
@@ -42,6 +46,17 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
                 output_meter(app, ui);
             });
         });
+}
+
+fn live_midi_status(app: &SoundApp, ui: &mut Ui) {
+    let Some(pitches) = app.toolbar_midi_pitches() else { return };
+    ui.ctx().request_repaint_after_secs(0.05);
+    let text = app.midi.note_readout(pitches).unwrap_or_else(|| crate::localization::text("MIDI Input").into());
+    let (row, _) = ui.allocate_exact_size(vec2(ui.min_rect().width(), 15.0), Sense::hover());
+    let label = egui::Label::new(egui::RichText::new(&text).font(regular(11.0)).color(Tokens::current().text)).truncate();
+    let response = ui.place(row, label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &text));
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
 }
 
 struct ModeCellState {

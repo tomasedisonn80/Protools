@@ -375,12 +375,17 @@ impl MidiFeed {
     /// UI thread: pitches physically held on the devices and channels routed to `input`.
     /// Bit zero is MIDI note zero. Sustain does not keep a released key in the readout.
     pub fn held_pitches(&self, input: MidiInput<'_>) -> u128 {
+        self.held_pitches_where(|device, channel| input.accepts(device, channel))
+    }
+
+    /// UI thread: read the held keys of all matching device/channel pairs in one snapshot.
+    pub fn held_pitches_where(&self, mut accepts: impl FnMut(Option<&str>, u8) -> bool) -> u128 {
         let writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
         let mut held = 0;
         for (port, channels) in writers.held.iter().enumerate() {
             let device = self.ports.name(port as u8);
             for (channel, pitches) in channels.iter().copied().enumerate() {
-                if pitches != 0 && input.accepts(device, channel as u8) {
+                if pitches != 0 && accepts(device, channel as u8) {
                     held |= pitches;
                 }
             }

@@ -3,9 +3,27 @@
 
 use super::{Range, Samples, SoundApp, json};
 use soundcraft_engine::io::{MidiPass, MidiTakeEvent};
+use soundcraft_model::MidiInput;
 use soundcraft_playback::midi::MidiInputs;
 
 impl SoundApp {
+    /// Keys routed to an armed or monitored MIDI track, even if MIDI Thru is off.
+    pub(crate) fn toolbar_midi_pitches(&self) -> Option<u128> {
+        let feed = self.midi_inputs.as_ref()?.feed();
+        if feed.connected() == 0 {
+            return None;
+        }
+        let session = self.engine.session();
+        let selected = soundcraft_mix::midi_thru_target(session);
+        let routes = session
+            .tracks
+            .iter()
+            .filter(|track| track.kind.is_midi() && soundcraft_mix::midi_thru_for(track, selected))
+            .map(|track| MidiInput::of(&track.mixer.input));
+        routes.clone().next()?;
+        Some(feed.held_pitches_where(|device, channel| routes.clone().any(|input| input.accepts(device, channel))))
+    }
+
     /// Whether a MIDI input port is open.
     pub(crate) fn midi_connected(&self) -> bool {
         self.midi_inputs.as_ref().is_some_and(|m| m.feed().connected() > 0)

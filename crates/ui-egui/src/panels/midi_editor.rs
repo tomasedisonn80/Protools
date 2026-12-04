@@ -132,6 +132,21 @@ impl Default for MidiEditorState {
 }
 
 impl MidiEditorState {
+    pub(crate) fn note_readout(&self, held: u128) -> Option<String> {
+        if held == 0 {
+            return None;
+        }
+        if let Some(chord) = soundcraft_engine::cmd::held_chord_name(held, self.flats) {
+            return Some(crate::localized_format!("Chord · {chord}", chord = chord));
+        }
+        let notes = (0..128u8)
+            .filter(|pitch| held & (1u128 << pitch) != 0)
+            .map(|pitch| soundcraft_midi::spelled_note_name(pitch, self.flats))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(crate::localized_format!("Held notes · {notes}", notes = notes))
+    }
+
     /// Fit the displayed MIDI pitches on the next draw.
     pub fn fit_pitches(&mut self) {
         self.fit_pitches = true;
@@ -650,20 +665,7 @@ fn live_note_readout(app: &SoundApp, ui: &Ui, track: TrackId) -> Option<String> 
     if feed.connected() > 0 {
         ui.ctx().request_repaint_after_secs(0.05);
     }
-    let held = feed.held_pitches(MidiInput::of(&track.mixer.input));
-    if held == 0 {
-        return None;
-    }
-    let flats = app.midi.flats;
-    if let Some(chord) = soundcraft_engine::cmd::held_chord_name(held, flats) {
-        return Some(crate::localized_format!("Chord · {chord}", chord = chord));
-    }
-    let notes = (0..128u8)
-        .filter(|pitch| held & (1u128 << pitch) != 0)
-        .map(|pitch| soundcraft_midi::spelled_note_name(pitch, flats))
-        .collect::<Vec<_>>()
-        .join(" ");
-    Some(crate::localized_format!("Held notes · {notes}", notes = notes))
+    app.midi.note_readout(feed.held_pitches(MidiInput::of(&track.mixer.input)))
 }
 
 /// The empty state: a prompt that adds a clip on the selected MIDI track when clicked.
