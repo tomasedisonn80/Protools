@@ -113,6 +113,10 @@ retain their absolute time when written at the session rate.
 
 ## MIDI and notation
 
+**Setup › MIDI › MIDI Studio** saves named MIDI input profiles with their port
+names and channel assignments. Choose a profile in a MIDI or Instrument track's
+input menu. Editing a profile updates the tracks that still use its binding.
+
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
 | Standard MIDI File (type 0/1) | import/export | ✅ | 🟡 | Exported MIDI omits imported controllers and ignores the tracks filter (#87, #98; PR #125) |

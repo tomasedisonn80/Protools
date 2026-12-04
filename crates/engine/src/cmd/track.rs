@@ -1883,6 +1883,9 @@ fn route(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
         r = Route::Bus(s.add_bus(&name.clone(), fmt));
     }
     for t in &tracks {
+        if input {
+            super::midi_studio::forget_binding(s, *t);
+        }
         if input && s.track(*t).is_some_and(|track| track.mixer.input != r) {
             s.edit.set_flag(&soundcraft_model::inactive_input_flag(*t), false);
         }

@@ -37,6 +37,7 @@ mod group_key_tests;
 mod group_link_presets;
 mod import_presets;
 mod marker_numbering;
+mod midi_studio;
 mod missing_audio;
 mod recording_recovery;
 mod session_credits;
@@ -54,6 +55,7 @@ pub(crate) use audiosuite::{audiosuite_window_id, hosted_effect_menu, offline_pr
 pub use files::{NotUnicode, ask_to_save, open_path, open_session_bytes, run_or_ask, takes_path, unicode};
 use files::{OPEN_PENDING, default_dir, open_pending_session, path_dialog};
 pub use group_link_presets::GroupLinkPreset;
+pub use midi_studio::StudioDraft;
 pub use session_credits::CreditsDraft;
 pub use session_import_matches::MatchDraft;
 pub use session_import_profiles::SessionImportAttribute;
@@ -145,6 +147,7 @@ pub enum Dialog {
     },
     SessionText(session_text::SessionTextDialog),
     SessionCredits(CreditsDraft),
+    MidiStudio(StudioDraft),
     RecoveredMedia {
         path: String,
         rows: Vec<(String, String, bool)>,
@@ -623,6 +626,7 @@ impl Dialogs {
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
             Dialog::SessionText(_) => "export_session_text",
             Dialog::SessionCredits(_) => "session_credits",
+            Dialog::MidiStudio(_) => "midi_studio",
             Dialog::MissingPlugins { .. } => "missing_plugins",
             Dialog::RecoveredMedia { .. } => "recovered_media",
             Dialog::RelinkAudio { .. } => "relink_audio",
@@ -1017,6 +1021,7 @@ impl Dialogs {
                 category: String::new(),
                 include_media: false,
             },
+            "setup.midi_studio" => Dialog::MidiStudio(StudioDraft::default()),
             "session.save_copy" => Dialog::SaveSessionCopy {
                 path: if home.is_empty() { format!("{name} Copy.scraft") } else { format!("{home}/{name} Copy/{name}.scraft") },
                 include_picture: false,
@@ -1820,6 +1825,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
         Dialog::SessionText(_) => "Session Info as Text...",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
+        Dialog::MidiStudio(_) => "MIDI Studio",
         Dialog::MissingPlugins { .. } => "Missing Plug-ins",
         Dialog::RecoveredMedia { .. } => "Recovered Media Names",
         Dialog::MissingAudioFinder(_) => "Find Missing Audio",
@@ -1923,6 +1929,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::RecoverRecording(recovery) => {
                     record_to_replacement = recovery.show(app, ui, enter);
                 }
+                Dialog::MidiStudio(draft) => keep = draft.form(app, ui),
                 Dialog::SessionCredits(draft) => {
                     action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));
                 }

@@ -7,6 +7,8 @@ use soundcraft_model::{ClipId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::sync::OnceLock;
 
+mod midi_studio;
+pub use midi_studio::{MidiStudioProfile, midi_studio_input_alias, midi_studio_profiles};
 mod aaf;
 mod audio_midi;
 mod audiosuite;

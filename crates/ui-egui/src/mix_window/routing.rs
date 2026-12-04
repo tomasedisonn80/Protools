@@ -60,13 +60,19 @@ pub(super) fn destination_meter(app: &SoundApp, ui: &mut Ui, route: &Route, labe
 }
 
 /// The input selector's text on a MIDI or instrument track.
-pub(crate) fn midi_input_name(track: &Track) -> String {
+pub(crate) fn midi_input_name(app: &SoundApp, track: &Track) -> String {
+    if let Some(alias) = soundcraft_engine::cmd::midi_studio_input_alias(app.engine.session(), track.id) {
+        return alias;
+    }
     let input = soundcraft_model::MidiInput::of(&track.mixer.input);
     if input.device.is_none() && input.channel.is_none() { crate::localization::text("All MIDI").to_string() } else { input.label() }
 }
 
 /// The MIDI input menu of a MIDI or instrument track: a device (or all) and a channel (or all).
 pub(crate) fn midi_input_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
+    if midi_profiles_menu(app, ui, id) {
+        return;
+    }
     let Some(route) = app.engine.session().track(id).map(|t| t.mixer.input.clone()) else { return };
     let now = soundcraft_model::MidiInput::of(&route);
     let (device, channel) = (now.device.map(str::to_string), now.channel);
@@ -117,9 +123,27 @@ pub(crate) fn midi_input_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     }
 }
 
+fn midi_profiles_menu(app: &mut SoundApp, ui: &mut Ui, track: TrackId) -> bool {
+    let profiles = soundcraft_engine::cmd::midi_studio_profiles(app.engine.session());
+    if profiles.is_empty() {
+        return false;
+    }
+    let current = soundcraft_engine::cmd::midi_studio_input_alias(app.engine.session(), track);
+    ui.strong(crate::localization::text("MIDI Input Profiles"));
+    for profile in profiles {
+        if ui.selectable_label(current.as_deref() == Some(&profile.alias), &profile.alias).clicked() {
+            let _ = app.run("track.midi_studio_input", json!({"track": track, "alias": profile.alias}));
+            ui.close();
+            return true;
+        }
+    }
+    ui.separator();
+    false
+}
+
 pub(crate) fn input_name(app: &SoundApp, track: &Track) -> String {
     if track.kind.is_midi() {
-        midi_input_name(track)
+        midi_input_name(app, track)
     } else if track.mixer.input == Route::None {
         crate::localization::text("no input").to_string()
     } else {

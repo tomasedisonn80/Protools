@@ -2706,3 +2706,12 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Edit Sampler Macro	编辑采样器宏
 	Legato Glide	连奏滑音
 	Glide Time	滑音时间
+	MIDI Studio	MIDI 工作室
+	MIDI Input Profiles	MIDI 输入配置
+	New MIDI Profile	新建 MIDI 配置
+	MIDI Profile Name	MIDI 配置名称
+	Bound MIDI Input Port	绑定的 MIDI 输入端口
+	Available MIDI Inputs	可用的 MIDI 输入
+	Profile Channel	配置通道
+	Save MIDI Profile	保存 MIDI 配置
+	Remove MIDI Profile	移除 MIDI 配置
