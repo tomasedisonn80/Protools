@@ -689,7 +689,7 @@ fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {
 fn io_state(s: &Session) -> Value {
     use soundcraft_model::route_color::Path;
     let buses: Vec<_> =
-        s.busses.iter().map(|bus| json!({"id":bus.id,"name":bus.name,"format":bus.format,"color":Path::Bus(bus.id).color(&s.edit)})).collect();
+        s.busses.iter().map(|bus| json!({"id":bus.id,"name":bus.name,"format":bus.format,"color":Path::Bus(bus.id).effective(s),"explicit_color":Path::Bus(bus.id).color(&s.edit)})).collect();
     let outputs: Vec<_> = s.outputs.iter().map(|output| {
         json!({"name":output.name,"first_channel":output.first_channel,"format":output.format,"color":Path::Output(&output.name).color(&s.edit)})
     }).collect();

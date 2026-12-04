@@ -893,6 +893,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Independent Mono Channels" => "各声道单独处理",
         "Index limit reached. Choose a smaller folder to index all its files." => "已达到索引上限。请选择较小的文件夹以索引所有文件。",
         "Indexing audio metadata…" => "正在索引音频元数据…",
+        "Inherited Path Color" => "继承的路径颜色",
         "Input" => "输入",
         "Input Monitoring" => "输入监听",
         "Input Quantize..." => "输入量化...",

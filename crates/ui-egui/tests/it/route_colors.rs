@@ -81,3 +81,38 @@ fn route_colors_follow_bus_identity_in_track_and_send_controls_after_rename_and_
     assert!(swatches(&harness, purple).iter().any(|rect| rect.size() == vec2(8.0, 8.0)));
     assert!(swatches(&harness, teal).iter().any(|rect| rect.size() == vec2(8.0, 8.0)));
 }
+
+#[test]
+fn a_bus_inherits_its_aux_outputs_color_until_an_explicit_bus_color_overrides_it() {
+    let mut engine = Engine::default();
+    engine.execute("setup.io", &json!({"action":"create_bus","name":"Mapped Bus"})).unwrap();
+    engine.execute("track.new", &json!({"name":"Mapped Return","kind":"aux"})).unwrap();
+    let track = engine.session().track_by_name("Mapped Return").unwrap().id;
+    engine.execute("track.input", &json!({"track":track,"input":"Mapped Bus"})).unwrap();
+    engine.execute("track.output", &json!({"track":track,"output":"main"})).unwrap();
+    let bus = engine.session().bus_by_name("Mapped Bus").unwrap().id;
+    let output = engine.session().outputs[0].name.clone();
+    let mut app = SoundApp::new(engine, None, Services::default());
+    app.run("window.io_setup", json!({"value":true})).unwrap();
+    let mut harness = desktop(app);
+    let output_control = format!("Path Color for {output}");
+    let bus_control = "Path Color for Mapped Bus";
+    let get_color = |harness: &Harness<'_, SoundApp>| soundcraft_model::route_color::for_route(harness.state().engine.session(), &Route::Bus(bus));
+    let click = |harness: &mut Harness<'_, SoundApp>, path: &str, color: &str| {
+        harness.get_by_label(path).click();
+        harness.run_steps(2);
+        harness.get_by_label(color).click();
+        harness.run_steps(3);
+    };
+    click(&mut harness, &output_control, "Purple");
+    assert_eq!(get_color(&harness), Some([172, 134, 229]));
+    assert!(swatches(&harness, [172, 134, 229]).iter().any(|rect| harness.get_by_label(bus_control).rect().contains(rect.center())));
+    click(&mut harness, bus_control, "Teal");
+    click(&mut harness, &output_control, "Orange");
+    assert_eq!(get_color(&harness), Some([61, 187, 171]));
+    assert!(swatches(&harness, [61, 187, 171]).iter().any(|rect| harness.get_by_label(bus_control).rect().contains(rect.center())));
+    click(&mut harness, bus_control, "Clear Path Color");
+    assert_eq!(get_color(&harness), Some([226, 141, 73]));
+    assert_eq!(harness.state().engine.session().track(track).unwrap().mixer.input, Route::Bus(bus));
+    assert_eq!(harness.state().engine.session().track(track).unwrap().mixer.output, Route::Main);
+}

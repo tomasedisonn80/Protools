@@ -15,7 +15,9 @@ const COLORS: [(&str, [u8; 3]); 8] = [
 ];
 
 pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, path: Path<'_>, name: &str, action: &str) {
-    let current = path.color(&app.engine.session().edit);
+    let session = app.engine.session();
+    let current = path.color(&session.edit);
+    let shown = path.effective(session);
     let mut picked = None;
     let label = crate::localized_format!("Path Color for {name}", name = name);
     let popup = ui.menu_button(label, |ui| {
@@ -32,10 +34,13 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut Ui, path: Path<'_>, name: &str, 
             ui.close();
         }
     });
-    if let Some([r, g, b]) = current {
+    if let Some([r, g, b]) = shown {
         let rect = popup.response.rect;
         let swatch = egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 2.0), egui::vec2(2.0, (rect.height() - 4.0).max(1.0)));
         ui.painter().rect_filled(swatch, 1.0, Color32::from_rgb(r, g, b));
+        if current.is_none() {
+            let _ = popup.response.on_hover_text(text("Inherited Path Color"));
+        }
     }
     if let Some(color) = picked {
         let _ = app.run("setup.io", json!({"action":action,"name":name,"color":color}));

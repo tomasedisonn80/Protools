@@ -1,4 +1,4 @@
-use crate::{BusId, EditState, Route, Session};
+use crate::{BusId, EditState, Route, Session, TrackKind};
 
 #[derive(Clone, Copy)]
 pub enum Path<'a> {
@@ -20,6 +20,24 @@ impl Path<'_> {
         Some([red, green, blue])
     }
 
+    /// Bus colour follows a unique physical output reached directly by an aux return.
+    pub fn effective(self, session: &Session) -> Option<[u8; 3]> {
+        if let Some(color) = self.color(&session.edit) {
+            return Some(color);
+        }
+        let Self::Bus(bus) = self else { return None };
+        let mut outputs = session
+            .tracks
+            .iter()
+            .filter(|track| matches!(track.kind, TrackKind::Aux | TrackKind::Folder) && track.mixer.input == Route::Bus(bus))
+            .filter_map(|track| physical_output(session, &track.mixer.output));
+        let output = outputs.next()?;
+        if outputs.any(|other| other != output) {
+            return None;
+        }
+        Self::Output(output).color(&session.edit)
+    }
+
     pub fn set(self, edit: &mut EditState, color: Option<[u8; 3]>) {
         let key = self.key();
         if let Some([red, green, blue]) = color {
@@ -30,14 +48,21 @@ impl Path<'_> {
     }
 }
 
+fn physical_output<'a>(session: &'a Session, route: &Route) -> Option<&'a str> {
+    let output = match route {
+        Route::Main => session.outputs.first(),
+        Route::Hardware(name) => session.outputs.iter().find(|output| output.name == *name),
+        _ => None,
+    }?;
+    Some(&output.name)
+}
+
 pub fn for_route(session: &Session, route: &Route) -> Option<[u8; 3]> {
     let path = match route {
-        Route::None => return None,
-        Route::Main => Path::Output(&session.outputs.first()?.name),
         Route::Bus(id) => Path::Bus(*id),
-        Route::Hardware(name) => Path::Output(name),
+        _ => Path::Output(physical_output(session, route)?),
     };
-    path.color(&session.edit)
+    path.effective(session)
 }
 
 /// Output identity is stored by name in the native document, so preserve its colour on rename.

@@ -12,6 +12,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Deck acknowledged playback at {position}" => "O deck confirmou a reprodução em {position}",
         "Deck armed channels {channels}" => "Canais {channels} do deck armados",
         "Deck disarmed channels {channels}" => "Canais {channels} do deck desarmados",
+        "Inherited Path Color" => "Cor herdada do caminho",
         "Path Color for {name}" => "Cor do caminho de {name}",
         "Clear Path Color" => "Limpar cor do caminho",
         "Red" => "Vermelho",
