@@ -2621,3 +2621,6 @@ automation	trim	微调
 	Edit Drum Step Settings	编辑鼓组步进设置
 	Pitch (semitones)	音高（半音）
 	Pitch (semitones) for Pad {note}	鼓垫 {note} 的音高（半音）
+	Import Renderer Inputs	导入渲染器输入
+	Imported {count} renderer inputs	已导入 {count} 个渲染器输入
+	Skipped renderer input {name} because its name or address is already used	已跳过渲染器输入 {name}，因为其名称或地址已被使用

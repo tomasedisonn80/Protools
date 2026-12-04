@@ -11,6 +11,13 @@ pub const DEFAULT_INPUTS: [(u16, &str, ChannelFormat); 5] = [
     (4, "Renderer Stereo Object 2", ChannelFormat::Stereo),
 ];
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct InputDeclaration {
+    pub address: u16,
+    pub name: String,
+    pub format: String,
+}
+
 pub fn inputs(session: &Session) -> impl Iterator<Item = (u16, &Bus)> + '_ {
     session.edit.flags.range::<str, _>((Included(PREFIX), Unbounded)).map_while(|key| key.strip_prefix(PREFIX)).filter_map(|address_and_bus| {
         let (address, bus) = address_and_bus.split_once('.')?;

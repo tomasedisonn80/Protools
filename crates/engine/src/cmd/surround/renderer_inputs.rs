@@ -1,11 +1,13 @@
 use super::{CommandSpec, Engine, Result, Value, bad, cmd, has_selection, json, tracks_required};
 use crate::cmd::always;
-use soundcraft_model::{Route, TrackKind, renderer_inputs};
+use soundcraft_model::{ChannelFormat, Route, TrackKind, renderer_inputs};
+use std::collections::BTreeSet;
 
-pub(super) fn specs() -> [CommandSpec; 3] {
+pub(super) fn specs() -> [CommandSpec; 4] {
     [
         cmd!("setup.create_renderer_inputs", "Create Renderer Inputs", [], None, "{}", always, create),
         cmd!(query "setup.renderer_inputs", "List Renderer Inputs", [], None, "{}", always, list),
+        cmd!("setup.import_renderer_inputs", "Import Renderer Inputs", [], None, "{inputs: [{address, name, format}]}", always, import),
         cmd!(
             "mix.assign_renderer_object",
             "Assign Renderer Object Output",
@@ -45,6 +47,56 @@ fn list(engine: &mut Engine, _: &Value) -> Result<Value> {
         .collect();
     inputs.sort_unstable_by_key(|(address, _)| *address);
     Ok(json!({"inputs":inputs.into_iter().map(|(_,input)| input).collect::<Vec<_>>() }))
+}
+
+fn import(engine: &mut Engine, args: &Value) -> Result<Value> {
+    const ID: &str = "setup.import_renderer_inputs";
+    let declared = args
+        .get("inputs")
+        .and_then(Value::as_array)
+        .filter(|values| !values.is_empty() && values.len() <= 256)
+        .ok_or_else(|| bad(ID, "supply between one and 256 renderer input declarations"))?;
+    let mut addresses = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    let mut validated = Vec::with_capacity(declared.len());
+    for value in declared {
+        let input: renderer_inputs::InputDeclaration = serde_json::from_value(value.clone()).map_err(|error| bad(ID, error.to_string()))?;
+        let format = ChannelFormat::from_id(&input.format).ok_or_else(|| bad(ID, "unknown renderer input format"))?;
+        let name = input.name.trim();
+        let width = format.channels();
+        if name.is_empty()
+            || name.len() > 128
+            || name.chars().any(char::is_control)
+            || !names.insert(name.to_ascii_lowercase())
+            || !addresses.insert(input.address)
+            || (input.address == 0 && (width < 3 || format.is_ambisonic()))
+            || (input.address != 0 && !(1..=2).contains(&width))
+        {
+            return Err(bad(ID, "renderer inputs require unique names and addresses with supported bed or object widths"));
+        }
+        validated.push((input.address, name.to_owned(), format));
+    }
+    let session = engine.session_mut();
+    let mut count = 0;
+    let mut reused = 0;
+    let mut conflicts = Vec::new();
+    for (address, name, format) in validated {
+        let existing = renderer_inputs::inputs(session).find_map(|(current, bus)| (current == address).then_some(bus));
+        if let Some(bus) = existing {
+            if bus.name == name && bus.format == format {
+                reused += 1;
+            } else {
+                conflicts.push(name);
+            }
+        } else if session.bus_by_name(&name).is_some() {
+            conflicts.push(name);
+        } else {
+            let bus = session.add_bus(&name, format);
+            renderer_inputs::set_input(session, address, bus);
+            count += 1;
+        }
+    }
+    Ok(json!({"imported":count,"reused":reused,"conflicts":conflicts}))
 }
 
 fn assign_object(engine: &mut Engine, params: &Value) -> Result<Value> {

@@ -2,7 +2,7 @@
 use egui::Ui;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use soundcraft_model::Session;
+use soundcraft_model::{Session, renderer_inputs::InputDeclaration};
 use soundcraft_time::FrameRate;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -25,11 +25,12 @@ pub(crate) struct Client {
     state: State,
     events: Option<Receiver<State>>,
     stop: Option<Sender<()>>,
+    last_import: Option<(u64, Vec<String>)>,
 }
 
 impl Default for Client {
     fn default() -> Self {
-        Self { endpoint: "127.0.0.1:9952".into(), state: State::Idle, events: None, stop: None }
+        Self { endpoint: "127.0.0.1:9952".into(), state: State::Idle, events: None, stop: None, last_import: None }
     }
 }
 
@@ -40,6 +41,7 @@ impl Client {
         }
         self.events = None;
         self.state = State::Idle;
+        self.last_import = None;
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
@@ -67,7 +69,8 @@ impl Client {
         }
     }
 
-    pub(crate) fn show(&mut self, ui: &mut Ui, session: &Session) {
+    pub(crate) fn show(&mut self, ui: &mut Ui, session: &Session) -> Option<Vec<InputDeclaration>> {
+        let mut import = None;
         let text = crate::localization::text;
         if let Some(events) = &self.events {
             for state in events.try_iter() {
@@ -95,12 +98,28 @@ impl Client {
             }
             State::Connected(limits) => {
                 ui.label(text("Renderer Connected"));
-                limits.show(ui, session);
+                let compatible = limits.show(ui, session);
+                if !limits.inputs.is_empty() && ui.add_enabled(compatible, egui::Button::new(text("Import Renderer Inputs"))).clicked() {
+                    import = Some(limits.inputs.clone());
+                }
             }
             State::Lost(reason) => {
                 ui.label(text("Renderer Connection Lost")).on_hover_text(reason.as_str());
             }
         }
+        if let Some((count, conflicts)) = &self.last_import {
+            ui.label(crate::localized_format!("Imported {count} renderer inputs", count = count));
+            for name in conflicts {
+                ui.label(crate::localized_format!("Skipped renderer input {name} because its name or address is already used", name = name));
+            }
+        }
+        import
+    }
+
+    pub(crate) fn record_import(&mut self, report: &Value) {
+        let count = report["imported"].as_u64().unwrap_or(0);
+        let conflicts = report["conflicts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        self.last_import = Some((count, conflicts));
     }
 }
 
@@ -116,6 +135,8 @@ struct RateLimits {
     sample_rates: Vec<u32>,
     #[serde(default)]
     timecode_rates: Vec<TimecodeRate>,
+    #[serde(default)]
+    inputs: Vec<InputDeclaration>,
 }
 
 #[derive(Deserialize)]
@@ -137,9 +158,9 @@ impl TimecodeRate {
 }
 
 impl RateLimits {
-    fn show(&self, ui: &mut Ui, session: &Session) {
+    fn show(&self, ui: &mut Ui, session: &Session) -> bool {
         if self.sample_rates.is_empty() && self.timecode_rates.is_empty() {
-            return;
+            return true;
         }
         let rate = session.sample_rate.hz();
         let valid_sample_rate = self.sample_rates.is_empty() || self.sample_rates.contains(&rate);
@@ -156,6 +177,7 @@ impl RateLimits {
         if valid_sample_rate && valid_timecode {
             ui.label(crate::localization::text("Renderer accepts the session rates"));
         }
+        valid_sample_rate && valid_timecode
     }
 }
 
@@ -330,6 +352,69 @@ mod rate_tests {
         harness.state_mut().engine.execute("session.new", &json!({"name":"Renderer session","sample_rate":48000})).unwrap();
         harness.state_mut().run("setup.session", json!({"frame_rate":"29.97 Drop"})).unwrap();
         wait_for(&mut harness, "Renderer accepts the session rates");
+        harness.get_by_label("Disconnect Renderer").click();
+        wait_for(&mut harness, "Renderer Offline");
+        server.join().unwrap();
+    }
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::tests::{read_request, send_reply, wait_for};
+    use super::*;
+    use crate::{Services, SoundApp};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_engine::Engine;
+    use soundcraft_model::ChannelFormat;
+    use std::net::TcpListener;
+
+    #[test]
+    fn renderer_window_imports_remote_bed_and_objects_and_shows_the_unrelated_name_conflict() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut stream = BufReader::new(stream);
+            assert_eq!(read_request(&mut stream), json!({"type":"hello","version":1}));
+            send_reply(
+                &mut stream,
+                json!({"type":"renderer","version":1,"inputs":[
+                    {"address":0,"name":"Remote Bed","format":"7.1.2"},
+                    {"address":17,"name":"Remote Mono","format":"Mono"},
+                    {"address":18,"name":"Remote Stereo","format":"Stereo"},
+                    {"address":19,"name":"Local Dialogue","format":"Mono"},
+                ]}),
+            );
+            while read_request(&mut stream)["type"] == "ping" {
+                send_reply(&mut stream, json!({"type":"pong"}));
+            }
+        });
+        let mut engine = Engine::default();
+        let local = engine.session_mut().add_bus("Local Dialogue", ChannelFormat::Stereo);
+        let mut app = SoundApp::new(engine, None, Services::default());
+        app.renderer_link.endpoint = endpoint.to_string();
+        app.run("window.renderer", json!({"value":true})).unwrap();
+        let mut harness =
+            Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1280.0, 900.0)).build_ui_state(
+                |ui, app| {
+                    app.logic(&ui.ctx().clone());
+                    app.ui(ui);
+                },
+                app,
+            );
+        harness.run_steps(3);
+        harness.get_by_label("Connect Renderer").click();
+        wait_for(&mut harness, "Renderer Connected");
+        harness.get_by_label("Import Renderer Inputs").click();
+        wait_for(&mut harness, "Imported 3 renderer inputs");
+        harness.get_by_label("Skipped renderer input Local Dialogue because its name or address is already used");
+        let session = harness.state().engine.session();
+        let mut result: Vec<_> =
+            soundcraft_model::renderer_inputs::inputs(session).map(|(address, bus)| (address, bus.name.as_str(), bus.format.channels())).collect();
+        result.sort_by_key(|item| item.0);
+        assert_eq!(result, [(0, "Remote Bed", 10), (17, "Remote Mono", 1), (18, "Remote Stereo", 2)]);
+        assert_eq!(session.bus(local).unwrap().format, ChannelFormat::Stereo);
         harness.get_by_label("Disconnect Renderer").click();
         wait_for(&mut harness, "Renderer Offline");
         server.join().unwrap();

@@ -279,3 +279,9 @@ A renderer may include a `sample_rates` array of supported sample rates in Hz an
 `drop_frame`. The desktop compares the exact fractional timecode rate and its drop-frame
 numbering. An omitted or empty array leaves that rate unspecified. An incompatibility is
 shown in the Renderer and has no effect on editing the session.
+
+The renderer can announce an `inputs` array in its hello response. Each entry has an integer
+`address`, a `name`, and a channel `format` such as `7.1.2`, `Mono`, or `Stereo`. Address
+zero is the bed. Positive addresses are objects. **Import Renderer Inputs** registers these
+paths in the session. A conflicting name or address is reported while independent inputs
+are imported. A matching input can be imported again without creating another path.

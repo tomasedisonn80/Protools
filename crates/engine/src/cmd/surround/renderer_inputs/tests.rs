@@ -58,3 +58,26 @@ fn two_addressed_objects_render_separate_dry_pcm_and_reopen_on_the_same_inputs()
         assert!(audio[0][128..896].iter().all(|value| *value == level));
     }
 }
+
+#[test]
+fn renderer_import_keeps_named_formats_and_reports_conflicts_without_reassigning_a_bus() {
+    let mut engine = Engine::default();
+    let local = engine.session_mut().add_bus("Local Dialogue", ChannelFormat::Stereo);
+    let packet = json!({"inputs":[
+        {"address":0,"name":"Main Bed","format":"7.1.2"},
+        {"address":17,"name":"Mono Item","format":"Mono"},
+        {"address":18,"name":"Stereo Item","format":"Stereo"},
+        {"address":19,"name":"Local Dialogue","format":"Mono"},
+    ]});
+    let first = engine.execute("setup.import_renderer_inputs", &packet).unwrap();
+    assert_eq!(first, json!({"imported":3,"reused":0,"conflicts":["Local Dialogue"]}));
+    let inputs = engine.execute("setup.renderer_inputs", &json!({})).unwrap();
+    assert_eq!(inputs["inputs"][1]["address"], 17);
+    assert_eq!(inputs["inputs"][1]["channels"], 1);
+    assert_eq!(inputs["inputs"][2]["channels"], 2);
+    assert_eq!(engine.session().bus(local).unwrap().format, ChannelFormat::Stereo);
+    assert_eq!(engine.execute("setup.import_renderer_inputs", &packet).unwrap(), json!({"imported":0,"reused":3,"conflicts":["Local Dialogue"]}));
+    let duplicate = json!({"inputs":[{"address":20,"name":"Other","format":"Mono"},{"address":20,"name":"Collision","format":"Mono"}]});
+    assert!(engine.execute("setup.import_renderer_inputs", &duplicate).is_err());
+    assert_eq!(engine.execute("setup.renderer_inputs", &json!({})).unwrap(), inputs);
+}
