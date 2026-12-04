@@ -260,6 +260,7 @@ pub(crate) fn commit_track_with_options(
         automation.extend(tr.automation.iter().filter(|lane| is_send_automation(&lane.param)).cloned());
     }
     let source_kind = tr.kind;
+    let ticks_timebase = tr.ticks_timebase;
     let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
     let s = e.session_mut();
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
@@ -289,14 +290,16 @@ pub(crate) fn commit_track_with_options(
         }
     }
     if let Some(ntr) = s.track_mut(nt) {
+        ntr.ticks_timebase = ticks_timebase;
         if editable {
-            mixer.input = ntr.mixer.input.clone();
             ntr.mixer = mixer;
         } else {
             if mix_automation != CommitAutomation::Bake {
                 ntr.mixer.volume_db = mixer.volume_db;
             }
+            ntr.mixer.input = mixer.input;
             ntr.mixer.output = mixer.output;
+            ntr.mixer.solo_safe = mixer.solo_safe;
             ntr.mixer.sends = mixer.sends;
             if !automation.is_empty() {
                 ntr.mixer.automation_mode = mixer.automation_mode;

@@ -878,3 +878,45 @@ fn commit_independently_copies_send_routing_and_group_memberships() {
         }
     }
 }
+
+#[test]
+fn commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_inserts_twice() {
+    let (mut e, track, _) = fixture(ChannelFormat::Stereo);
+    let s = e.session_mut();
+    let parked = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Soloed track"));
+    s.track_mut(parked).unwrap().mixer.solo = true;
+    let live = s.track_mut(track).unwrap();
+    live.ticks_timebase = true;
+    live.mixer.input = Route::Hardware("In 3-4".into());
+    live.mixer.solo_safe = true;
+    // Input assignments survive, while record-arm and monitoring stay off on the result.
+    live.mixer.input_monitor = true;
+    let start = 4_000;
+    live.playlist_mut().unwrap().clips[0].start = start;
+    let area = Range::new(start, start + SIGNAL_FRAMES as i64);
+    let before = e.session_arc();
+    let heard = soundcraft_mix::render_range(&before, area, 1_024);
+    assert!(heard.iter().flatten().any(|sample| sample.abs() > 0.005));
+
+    for automation in [None, Some("editable"), Some("bake")] {
+        let mut request = json!({"track": track, "start": area.start, "end": area.end});
+        if let Some(automation) = automation {
+            request["mix_automation"] = json!(automation);
+        }
+        let result = e.execute("track.commit", &request).unwrap();
+        let output = TrackId(result["tracks"][0].as_u64().unwrap());
+        let committed = e.session().track(output).unwrap();
+        assert!(committed.ticks_timebase && committed.mixer.solo_safe);
+        assert_eq!(committed.mixer.input, Route::Hardware("In 3-4".into()));
+        assert!(!committed.mixer.record_arm && !committed.mixer.input_monitor);
+        assert!(committed.mixer.inserts.iter().all(Option::is_none));
+        assert_audio_eq(&soundcraft_mix::render_range(e.session(), area, 1024), &heard);
+        e.execute("event.move_song_start", &json!({"to": 2_048})).unwrap();
+        let moved = e.session().track(output).unwrap().clips()[0].range();
+        assert_eq!(moved.start, area.start + 2_048);
+        assert_audio_eq(&soundcraft_mix::render_range(e.session(), moved, 1024), &heard);
+        assert!(e.undo());
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
+    }
+}
