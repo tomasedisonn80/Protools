@@ -15,11 +15,13 @@ struct SampleVoice {
 
 struct VelocityBand {
     minimum: u8,
+    next_slot: usize,
     slots: Vec<(u8, PadSample)>,
 }
 
 pub(super) struct Samples {
     pads: [Vec<VelocityBand>; 128],
+    round_robin: u128,
     voices: [Option<SampleVoice>; VOICES],
     active: usize,
     age: u64,
@@ -27,7 +29,7 @@ pub(super) struct Samples {
 
 impl Samples {
     pub(super) fn new() -> Self {
-        Self { pads: std::array::from_fn(|_| Vec::new()), voices: std::array::from_fn(|_| None), active: 0, age: 0 }
+        Self { pads: std::array::from_fn(|_| Vec::new()), round_robin: 0, voices: std::array::from_fn(|_| None), active: 0, age: 0 }
     }
 
     pub(super) fn set(&mut self, note: u8, minimum_velocity: u8, slot: u8, sample: PadSample) {
@@ -36,7 +38,7 @@ impl Samples {
             Ok(index) => index,
             Err(_) if matches!(sample, PadSample::Unassigned) => return,
             Err(index) => {
-                pad.insert(index, VelocityBand { minimum: minimum_velocity, slots: Vec::new() });
+                pad.insert(index, VelocityBand { minimum: minimum_velocity, next_slot: 0, slots: Vec::new() });
                 index
             }
         };
@@ -51,6 +53,8 @@ impl Samples {
         }
         if slots.is_empty() {
             pad.remove(band);
+        } else {
+            pad[band].next_slot = 0;
         }
         for voice in &mut self.voices {
             if voice.as_ref().is_some_and(|v| v.note == note) {
@@ -60,13 +64,34 @@ impl Samples {
         }
     }
 
-    /// All samples in the highest eligible velocity band share the strike and retain their own gain.
+    pub(super) fn set_round_robin(&mut self, note: u8, enabled: bool) {
+        let Some(pad) = self.pads.get_mut(usize::from(note)) else { return };
+        let bit = 1u128 << note;
+        if (self.round_robin & bit != 0) != enabled {
+            self.round_robin ^= bit;
+            for band in pad {
+                band.next_slot = 0;
+            }
+        }
+    }
+
+    /// Use the highest eligible velocity band and trigger all slots or the next slot in its cycle.
     /// Offline samples and velocities below the first band stay silent.
     pub(super) fn trigger(&mut self, note: u8, velocity: u8, sample_rate: f32) -> bool {
-        let Some(pad) = self.pads.get(usize::from(note)).filter(|pad| !pad.is_empty()) else { return false };
+        let Some(pad) = self.pads.get_mut(usize::from(note)).filter(|pad| !pad.is_empty()) else { return false };
         let Some(band) = pad.partition_point(|band| band.minimum <= velocity).checked_sub(1) else { return true };
         let strike = f32::from(velocity.min(127)) / 127.0;
-        for (slot, (_, sample)) in pad[band].slots.iter().enumerate() {
+        let selected = &mut pad[band];
+        let count = selected.slots.len();
+        let range = if self.round_robin & (1u128 << note) != 0 {
+            let chosen = selected.next_slot;
+            selected.next_slot = (chosen + 1) % count;
+            chosen..chosen + 1
+        } else {
+            0..count
+        };
+        for slot in range {
+            let (_, sample) = &selected.slots[slot];
             let PadSample::Audio { source, gain } = sample else { continue };
             let frames = source.frames();
             if frames == 0 || *gain <= 0.0 {
@@ -100,6 +125,9 @@ impl Samples {
         self.voices.fill_with(|| None);
         self.active = 0;
         self.age = 0;
+        for band in self.pads.iter_mut().flatten() {
+            band.next_slot = 0;
+        }
     }
 
     pub(super) fn tail(&self, sample_rate: f32) -> usize {

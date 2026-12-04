@@ -492,6 +492,7 @@ impl MixEngine {
                 strip.instrument = want.and_then(|i| cx.make(t.id, INSTRUMENT_SLOT, i, ich, s, false));
                 strip.sample = None;
                 strip.drum_samples.clear();
+                strip.drum_round_robin = 0;
             }
             if t.inactive
                 && let Some(instrument) = &mut strip.instrument

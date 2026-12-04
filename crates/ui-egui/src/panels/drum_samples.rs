@@ -2,7 +2,7 @@ use crate::{SoundApp, localization::text};
 use serde_json::json;
 use soundcraft_model::{
     Insert, TrackId,
-    drum_samples::{MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_samples},
+    drum_samples::{MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_round_robin_pads, drum_samples},
 };
 
 pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert) {
@@ -14,6 +14,15 @@ pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert
         ui.label(soundcraft_midi::note_name(note));
     });
     ui.data_mut(|data| data.insert_temp(state, note));
+
+    let mut round_robin = drum_round_robin_pads(insert) & (1u128 << note) != 0;
+    if ui
+        .checkbox(&mut round_robin, text("Round Robin"))
+        .on_hover_text(text("Cycle slots in each velocity layer. Stop, seek, or edit a layer to start its cycle again."))
+        .changed()
+    {
+        let _ = app.run("mix.drum_pad_round_robin", json!({"track": track, "note": note, "enabled": round_robin}));
+    }
 
     let velocity_state = ui.scope_id().with(("drum_sample_velocity", track));
     let mut velocity = ui.data(|data| data.get_temp::<u8>(velocity_state)).unwrap_or(1);

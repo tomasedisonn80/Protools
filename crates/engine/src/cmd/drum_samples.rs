@@ -3,13 +3,16 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
     FileFormat, Insert, SourceId, TrackId,
-    drum_samples::{DRUM_SYNTH_ID, DrumLayer, DrumSample, MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_samples, set_drum_sample},
+    drum_samples::{
+        DRUM_SYNTH_ID, DrumLayer, DrumSample, MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_samples, set_drum_round_robin, set_drum_sample,
+    },
 };
 use std::path::Path;
 
 const LOAD: &str = "mix.drum_pad_load";
 const CLEAR: &str = "mix.drum_pad_clear";
 const GAIN: &str = "mix.drum_pad_gain";
+const ROUND_ROBIN: &str = "mix.drum_pad_round_robin";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -40,16 +43,30 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             set_gain
         ),
+        cmd!(
+            "mix.drum_pad_round_robin",
+            "Set Drum Pad Round Robin",
+            [],
+            None,
+            "{track?, note, enabled}: cycle sample slots by velocity band, restarting on stop, seek, or pad edits",
+            has_selection,
+            round_robin
+        ),
     ]
 }
 
-fn pad(e: &Engine, command: &str, p: &Value) -> Result<(TrackId, DrumLayer)> {
+fn track_note(e: &Engine, command: &str, p: &Value) -> Result<(TrackId, u8)> {
     let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
     if insert(e, track).is_none() {
         return Err(bad(command, "The selected track needs Drum Synth."));
     }
     let note =
         p.get("note").and_then(Value::as_u64).filter(|note| *note <= 127).ok_or_else(|| bad(command, "MIDI note must be between 0 and 127."))?;
+    Ok((track, note as u8))
+}
+
+fn pad(e: &Engine, command: &str, p: &Value) -> Result<(TrackId, DrumLayer)> {
+    let (track, note) = track_note(e, command, p)?;
     let minimum_velocity = p
         .get("minimum_velocity")
         .map_or(Some(1), Value::as_u64)
@@ -60,7 +77,7 @@ fn pad(e: &Engine, command: &str, p: &Value) -> Result<(TrackId, DrumLayer)> {
         .map_or(Some(1), Value::as_u64)
         .filter(|slot| *slot > 0 && *slot <= u64::from(MAX_DRUM_SAMPLE_SLOT))
         .ok_or_else(|| bad(command, "Sample slot must be between 1 and 24."))?;
-    Ok((track, DrumLayer { note: note as u8, minimum_velocity: minimum_velocity as u8, slot: slot as u8 }))
+    Ok((track, DrumLayer { note, minimum_velocity: minimum_velocity as u8, slot: slot as u8 }))
 }
 
 fn insert(e: &Engine, track: TrackId) -> Option<&Insert> {
@@ -139,4 +156,13 @@ fn set_gain(e: &mut Engine, p: &Value) -> Result<Value> {
         set_drum_sample(instrument, layer, Some(DrumSample { gain, ..sample }));
     }
     Ok(json!({"track": track, "note": layer.note, "minimum_velocity": layer.minimum_velocity, "slot": layer.slot, "gain_percent": gain * 100.0}))
+}
+
+fn round_robin(e: &mut Engine, p: &Value) -> Result<Value> {
+    let (track, note) = track_note(e, ROUND_ROBIN, p)?;
+    let enabled = p.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad(ROUND_ROBIN, "Round Robin requires an enabled state."))?;
+    if let Some(instrument) = e.session_mut().track_mut(track).and_then(|t| t.instrument.as_mut()) {
+        set_drum_round_robin(instrument, note, enabled);
+    }
+    Ok(json!({"track": track, "note": note, "enabled": enabled}))
 }

@@ -83,3 +83,27 @@ pub fn set_drum_sample(insert: &mut Insert, layer: DrumLayer, sample: Option<Dru
 pub fn instrument_sources(insert: &Insert) -> impl Iterator<Item = SourceId> + '_ {
     insert.sample.into_iter().chain(drum_samples(insert).map(|(_, sample)| sample.source))
 }
+
+const CYCLE_PREFIX: &str = "drum_round_robin.";
+
+pub fn drum_round_robin_pads(insert: &Insert) -> u128 {
+    use std::ops::Bound::{Included, Unbounded};
+    insert
+        .params
+        .range::<str, _>((Included(CYCLE_PREFIX), Unbounded))
+        .take_while(|(key, _)| insert.plugin == DRUM_SYNTH_ID && key.starts_with(CYCLE_PREFIX))
+        .filter_map(|(key, value)| {
+            let note = digits(key.strip_prefix(CYCLE_PREFIX)?, 3, 0..=127)?;
+            (*value == 1.0).then_some(note)
+        })
+        .fold(0, |mask, note| mask | 1u128 << note)
+}
+
+pub fn set_drum_round_robin(insert: &mut Insert, note: u8, enabled: bool) {
+    let key = format!("{CYCLE_PREFIX}{note:03}");
+    if enabled {
+        insert.params.insert(key, 1.0);
+    } else {
+        insert.params.remove(&key);
+    }
+}

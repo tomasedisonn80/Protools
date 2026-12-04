@@ -420,6 +420,10 @@ impl Plugin for DrumSynth {
         self.samples.set(note, minimum_velocity, slot, sample);
     }
 
+    fn set_pad_round_robin(&mut self, note: u8, enabled: bool) {
+        self.samples.set_round_robin(note, enabled);
+    }
+
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
         self.events.push(offset, EventKind::On(note, velocity));
     }

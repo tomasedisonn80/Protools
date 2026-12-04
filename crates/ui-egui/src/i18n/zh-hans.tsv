@@ -2490,3 +2490,6 @@ automation	trim	微调
 	Sample Gain (%)	采样增益 (%)
 	No Sample in Slot	此槽无采样
 	Set Drum Pad Sample Gain	设置鼓垫采样增益
+	Round Robin	轮换播放
+	Set Drum Pad Round Robin	设置鼓垫轮换播放
+	Cycle slots in each velocity layer. Stop, seek, or edit a layer to start its cycle again.	轮换播放各力度层中的采样槽。停止、定位或编辑力度层后，轮换从头开始。

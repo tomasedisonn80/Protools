@@ -286,6 +286,8 @@ pub trait Plugin: Send {
     }
     /// Configure one velocity layer on a drum pad on a host graph update, before processing.
     fn set_pad_sample(&mut self, _note: u8, _minimum_velocity: u8, _slot: u8, _sample: PadSample) {}
+    /// With round robin enabled, successive hits cycle the slots in the selected velocity band.
+    fn set_pad_round_robin(&mut self, _note: u8, _enabled: bool) {}
     /// The plugin's complete internal state as an opaque blob (third-party plugins), as its
     /// [`Plugin::state_reader`] reads it. `None` when the plugin has no state beyond its
     /// parameters (built-ins) or the plugin refused. May allocate: never call it in steady-state

@@ -201,3 +201,59 @@ fn one_drum_hit_sums_both_sample_slots_with_their_own_gains_after_reopen() {
     assert_eq!(hit(reopened.session(), 36, 110), stack);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn round_robin_repeats_slot_order_and_restarts_after_mixer_reset() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-round-robin").unwrap();
+    let files = [root.join("First.wav"), root.join("Second.wav"), root.join("Third.wav")];
+    let frequencies = [440.0, 770.0, 1_270.0];
+    for (file, frequency) in files.iter().zip(frequencies) {
+        wav(file, &[(frequency, 0.7)]);
+    }
+    let (mut harness, track) = kit(files.clone());
+    for slot in 1..=3 {
+        harness.get_by_role_and_label(Role::SpinButton, "Sample Slot").set_value_accesskit(f64::from(slot));
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Round Robin").click();
+    harness.run_steps(2);
+    let path = root.join("Cycling kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    for path in files {
+        std::fs::remove_file(path).unwrap();
+    }
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track": track, "value": true})).unwrap();
+    let session = reopened.session();
+
+    let mut mix = MixEngine::new(48_000.0, 8_192);
+    mix.monitor_only = true;
+    let mut pcm = vec![vec![0.0; 8_192]; 2];
+    let cycle_hit = |mix: &mut MixEngine, pcm: &mut [Vec<f32>], expected: usize| {
+        mix.midi.extend([
+            LiveMidi { offset: 37, port: 0, status: 0x90, data1: 36, data2: 110 },
+            LiveMidi { offset: 512, port: 0, status: 0x80, data1: 36, data2: 0 },
+        ]);
+        mix.render(session, 0, 8_192, pcm);
+        mix.midi.clear();
+        assert!(pcm[0][..37].iter().all(|&sample| sample == 0.0));
+        for (slot, frequency) in frequencies.into_iter().enumerate() {
+            let level = amplitude(&pcm[0][..4_096], frequency);
+            if slot == expected {
+                assert!(level > 0.1, "slot {slot}: {level}");
+            } else {
+                assert!(level < 0.003, "unselected slot {slot}: {level}");
+            }
+        }
+    };
+    for index in [0, 1, 2, 0] {
+        cycle_hit(&mut mix, &mut pcm, index);
+    }
+    mix.reset();
+    cycle_hit(&mut mix, &mut pcm, 0);
+    cycle_hit(&mut mix, &mut pcm, 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
