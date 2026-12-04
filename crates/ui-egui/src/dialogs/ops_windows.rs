@@ -13,6 +13,10 @@ use soundcraft_engine::io::TransientBand;
 pub struct OpsState {
     pub beat_sensitivity: f32,
     pub beat_frequency_band: TransientBand,
+    pub beat_use_source_meter: bool,
+    pub beat_source_numerator: u32,
+    pub beat_source_denominator: u32,
+    pub beat_source_bars: u32,
     pub beat_midi_chord_trigger: MidiChordTrigger,
     pub beat_separate: bool,
     pub beat_set_tempo: bool,
@@ -89,6 +93,10 @@ impl Default for OpsState {
         OpsState {
             beat_sensitivity: 0.5,
             beat_frequency_band: TransientBand::default(),
+            beat_use_source_meter: false,
+            beat_source_numerator: 4,
+            beat_source_denominator: 4,
+            beat_source_bars: 1,
             beat_midi_chord_trigger: MidiChordTrigger::default(),
             beat_separate: true,
             beat_set_tempo: false,
@@ -198,6 +206,7 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.selectable_value(&mut app.ops.beat_midi_chord_trigger, trigger, crate::localization::text(trigger.label()));
                     }
                 });
+            beat_source_controls(ui, &mut app.ops);
             crate::widgets::checkbox(ui, &mut app.ops.beat_separate, crate::localization::text("Separate clips at detected beats"));
             crate::widgets::checkbox(ui, &mut app.ops.beat_set_tempo, crate::localization::text("Set the session tempo from the beats"));
             ui.horizontal(|ui| {
@@ -220,19 +229,59 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             });
             if !app.ops.beat_result.is_empty() {
-                let s = app.ops.beat_result.clone();
-                ui.label(egui::RichText::new(if s.len() > 300 { format!("{}…", &s[..s.floor_char_boundary(300)]) } else { s }).small());
+                ui.label(egui::RichText::new(beat_analysis_summary(&app.ops.beat_result)).small());
             }
         });
     app.ui.show_beat_detective = open;
 }
 
+fn beat_source_controls(ui: &mut egui::Ui, ops: &mut OpsState) {
+    use crate::localization::text;
+    crate::widgets::checkbox(ui, &mut ops.beat_use_source_meter, text("Describe Selection in Source Bars"));
+    if ops.beat_use_source_meter {
+        ui.horizontal(|ui| {
+            ui.label(text("Source Meter"));
+            ui.add(egui::DragValue::new(&mut ops.beat_source_numerator).range(1..=64)).accessible_name(text("Source meter numerator"));
+            ui.label("/");
+            egui::ComboBox::new("beat_source_denominator", text("Source meter denominator"))
+                .selected_text(ops.beat_source_denominator.to_string())
+                .show_ui(ui, |ui| {
+                    for denominator in [1, 2, 4, 8, 16, 32, 64] {
+                        ui.selectable_value(&mut ops.beat_source_denominator, denominator, denominator.to_string());
+                    }
+                });
+            ui.label(text("Source Bars"));
+            ui.add(egui::DragValue::new(&mut ops.beat_source_bars).range(1..=256)).accessible_name(text("Source Bars"));
+        });
+    }
+}
+
+fn beat_analysis_summary(result: &str) -> String {
+    use crate::localization::{Arg, format_positional};
+    let report = serde_json::from_str::<Value>(result).ok();
+    if let Some(source) = report.as_ref().and_then(|report| report.get("source_meter")) {
+        return format_positional(
+            "{} bars of {}/{} · {} BPM",
+            &[Arg::new(&source["bars"]), Arg::new(&source["numerator"]), Arg::new(&source["denominator"]), Arg::new(&source["bpm"])],
+        );
+    }
+    if result.len() > 300 { format!("{}…", &result[..result.floor_char_boundary(300)]) } else { result.to_owned() }
+}
+
 fn analyze_beats(app: &mut SoundApp, separate: bool, set_tempo: bool) {
+    let source_meter = app.ops.beat_use_source_meter.then(|| {
+        json!({
+            "numerator": app.ops.beat_source_numerator,
+            "denominator": app.ops.beat_source_denominator,
+            "bars": app.ops.beat_source_bars,
+        })
+    });
     let result = app.run(
         "event.beat_detective",
         json!({
             "sensitivity": app.ops.beat_sensitivity,
             "frequency_band": app.ops.beat_frequency_band,
+            "source_meter": source_meter,
             "midi_chord_trigger": app.ops.beat_midi_chord_trigger,
             "separate": separate,
             "set_tempo": set_tempo,

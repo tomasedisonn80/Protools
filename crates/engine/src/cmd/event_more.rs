@@ -16,6 +16,8 @@ use soundcraft_model::{BeatAnchors, BeatUnit, MeterClick, TempoNotation};
 use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Session, Track, TrackId, TrackKind};
 use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap};
 
+mod source_meter;
+
 /// Most tempo events one curve may write.
 const MAX_TEMPO_EVENTS: i64 = 10_000;
 
@@ -141,7 +143,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Beat Analysis",
             ["Event"],
             None,
-            "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, frequency_band?: full|low|high, separate?: false, set_tempo?: false}",
+            "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, frequency_band?: full|low|high, source_meter?: {numerator, denominator, bars}, separate?: false, set_tempo?: false}",
             has_range,
             beat_detective
         ),
@@ -910,6 +912,7 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
         None => MidiChordTrigger::default(),
         Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "midi_chord_trigger must be first_note or loudest_note"))?,
     };
+    let source_meter = source_meter::SourceMeter::parse(p)?;
     let band = match p.get("frequency_band") {
         None => crate::io::TransientBand::default(),
         Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "frequency_band must be full, low or high"))?,
@@ -966,7 +969,11 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
         s.tempo.set_tempo(tick, b).map_err(|err| bad(id, err.to_string()))?;
     }
     let shown: Vec<Samples> = beats.iter().take(2000).copied().collect();
-    Ok(json!({"beats": shown, "count": beats.len(), "bpm": bpm, "separated": separated}))
+    let mut result = json!({"beats": shown, "count": beats.len(), "bpm": bpm, "separated": separated});
+    if let Some(meter) = source_meter {
+        result["source_meter"] = meter.describe(r, sr, &shown);
+    }
+    Ok(result)
 }
 
 fn identify_beat(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -2279,3 +2279,9 @@ automation	trim	微调
 	Full Spectrum	全频谱
 	Low Frequencies	低频
 	High Frequencies	高频
+	Describe Selection in Source Bars	以源小节描述选区
+	Source Meter	源拍号
+	Source meter numerator	源拍号分子
+	Source meter denominator	源拍号分母
+	Source Bars	源小节数
+	{} bars of {}/{} · {} BPM	{} 个小节（{}/{}） · {} BPM

@@ -75,3 +75,40 @@ fn beat_analysis_frequency_emphasis_separates_bass_and_treble_attacks() {
     }
     assert!(std::sync::Arc::ptr_eq(&harness.state().engine.session_arc(), &project));
 }
+
+#[test]
+fn beat_analysis_labels_two_bars_of_five_four_without_changing_project_meter() {
+    let mut audio = vec![0.0; 240_000];
+    for beat in 0..10 {
+        sine_burst(&mut audio, 6_000 + beat * 24_000, if beat % 5 == 0 { 180.0 } else { 130.0 });
+    }
+    let mut harness = audio_analysis_harness(audio);
+    let project = harness.state().engine.session_arc();
+    let old = project.tempo.meter_at_tick(0);
+    assert_eq!((old.numerator, old.denominator), (4, 4));
+    assert!(analyze(&mut harness).get("source_meter").is_none());
+
+    harness.get_by_role_and_label(Role::CheckBox, "Describe Selection in Source Bars").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Source meter numerator").set_value_accesskit(5.0);
+    harness.get_by_role_and_label(Role::SpinButton, "Source Bars").set_value_accesskit(2.0);
+    harness.run_steps(2);
+    let result = analyze(&mut harness);
+    let source = &result["source_meter"];
+    assert_eq!(source["bars"], 2);
+    assert_eq!(source["numerator"], 5);
+    assert_eq!(source["denominator"], 4);
+    assert_eq!(source["bpm"], 120.0);
+    let labels = source["triggers"].as_array().unwrap();
+    assert_eq!(labels.len(), 10, "{result}");
+    for (index, trigger) in labels.iter().enumerate() {
+        assert_eq!(trigger["bar"], (index / 5 + 1) as u32);
+        assert_eq!(trigger["beat"], (index % 5 + 1) as u32);
+        assert!(trigger["sample"].as_i64().unwrap().abs_diff(6_000 + index as i64 * 24_000) <= 480);
+    }
+    harness.get_by_label("2 bars of 5/4 · 120.0 BPM");
+    let after = harness.state().engine.session_arc();
+    let meter = after.tempo.meter_at_tick(0);
+    assert_eq!((meter.numerator, meter.denominator), (4, 4));
+    assert!(std::sync::Arc::ptr_eq(&after, &project));
+}
