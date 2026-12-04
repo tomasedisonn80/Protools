@@ -1,6 +1,9 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Renderer Monitor Source" => "Fuente del monitor del renderizador",
+        "Bounce Monitor Feed…" => "Exportar la señal del monitor…",
+        "Monitor output: {}" => "Salida del monitor: {}",
         "Renderer Presets" => "Preajustes del renderizador",
         "Saved Presets" => "Preajustes guardados",
         "Choose a Preset" => "Elegir un preajuste",

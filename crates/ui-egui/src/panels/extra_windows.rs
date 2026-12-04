@@ -212,8 +212,14 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         return;
     }
     let t = Tokens::current();
-    let fmt = app.engine.session().main_format();
-    let peaks: Vec<f32> = if app.player.is_some() { app.meter_snapshot.main.peaks.clone() } else { Vec::new() };
+    let session = app.engine.session();
+    let monitor = soundcraft_model::renderer_monitor::bus(session);
+    let fmt = monitor.map_or_else(|| session.main_format(), |bus| bus.format);
+    let peaks = if app.player.is_some() {
+        monitor.and_then(|bus| app.meter_snapshot.busses.get(&bus.id)).unwrap_or(&app.meter_snapshot.main).peaks.clone()
+    } else {
+        Vec::new()
+    };
     let objects: Vec<renderer_scene::Object> = app
         .engine
         .session()
@@ -245,9 +251,10 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .default_size(vec2(380.0, 440.0))
         .resizable(true)
         .show(ctx, |ui| {
-            ui.label(egui::RichText::new(crate::localized_format!("Main output: {}", fmt.label())).font(regular(11.0)).color(t.text));
+            ui.label(egui::RichText::new(crate::localized_format!("Monitor output: {}", fmt.label())).font(regular(11.0)).color(t.text));
             app.extra.renderer_view.controls(ui);
             renderer_monitor_controls(app, ui);
+            renderer_monitor::source_controls(app, ui);
             renderer_monitor::controls(app, ui);
             renderer_input_controls(app, ui);
             #[cfg(not(target_arch = "wasm32"))]

@@ -2688,3 +2688,6 @@ automation	trim	微调
 	{count} · {rate} fps	{count} · {rate} 帧/秒
 	{name} Collection	{name} 合集
 	Allow playback links in {path}	允许链接 {path} 中的文件进行播放
+	Renderer Monitor Source	渲染器监听源
+	Bounce Monitor Feed…	导出监听信号…
+	Monitor output: {}	监听输出：{}

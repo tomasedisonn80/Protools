@@ -1,6 +1,8 @@
 //! Project monitoring settings. These affect device playback and leave rendered project audio intact.
-use crate::{EditState, Speaker};
+use crate::{Bus, BusId, EditState, Session, Speaker};
+use std::ops::Bound::{Included, Unbounded};
 
+const MONITOR_BUS: &str = "renderer.monitor.bus.";
 const FRONT_ONLY: &str = "renderer.monitor.front_only";
 const TRIM_KEYS: [&str; 4] = ["renderer.monitor.output", "renderer.monitor.center", "renderer.monitor.surround", "renderer.monitor.height"];
 
@@ -81,5 +83,28 @@ impl Preset {
 
     pub fn is_valid(&self) -> bool {
         self.version == Self::VERSION && Self::valid_name(&self.name) && self.profile.is_valid()
+    }
+}
+
+/// Only a mix bus can be assigned to the monitor path. Addressed raw renderer inputs stay independent.
+pub fn available(session: &Session, bus: BusId) -> bool {
+    session.bus(bus).is_some() && !crate::renderer_inputs::inputs(session).any(|(_, input)| input.id == bus)
+}
+
+pub fn bus(session: &Session) -> Option<&Bus> {
+    session
+        .edit
+        .flags
+        .range::<str, _>((Included(MONITOR_BUS), Unbounded))
+        .map_while(|flag| flag.strip_prefix(MONITOR_BUS))
+        .filter_map(|raw| raw.parse().ok().map(BusId))
+        .find(|&id| available(session, id))
+        .and_then(|id| session.bus(id))
+}
+
+pub fn set_bus(edit: &mut EditState, bus: Option<BusId>) {
+    edit.flags.retain(|flag| !flag.starts_with(MONITOR_BUS));
+    if let Some(bus) = bus {
+        edit.set_flag(&format!("{MONITOR_BUS}{}", bus.0), true);
     }
 }

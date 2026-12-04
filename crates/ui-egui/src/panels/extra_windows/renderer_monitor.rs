@@ -1,7 +1,7 @@
 use crate::{SoundApp, localization::text};
 use egui::{ComboBox, DragValue, Grid, RichText, Ui};
 use serde_json::json;
-use soundcraft_model::renderer_monitor::{Downmix, Profile};
+use soundcraft_model::renderer_monitor::{self, Downmix, Profile};
 
 mod presets;
 
@@ -10,6 +10,31 @@ fn mode_label(mode: Downmix) -> &'static str {
         Downmix::Itu => "ITU Stereo",
         Downmix::FrontPair => "Front Left and Right",
     })
+}
+
+pub(super) fn source_controls(app: &mut SoundApp, ui: &mut Ui) {
+    let session = app.engine.session();
+    let current = renderer_monitor::bus(session);
+    let current_id = current.map(|bus| bus.id);
+    let mut chosen = current_id;
+    ui.horizontal_wrapped(|ui| {
+        ComboBox::from_label(text("Renderer Monitor Source"))
+            .selected_text(current.map_or_else(|| text("Main Mix"), |bus| bus.name.as_str()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, text("Main Mix"));
+                for bus in session.busses.iter().filter(|bus| renderer_monitor::available(session, bus.id)) {
+                    ui.selectable_value(&mut chosen, Some(bus.id), &bus.name);
+                }
+            });
+    });
+    if chosen != current_id && app.run("setup.renderer_monitor_bus", json!({"bus":chosen})).is_ok() {
+        app.refresh_playback_monitor();
+    }
+    if let Some(bus) = renderer_monitor::bus(app.engine.session()).map(|bus| bus.id)
+        && ui.button(text("Bounce Monitor Feed…")).clicked()
+    {
+        app.dialogs.open_bounce(&app.engine, Some(bus));
+    }
 }
 
 pub(super) fn controls(app: &mut SoundApp, ui: &mut Ui) {
@@ -66,6 +91,31 @@ fn comparison(ui: &mut Ui, label: impl Into<String>, differs: bool) {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn renderer_monitor_source_opens_bounce_for_its_own_mastered_feed() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("setup.create_renderer_inputs", json!({})).unwrap();
+        let feed = app.engine.session_mut().add_bus("Renderer Return Mix", soundcraft_model::ChannelFormat::Stereo);
+        let master =
+            app.engine.session_mut().add_track(soundcraft_model::TrackKind::Master, soundcraft_model::ChannelFormat::Stereo, Some("Monitor Master"));
+        app.run("track.output", json!({"track":master,"output":"Renderer Return Mix"})).unwrap();
+        app.run("mix.insert", json!({"track":master,"slot":0,"plugin":"eq_7band","params":{"lpf_on":1.0,"lpf_freq":1500.0}})).unwrap();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1_100.0, 750.0))
+            .build_ui_state(|ui, app| source_controls(app, ui), app);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Renderer Monitor Source").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Renderer Bed").is_none());
+        h.get_by_label("Renderer Return Mix").click_accesskit();
+        h.run_steps(3);
+        assert_eq!(renderer_monitor::bus(h.state().engine.session()).map(|bus| bus.id), Some(feed));
+        h.get_by_label("Bounce Monitor Feed…").click();
+        h.run_steps(3);
+        assert!(matches!(h.state().dialogs.open, Some(crate::dialogs::Dialog::Bounce { source: Some(bus), .. }) if bus == feed));
+    }
 
     #[test]
     fn renderer_monitor_compares_session_and_new_defaults_before_copying_each_scope() {

@@ -1,6 +1,9 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Renderer Monitor Source" => "Source du moniteur de rendu",
+        "Bounce Monitor Feed…" => "Exporter le signal du moniteur…",
+        "Monitor output: {}" => "Sortie du moniteur : {}",
         "Renderer Presets" => "Préréglages du moteur de rendu",
         "Saved Presets" => "Préréglages enregistrés",
         "Choose a Preset" => "Choisir un préréglage",

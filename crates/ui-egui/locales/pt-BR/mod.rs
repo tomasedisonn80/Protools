@@ -1,6 +1,9 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Renderer Monitor Source" => "Fonte do monitor do renderizador",
+        "Bounce Monitor Feed…" => "Exportar o sinal do monitor…",
+        "Monitor output: {}" => "Saída do monitor: {}",
         "Choose playback storage outside the transfer-only folder." => "Escolha um local de reprodução fora da pasta exclusiva para transferências.",
         "Delay Send (%) for Pad {note}" => "Envio de atraso (%) do pad {note}",
         "{count} · {rate} fps" => "{count} · {rate} fps",
