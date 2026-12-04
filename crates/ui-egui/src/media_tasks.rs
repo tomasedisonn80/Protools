@@ -215,10 +215,7 @@ fn live(ui: &mut egui::Ui, label: &str) {
 mod tests {
     use super::{Arc, Ordering, channel};
     use crate::{Services, SoundApp};
-    use egui_kittest::{
-        Harness,
-        kittest::{NodeT, Queryable},
-    };
+    use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
     use soundcraft_engine::{
         Engine,
