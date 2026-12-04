@@ -4,6 +4,8 @@ use soundcraft_engine::deck::{DeckStatus, RemoteStatus, SUPPORTED};
 use std::path::Path;
 use std::time::Duration;
 
+mod arming;
+
 pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     if !SUPPORTED {
         ui.label(text("Serial deck control is unavailable on this platform"));
@@ -11,7 +13,8 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
     let id = ui.make_persistent_id("deck_serial_device");
     let mut device = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
-    let pending = app.engine.deck_transport_pending() || matches!(app.engine.deck_status(), DeckStatus::Pending { .. });
+    let pending =
+        app.engine.deck_transport_pending() || matches!(app.engine.deck_status(), DeckStatus::Pending { .. } | DeckStatus::ArmPending { .. });
     let locked = pending || app.engine.deck_remote_connected();
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(text("Deck serial device"));
@@ -24,6 +27,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     preroll_controls(app, ui, device.trim(), locked);
     playback_controls(app, ui, device.trim(), locked);
     rehearsal_controls(app, ui, device.trim(), locked);
+    ui.collapsing(text("Deck channel arming"), |ui| arming::show(app, ui, device.trim(), locked));
     ui.data_mut(|data| data.insert_temp(id, device));
     let status = match app.engine.deck_status() {
         DeckStatus::Idle => return,
@@ -45,6 +49,18 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
                 end = end,
                 channels = channels
             )
+        }
+        DeckStatus::ArmPending { .. } => {
+            ui.ctx().request_repaint_after(Duration::from_millis(40));
+            text("Waiting for the deck to acknowledge channel arming").into()
+        }
+        DeckStatus::ArmAcknowledged { channels, armed } => {
+            let channels = channels.iter().map(u8::to_string).collect::<Vec<_>>().join(", ");
+            if *armed {
+                crate::localized_format!("Deck armed channels {channels}", channels = channels)
+            } else {
+                crate::localized_format!("Deck disarmed channels {channels}", channels = channels)
+            }
         }
         DeckStatus::Failed { reason, .. } => text(reason.label()).into(),
     };

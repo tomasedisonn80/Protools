@@ -22,6 +22,17 @@ pub(super) fn cue(path: &Path, requested: String, rate: FrameRate) -> DeckStatus
     }
 }
 
+pub(super) fn arm(path: &Path, mask: u64, channels: Vec<u8>, armed: bool) -> DeckStatus {
+    let exchange = Connection::open(path).and_then(|mut port| {
+        port.send(&format!("ARM {} {mask:016X}\n", u8::from(armed)))?;
+        port.acknowledge()
+    });
+    match exchange {
+        Ok(()) => DeckStatus::ArmAcknowledged { channels, armed },
+        Err(reason) => DeckStatus::Failed { requested: String::new(), acknowledged: false, reason },
+    }
+}
+
 pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsal: Option<&Rehearsal>, events: &SyncSender<WorkerEvent>) {
     let mut acknowledged = false;
     let mut exchange = || -> Result<(), DeckFailure> {

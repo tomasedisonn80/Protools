@@ -68,6 +68,22 @@ Play and Stop apply to playback and leave local recording alone.
 Use `setup.deck_transport_role` with `role: "remote"` and `device` to connect,
 or `role: "local"` to disconnect. Omit `role` to read the current state.
 
+## Arm mapped deck channels
+
+Under **Deck channel arming**, enter a profile name and map each local track
+to its deck channel. Choose the active profile, select the tracks in the edit
+or mix window, then choose **Arm selected tracks on deck** or **Disarm selected
+tracks on deck**. The session saves its profiles and active selection. An arm
+or disarm operation requires a mapping for every selected track. Only those
+mapped deck channels change. The local record enables and both transports
+stay in place.
+
+Use `setup.deck_channel_profile` with `name`, `track`, and `channel` to set one
+mapping. Use a null channel to remove it. In a separate call, pass `select` to
+choose the profile. Send `transport.deck_arm` with `device`, `tracks` and
+`value` set to true for arm or false for disarm. Omit the tracks to use the
+current track selection. Poll `transport.deck_status` for acknowledgment.
+
 ## Wire protocol
 
 This protocol defines a SoundCraft deck adapter or emulator. A bridge for
@@ -84,6 +100,7 @@ with one line feed. Replies occupy at most 32 bytes including their terminator.
 | Controller → deck | `REHEARSE HH:MM:SS:FF MASK` | Monitor the chosen input channels from the confirmed stopped frame up to the exclusive end label. The 16-digit hexadecimal mask has channel 1 at its least significant bit. Reply `ACK` on acceptance or `REJECT`. The deck stops monitoring at the bound and leaves its recorded medium unchanged. |
 | Controller → deck | `FOLLOW` | Open a remote transport connection. Reply `ACK` before sending any remote commands. |
 | Controller → deck | `UNFOLLOW` | End the remote transport connection. No reply is required. |
+| Controller → deck | `ARM VALUE MASK` | Set record enables on the masked channels only. Use `1` to arm or `0` to disarm. The 16-digit hexadecimal mask uses channel 1 at its least significant bit. Leave all unmasked channels unchanged and reply `ACK` or `REJECT`. |
 | Deck → controller | `PLAY` / `STOP` | Start or stop local playback during an acknowledged Follow connection. |
 | Deck → controller | `ACK` | The deck accepted the target. |
 | Deck → controller | `POSITION HH:MM:SS:FF` | The actual position after the cue. It may differ from the target. |
@@ -94,4 +111,4 @@ accepting a position. It times out after eight seconds and sends no automatic
 retries. A Follow connection can remain idle. The controller closes it on
 request and limits incomplete command lines to one second. The receiving
 device must implement cue and position reporting without starting playback.
-No command in this protocol arms a channel or records.
+Arming changes channel enable flags. No command in this protocol starts recording.

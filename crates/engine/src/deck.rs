@@ -6,10 +6,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+mod arm_profile;
 mod playback;
 mod remote;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod serial;
+pub use arm_profile::DeckChannelProfiles;
+pub(crate) use arm_profile::SELECTED;
 pub use playback::Leader;
 use playback::{ActivePlayback, WorkerEvent};
 pub(crate) use playback::{Advance, DeckClock, Rehearsal};
@@ -46,6 +49,14 @@ pub enum DeckStatus {
         end: String,
         channels: Vec<u8>,
     },
+    ArmPending {
+        channels: Vec<u8>,
+        armed: bool,
+    },
+    ArmAcknowledged {
+        channels: Vec<u8>,
+        armed: bool,
+    },
     Failed {
         requested: String,
         acknowledged: bool,
@@ -76,7 +87,7 @@ impl DeckFailure {
             Self::Link => "Connection to the deck was interrupted",
             Self::Timeout => "The deck response timed out",
             Self::InvalidReply => "The deck sent an invalid response",
-            Self::Rejected => "The deck rejected the cue",
+            Self::Rejected => "The deck rejected the request",
             Self::Access => "Access to the deck device was denied",
             Self::PositionMismatch => "The deck did not reach the requested position",
             Self::InvalidPosition => "The deck position is outside the local timeline",
@@ -117,9 +128,11 @@ impl DeckControl {
                     self.reply = None;
                 }
                 Err(TryRecvError::Disconnected) => {
-                    if let DeckStatus::Pending { requested } = &self.status {
-                        self.status = DeckStatus::Failed { requested: requested.clone(), acknowledged: false, reason: DeckFailure::Link };
-                    }
+                    let requested = match &self.status {
+                        DeckStatus::Pending { requested } => requested.clone(),
+                        _ => String::new(),
+                    };
+                    self.status = DeckStatus::Failed { requested, acknowledged: false, reason: DeckFailure::Link };
                     self.reply = None;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -225,27 +238,45 @@ impl DeckControl {
     pub(crate) fn cue(&mut self, device: PathBuf, requested: String, rate: FrameRate) -> crate::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
         {
-            use crate::file_access::{self, check_read, check_write};
-            self.check_idle()?;
-            check_read(&device).and_then(|()| check_write(&device)).map_err(crate::EngineError::Io)?;
-            let scope = file_access::current();
-            let (send, reply) = std::sync::mpsc::sync_channel(1);
-            let worker_request = requested.clone();
-            std::thread::Builder::new()
-                .name("deck-cue".into())
-                .spawn(move || {
-                    let status = file_access::confine(scope.as_ref(), || serial::cue(&device, worker_request, rate));
-                    let _ = send.send(status);
-                })
-                .map_err(|err| crate::EngineError::Io(err.to_string()))?;
-            self.reply = Some(reply);
-            self.status = DeckStatus::Pending { requested };
-            Ok(())
+            let pending = DeckStatus::Pending { requested: requested.clone() };
+            self.submit(device, pending, move |device| serial::cue(device, requested, rate))
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
         {
             let _ = (device, requested, rate);
             Err(crate::EngineError::Unsupported("serial deck control is unavailable on this platform".into()))
         }
+    }
+
+    pub(crate) fn arm(&mut self, device: PathBuf, mask: u64, channels: Vec<u8>, armed: bool) -> crate::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+        {
+            let pending = DeckStatus::ArmPending { channels: channels.clone(), armed };
+            self.submit(device, pending, move |device| serial::arm(device, mask, channels, armed))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
+        {
+            let _ = (device, mask, channels, armed);
+            Err(crate::EngineError::Unsupported("serial deck control is unavailable on this platform".into()))
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+    fn submit(&mut self, device: PathBuf, pending: DeckStatus, request: impl FnOnce(&Path) -> DeckStatus + Send + 'static) -> crate::Result<()> {
+        use crate::file_access::{self, check_read, check_write};
+        self.check_idle()?;
+        check_read(&device).and_then(|()| check_write(&device)).map_err(crate::EngineError::Io)?;
+        let scope = file_access::current();
+        let (send, reply) = std::sync::mpsc::sync_channel(1);
+        std::thread::Builder::new()
+            .name("deck-command".into())
+            .spawn(move || {
+                let status = file_access::confine(scope.as_ref(), || request(&device));
+                let _ = send.send(status);
+            })
+            .map_err(|err| crate::EngineError::Io(err.to_string()))?;
+        self.reply = Some(reply);
+        self.status = pending;
+        Ok(())
     }
 }

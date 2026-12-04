@@ -291,6 +291,69 @@ fn deck_follow_only_uses_remote_play_and_stop_while_connected() {
     assert!(engine.transport_requests.is_empty());
 }
 
+#[test]
+fn deck_channel_profile_arms_only_requested_mapped_channels_and_never_records() {
+    use soundcraft_model::{ChannelFormat, Session, TrackKind};
+    let (device, master, _slave) = terminals();
+    let (records, updates) = mpsc::sync_channel(2);
+    let emulator = thread::spawn(move || {
+        let mut deck = BufReader::new(master);
+        let mut armed = 1u64 << 8 | 1 << 2;
+        for _ in 0..2 {
+            let mut line = String::new();
+            deck.read_line(&mut line).unwrap();
+            let fields: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(fields[0], "ARM");
+            let mask = u64::from_str_radix(fields[2], 16).unwrap();
+            match fields[1] {
+                "1" => armed |= mask,
+                "0" => armed &= !mask,
+                unexpected => panic!("expected an arm value, got {unexpected}"),
+            }
+            deck.get_mut().write_all(b"ACK\n").unwrap();
+            records.send((line, armed)).unwrap();
+        }
+        deck
+    });
+
+    let mut engine = Engine::default();
+    let a = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+    let b = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Music"));
+    let unmapped = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Effects"));
+    for (name, track, channel) in [("Mix deck", a, 2), ("Mix deck", b, 9), ("Alternate", a, 4), ("Alternate", b, 12)] {
+        engine.execute("setup.deck_channel_profile", &json!({"name":name,"track":track,"channel":channel})).unwrap();
+    }
+    assert!(engine.execute("setup.deck_channel_profile", &json!({"name":"Mix deck","track":b,"channel":2})).is_err());
+    engine.execute("setup.deck_channel_profile", &json!({"select":"Mix deck"})).unwrap();
+    let serialized = engine.session().to_json().unwrap();
+    let mut engine = Engine::new(Session::from_json(&serialized).unwrap());
+    assert_eq!(engine.execute("setup.deck_channel_profile", &json!({})).unwrap()["selected"], "Mix deck");
+    assert!(engine.execute("transport.deck_arm", &json!({"device":device,"tracks":[a,unmapped],"value":true})).is_err());
+    assert!(engine.execute("transport.deck_arm", &json!({"device":device,"tracks":true,"value":true})).is_err());
+
+    for (track, value, channel, wire, armed) in
+        [(a, true, 2, "ARM 1 0000000000000002\n", 1 << 8 | 1 << 2 | 1 << 1), (b, false, 9, "ARM 0 0000000000000100\n", 1 << 2 | 1 << 1)]
+    {
+        let pending = engine.execute("transport.deck_arm", &json!({"device":device,"tracks":[track],"value":value})).unwrap();
+        assert_eq!(pending, json!({"state":"arm_pending","armed":value,"channels":[channel]}));
+        assert_eq!(updates.recv_timeout(Duration::from_secs(3)).unwrap(), (wire.into(), armed));
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let acknowledged = loop {
+            let status = engine.execute("transport.deck_status", &json!({})).unwrap();
+            if status["state"] != "arm_pending" {
+                break status;
+            }
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(acknowledged, json!({"state":"arm_acknowledged","armed":value,"channels":[channel]}));
+        assert!(!engine.transport.recording && !engine.transport.playing);
+        assert!(engine.transport_requests.is_empty());
+        assert!(!engine.session().track(track).unwrap().mixer.record_arm);
+    }
+    drop(emulator.join().unwrap());
+}
+
 fn read_wire(deck: &mut BufReader<File>) -> String {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     if deck.buffer().is_empty() {

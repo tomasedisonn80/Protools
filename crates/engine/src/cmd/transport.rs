@@ -8,6 +8,8 @@ use soundcraft_model::{Session, TransportStep};
 use soundcraft_time::{BarBeat, MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, Timecode};
 use std::path::Path;
 
+mod deck_arm;
+
 const PLAYBACK_START: &str = "transport.dynamic_start";
 
 pub fn dynamic_playback_range(session: &Session) -> Range {
@@ -92,6 +94,8 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.deck_status", "External Deck Status", [], None, "{}", always, |e, _| Ok(json!(e.deck_status()))),
         cmd!(noundo "setup.deck_servo_preroll", "Deck Servo Preroll", [], None, "{device: absolute serial device path, frames?: nonnegative integer} — get or set the deck's extra preroll", always, deck_servo_preroll),
         cmd!(noundo "setup.deck_transport_role", "Deck Transport Role", [], None, "{role?: local|remote, device?: absolute serial device path} — remote requires a device", always, deck_transport_role),
+        cmd!(noundo "setup.deck_channel_profile", "Deck Channel Profile", [], None, "{name, track, channel: 1..64|null} sets a mapping; {select: name|null} selects a profile; {} lists profiles", always, deck_arm::configure),
+        cmd!(noundo "transport.deck_arm", "Arm Mapped Deck Channels", [], None, "{device: absolute serial device path, tracks?: [id|name], value: bool} — arm or disarm only mapped deck channels", always, deck_arm::arm),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
     ]
 }
