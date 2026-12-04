@@ -1931,6 +1931,32 @@ fn input_monitoring_replaces_clips() {
 }
 
 #[test]
+fn deactivated_hardware_input_silences_monitoring_while_clip_playback_still_works() {
+    let (mut session, id) = session_with_dc(0.5, 8192);
+    let track = session.track_mut(id).unwrap();
+    track.mixer.input = Route::Hardware("In 1".into());
+    track.mixer.input_monitor = true;
+    let key = soundcraft_model::inactive_input_flag(id);
+    let mut mix = MixEngine::new(48_000.0, 512);
+    mix.input = vec![vec![0.25; 512]];
+    mix.monitor_only = true;
+    let mut pcm = vec![vec![0.0; 512]; 2];
+    mix.render(&session, 0, 512, &mut pcm);
+    let monitored = pcm[0][128];
+    assert!(monitored > 0.1);
+    session.edit.set_flag(&key, true);
+    mix.render(&session, 0, 512, &mut pcm);
+    assert!(pcm.iter().flatten().all(|sample| *sample == 0.0));
+    mix.monitor_only = false;
+    mix.render(&session, 0, 512, &mut pcm);
+    assert!(pcm[0][128] > monitored);
+    session.edit.set_flag(&key, false);
+    mix.render(&session, 0, 512, &mut pcm);
+    assert_eq!(pcm[0][128], monitored);
+    assert_eq!(session.track(id).unwrap().mixer.input, Route::Hardware("In 1".into()));
+}
+
+#[test]
 fn stopped_armed_audio_can_require_explicit_monitoring_without_muting_recording() {
     let (mut session, id) = session_with_dc(0.5, 8192);
     let track = session.track_mut(id).unwrap();

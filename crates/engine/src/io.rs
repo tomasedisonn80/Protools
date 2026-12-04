@@ -1962,7 +1962,16 @@ pub struct RecordingFallback<'a> {
 }
 
 fn recording_tracks(s: &Session) -> impl Iterator<Item = &soundcraft_model::Track> {
-    s.tracks.iter().filter(|track| track.mixer.record_arm && track.kind == TrackKind::Audio && !track.inactive)
+    s.tracks.iter().filter(|track| {
+        track.mixer.record_arm
+            && track.kind == TrackKind::Audio
+            && !track.inactive
+            && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == track.id)
+    })
+}
+
+pub fn records_audio(e: &Engine) -> bool {
+    recording_tracks(e.session()).next().is_some()
 }
 
 /// Record-enabled audio tracks, their device input channels and a fresh take path in their

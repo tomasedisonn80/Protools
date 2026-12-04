@@ -103,7 +103,12 @@ pub(crate) fn input_name(app: &SoundApp, track: &Track) -> String {
     } else if track.mixer.input == Route::None {
         crate::localization::text("no input").to_string()
     } else {
-        route_name(app, &track.mixer.input)
+        let name = route_name(app, &track.mixer.input);
+        if soundcraft_model::supports_input_deactivation(track) && app.engine.session().edit.flag(&soundcraft_model::inactive_input_flag(track.id)) {
+            crate::localized_format!("{} (inactive)", name)
+        } else {
+            name
+        }
     }
 }
 
@@ -117,23 +122,33 @@ pub(crate) fn route_popup(app: &mut SoundApp, resp: &egui::Response, id: TrackId
         .show(|ui| if midi { midi_input_menu(app, ui, id) } else { route_menu(app, ui, resp.id, id, input) });
 }
 
-fn toggle_output_assignment(app: &mut SoundApp, ui: &mut Ui, id: TrackId) -> bool {
-    if !app.engine.session().track(id).is_some_and(soundcraft_model::supports_output_deactivation) {
+fn toggle_assignment(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) -> bool {
+    use soundcraft_model::{inactive_input_flag, inactive_output_flag, supports_input_deactivation, supports_output_deactivation};
+
+    let supports = if input { supports_input_deactivation } else { supports_output_deactivation };
+    if !app.engine.session().track(id).is_some_and(supports) {
         return false;
     }
-    let inactive = app.engine.session().edit.flag(&soundcraft_model::inactive_output_flag(id));
-    let label = crate::localization::text(if inactive { "Activate Output Assignment" } else { "Deactivate Output Assignment" });
+    let flag = if input { inactive_input_flag(id) } else { inactive_output_flag(id) };
+    let inactive = app.engine.session().edit.flag(&flag);
+    let label = crate::localization::text(match (input, inactive) {
+        (true, true) => "Activate Input Assignment",
+        (true, false) => "Deactivate Input Assignment",
+        (false, true) => "Activate Output Assignment",
+        (false, false) => "Deactivate Output Assignment",
+    });
     if !ui.button(label).clicked() {
         return false;
     }
-    let _ = app.run("track.output_active", json!({"track": id, "active": inactive}));
+    let command = if input { "track.input_active" } else { "track.output_active" };
+    let _ = app.run(command, json!({"track": id, "active": inactive}));
     true
 }
 
 /// Input or output menu: no route and buses on both, plus the main output (outputs) or inputs 1-8
 /// (inputs). Its search field takes typing at once and finds any of them, not just the buses.
 fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, input: bool) {
-    if !input && toggle_output_assignment(app, ui, id) {
+    if toggle_assignment(app, ui, id, input) {
         ui.close();
         return;
     }
@@ -226,6 +241,59 @@ mod tests {
         let track = &app.engine.session().tracks[0];
 
         assert_eq!(input_name(&app, track), "In 1-2");
+    }
+
+    #[test]
+    fn disabling_one_input_assignment_preserves_the_shared_bus_and_reopens_inactive() {
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, Session, TrackKind};
+
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let source = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Source"));
+        let returns = ["Return A", "Return B"].map(|name| session.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some(name)));
+        let bus = session.add_bus("Shared program", ChannelFormat::Stereo);
+        let audio = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.15; 512], vec![0.25; 512]] };
+        let media = soundcraft_engine::io::add_source(&mut session, "Generated stereo", audio, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Program", media, 0, 0, 512);
+        soundcraft_engine::edit::place_clip(&mut session, source, clip);
+        session.track_mut(source).unwrap().mixer.output = Route::Bus(bus);
+        for id in returns {
+            session.track_mut(id).unwrap().mixer.input = Route::Bus(bus);
+        }
+        let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1400.0, 1000.0))
+            .build_ui_state(|ui, app| super::super::content(app, ui), app);
+        let mut mix = soundcraft_mix::MixEngine::new(48_000.0, 256);
+        let mut pcm = vec![vec![0.0; 256]; 2];
+        let mut peaks = |app: &SoundApp| {
+            mix.render(app.engine.session(), 0, 256, &mut pcm);
+            returns.map(|id| mix.meters[&id].peak[0])
+        };
+        let both = peaks(h.state());
+        assert!(both[0] > 0.1 && both[1] > 0.1);
+        h.run_steps(3);
+        let selector = "Input for Return A";
+        h.get_by_role_and_label(Role::ComboBox, selector).click();
+        h.run_steps(2);
+        h.get_by_label("Deactivate Input Assignment").click();
+        h.run_steps(2);
+        assert_eq!(peaks(h.state()), [0.0, both[1]]);
+        assert_eq!(h.get_by_role_and_label(Role::ComboBox, selector).value().as_deref(), Some("Shared program (inactive)"));
+        let (bytes, _) = soundcraft_engine::io::session_bundle(h.state().engine.session()).unwrap();
+        soundcraft_engine::io::open_session_bytes(&mut h.state_mut().engine, "Inputs.scraftz", &bytes).unwrap();
+        assert_eq!(peaks(h.state()), [0.0, both[1]]);
+        assert!(returns.iter().all(|id| h.state().engine.session().track(*id).unwrap().mixer.input == Route::Bus(bus)));
+
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::ComboBox, selector).click();
+        h.run_steps(2);
+        h.get_by_label("Activate Input Assignment").click();
+        h.run_steps(2);
+        assert_eq!(peaks(h.state()), both);
     }
 
     #[test]

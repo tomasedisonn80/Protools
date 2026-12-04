@@ -6,6 +6,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct RouteSettings {
     sends: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
+    inputs: HashSet<TrackId>,
     outputs: HashSet<TrackId>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
 }
@@ -16,6 +17,8 @@ impl RouteSettings {
         for (track, slot) in soundcraft_model::inactive_send_slots(&s.edit) {
             self.sends.entry(track).or_default()[slot] = true;
         }
+        self.inputs.clear();
+        self.inputs.extend(soundcraft_model::inactive_inputs(&s.edit));
         self.outputs.clear();
         self.outputs.extend(soundcraft_model::inactive_outputs(&s.edit));
         self.keys.clear();
@@ -34,7 +37,7 @@ impl RouteSettings {
 
     fn read_busses(&self, track: &Track) -> impl Iterator<Item = BusId> + '_ {
         let program = match track.mixer.input {
-            Route::Bus(bus) => Some(bus),
+            Route::Bus(bus) if !self.input(track.id) => Some(bus),
             _ => None,
         };
         program.into_iter().chain(self.keys.get(&track.id).into_iter().flatten().flatten().copied())
@@ -46,6 +49,10 @@ impl RouteSettings {
 
     pub(crate) fn output(&self, track: TrackId) -> bool {
         self.outputs.contains(&track)
+    }
+
+    pub(crate) fn input(&self, track: TrackId) -> bool {
+        self.inputs.contains(&track)
     }
 }
 
@@ -80,6 +87,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     s.main_format().hash(&mut h);
     for slot in soundcraft_model::inactive_send_slots(&s.edit) {
         slot.hash(&mut h);
+    }
+    "inactive_inputs".hash(&mut h);
+    for track in soundcraft_model::inactive_inputs(&s.edit) {
+        track.hash(&mut h);
     }
     "inactive_outputs".hash(&mut h);
     for track in soundcraft_model::inactive_outputs(&s.edit) {
@@ -262,6 +273,9 @@ fn bounded_aux_depths(s: &Session, inactive: &RouteSettings) -> Vec<usize> {
 /// Implicit solo: an aux is not muted when a soloed track feeds its input bus.
 pub(crate) fn receives_solo(s: &Session, t: &Track) -> bool {
     let Route::Bus(b) = &t.mixer.input else { return false };
+    if soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id) {
+        return false;
+    }
     s.tracks.iter().any(|source| {
         ((source.mixer.output == Route::Bus(*b) && !soundcraft_model::inactive_outputs(&s.edit).any(|track| track == source.id))
             || source.mixer.sends.iter().enumerate().any(|(slot, send)| {

@@ -294,13 +294,22 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("track.output", "Track Output", [], None, "{tracks?, output: main|none|bus name}", has_selection, |e, p| route(e, p, false)),
         cmd!(
+            "track.input_active",
+            "Set Track Input Assignment Active",
+            [],
+            None,
+            "{track?, active?: bool} (omitted: toggle)",
+            has_selection,
+            |e, p| assignment_active(e, p, true)
+        ),
+        cmd!(
             "track.output_active",
             "Set Track Output Assignment Active",
             [],
             None,
             "{track?, active?: bool} (omitted: toggle)",
             has_selection,
-            output_active
+            |e, p| assignment_active(e, p, false)
         ),
         cmd!("track.timebase", "Track Timebase", [], None, "{tracks?, ticks: bool}", has_selection, |e, p| flag(
             e,
@@ -1489,19 +1498,27 @@ pub(crate) fn parse_route(s: &soundcraft_model::Session, v: &str) -> Route {
     }
 }
 
-fn output_active(e: &mut Engine, p: &Value) -> Result<Value> {
-    let command = "track.output_active";
+fn assignment_active(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
+    use soundcraft_model::{inactive_input_flag, inactive_output_flag, supports_input_deactivation, supports_output_deactivation};
+
+    let command = if input { "track.input_active" } else { "track.output_active" };
     let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
-    if e.session().track(track).is_none_or(|track| !soundcraft_model::supports_output_deactivation(track)) {
-        return Err(bad(command, "the track has no main or bus output assignment to switch"));
+    let supported = if input { supports_input_deactivation } else { supports_output_deactivation };
+    if e.session().track(track).is_none_or(|track| !supported(track)) {
+        let reason =
+            if input { "the track has no audio input assignment to switch" } else { "the track has no main or bus output assignment to switch" };
+        return Err(bad(command, reason));
     }
-    let flag = soundcraft_model::inactive_output_flag(track);
+    let flag = if input { inactive_input_flag(track) } else { inactive_output_flag(track) };
     let current = !e.session().edit.flag(&flag);
     let active = match p.get("active") {
         Some(value) => value.as_bool().ok_or_else(|| bad(command, "`active` must be a boolean"))?,
         None => !current,
     };
     if active != current {
+        if input && e.transport.recording && e.session().track(track).is_some_and(|track| track.mixer.record_arm) {
+            return Err(bad(command, "stop recording before changing an armed track's input assignment"));
+        }
         e.session_mut().edit.set_flag(&flag, !active);
     }
     Ok(json!({"track": track, "active": active}))
@@ -1527,6 +1544,9 @@ fn route(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
         r = Route::Bus(s.add_bus(&name.clone(), fmt));
     }
     for t in &tracks {
+        if input && s.track(*t).is_some_and(|track| track.mixer.input != r) {
+            s.edit.set_flag(&soundcraft_model::inactive_input_flag(*t), false);
+        }
         if let Some(tr) = s.track_mut(*t) {
             if input {
                 tr.mixer.input = r.clone();

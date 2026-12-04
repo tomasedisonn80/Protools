@@ -280,6 +280,28 @@ pub fn bypassed_manual_delays(edit: &EditState) -> impl Iterator<Item = TrackId>
 }
 
 const INACTIVE_OUTPUT_PREFIX: &str = "mix.output.inactive.";
+pub const INACTIVE_INPUT_PREFIX: &str = "mix.input.inactive.";
+
+pub fn inactive_input_flag(track: TrackId) -> String {
+    format!("{INACTIVE_INPUT_PREFIX}{track}")
+}
+
+pub fn supports_input_deactivation(track: &Track) -> bool {
+    match track.kind {
+        TrackKind::Audio => matches!(track.mixer.input, Route::Hardware(_)),
+        TrackKind::Aux | TrackKind::Folder => matches!(track.mixer.input, Route::Bus(_)),
+        _ => false,
+    }
+}
+
+/// Audio inputs switched off locally while retaining their assigned path.
+pub fn inactive_inputs(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(INACTIVE_INPUT_PREFIX), Unbounded))
+        .map_while(|key| key.strip_prefix(INACTIVE_INPUT_PREFIX))
+        .filter_map(|id| id.parse().ok().map(TrackId))
+}
 
 pub fn inactive_output_flag(track: TrackId) -> String {
     format!("{INACTIVE_OUTPUT_PREFIX}{}", track.0)

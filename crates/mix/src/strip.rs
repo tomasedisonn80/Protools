@@ -71,6 +71,7 @@ pub(crate) struct Strip {
     /// The last block played the clips: stopped monitoring has their sustain pedal to let go of.
     pub(crate) clips_played: bool,
     pub(crate) muted: bool,
+    pub(crate) input_inactive: bool,
     pub(crate) gr: f32,
     /// Per-clip effect chains (Clip Effects) and a scratch buffer to render clips into.
     pub(crate) clip_fx: HashMap<u64, ClipFx>,
@@ -233,6 +234,7 @@ impl Strip {
             restart_clip_notes: false,
             clips_played: false,
             muted: false,
+            input_inactive: false,
             gr: 0.0,
             clip_fx: HashMap::new(),
             clipbuf: Vec::new(),
@@ -626,14 +628,14 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
     let auto_input = if live.monitor_only { !live.mute_armed_while_stopped } else { live.recording };
     match t.kind {
-        TrackKind::Audio if !live.input.is_empty() && (t.mixer.input_monitor || (t.mixer.record_arm && auto_input)) => {
+        TrackKind::Audio if !strip.input_inactive && !live.input.is_empty() && (t.mixer.input_monitor || (t.mixer.record_arm && auto_input)) => {
             monitor_input(t, strip, live, frames);
         }
         TrackKind::Audio if live.monitor_only => {}
         // Stopped instruments play monitored MIDI or editor audition, including bounded release.
         TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !monitors_instrument(t, strip, live) => {}
         TrackKind::Audio => render_audio_clips(s, t, strip, blk),
-        TrackKind::Aux | TrackKind::Folder => {
+        TrackKind::Aux | TrackKind::Folder if !strip.input_inactive => {
             input_age = read_aux_bus(t, strip, busses, frames);
         }
         TrackKind::Instrument | TrackKind::Midi => render_instrument(s, t, strip, live, blk, &transport),

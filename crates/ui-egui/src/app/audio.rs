@@ -207,7 +207,9 @@ pub(super) fn feed_meter(d: &mut MeterDisplay, peak: [f32; 2], gr: f32, dt: f32)
 /// record-enabled or input-monitored. A MIDI or instrument track listens to MIDI devices, so
 /// arming one does not open an audio device or complain that there is none.
 pub(super) fn wants_audio_input(s: &soundcraft_model::Session) -> bool {
-    s.tracks.iter().any(|t| !t.kind.is_midi() && (t.mixer.input_monitor || t.mixer.record_arm))
+    s.tracks.iter().any(|t| {
+        !t.kind.is_midi() && (t.mixer.input_monitor || t.mixer.record_arm) && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id)
+    })
 }
 
 #[cfg(test)]
