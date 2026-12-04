@@ -10,6 +10,19 @@ use soundcraft_model::{Clip, ClipContent, ClipId, Session, TrackId};
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
+            noundo "clip.save_effects_preset", "Save Clip Effects Preset...", ["Clip"], None,
+            "{path, name?, clip?, replace?: false}", has_selection, super::clip_effect_presets::save
+        ),
+        cmd!(
+            "clip.recall_effects_preset",
+            "Recall Clip Effects Preset...",
+            ["Clip"],
+            None,
+            "{path, clips?} — recall processor settings while keeping clip timing and media",
+            has_selection,
+            super::clip_effect_presets::recall
+        ),
+        cmd!(
             "clip.regroup",
             "Regroup",
             ["Clip"],

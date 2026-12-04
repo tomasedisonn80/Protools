@@ -1941,6 +1941,14 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
             if ui.button(crate::localization::text("Render")).clicked() {
                 let _ = app.run("clip.effects_render", json!({"clips": [cid.0]}));
             }
+            ui.menu_button(crate::localization::text("Presets"), |ui| {
+                for (label, command) in [("Save Preset…", "clip.save_effects_preset"), ("Recall Preset…", "clip.recall_effects_preset")] {
+                    if ui.button(crate::localization::text(label)).clicked() {
+                        let _ = app.dialogs.open_for_command(&app.engine, command);
+                        ui.close();
+                    }
+                }
+            });
             if ui.button(crate::localization::text("Clear")).clicked() {
                 let _ = app.run("edit.clear_clip_effects", json!({"clips": [cid.0]}));
             }

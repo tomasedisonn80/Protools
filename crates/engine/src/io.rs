@@ -2179,6 +2179,15 @@ fn replace_with_owned_temp_using(
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     verify: impl FnOnce() -> std::io::Result<()>,
 ) -> Result<()> {
+    publish_from_owned_temp(path, write, verify, replace_with)
+}
+
+fn publish_from_owned_temp(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    verify: impl FnOnce() -> std::io::Result<()>,
+    publish: impl FnOnce(&Path, &Path, std::io::Result<()>) -> Result<()>,
+) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
@@ -2190,7 +2199,7 @@ fn replace_with_owned_temp_using(
             Ok(mut file) => {
                 let result = write(&mut file).and_then(|()| file.sync_all());
                 drop(file);
-                return replace_with(&tmp, path, result.and_then(|()| verify()));
+                return publish(&tmp, path, result.and_then(|()| verify()));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(EngineError::Io(format!("{}: {err}", path.display()))),
@@ -2343,9 +2352,12 @@ pub fn replaces(e: &Engine, command: &str, file: &Path) -> bool {
         "session.save" | "session.save_as" | "session.save_copy" => {
             file.exists() && !e.path.as_deref().is_some_and(|own| same_path(Path::new(own), file))
         }
-        "session.save_template" | "file.export_selected_tracks_as_session" | "file.export_session_text" | "file.bounce_movie" | "track.bounce" => {
-            file.exists()
-        }
+        "session.save_template"
+        | "file.export_selected_tracks_as_session"
+        | "file.export_session_text"
+        | "file.bounce_movie"
+        | "track.bounce"
+        | "clip.save_effects_preset" => file.exists(),
         _ => false,
     }
 }
@@ -2404,6 +2416,25 @@ static DELIVER: std::sync::OnceLock<DeliverHook> = std::sync::OnceLock::new();
 /// Install the delivery hook (once, at start-up of the web app).
 pub fn set_deliver(h: DeliverHook) {
     let _ = DELIVER.set(h);
+}
+
+/// Publish a new preset without replacing an existing entry unless requested.
+pub(crate) fn write_preset_file(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
+    if cfg!(target_arch = "wasm32") || replace {
+        return write_file(path, bytes);
+    }
+    use std::io::Write;
+    let target = Path::new(path);
+    let publish = |temp: &Path, destination: &Path, written: io::Result<()>| {
+        let result = written
+            .map_err(|error| EngineError::Io(format!("{path}: {error}")))
+            .and_then(|()| move_file_new(temp, destination)?.map_err(|error| EngineError::Io(format!("{path}: {error}"))));
+        if result.is_err() {
+            discard_bounce_part(temp);
+        }
+        result
+    };
+    publish_from_owned_temp(target, |file| file.write_all(bytes), || Ok(()), publish)
 }
 
 /// Write one output file: to `path` natively; in the browser, delivered under its file name.

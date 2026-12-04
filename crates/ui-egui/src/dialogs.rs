@@ -1387,6 +1387,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "session.save_template"
             | "track.save_preset"
             | "setup.midi_studio_export"
+            | "clip.save_effects_preset"
             | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_mxf_audio"
@@ -1399,6 +1400,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     );
     let extensions: &[&str] = match cmd {
         "file.import_omf" => &["omf"],
+        "clip.recall_effects_preset" | "clip.save_effects_preset" => &["scfx"],
         "file.import_clip_groups" => &["scgrp"],
         "setup.import_midi_patch_names" => &["midnam"],
         "file.import_cd_track" => &["cue"],

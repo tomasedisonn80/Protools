@@ -168,7 +168,8 @@ fn path_key(id: &str) -> Option<&'static str> {
 pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
     let spec = soundcraft_engine::command_specs().iter().find(|c| c.id == id)?;
     let key = path_key(id)?;
-    let importing = id.contains("import") || id.contains("open") || matches!(id, "track.load_preset" | "track.preset_receiver");
+    let importing =
+        id.contains("import") || id.contains("open") || matches!(id, "track.load_preset" | "track.preset_receiver" | "clip.recall_effects_preset");
     let ext = match id {
         "file.export_midi" => ".mid",
         "file.export_mxf_audio" => ".mxf",
@@ -178,6 +179,7 @@ pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
         "file.print_score" => ".svg",
         "file.export_clip_groups" => ".scgrp",
         "track.save_preset" | "setup.midi_studio_export" => ".json",
+        "clip.save_effects_preset" => ".scfx",
         _ if id.contains("session") => ".scraft",
         _ => "",
     };
