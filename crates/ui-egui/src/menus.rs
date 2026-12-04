@@ -905,6 +905,20 @@ fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, Strin
     Ok(json!({"enabled": prefs.enabled, "minutes": prefs.minutes, "keep_backups": prefs.keep_backups}))
 }
 
+fn show_bus_users(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    match params.get("bus") {
+        Some(Value::Null) => app.bus_users_filter = None,
+        Some(bus) => {
+            let users = app.engine.execute("mix.bus_users", &json!({"bus": bus})).map_err(|error| error.to_string())?;
+            app.bus_users_filter = users["bus"].as_u64().map(soundcraft_model::BusId);
+            app.ui.window = MainWindow::Mix;
+            app.focus_mix = app.ui.mix_separate;
+        }
+        None => {}
+    }
+    Ok(json!({"bus": app.bus_users_filter}))
+}
+
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     if matches!(id, "ui.preset_cycle_start" | "ui.preset_cycle_use" | "ui.preset_cycle_cancel") {
@@ -968,22 +982,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             crate::updates_ui::check(app);
             json!({})
         }
-        "view.bus_users" => {
-            match p.get("bus") {
-                Some(Value::Null) => app.bus_users_filter = None,
-                Some(bus) => {
-                    let users = match app.engine.execute("mix.bus_users", &json!({"bus": bus})) {
-                        Ok(users) => users,
-                        Err(error) => return Some(Err(error.to_string())),
-                    };
-                    app.bus_users_filter = users["bus"].as_u64().map(soundcraft_model::BusId);
-                    app.ui.window = MainWindow::Mix;
-                    app.focus_mix = app.ui.mix_separate;
-                }
-                None => {}
-            }
-            json!({"bus": app.bus_users_filter})
-        }
+        "view.bus_users" => return Some(show_bus_users(app, p)),
         "window.mix" => {
             app.ui.window = MainWindow::Mix;
             app.focus_mix = app.ui.mix_separate;
