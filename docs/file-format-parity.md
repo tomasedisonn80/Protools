@@ -53,9 +53,15 @@ Native `.scgrp` files can be imported into the Clip List as reusable groups. Ope
 The desktop Open Session dialog can open a safe-named copy in a new recovery folder. Recoverable audio files are copied into that project with portable names, and disambiguated names are listed alongside the original file paths. Recovery requires all referenced media to be readable.
 
 **Save Session Copy In** can omit regenerable Elastic audio when keeping the
-original audio format. The copy keeps the original sources and saved Warp maps.
+original audio format and sample rate. The copy keeps the original sources and saved Warp maps.
 It rebuilds omitted audio when opened. Renders whose saved maps cannot reproduce
 the same samples stay in the copy.
+
+**Save Session Copy In** offers a destination sample rate independently of the
+audio container and precision. The copy resamples managed audio and maps clip
+boundaries, source offsets, automation and markers to the new sample grid while
+keeping musical tempo and MIDI tick positions. The session that stays open keeps
+its rate and media.
 
 ## Audio
 

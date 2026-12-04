@@ -72,6 +72,7 @@ mod picture_clip_group;
 mod reusable_clip_group;
 mod route_colors;
 mod rtp_window;
+mod sample_rate_copy;
 mod sampler_window;
 mod save_as_replace;
 mod save_changes;

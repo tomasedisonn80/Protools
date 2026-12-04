@@ -127,6 +127,45 @@ fn basis(s: &Session, clip: &Clip) -> Result<SourceSpan> {
     Ok(SourceSpan { id: source, offset, length: to_samples(clip.length as f64 / ratio).max(1) })
 }
 
+/// Retain both time axes of the saved Warp recipe on a copied session's new sample grid.
+pub(crate) fn convert_copy_rate(s: &mut Session, scale: crate::io::copy_rate::CopyRate) -> Result<()> {
+    const COMMAND: &str = "session.save_copy";
+    let records: Vec<_> = s
+        .edit
+        .flags
+        .iter()
+        .filter_map(|flag| {
+            let (id, _) = flag.strip_prefix("elastic.warp.")?.split_once('=')?;
+            Some(ClipId(id.parse().ok()?))
+        })
+        .collect();
+    for id in records {
+        let mut warp = read(s, id).ok_or_else(|| bad(COMMAND, "a saved Warp map cannot be converted"))?;
+        let old_offset = warp.source.offset;
+        let target_length = scale.at(warp.target_length)?;
+        warp.source.offset = scale.at(old_offset)?;
+        warp.source.length = scale.at(old_offset.saturating_add(warp.source.length))? - warp.source.offset;
+        warp.target_length =
+            s.all_clips().find(|clip| clip.id == id).map(|clip| clip.length).filter(|len| len.abs_diff(target_length) <= 1).unwrap_or(target_length);
+        warp.original_start_delta = scale.at(warp.original_start_delta)?;
+        for point in warp.anchors.iter_mut().chain(warp.exterior_events.iter_mut().flatten()) {
+            point.source = scale.at(old_offset.saturating_add(point.source))? - warp.source.offset;
+            point.target = scale.at(point.target)?;
+        }
+        if !valid_positions(warp.anchors.iter().map(|point| point.source), warp.source.length)
+            || !valid_positions(warp.anchors.iter().map(|point| point.target), warp.target_length)
+        {
+            return Err(bad(COMMAND, "the new sample rate cannot represent all saved Warp anchors"));
+        }
+        let rendered = warp.rendered.is_some();
+        store(s, id, encode(&warp, COMMAND)?);
+        if rendered {
+            s.edit.flags.insert(rendered_key(id));
+        }
+    }
+    Ok(())
+}
+
 fn current_warp(s: &Session, clip: &Clip, command: &str) -> Result<Option<Warp>> {
     let Some(warp) = read(s, clip.id) else {
         return if record(s, clip.id).is_some() { Err(bad(command, "the saved Warp anchors are invalid")) } else { Ok(None) };

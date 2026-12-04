@@ -135,6 +135,7 @@ pub enum Dialog {
         preserve_folders: bool,
         convert_audio: bool,
         audio_format: EncodeFormat,
+        sample_rate: Option<u32>,
         bit_depth: BitDepthSetting,
         dither: bool,
     },
@@ -1016,6 +1017,7 @@ impl Dialogs {
                 preserve_folders: false,
                 convert_audio: false,
                 audio_format: EncodeFormat::Wav,
+                sample_rate: None,
                 bit_depth: e.session().bit_depth,
                 dither: true,
             },
@@ -3236,6 +3238,7 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         preserve_folders,
         convert_audio,
         audio_format,
+        sample_rate,
         bit_depth,
         dither,
     } = dialog
@@ -3267,8 +3270,10 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
             }
         });
         crate::widgets::checkbox(ui, preserve_folders, crate::localization::text("Preserve audio source folders"));
+        output_rate_form(ui, app.engine.session().sample_rate, EncodeFormat::Wav, sample_rate);
         crate::widgets::checkbox(ui, convert_audio, crate::localization::text("Convert audio files"));
-        ui.add_enabled_ui(!*convert_audio, |ui| {
+        let compatible_rate = sample_rate.is_none_or(|rate| rate == app.engine.session().sample_rate.hz());
+        ui.add_enabled_ui(!*convert_audio && compatible_rate, |ui| {
             crate::widgets::checkbox(ui, omit_elastic_renders, crate::localization::text("Omit regenerable Elastic audio"));
         });
         ui.add_enabled_ui(*convert_audio, |ui| {
@@ -3298,11 +3303,14 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         if *compact_audio {
             params["compact_handles_ms"] = json!(compact_handles_ms);
         }
-        if *omit_elastic_renders && !*convert_audio {
+        if *omit_elastic_renders && !*convert_audio && sample_rate.is_none_or(|rate| rate == app.engine.session().sample_rate.hz()) {
             params["omit_elastic_renders"] = json!(true);
         }
         params["include_picture"] = json!(include_picture);
         params["preserve_folders"] = json!(preserve_folders);
+        if let Some(rate) = sample_rate {
+            params["sample_rate"] = json!(rate);
+        }
         if *selected_range {
             params["start"] = json!(selection.start);
             params["end"] = json!(selection.end);

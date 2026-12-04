@@ -18,6 +18,11 @@ pub(super) struct Sources {
 }
 
 impl Settings {
+    pub(super) fn convert_copy_rate(&mut self, scale: crate::io::copy_rate::CopyRate) -> Result<()> {
+        self.frames = scale.at(self.frames)?;
+        Ok(())
+    }
+
     pub(super) fn parse(s: &Session, p: &Value) -> Result<Option<Self>> {
         let Some(value) = p.get("crossfade_ms") else { return Ok(None) };
         let ms = value.as_f64().filter(|ms| (0.1..=1000.0).contains(ms)).ok_or_else(|| bad(COMMAND, "crossfade_ms must be 0.1–1000"))?;

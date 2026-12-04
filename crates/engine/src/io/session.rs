@@ -62,6 +62,7 @@ pub(crate) struct PortableSessionOptions {
     pub active_playlists_only: bool,
     pub compact_handles: Option<soundcraft_time::Samples>,
     pub omit_elastic_renders: bool,
+    pub sample_rate: Option<soundcraft_time::SampleRate>,
 }
 
 pub(crate) struct PortableSessionSave {
@@ -91,9 +92,15 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSes
         }
         None => (None, Default::default()),
     };
+    let converted_rate = options.sample_rate.filter(|rate| *rate != source.sample_rate);
+    if let Some(rate) = converted_rate {
+        super::copy_rate::convert(filtered.get_or_insert_with(|| source.clone()), rate)?;
+    }
     let omitted_elastic_renders = if options.omit_elastic_renders {
-        if options.audio.is_some() {
-            return Err(EngineError::Io("Keeping the original audio format is required to regenerate matching Elastic renders".into()));
+        if options.audio.is_some() || converted_rate.is_some() {
+            return Err(EngineError::Io(
+                "Keeping the original audio format and sample rate is required to regenerate matching Elastic renders".into(),
+            ));
         }
         super::elastic_copy::omit_equivalent_renders(filtered.get_or_insert_with(|| source.clone()))
     } else {
@@ -103,7 +110,7 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSes
         pictures: options.pictures
             || options.range.is_some()
             || ((options.active_playlists_only || options.compact_handles.is_some()) && source.edit.flag(picture_copy::PORTABLE_PICTURE)),
-        preserve_compatible: options.audio.is_none(),
+        preserve_compatible: options.audio.is_none() && converted_rate.is_none(),
         audio: options.audio,
         complete_audio: true,
         exclusive_file: !options.replace,

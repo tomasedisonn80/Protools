@@ -20,6 +20,7 @@ mod bundle;
 mod cd_image;
 mod collect_source;
 mod compact_copy;
+pub(crate) mod copy_rate;
 mod elastic_copy;
 pub(crate) mod field_recorder;
 pub(crate) mod freeze;

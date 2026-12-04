@@ -33,6 +33,16 @@ pub(crate) fn store(session: &mut Session, clip: &Clip, command: &str) -> Result
     Ok(())
 }
 
+pub(crate) fn convert_copy_rate(session: &mut Session, scale: crate::io::copy_rate::CopyRate) -> Result<()> {
+    let records: Vec<_> = session.edit.flags.iter().filter_map(|flag| decode(flag).map(|clip| (flag.clone(), clip))).collect();
+    for (original, mut clip) in records {
+        scale.clip(&mut clip)?;
+        session.edit.flags.remove(&original);
+        store(session, &clip, "session.save_copy")?;
+    }
+    Ok(())
+}
+
 pub(crate) fn capture(engine: &mut Engine, params: &Value) -> Result<Value> {
     let range = cmd::range_param(engine, CAPTURE, params)?;
     let name = cmd::str_param(params, "name").unwrap_or("Captured").trim();
