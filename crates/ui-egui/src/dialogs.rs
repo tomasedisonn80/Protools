@@ -3016,7 +3016,10 @@ mod tests {
         let mut app = SoundApp::new(engine, None, services);
         crate::menus::invoke_menu(&mut app, "file.import_video", "File > Import > Video...");
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
             .with_size(vec2(1000.0, 700.0))
             .build_ui_state(|ui, app| show(app, ui.ctx()), app);
         h.run_steps(3);
