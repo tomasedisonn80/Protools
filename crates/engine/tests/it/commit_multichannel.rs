@@ -616,3 +616,36 @@ fn commit_source_disposition_preserves_requested_visibility_and_identical_genera
     assert!(invalid.unwrap_err().to_string().contains("`source_action` must be"));
     assert_eq!(e.session(), original.as_ref());
 }
+
+#[test]
+fn grouped_commit_places_nonadjacent_sources_in_project_order_after_the_last_source() {
+    let (mut e, first, first_input) = fixture(ChannelFormat::Stereo);
+    let s = e.session_mut();
+    let between = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Between"));
+    let second = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Second source"));
+    let after = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("After"));
+    s.track_mut(after).unwrap().mixer.volume_db = -3.5;
+    let second_input = vec![vec![0.0, 0.44, 0.03], vec![0.17, 0.0, -0.25]];
+    let id = io::add_source(s, "Second generated PCM", AudioBuffer { sample_rate: 8_000, channels: second_input.clone() }, None, FileFormat::Wav);
+    let clip = s.new_clip_id();
+    soundcraft_engine::edit::place_clip(s, second, Clip::audio(clip, "Second impulse", id, 0, 80, 3));
+    let before = e.session_arc();
+    let initial_history = e.undo_history().len();
+    let result = e.execute("track.commit", &json!({"tracks": [second, first], "placement": "grouped", "source_action": "keep"})).unwrap();
+    let output: Vec<_> = result["tracks"].as_array().unwrap().iter().map(|item| TrackId(item.as_u64().unwrap())).collect();
+    let [first_commit, second_commit] = output.as_slice() else { panic!("expected exactly two results") };
+    let ids: Vec<_> = e.session().tracks.iter().map(|track| track.id).collect();
+    assert_eq!(ids, [first, between, second, *first_commit, *second_commit, after]);
+    for track in [first, between, second, after] {
+        assert_eq!(e.session().track(track), before.track(track));
+    }
+    let first_audio = &committed_audio(&e, *first_commit).channels;
+    for (printed, original) in first_audio.iter().zip(first_input) {
+        assert!(printed.iter().zip(original).all(|(value, input)| (*value + input).abs() < 0.000_001));
+    }
+    let second_audio: Vec<_> = committed_audio(&e, *second_commit).channels.iter().map(|channel| channel[80..83].to_vec()).collect();
+    assert_audio_eq(&second_audio, &second_input);
+    assert_eq!(e.undo_history().len(), initial_history + 1);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+}

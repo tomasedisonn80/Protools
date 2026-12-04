@@ -184,7 +184,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped}",
             has_selection,
             commit
         ),
@@ -1468,8 +1468,17 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     } else {
         None
     };
-    let tracks = tracks_required(e, "track.commit", p)?;
+    let mut tracks = tracks_required(e, "track.commit", p)?;
+    let grouped = match p.get("placement").map(Value::as_str) {
+        None | Some(Some("adjacent")) => false,
+        Some(Some("grouped")) => true,
+        _ => return Err(bad("track.commit", "`placement` must be `adjacent` or `grouped`")),
+    };
+    if grouped {
+        tracks.sort_by_key(|id| e.session().track_index(*id));
+    }
     let mut out = Vec::new();
+    let mut last_source = None;
     let through = render_boundary(e, p, "track.commit", &tracks)?;
     let source_action = match p.get("source_action").map(Value::as_str) {
         None | Some(Some("hide_inactive")) => CommitSourceAction::HideInactive,
@@ -1477,11 +1486,16 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(Some("inactive")) => CommitSourceAction::Inactive,
         _ => return Err(bad("track.commit", "`source_action` must be `keep`, `inactive`, or `hide_inactive`")),
     };
-    let options = CommitOptions { layout, selection, through, source_action };
-    for t in tracks {
-        if let Some(id) = crate::io::commit_track_with_options(e, t, options)? {
+    let options = CommitOptions { layout, selection, through, source_action, grouped };
+    for track in tracks {
+        if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
             out.push(id);
+            last_source = Some(track);
         }
+    }
+    if grouped && let Some(anchor) = last_source.and_then(|id| e.session().track_index(id)) {
+        // Results were appended in document order. Move that contiguous block after its last source.
+        e.session_mut().tracks[anchor + 1..].rotate_right(out.len());
     }
     Ok(json!({"tracks": out}))
 }

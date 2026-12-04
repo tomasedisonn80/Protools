@@ -435,6 +435,10 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
         }
     }
+    if ui.add_enabled(selection.len() > 1, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked() {
+        let _ = app.run("track.commit", json!({"tracks": selection, "placement": "grouped"}));
+        ui.close();
+    }
     for (label, source_action) in [("Commit and Keep Source", "keep"), ("Commit and Deactivate Source", "inactive")] {
         if ui.button(crate::localization::text(label)).clicked() {
             let _ = app.run("track.commit", json!({"tracks": selection, "source_action": source_action}));

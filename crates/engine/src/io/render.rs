@@ -105,6 +105,7 @@ pub(crate) struct CommitOptions {
     pub selection: Option<Range>,
     pub through: Option<usize>,
     pub source_action: CommitSourceAction,
+    pub grouped: bool,
 }
 
 const COMMIT_TAIL_FLOOR: f32 = 0.000_031_623; // -90 dBFS
@@ -117,7 +118,7 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
 pub(crate) fn commit_track_with_options(
     e: &mut Engine,
     t: TrackId,
-    CommitOptions { layout, selection, through, source_action }: CommitOptions,
+    CommitOptions { layout, selection, through, source_action, grouped }: CommitOptions,
 ) -> Result<Option<TrackId>> {
     let s = e.session();
     let Some(tr) = s.track(t) else { return Ok(None) };
@@ -213,7 +214,7 @@ pub(crate) fn commit_track_with_options(
     let s = e.session_mut();
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
     let nt = s.add_track(TrackKind::Audio, fmt, Some(&name));
-    if let (Some(idx), Some(new_idx)) = (s.track_index(t), s.track_index(nt)) {
+    if !grouped && let (Some(idx), Some(new_idx)) = (s.track_index(t), s.track_index(nt)) {
         let tr = s.tracks.remove(new_idx);
         s.tracks.insert((idx + 1).min(s.tracks.len()), tr);
     }

@@ -2102,3 +2102,4 @@ automation	trim	微调
 	Commit Through This Insert	提交到此插入效果
 	Commit and Keep Source	提交并保留源轨道
 	Commit and Deactivate Source	提交并停用源轨道
+	Commit Tracks Together	集中提交轨道

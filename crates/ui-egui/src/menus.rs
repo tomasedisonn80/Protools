@@ -408,6 +408,12 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                         instrument_menu(app, ui);
                                     }
                                     if c.path == "Track > Commit..." {
+                                        let multiple = app.engine.session().edit.selected_tracks.len() > 1;
+                                        if ui.add_enabled(multiple, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked()
+                                        {
+                                            let _ = app.run("track.commit", json!({"placement": "grouped"}));
+                                            ui.close();
+                                        }
                                         for (label, source_action) in
                                             [("Commit and Keep Source", "keep"), ("Commit and Deactivate Source", "inactive")]
                                         {
