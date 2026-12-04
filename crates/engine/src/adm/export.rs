@@ -5,10 +5,14 @@ use craft_audio::{AudioBuffer, BitDepth, EncodeFormat, EncodeOptions};
 use craft_xml::Writer;
 use serde_json::{Value, json};
 use soundcraft_model::{
-    ChannelFormat, Clip, FileFormat, Session, Speaker, Track, TrackId, TrackKind, object_presentation, surround_automation::SurroundLane,
+    ChannelFormat, Clip, FileFormat, Session, Speaker, Track, TrackId, TrackKind, delivery_groups, object_presentation,
+    surround_automation::SurroundLane,
 };
 use soundcraft_time::{Range, Samples};
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
 
 const MAX_CHANNELS: usize = 128;
 const MAX_OBJECT_POINTS: usize = 50_000;
@@ -192,13 +196,25 @@ fn metadata(session: &Session, components: &[Component<'_>], channels: u16, rang
         .attr("start", "00:00:00.00000")
         .attr("end", sample_time(range.len(), rate))
         .open();
-    document.tag("audioContentIDRef").text("ACO_1001");
-    document.close();
-    document.tag("audioContent").attr("audioContentID", "ACO_1001").attr("audioContentName", "SoundCraft mix").open();
+    let names = delivery_groups::groups(&session.edit).into_iter().map(|group| (group.id, group.name)).collect::<BTreeMap<_, _>>();
+    let mut content: BTreeMap<u16, Vec<&str>> = BTreeMap::new();
     for component in components {
-        document.tag("audioObjectIDRef").text(&component.id);
+        let group = delivery_groups::membership(&session.edit, component.track.id).filter(|id| names.contains_key(id)).unwrap_or(0);
+        content.entry(group).or_default().push(&component.id);
+    }
+    let content_id = |group| format!("ACO_{:04X}", 0x1001u16 + group);
+    for &group in content.keys() {
+        document.tag("audioContentIDRef").text(&content_id(group));
     }
     document.close();
+    for (group, objects) in content {
+        let name = names.get(&group).copied().unwrap_or("SoundCraft mix");
+        document.tag("audioContent").attr("audioContentID", &content_id(group)).attr("audioContentName", name).open();
+        for object in objects {
+            document.tag("audioObjectIDRef").text(object);
+        }
+        document.close();
+    }
     let mut chna = Vec::with_capacity(4 + usize::from(channels) * 40);
     chna.extend_from_slice(&channels.to_le_bytes());
     chna.extend_from_slice(&channels.to_le_bytes());

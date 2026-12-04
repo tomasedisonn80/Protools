@@ -25,6 +25,7 @@ mod color_palette;
 mod command_reachability;
 mod commands_filter;
 mod conductor_rulers;
+mod delivery_groups;
 mod docking_columns;
 mod docking_workflows;
 mod drum_samples;

@@ -2436,6 +2436,10 @@ macro_rules! error_templates {
         "Snap to {speaker}" => "Ajustar a {speaker}",
         "Drag to pan · Shift-drag: one axis · Alt-drag: divergence · Double-click: front centre" => "Arrastra para panoramizar · Mayús y arrastrar: un eje · Alt y arrastrar: divergencia · Doble clic: centro frontal",
         "Ambisonic components for {path}" => "Componentes ambisónicos de {path}",
+        "Delivery Groups" => "Grupos de entrega",
+        "Delivery Group" => "Grupo de entrega",
+        "New Group" => "Nuevo grupo",
+        "Group Name" => "Nombre del grupo",
         _ => None,
             }
         }

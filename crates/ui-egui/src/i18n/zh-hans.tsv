@@ -3009,3 +3009,7 @@ mix	{} +{}	{} +{}
 	Open Session…	打开会话…
 	Show Dashboard Window at Startup	启动时显示会话启动器
 	Show Dashboard After Closing a Session	关闭会话后显示会话启动器
+	Delivery Groups	交付组
+	Delivery Group	交付组
+	New Group	新建组
+	Group Name	组名称

@@ -3617,6 +3617,10 @@ macro_rules! error_templates {
         "Restore {} from Share" => "Restaurar {} do compartilhamento",
         "Roll {roll}" => "Rolo {roll}",
         "Source offset: {} samples" => "Deslocamento na origem: {} amostras",
+        "Delivery Groups" => "Grupos de entrega",
+        "Delivery Group" => "Grupo de entrega",
+        "New Group" => "Novo grupo",
+        "Group Name" => "Nome do grupo",
         _ => None,
             }
         }

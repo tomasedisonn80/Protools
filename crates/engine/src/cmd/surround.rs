@@ -7,6 +7,7 @@ use soundcraft_model::{ChannelFormat, Mixer, OutputPath, Route, SEND_SLOTS, Sess
 
 use soundcraft_model::{side_contribution, surround_height::HeightMode};
 
+mod delivery_groups;
 mod divergence;
 mod glide;
 mod height_commit;
@@ -67,6 +68,7 @@ pub fn specs() -> Vec<CommandSpec> {
             main_format
         ),
     ];
+    commands.extend(delivery_groups::specs());
     commands.extend(renderer_inputs::specs());
     commands
 }

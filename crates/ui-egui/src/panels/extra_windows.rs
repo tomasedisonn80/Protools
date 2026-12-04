@@ -11,6 +11,7 @@ use soundcraft_model::{
     surround_height::HeightMode,
 };
 
+mod delivery_groups;
 mod renderer_monitor;
 mod renderer_scene;
 
@@ -255,6 +256,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             renderer_monitor::source_controls(app, ui);
             renderer_monitor::controls(app, ui);
             renderer_input_controls(app, ui);
+            delivery_groups::show(app, ui);
             #[cfg(not(target_arch = "wasm32"))]
             renderer_link_controls(app, ui);
             let side = ui.available_width().clamp(60.0, 360.0);

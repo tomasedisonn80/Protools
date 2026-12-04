@@ -32,6 +32,7 @@ pub mod clip_group;
 pub mod clock_override;
 mod conductor;
 pub mod console;
+pub mod delivery_groups;
 pub mod drum_pattern;
 pub mod drum_samples;
 pub mod elastic_playback;
