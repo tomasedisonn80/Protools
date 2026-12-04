@@ -89,7 +89,7 @@ fn adm_motion_only_rebases_automation_without_replacing_trimmed_dialogue() {
         );
         track_id = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
         let id = session.new_clip_id();
-        soundcraft_engine::edit::place_clip(session, track_id, Clip::audio(id, "Trimmed line".into(), source, 997, 49_000, 10_000));
+        soundcraft_engine::edit::place_clip(session, track_id, Clip::audio(id, "Trimmed line", source, 997, 49_000, 10_000));
         let lane = session.track_mut(track_id).unwrap().lane_mut(&param);
         for (time, value) in [(49_000, 0.1), (51_000, 0.25), (59_000, 0.5)] {
             lane.set_point(time, value);
@@ -133,11 +133,11 @@ fn linked_adm_master_reopens_logical_channels_and_reports_a_missing_original() {
     assert!(!folder.join("Audio Files").exists());
     let mut fresh = Engine::default();
     assert!(fresh.execute("session.open", &json!({"path":session})).unwrap()["missing"].as_array().unwrap().is_empty());
-    let bed = fresh.session().sources.iter().find(|source| source.name == "Music Bed").unwrap();
-    let bed_audio = fresh.session().pool.get(bed.id).unwrap();
+    let bed = fresh.session().sources.iter().find(|source| source.name == "Music Bed").unwrap().id;
+    let bed_audio = fresh.session().pool.get(bed).unwrap();
     assert_eq!((bed_audio.buffer.channels[0][4000], bed_audio.buffer.channels[1][4000]), (0.5, -0.25));
-    let object = fresh.session().sources.iter().find(|source| source.name == "Traveling Tone").unwrap();
-    let object_audio = fresh.session().pool.get(object.id).unwrap();
+    let object = fresh.session().sources.iter().find(|source| source.name == "Traveling Tone").unwrap().id;
+    let object_audio = fresh.session().pool.get(object).unwrap();
     assert_eq!(object_audio.buffer.channels[0][4000], 0.125);
     fresh.execute("session.save_copy", &json!({"path":portable})).unwrap();
     assert_eq!(std::fs::read(&master).unwrap(), fixture_bytes);
@@ -148,11 +148,11 @@ fn linked_adm_master_reopens_logical_channels_and_reports_a_missing_original() {
     let entries = missing["missing"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert!(entries.iter().all(|entry| entry.as_str().unwrap().contains("restore the original ADM master")));
-    assert!(offline.session().pool.get(bed.id).is_none());
+    assert!(offline.session().pool.get(bed).is_none());
     assert!(offline.execute("session.open", &json!({"path":portable})).unwrap()["missing"].as_array().unwrap().is_empty());
-    let rendered_bed = offline.session().pool.get(bed.id).unwrap();
+    let rendered_bed = offline.session().pool.get(bed).unwrap();
     assert_eq!((rendered_bed.buffer.channels[0][4000], rendered_bed.buffer.channels[1][4000]), (0.5, -0.25));
-    let rendered_object = offline.session().pool.get(object.id).unwrap();
+    let rendered_object = offline.session().pool.get(object).unwrap();
     assert_eq!(rendered_object.buffer.channels[0][4000], 0.125);
     std::fs::remove_dir_all(folder).unwrap();
 }
