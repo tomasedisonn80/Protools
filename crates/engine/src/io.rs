@@ -26,8 +26,8 @@ mod midi;
 mod midi_take;
 mod missing_plugins;
 mod movie_delivery;
-mod mxf_import;
 pub(crate) mod mxf_export;
+mod mxf_import;
 pub(crate) mod native_source;
 mod pcm_depth;
 mod sd2_import;
@@ -1125,6 +1125,16 @@ impl Out {
             return Ok(Out::Memory(std::io::Cursor::new(Vec::new())));
         }
         Ok(Out::File(std::io::BufWriter::with_capacity(1 << 20, create_new(part)?)))
+    }
+
+    fn create_exclusive(part: &Path) -> Result<Self> {
+        crate::file_access::check_write(part).map_err(EngineError::Io)?;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(part)
+            .map_err(|error| EngineError::Io(format!("{}: {error}", part.display())))?;
+        Ok(Self::File(std::io::BufWriter::with_capacity(1 << 20, file)))
     }
 
     /// Puts the finished file at `path` and returns its size: the part file is synced and renamed

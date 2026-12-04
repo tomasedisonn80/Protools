@@ -8,10 +8,7 @@ use craft_media::mxf::{self, MxfWriter, PackageIds, Pattern, Rational, SoundDesc
 use serde_json::{Value, json};
 use soundcraft_dsp::offline::{StreamingResample, resampled_frames};
 use soundcraft_time::Range;
-use std::{
-    io::BufWriter,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const RATE: u32 = 48_000;
 const BITS: u32 = 24;
@@ -44,7 +41,7 @@ pub(crate) fn export(session: &Session, path: &Path, source: Option<BusId>, rang
         return Err(EngineError::Io("The selection is shorter than a 48 kHz sample".into()));
     }
 
-    let (part, file, seed) = ExportFile::open(path)?;
+    let (part, file, seed) = ExportFile::begin(path)?;
     let name = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Audio mix");
     let mut config = WriterConfig::new(Pattern::OpAtom, Rational::new(RATE as i32, 1), PackageIds::from_seed(&seed, name));
     config.sound.push(SoundDesc { sample_rate: RATE, channels: channels as u32, bits: BITS });
@@ -89,22 +86,17 @@ pub(crate) fn export(session: &Session, path: &Path, source: Option<BusId>, rang
 struct ExportFile(PathBuf);
 
 impl ExportFile {
-    fn open(path: &Path) -> Result<(Self, Out, String)> {
+    fn begin(path: &Path) -> Result<(Self, Out, String)> {
         crate::file_access::check_write(path).map_err(EngineError::Io)?;
-        if std::fs::symlink_metadata(path).is_ok() {
+        if super::write_entry_exists(path)? {
             return Err(EngineError::Io(format!("{} already exists; choose a new destination", path.display())));
         }
         let ordinal = NEXT_PART.fetch_add(1, Ordering::Relaxed);
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |duration| duration.as_nanos());
         let seed = format!("{}-{now}-{ordinal}", std::process::id());
         let part = path.with_file_name(format!(".soundcraft-{seed}.mxf.part"));
-        crate::file_access::check_write(&part).map_err(EngineError::Io)?;
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&part)
-            .map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
-        Ok((Self(part), Out::File(BufWriter::with_capacity(1 << 20, file)), seed))
+        let output = Out::create_exclusive(&part)?;
+        Ok((Self(part), output, seed))
     }
 
     fn publish(self, out: Out, path: &Path) -> Result<u64> {
@@ -117,6 +109,6 @@ impl ExportFile {
 
 impl Drop for ExportFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        super::discard_bounce_part(&self.0);
     }
 }
