@@ -516,8 +516,8 @@ mod tests {
     }
 
     fn use_catalog_action(h: &mut Harness<'_, SoundApp>, action: &str) {
-        h.get_by_label("Catalog").click();
-        h.run_steps(3);
+        h.get_by_label("Catalog").click_accesskit();
+        wait_for(h, action);
         h.get_by_label(action).click_accesskit();
         h.run_steps(3);
     }
