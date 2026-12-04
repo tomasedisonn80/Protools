@@ -8,6 +8,8 @@ use soundcraft_model::{
 };
 use std::path::{Path, PathBuf};
 
+mod latch_resume;
+
 const AUTOMATION_PASS: &str = "automation_pass";
 
 fn arm_capture(
@@ -140,6 +142,9 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        if self.is_playing() {
+            self.remember_resumable_latch();
+        }
         self.video.finish_presentation_span(self.engine.transport.position);
         self.waiting_for_midi_note = false;
         let write_final_point = self.automation_recording_allowed();
@@ -906,6 +911,7 @@ impl SoundApp {
         use soundcraft_model::AutoParam;
         match params.get("action").and_then(serde_json::Value::as_str) {
             Some("clear") => self.clear_latch_primes(),
+            Some("resume_last") => self.prepare_saved_latch()?,
             Some("set_punch") | Some("clear_punch") if self.is_playing() => {
                 return Err("Stop playback before changing the Latch punch point.".into());
             }
@@ -937,7 +943,7 @@ impl SoundApp {
                 self.latch_primes.insert((track.0, param));
             }
             None | Some("list") => {}
-            Some(_) => return Err("Choose prime, list, clear, set_punch, or clear_punch.".into()),
+            Some(_) => return Err("Choose prime, list, clear, set_punch, clear_punch, or resume_last.".into()),
         }
         let primed: Vec<_> = self
             .latch_primes
@@ -1045,7 +1051,7 @@ impl SoundApp {
         }
         let Some(default) = latched_control_value(track, &parameter) else { return };
         let previous = track.lane(&parameter).filter(|lane| !lane.points.is_empty()).cloned();
-        self.latched_curves.insert(key, crate::LatchedAutomation { previous, default, last_at: None });
+        self.latched_curves.insert(key, crate::LatchedAutomation { previous, default, first_at: None, last_at: None });
     }
 
     pub(crate) fn can_release_latch(&self, track: TrackId) -> bool {
@@ -1128,6 +1134,11 @@ impl SoundApp {
         for (track, param) in primes {
             let track = TrackId(track);
             let (Some(value), Some(id)) = (self.latch_prime_value(track, &param), latch_prime_param_id(&param)) else { continue };
+            self.remember_latched_curve(track, &id);
+            if let Some(latch) = self.latched_curves.get_mut(&(track, id.clone())) {
+                // The guard sample below preserves preroll and is outside the punch.
+                latch.first_at = Some(at);
+            }
             if at > 0
                 && let Some(lane) = self.engine.session().track(track).and_then(|track| track.lane(&param)).filter(|lane| !lane.points.is_empty())
             {
@@ -1905,6 +1916,7 @@ impl SoundApp {
         }
         if self.engine.execute_merged("automation.write_vca_member_level", &args, AUTOMATION_PASS).is_ok() {
             if let Some(latch) = self.latched_curves.get_mut(&(track, "volume".into())) {
+                latch.first_at.get_or_insert(at);
                 latch.last_at = Some(at);
             }
             self.record_written_span(track, "volume".into(), from, at);
@@ -1927,6 +1939,7 @@ impl SoundApp {
             return;
         }
         if let Some(latch) = self.latched_curves.get_mut(&(track, param.clone())) {
+            latch.first_at.get_or_insert(at);
             latch.last_at = Some(at);
         }
         self.record_written_span(track, param, from, at);

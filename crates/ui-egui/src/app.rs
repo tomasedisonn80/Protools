@@ -157,6 +157,7 @@ impl SoundApp {
             held_mutes: std::collections::BTreeMap::new(),
             volume_preview: None,
             latch_primes: std::collections::BTreeSet::new(),
+            saved_latch_pass: None,
             latched_curves: std::collections::BTreeMap::new(),
             released_latch_pointer: None,
             latch_punch_at: None,

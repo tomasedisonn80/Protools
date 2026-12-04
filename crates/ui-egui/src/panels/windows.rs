@@ -152,6 +152,9 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
                 if ui.add_enabled(!app.is_playing(), egui::Button::new(crate::localization::text("Set Punch at Edit Insertion"))).clicked() {
                     let _ = app.run("automation.latch_prime", json!({"action": "set_punch"}));
                 }
+                if ui.add_enabled(app.can_prepare_saved_latch(), egui::Button::new(crate::localization::text("Resume Last Latch Pass"))).clicked() {
+                    let _ = app.run("automation.latch_prime", json!({"action": "resume_last"}));
+                }
             });
         }
         if !app.latch_primes.is_empty() {

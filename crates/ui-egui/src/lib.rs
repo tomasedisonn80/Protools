@@ -614,7 +614,13 @@ struct TrimFader {
 struct LatchedAutomation {
     previous: Option<soundcraft_model::AutomationLane>,
     default: f32,
+    first_at: Option<Samples>,
     last_at: Option<Samples>,
+}
+
+struct SavedLatchPass {
+    punch_at: Samples,
+    controls: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
 }
 
 struct PluginParamDrag {
@@ -838,6 +844,7 @@ pub struct SoundApp {
     volume_preview: Option<VolumePreview>,
     /// Latch controls prepared while stopped for the next playback pass.
     latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
+    saved_latch_pass: Option<SavedLatchPass>,
     latched_curves: std::collections::BTreeMap<(TrackId, String), LatchedAutomation>,
     released_latch_pointer: Option<TrackId>,
     /// Selected start sample for the pending Latch write.

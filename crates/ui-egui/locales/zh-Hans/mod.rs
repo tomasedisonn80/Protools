@@ -1911,6 +1911,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Set Plugin Parameters" => "批量设置插件参数",
         "Set Preferences" => "设置首选项",
         "Set Punch at Edit Insertion" => "将切入点设为编辑插入位置",
+        "Resume Last Latch Pass" => "恢复上次锁存写入",
         "Set Record Tracks to Input Only" => "将录音轨道设为仅输入",
         "Set Send Surround Pan" => "设置发送环绕声像",
         "Set Surround Pan" => "设置环绕声像",

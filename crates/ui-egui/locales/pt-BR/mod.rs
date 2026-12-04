@@ -1165,6 +1165,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Send pan (drag; double-click centres)" => "Panorama do envio (arraste; clique duas vezes para centralizar)",
         "Send {}" => "Envio {}",
         "Set Punch at Edit Insertion" => "Definir entrada no ponto de inserção de edição",
+        "Resume Last Latch Pass" => "Retomar a última passagem em Latch",
         "Show piano roll bars and beats" => "Mostrar compassos e batidas no piano roll",
         "Show piano roll meter" => "Mostrar fórmula de compasso no piano roll",
         "Show piano roll tempo" => "Mostrar andamento no piano roll",

@@ -1571,6 +1571,7 @@ automation	trim	微调
 	Send pan (drag; double-click centres)	发送声像（拖动调整，双击居中）
 	Send {}	发送 {}
 	Set Punch at Edit Insertion	将切入点设为编辑插入位置
+	Resume Last Latch Pass	恢复上次锁存写入
 	Show piano roll bars and beats	在钢琴卷帘中显示小节和拍点
 	Show piano roll meter	在钢琴卷帘中显示拍号
 	Show piano roll tempo	在钢琴卷帘中显示速度
