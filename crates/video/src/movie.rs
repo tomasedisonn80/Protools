@@ -4,6 +4,7 @@ use crate::convert::{Matrix, Planes, planar_to_rgba_at_step, scale_rgba};
 use crate::isobmff::{self, ByteSource, CodecConfig, Mp4File, TrackKind};
 use crate::{Result, VideoError};
 use craft_media::mxf;
+use craft_video::dnx;
 use craft_video::hevc::decode as hevc;
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -181,9 +182,36 @@ impl FrameSchedule {
 enum Codec {
     H264 { avcc: Vec<u8> },
     Hevc { hvcc: Vec<u8> },
+    Dnx { cid: u32 },
     ProRes,
     Jpeg,
     Unsupported(String),
+}
+
+fn probe_dnx(src: &dyn ByteSource, sample: Option<&isobmff::Sample>) -> Result<dnx::FrameHeader> {
+    let sample = sample.ok_or(VideoError::NoVideoTrack)?;
+    // Only the bounded coding-unit header is needed to distinguish DNxHD from DNxHR.
+    let mut prefix = vec![0; (sample.size as usize).min(64 * 1024)];
+    src.read_at(sample.offset, &mut prefix).map_err(|error| VideoError::Container(error.to_string()))?;
+    dnx::probe(&prefix).map_err(|error| VideoError::Unsupported(error.to_string()))
+}
+
+fn dnx_dimensions(header: &dnx::FrameHeader) -> (u32, u32) {
+    let fields = if header.interlaced && !header.frame_encoding { 2 } else { 1 };
+    (header.width, header.lines * fields)
+}
+
+fn supported_dnx_picture(header: &dnx::FrameHeader) -> Result<()> {
+    if header.chroma != dnx::ChromaFormat::Yuv422
+        || header.alpha
+        || !matches!(header.color_volume, dnx::ColorVolume::Bt709 | dnx::ColorVolume::Bt2020Ncl)
+    {
+        return Err(VideoError::Unsupported(format!(
+            "{} preview requires 4:2:2 Y′CbCr without alpha, with BT.709 or BT.2020 non-constant luminance",
+            dnx::cid_name(header.cid)
+        )));
+    }
+    Ok(())
 }
 
 enum InterDecoder {
@@ -456,7 +484,8 @@ impl Movie {
         if width == 0 || height == 0 {
             (width, height) = (t.width >> 16, t.height >> 16);
         }
-        let pixel_aspect = vp.and_then(|v| v.pixel_aspect).filter(|&(h, v)| h > 0 && v > 0).map_or(1.0, |(h, v)| f64::from(h) / f64::from(v));
+        let container_aspect = vp.and_then(|v| v.pixel_aspect).filter(|&(h, v)| h > 0 && v > 0).map(|(h, v)| f64::from(h) / f64::from(v));
+        let mut pixel_aspect = container_aspect.unwrap_or(1.0);
         let (codec, name, detail) = match t.codec() {
             Some(CodecConfig::Avc(c)) => {
                 let (ok, prof) = match c.profile {
@@ -497,6 +526,24 @@ impl Movie {
                     (Codec::Unsupported(reason), "hevc", detail)
                 }
             }
+            Some(CodecConfig::Dnx { .. }) => match probe_dnx(&*src, t.samples.first()) {
+                Ok(header) => {
+                    (width, height) = dnx_dimensions(&header);
+                    if container_aspect.is_none() && header.par.0 > 0 && header.par.1 > 0 {
+                        pixel_aspect = f64::from(header.par.0) / f64::from(header.par.1);
+                    }
+                    let detail = dnx::cid_name(header.cid);
+                    let (codec, name) = if dnx::Profile::from_cid(header.cid).is_some() {
+                        (Codec::Unsupported(format!("{detail} pictures are not supported")), "dnxhr")
+                    } else if let Err(error) = supported_dnx_picture(&header) {
+                        (Codec::Unsupported(error.to_string()), "dnxhd")
+                    } else {
+                        (Codec::Dnx { cid: header.cid }, "dnxhd")
+                    };
+                    (codec, name, detail)
+                }
+                Err(error) => (Codec::Unsupported(error.to_string()), "vc3", "VC-3".into()),
+            },
             Some(CodecConfig::ProRes { fourcc }) => {
                 let f = fourcc.0;
                 let flavour = match &f {
@@ -681,7 +728,7 @@ impl Movie {
         }
         let f = match &self.codec {
             Codec::Unsupported(why) => return Err(VideoError::Unsupported(why.clone())),
-            Codec::ProRes | Codec::Jpeg => {
+            Codec::Dnx { .. } | Codec::ProRes | Codec::Jpeg => {
                 let s = self.order.get(index).copied().ok_or(VideoError::OutOfRange)?;
                 Arc::new(self.decode_intra(s, index, quality)?)
             }
@@ -760,6 +807,37 @@ impl Movie {
         let time = self.frame_time(index).unwrap_or(0.0);
         self.decoded += 1;
         match self.codec {
+            Codec::Dnx { cid } => {
+                let header = dnx::probe(&data).map_err(|error| VideoError::Decode(error.to_string()))?;
+                supported_dnx_picture(&header)?;
+                let (w, h) = dnx_dimensions(&header);
+                if header.cid != cid || (w, h) != (self.info.width, self.info.height) {
+                    return Err(VideoError::Unsupported("VC-3 compression ID or raster changed within the picture track".into()));
+                }
+                let options = dnx::DecodeOptions { threads: false, ..Default::default() };
+                let frame = dnx::decode_frame_with(&data, &options).map_err(|error| VideoError::Decode(error.to_string()))?;
+                let shift = frame.bit_depth.saturating_sub(8);
+                let preview = |plane: &[u16]| plane.iter().map(|value| (value >> shift).min(255) as u8).collect::<Vec<_>>();
+                let (y, u, v) = (preview(&frame.y), preview(&frame.cb), preview(&frame.cr));
+                let matrix = Matrix::for_code(if frame.color_volume == dnx::ColorVolume::Bt2020Ncl { 9 } else { 1 }, frame.height, false);
+                let rgba = planar_to_rgba_at_step(
+                    &Planes {
+                        width: frame.width as usize,
+                        height: frame.height as usize,
+                        y: &y,
+                        y_stride: frame.width as usize,
+                        u: &u,
+                        v: &v,
+                        uv_stride: frame.chroma_width() as usize,
+                        cx: 2,
+                        cy: 1,
+                    },
+                    &matrix,
+                    quality.step(),
+                );
+                let (width, height) = quality.raster(frame.width, frame.height);
+                Ok(Frame { width, height, rgba, index, time })
+            }
             Codec::ProRes => {
                 let (hdr, ..) = crate::prores::FrameHeader::parse(&data).map_err(|e| VideoError::Decode(e.to_string()))?;
                 let (w, h) = (u32::from(hdr.width), u32::from(hdr.height));

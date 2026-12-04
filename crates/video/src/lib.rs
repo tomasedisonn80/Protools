@@ -11,7 +11,7 @@
 //!
 //! Picture codecs: H.264 / AVC (Baseline, Main, High; progressive 8-bit 4:2:0; CAVLC and CABAC),
 //! HEVC (Main, Main 10 and Main Still Picture with 4:2:0 chroma), Apple ProRes (422
-//! Proxy/LT/Standard/HQ, 4444/XQ) and Motion JPEG (`jpeg`/`mjpa`).
+//! Proxy/LT/Standard/HQ, 4444/XQ), DNxHD (4:2:2 Y′CbCr in MOV) and Motion JPEG (`jpeg`/`mjpa`).
 //!
 //! ## Origin
 //!
@@ -56,3 +56,6 @@ pub fn probe(bytes: &[u8]) -> Result<MovieInfo> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod dnx_tests;
