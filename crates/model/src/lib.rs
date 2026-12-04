@@ -148,6 +148,45 @@ pub fn volume_trim_writes(edit: &EditState, track: &Track) -> bool {
         && !edit.flag(AutomationWriteType::Volume.disarmed_flag())
 }
 
+/// Send trim uses reserved lane addresses immediately below the main trim address.
+pub fn send_trim_param(slot: usize) -> AutoParam {
+    AutoParam::Plugin { slot: send_trim_address(slot), param: "trim".into() }
+}
+
+pub fn send_trim_param_id(slot: usize) -> String {
+    format!("plugin:{}:trim", send_trim_address(slot))
+}
+
+fn send_trim_address(slot: usize) -> u8 {
+    u8::MAX - 1 - slot.min(SEND_SLOTS - 1) as u8
+}
+
+pub fn send_trim_slot(param: &AutoParam) -> Option<usize> {
+    let AutoParam::Plugin { slot, param } = param else { return None };
+    let send = usize::from((u8::MAX - 1).checked_sub(*slot)?);
+    (param == "trim" && send < SEND_SLOTS).then_some(send)
+}
+
+pub fn send_trim_lane(track: &Track, slot: usize) -> Option<&AutomationLane> {
+    track.automation.iter().find(|lane| send_trim_slot(&lane.param) == Some(slot))
+}
+
+pub fn send_trim_writes(session: &Session, track: &Track, slot: usize) -> bool {
+    use AutomationWriteType::SendLevel;
+    volume_trim_fader(track)
+        && !track.inactive
+        && !automation_write_safe(&session.edit, track.id)
+        && !session.edit.flag(AUTOMATION_SUSPENDED)
+        && !session.edit.flag(SendLevel.disarmed_flag())
+        && !session.edit.flag(&inactive_send_flag(track.id, slot))
+        && track
+            .mixer
+            .sends
+            .get(slot)
+            .and_then(Option::as_ref)
+            .is_some_and(|send| matches!(&send.target, Route::Bus(bus) if session.bus(*bus).is_some()))
+}
+
 /// Prefix shared by the saved arms for one insert slot on a track.
 pub fn plugin_automation_arm_prefix(track: TrackId, slot: usize) -> String {
     format!("automation.plugin_arm.{}.{slot}.", track.0)
@@ -224,7 +263,7 @@ pub fn shown_automation(track: &Track) -> Option<AutoParam> {
 pub fn send_automation_slot(param: &AutoParam) -> Option<usize> {
     match param {
         AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) | AutoParam::SendMute(slot) => Some(usize::from(*slot)),
-        _ => None,
+        _ => send_trim_slot(param),
     }
 }
 

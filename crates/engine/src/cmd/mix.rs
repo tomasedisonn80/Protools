@@ -350,10 +350,10 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(
             "automation.write_volume_trim_point",
-            "Write Volume Trim Point",
+            "Write Fader Trim Point",
             [],
             None,
-            "{tracks?, at, from?, db, restore_db?} — writes a relative offset on active Trim tracks and preserves the surrounding curve",
+            "{tracks?, slot?, at, from?, db, restore_db?} — writes a relative main or send fader offset and preserves the surrounding curve",
             has_selection,
             write_volume_trim_point
         ),
@@ -700,7 +700,7 @@ fn automation_mode(e: &mut Engine, p: &Value) -> Result<Value> {
     for id in tracks {
         if let Some(track) = session.track_mut(id) {
             if coalesce && track.mixer.automation_mode == AutomationMode::Trim && mode != AutomationMode::Trim {
-                super::track_more::merge_volume_trim(track);
+                super::track_more::merge_fader_trim(track);
             }
             track.mixer.automation_mode = mode;
         }
@@ -1279,7 +1279,7 @@ fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
                 AutoParam::SendLevel(_) => AutoParam::SendLevel(to_slot as u8),
                 AutoParam::SendPan(_) => AutoParam::SendPan(to_slot as u8),
                 AutoParam::SendMute(_) => AutoParam::SendMute(to_slot as u8),
-                _ => lane.param,
+                _ => soundcraft_model::send_trim_param(to_slot),
             };
             lane
         })
@@ -1428,9 +1428,10 @@ fn volume_composite(e: &mut Engine, p: &Value) -> Result<Value> {
 /// Join one trim gesture sample to its predecessor. Anchors keep the untouched timeline on the
 /// old curve, even when the new lane starts empty or the write ends between its old breakpoints.
 fn write_volume_trim_point(e: &mut Engine, p: &Value) -> Result<Value> {
-    use soundcraft_model::{volume_trim_param, volume_trim_writes};
+    use soundcraft_model::{send_trim_param, send_trim_writes, volume_trim_param, volume_trim_writes};
     let id = "automation.write_volume_trim_point";
     let tracks = tracks_required(e, id, p)?;
+    let slot = p.get("slot").map(|value| slot_value(value, SEND_SLOTS).ok_or_else(|| bad(id, "`slot` must name a send"))).transpose()?;
     let at = position_param(e, id, p, "at")?.ok_or_else(|| bad(id, "`at` required"))?.max(0);
     let from = position_param(e, id, p, "from")?;
     if from.is_some_and(|from| !(0..=at).contains(&from)) {
@@ -1442,11 +1443,15 @@ fn write_volume_trim_point(e: &mut Engine, p: &Value) -> Result<Value> {
         .map(|value| value.as_f64().map(|value| value as f32).filter(|value| value.is_finite()).ok_or_else(|| bad(id, "`restore_db` must be finite")))
         .transpose()?;
     let session = e.session();
-    if tracks.iter().any(|&id| !session.track(id).is_some_and(|track| volume_trim_writes(&session.edit, track))) {
-        return Err(bad(id, "enable volume writing on active Trim tracks"));
+    if tracks.iter().any(|&id| {
+        !session
+            .track(id)
+            .is_some_and(|track| slot.map_or_else(|| volume_trim_writes(&session.edit, track), |slot| send_trim_writes(session, track, slot)))
+    }) {
+        return Err(bad(id, "enable writing for the active Trim fader"));
     }
     let session = e.session_mut();
-    let param = volume_trim_param();
+    let param = slot.map_or_else(volume_trim_param, send_trim_param);
     for t in tracks {
         let Some(track) = session.track_mut(t) else { continue };
         let lane = track.lane_mut(&param);

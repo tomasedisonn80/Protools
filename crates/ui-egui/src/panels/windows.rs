@@ -805,6 +805,7 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
     st.after_write = app.ui.after_write;
     st.trim_coalesce = app.ui.trim_coalesce;
+    st.include_sends_in_trim = app.ui.include_sends_in_trim;
     st.automation_match_ms = app.ui.automation_match_ms;
     st.thin_automation_after_pass = app.ui.thin_automation_after_pass;
     st.auto_arm_plugin_automation = app.ui.auto_arm_plugin_automation;

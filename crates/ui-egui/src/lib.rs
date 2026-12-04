@@ -211,6 +211,7 @@ pub struct UiState {
     pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
     pub trim_coalesce: preferences::TrimCoalesce,
+    pub include_sends_in_trim: bool,
     pub pencil_pattern: Option<soundcraft_engine::cmd::AutomationPattern>,
     pub automation_match_ms: u32,
     pub allow_latch_prime_in_stop: bool,
@@ -351,6 +352,7 @@ impl Default for UiState {
             release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
             trim_coalesce: preferences::TrimCoalesce::default(),
+            include_sends_in_trim: false,
             pencil_pattern: None,
             automation_match_ms: 250,
             allow_latch_prime_in_stop: false,
@@ -466,8 +468,9 @@ struct TouchVolume {
     last_at: Samples,
 }
 
-struct TrimVolume {
+struct TrimFader {
     track: TrackId,
+    slot: Option<usize>,
     previous: Option<soundcraft_model::AutomationLane>,
     last_at: Samples,
     db: f32,
@@ -682,7 +685,7 @@ pub struct SoundApp {
     wrote_tracks: std::collections::HashSet<TrackId>,
     touch_volume: Option<TouchVolume>,
     trim_pass_tracks: std::collections::BTreeSet<TrackId>,
-    trim_volume: Option<TrimVolume>,
+    trim_fader: Option<TrimFader>,
     plugin_param_drag: Option<PluginParamDrag>,
     /// Timeline spans written per track and lane, including returns to the old curve.
     written_automation: std::collections::BTreeMap<(u64, String), Vec<Range>>,

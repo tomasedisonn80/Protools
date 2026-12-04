@@ -141,7 +141,7 @@ impl SoundApp {
             wrote_tracks: std::collections::HashSet::new(),
             touch_volume: None,
             trim_pass_tracks: std::collections::BTreeSet::new(),
-            trim_volume: None,
+            trim_fader: None,
             plugin_param_drag: None,
             written_automation: std::collections::BTreeMap::new(),
             automation_write_end: None,

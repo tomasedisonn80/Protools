@@ -195,7 +195,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Coalesce Trim Automation",
             ["Track"],
             None,
-            "{tracks?} — adds trim automation into volume automation and removes the trim",
+            "{tracks?} — adds main and send trim offsets to their respective automation lanes",
             has_selection,
             coalesce_trim
         ),
@@ -725,19 +725,22 @@ fn trim_write(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"db": db}))
 }
 
-fn summed_volume_points(tr: &Track, offset: &AutomationLane, offset_default: f32) -> Vec<soundcraft_model::AutomationPoint> {
-    let fader = tr.mixer.volume_db;
-    let vol = tr.lane(&AutoParam::Volume);
+fn summed_level_points(
+    level: Option<&AutomationLane>,
+    fader: f32,
+    offset: &AutomationLane,
+    offset_default: f32,
+) -> Vec<soundcraft_model::AutomationPoint> {
     let mut times: Vec<_> = offset.points.iter().map(|point| point.at).collect();
-    if let Some(vol) = vol {
-        times.extend(vol.points.iter().map(|point| point.at));
+    if let Some(lane) = level {
+        times.extend(lane.points.iter().map(|point| point.at));
     }
     times.sort_unstable();
     times.dedup();
     times
         .into_iter()
         .map(|at| {
-            let base = vol.map_or(fader, |lane| lane.value_at(at, fader));
+            let base = level.map_or(fader, |lane| lane.value_at(at, fader));
             let value = (base + offset.value_at(at, offset_default)).clamp(f32::MIN, f32::MAX);
             soundcraft_model::AutomationPoint { at, value }
         })
@@ -746,7 +749,7 @@ fn summed_volume_points(tr: &Track, offset: &AutomationLane, offset_default: f32
 
 /// Add a VCA offset to its member's volume automation using the ordinary fader range.
 fn add_to_volume(tr: &mut Track, offset: &AutomationLane, offset_default: f32) {
-    let points = summed_volume_points(tr, offset, offset_default);
+    let points = summed_level_points(tr.lane(&AutoParam::Volume), tr.mixer.volume_db, offset, offset_default);
     if points.is_empty() {
         tr.mixer.volume_db = (tr.mixer.volume_db + offset_default).clamp(-144.0, 12.0);
         return;
@@ -758,17 +761,27 @@ fn add_to_volume(tr: &mut Track, offset: &AutomationLane, offset_default: f32) {
     }
 }
 
-pub(super) fn merge_volume_trim(track: &mut Track) -> bool {
-    let param = trim_param();
-    let Some(trim) = track.lane(&param) else { return false };
+fn merge_trim_lane(track: &mut Track, level: &AutoParam, fader: f32, param: &AutoParam) -> bool {
+    let Some(trim) = track.lane(param) else { return false };
     let merged = !trim.points.is_empty();
     if merged {
-        // Keep the exact sum in the lane. Clamping the individual vertices to the fader's input
-        // range distorts ramps that cross a limit and changes how they combine with a VCA.
-        let points = summed_volume_points(track, trim, 0.0);
-        track.lane_mut(&AutoParam::Volume).points = points;
+        // The mixer applies its gain limits after summing, including ramps that cross a limit.
+        let points = summed_level_points(track.lane(level), fader, trim, 0.0);
+        track.lane_mut(level).points = points;
     }
-    track.automation.retain(|lane| lane.param != param);
+    track.automation.retain(|lane| lane.param != *param);
+    merged
+}
+
+pub(super) fn merge_fader_trim(track: &mut Track) -> bool {
+    let volume = track.mixer.volume_db;
+    let mut merged = merge_trim_lane(track, &AutoParam::Volume, volume, &trim_param());
+    for slot in 0..soundcraft_model::SEND_SLOTS {
+        if let Some(send) = track.mixer.sends.get(slot).and_then(Option::as_ref) {
+            let fader = send.level_db;
+            merged |= merge_trim_lane(track, &AutoParam::SendLevel(slot as u8), fader, &soundcraft_model::send_trim_param(slot));
+        }
+    }
     merged
 }
 
@@ -778,7 +791,7 @@ fn coalesce_trim(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut n = 0;
     for t in tracks {
         if let Some(track) = s.track_mut(t) {
-            n += usize::from(merge_volume_trim(track));
+            n += usize::from(merge_fader_trim(track));
         }
     }
     Ok(json!({"tracks": n}))
@@ -791,7 +804,7 @@ pub(super) fn clear_trim(e: &mut Engine, p: &Value) -> Result<Value> {
     for t in &tracks {
         let Some(tr) = s.track_mut(*t) else { continue };
         let before = tr.automation.len();
-        tr.automation.retain(|l| l.param != trim_param());
+        tr.automation.retain(|lane| lane.param != trim_param() && soundcraft_model::send_trim_slot(&lane.param).is_none());
         if tr.automation.len() < before {
             n += 1;
         }

@@ -241,11 +241,17 @@ pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize, 
 }
 
 pub(crate) fn send_level(t: &Track, i: usize, base: f32, pos: Samples) -> f32 {
-    if t.mixer.automation_mode.reads()
-        && let Some(l) = t.lane(&AutoParam::SendLevel(u8::try_from(i).unwrap_or(0)))
-        && !l.points.is_empty()
-    {
-        return l.value_at(pos, base).clamp(soundcraft_dsp::MIN_DB, crate::SEND_LEVEL_MAX_DB);
+    let lane = t
+        .mixer
+        .automation_mode
+        .reads()
+        .then(|| t.lane(&AutoParam::SendLevel(u8::try_from(i).unwrap_or(0))))
+        .flatten()
+        .filter(|lane| !lane.points.is_empty());
+    let trim = soundcraft_model::send_trim_lane(t, i).filter(|lane| !lane.points.is_empty());
+    if lane.is_none() && trim.is_none() {
+        return base;
     }
-    base
+    let db = lane.map_or(base, |lane| lane.value_at(pos, base)) + trim.map_or(0.0, |trim| trim.value_at(pos, 0.0));
+    db.clamp(soundcraft_dsp::MIN_DB, crate::SEND_LEVEL_MAX_DB)
 }

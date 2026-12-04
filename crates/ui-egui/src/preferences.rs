@@ -349,6 +349,7 @@ struct PreferencesDraft {
     release_input_on_disarm: bool,
     after_write: AfterWrite,
     trim_coalesce: TrimCoalesce,
+    include_sends_in_trim: bool,
     automation_match_ms: u32,
     allow_latch_prime_in_stop: bool,
     enable_automation_in_record: bool,
@@ -393,6 +394,7 @@ struct PreferencesDraft {
     release_input_edited: bool,
     after_write_edited: bool,
     trim_coalesce_edited: bool,
+    include_sends_in_trim_edited: bool,
     automation_match_edited: bool,
     allow_latch_prime_edited: bool,
     automation_in_record_edited: bool,
@@ -440,6 +442,7 @@ impl PreferencesDraft {
             release_input_on_disarm: app.ui.release_input_on_disarm,
             after_write: app.ui.after_write,
             trim_coalesce: app.ui.trim_coalesce,
+            include_sends_in_trim: app.ui.include_sends_in_trim,
             automation_match_ms: app.ui.automation_match_ms,
             allow_latch_prime_in_stop: app.ui.allow_latch_prime_in_stop,
             enable_automation_in_record: app.ui.enable_automation_in_record,
@@ -484,6 +487,7 @@ impl PreferencesDraft {
             release_input_edited: false,
             after_write_edited: false,
             trim_coalesce_edited: false,
+            include_sends_in_trim_edited: false,
             automation_match_edited: false,
             allow_latch_prime_edited: false,
             automation_in_record_edited: false,
@@ -622,6 +626,9 @@ impl PreferencesDraft {
         if !self.trim_coalesce_edited {
             self.trim_coalesce = live.trim_coalesce;
         }
+        if !self.include_sends_in_trim_edited {
+            self.include_sends_in_trim = live.include_sends_in_trim;
+        }
         if !self.automation_match_edited {
             self.automation_match_ms = live.automation_match_ms;
         }
@@ -680,6 +687,7 @@ impl PreferencesDraft {
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
         self.trim_coalesce_edited |= self.trim_coalesce != before.trim_coalesce;
+        self.include_sends_in_trim_edited |= self.include_sends_in_trim != before.include_sends_in_trim;
         self.automation_match_edited |= self.automation_match_ms != before.automation_match_ms;
         self.allow_latch_prime_edited |= self.allow_latch_prime_in_stop != before.allow_latch_prime_in_stop;
         self.automation_in_record_edited |= self.enable_automation_in_record != before.enable_automation_in_record;
@@ -754,6 +762,7 @@ enum Control {
     ReleaseInputOnDisarm,
     AfterWrite,
     TrimCoalesce,
+    IncludeSendsInTrim,
     AutomationMatchTime,
     AllowLatchPrimeInStop,
     EnableAutomationInRecord,
@@ -814,6 +823,7 @@ impl Control {
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
             Self::AfterWrite => "After Write Pass, Switch To",
             Self::TrimCoalesce => "Coalesce Trim Automation",
+            Self::IncludeSendsInTrim => "Include Sends in Trim Mode",
             Self::AutomationMatchTime => "Automation Match Time",
             Self::AllowLatchPrimeInStop => "Allow Latch Prime in Stop",
             Self::EnableAutomationInRecord => "Enable Automation in Record",
@@ -1115,7 +1125,7 @@ const MIXING: &[Section] = &[
             Control::AllowLatchPrimeInStop,
             Control::Check("Coalesce when Removing Members from a VCA Group"),
             Control::Check("Standard VCA Logic for Group Attributes"),
-            Control::Check("Include Sends in Trim Mode"),
+            Control::IncludeSendsInTrim,
             Control::Check("Include Control Changes in Undo Queue"),
             Control::Check("Link Object and Audio Recording"),
             Control::AfterWrite,
@@ -1508,6 +1518,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 json!({
                     "after_write": draft.after_write,
                     "trim_coalesce": draft.trim_coalesce,
+                    "include_sends_in_trim": draft.include_sends_in_trim,
                     "absolute_group_pan": draft.absolute_group_pan,
                     "delay_time_mode": draft.delay_time_mode,
                     "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
@@ -1819,6 +1830,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     ui.selectable_value(&mut draft.trim_coalesce, mode, label(mode.label()));
                 }
             });
+        }
+        Control::IncludeSendsInTrim => {
+            ui.checkbox(&mut draft.include_sends_in_trim, label(control.label()));
         }
         Control::NoiseBurstProtection => {
             ui.checkbox(&mut draft.noise_burst_protection, label(control.label()));

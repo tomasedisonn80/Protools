@@ -2811,3 +2811,70 @@ fn trim_coalesces_only_at_the_selected_trigger_with_equivalent_playback() {
         }
     }
 }
+
+#[test]
+fn send_trim_preference_gates_only_the_send_ride() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Route, SendSlot, send_trim_lane, volume_trim_lane};
+    use soundcraft_time::Range;
+
+    let (mut session, track, frames) = touch_mute_playback_fixture(&[]);
+    let bus = session.add_bus("Pre-fader return", ChannelFormat::Mono);
+    let target = session.track_mut(track).unwrap();
+    let mut send = SendSlot::new(Route::Bus(bus));
+    send.pre_fader = true;
+    target.mixer.sends[0] = Some(send);
+    let base = target.lane_mut(&AutoParam::SendLevel(0));
+    base.set_point(0, -18.0);
+    base.set_point(frames as i64, -9.0);
+    let base = base.clone();
+    let render = |session: &soundcraft_model::Session| soundcraft_mix::render_bus(session, bus, Range::new(0, frames as i64), 1);
+    let original_send = render(&session);
+    let mut main_curves = Vec::new();
+
+    for include in [false, true] {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session.clone()), None, Services::default());
+        app.run("ui.set", json!({"include_sends_in_trim": include, "trim_coalesce": "manual", "automation_match_ms": 1})).unwrap();
+        app.run("mix.automation_mode", json!({"track": track, "mode": "trim"})).unwrap();
+        app.run("edit.select", json!({"track": track, "start": 240, "end": 240})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+
+        app.pointer_down = true;
+        app.move_track_fader(track, 3.0, true);
+        app.handle_transport(0.005);
+        app.pointer_down = false;
+        app.write_automation();
+
+        app.handle_transport(0.005);
+        app.pointer_down = true;
+        app.move_send_fader(track, 0, -6.0, true);
+        let cut_at = app.position() as usize;
+        app.handle_transport(0.005);
+        app.move_send_fader(track, 0, 6.0, true);
+        let boost_at = app.position() as usize;
+        app.handle_transport(0.005);
+        app.pointer_down = false;
+        app.write_automation();
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+
+        let recorded = app.engine.session().track(track).unwrap();
+        main_curves.push(volume_trim_lane(recorded).unwrap().clone());
+        assert_eq!(recorded.lane(&AutoParam::SendLevel(0)), Some(&base));
+        assert_eq!(send_trim_lane(recorded, 0).is_some(), include);
+        let output = render(app.engine.session());
+        if include {
+            assert!(output[0][cut_at] < original_send[0][cut_at] * 0.6);
+            assert!(output[0][boost_at] > original_send[0][boost_at] * 1.9);
+            app.run("track.coalesce_trim", json!({"track": track})).unwrap();
+            let merged = app.engine.session();
+            assert!(send_trim_lane(merged.track(track).unwrap(), 0).is_none());
+            for (before, after) in output.iter().flatten().zip(render(merged).iter().flatten()) {
+                assert!((before - after).abs() < 1e-6);
+            }
+        } else {
+            assert_eq!(output, original_send);
+        }
+    }
+    assert_eq!(main_curves[0], main_curves[1]);
+}

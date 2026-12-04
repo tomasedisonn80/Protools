@@ -28,7 +28,8 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
     match &current {
         Some((s, name)) => {
             let active = send_is_active(app, id, slot);
-            let level = soundcraft_model::fader_db_to_pos(s.level_db);
+            let displayed_db = app.displayed_send_level(id, slot, s.level_db);
+            let level = soundcraft_model::fader_db_to_pos(displayed_db);
             let color = if !active {
                 t.text_dim
             } else if s.mute {
@@ -56,13 +57,14 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
                     crate::localized_format!("Send {which} level for {track}", which = which, track = track.name),
                 )
             });
-            level_resp.ctx.accesskit_node_builder(level_resp.id, |node| node.set_description(mode));
+            let fader_mode = if app.send_fader_uses_trim(id) { crate::localization::text("Relative trim offset") } else { mode };
+            level_resp.ctx.accesskit_node_builder(level_resp.id, |node| node.set_description(fader_mode));
             if shown {
                 ui.painter().rect_stroke(level_r.shrink(0.5), 1.0, Stroke::new(1.5, t.accent), StrokeKind::Inside);
             }
             if level_resp.clicked() {
                 if ui.input(|i| i.modifiers.alt) {
-                    let _ = app.run("mix.send_level", json!({"track": id.0, "slot": slot, "db": 0.0}));
+                    app.move_send_fader(id, slot, 0.0, false);
                 } else if shown {
                     app.ui.send_windows.retain(|&target| target != (id, slot));
                 } else {
@@ -73,18 +75,15 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
                 // Use this frame's pointer movement. `Response::drag_delta()` is cumulative, so
                 // applying it to the already-updated value made trackpad adjustment accelerate.
                 let (dy, fine) = ui.input(|i| (i.pointer.delta().y, i.modifiers.shift));
-                let db = dragged_send_db(s.level_db, dy, fine);
-                app.gesture = Some(crate::Gesture::SendFader { track: id, slot });
-                let _ =
-                    app.engine.execute_merged("mix.send_level", &json!({"track": id.0, "slot": slot, "db": db}), &format!("send:{}:{slot}", id.0));
-                app.remember_stopped_latch_gesture();
+                let db = dragged_send_db(displayed_db, dy, fine);
+                app.move_send_fader(id, slot, db, true);
             }
             let _ = level_resp.clone().on_hover_text(crate::localized_format!(
                 "Send {which} to {name}: {db} dB ({mode})\nClick for the send fader · drag vertically to adjust · Shift-drag for fine control · Alt-click for 0 dB · right-click for options",
                 which = which,
                 name = name,
-                db = db_text(s.level_db),
-                mode = mode
+                db = db_text(displayed_db),
+                mode = fader_mode
             ));
             level_resp.context_menu(|ui| send_options_menu(app, ui, id, slot, s));
         }
@@ -181,19 +180,18 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
                 fresp.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Slider, true, crate::localized_format!("Send {} level control for {}", letter, name))
                 });
-                let level_label = crate::localized_format!("Send {} fader for {}", letter, name);
-                if let Some(db) = fader(ui, fr, send.level_db, ui.scope_id().with("send_fader"), &level_label) {
-                    app.gesture = Some(crate::Gesture::SendFader { track: id, slot });
-                    let _ = app.engine.execute_merged(
-                        "mix.send_level",
-                        &json!({"track": id.0, "slot": slot, "db": db}),
-                        &format!("send:{}:{slot}", id.0),
-                    );
-                    app.remember_stopped_latch_gesture();
+                let level_label = if app.send_fader_uses_trim(id) {
+                    crate::localized_format!("Send {} trim for {}", letter, name)
+                } else {
+                    crate::localized_format!("Send {} fader for {}", letter, name)
+                };
+                let displayed_db = app.displayed_send_level(id, slot, send.level_db);
+                if let Some(db) = fader(ui, fr, displayed_db, ui.scope_id().with("send_fader"), &level_label) {
+                    app.move_send_fader(id, slot, db, true);
                 }
                 let (rr, _) = ui.allocate_exact_size(vec2(64.0, 15.0), Sense::hover());
                 ui.painter().rect_filled(rr, 1.0, t.counter_bg);
-                let shown = db_text(send.level_db);
+                let shown = db_text(displayed_db);
                 let (_, typed) = editable_readout(
                     ui,
                     rr,
@@ -201,13 +199,13 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
                     Readout {
                         name: &crate::localized_format!("Send {} level value for {}", letter, name),
                         display: &shown,
-                        edit_initial: &format!("{:.1}", send.level_db),
+                        edit_initial: &format!("{displayed_db:.1}"),
                         parse: parse_db,
                         reset: 0.0,
                     },
                 );
                 if let Some(db) = typed {
-                    let _ = app.run("mix.send_level", json!({"track": id.0, "slot": slot, "db": db}));
+                    app.move_send_fader(id, slot, db, false);
                 }
             });
         });
@@ -218,23 +216,25 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
 fn send_options_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, send: &soundcraft_model::SendSlot) {
     ui.set_min_width(230.0);
     ui.strong(crate::localized_format!("Send {} · {}", (b'A' + slot as u8) as char, route_name(app, &send.target)));
-    let mut db = send.level_db.max(-60.0);
-    if ui.add(egui::Slider::new(&mut db, -60.0..=12.0).text(crate::localization::text("Level")).suffix(" dB")).changed() {
-        let _ = app.engine.execute_merged("mix.send_level", &json!({"track": id.0, "slot": slot, "db": db}), &format!("send:{}:{slot}", id.0));
+    let displayed_db = app.displayed_send_level(id, slot, send.level_db);
+    let mut db = displayed_db.max(-60.0);
+    let slider = ui.add(egui::Slider::new(&mut db, -60.0..=12.0).text(crate::localization::text("Level")).suffix(" dB"));
+    if slider.changed() {
+        app.move_send_fader(id, slot, db, slider.dragged());
     }
-    send_level_scale(ui, send.level_db);
+    send_level_scale(ui, displayed_db);
     ui.horizontal(|ui| {
         for (label, delta) in [("−3", -3.0), ("−1", -1.0), ("+1", 1.0), ("+3", 3.0)] {
             if ui.small_button(label).clicked() {
-                let db = (send.level_db.max(-60.0) + delta).clamp(-60.0, 12.0);
-                let _ = app.run("mix.send_level", json!({"track": id.0, "slot": slot, "db": db}));
+                let db = (displayed_db.max(-60.0) + delta).clamp(-60.0, 12.0);
+                app.move_send_fader(id, slot, db, false);
             }
         }
         if ui.small_button(crate::localization::text("0 dB")).clicked() {
-            let _ = app.run("mix.send_level", json!({"track": id.0, "slot": slot, "db": 0.0}));
+            app.move_send_fader(id, slot, 0.0, false);
         }
         if ui.small_button(crate::localization::text("−∞")).clicked() {
-            let _ = app.run("mix.send_level", json!({"track": id.0, "slot": slot, "db": -144.0}));
+            app.move_send_fader(id, slot, -144.0, false);
         }
     });
     let mut pan = send.pan;
