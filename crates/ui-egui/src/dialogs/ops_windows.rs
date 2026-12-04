@@ -116,6 +116,7 @@ impl Default for OpsState {
             beat_source_bars: 1,
             beat_midi_chord_trigger: MidiChordTrigger::default(),
             beat_separate: true,
+            beat_pre_hit_ms: 0.0,
             beat_set_tempo: false,
             beat_result: String::new(),
             beat_trigger_detail: TriggerDetail::default(),

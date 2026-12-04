@@ -209,8 +209,6 @@ fn beat_separation_places_a_twenty_millisecond_lead_in_and_keeps_the_attack_as_a
     let hits: Vec<_> = result["beats"].as_array().unwrap().iter().map(|sample| sample.as_i64().unwrap()).collect();
     assert_eq!(hits.len(), 3, "{result}");
 
-    harness.get_by_role_and_label(Role::CheckBox, "Separate clips at detected beats").click();
-    harness.run_steps(2);
     harness.get_by_role_and_label(Role::SpinButton, "Pre-hit Padding (ms)").set_value_accesskit(20.0);
     harness.run_steps(2);
     harness.get_by_role_and_label(Role::Button, "Apply").click();
