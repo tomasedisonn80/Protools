@@ -168,6 +168,58 @@ fn wait_for_workspace(h: &mut Harness<'_, SoundApp>, ready: impl Fn(&Harness<'_,
 }
 
 #[test]
+fn workspace_duplicates_two_selected_files_with_unique_names_and_leaves_originals_intact() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Duplicate").unwrap();
+    let chosen = root.join("Chosen");
+    let unchosen = root.join("Outside");
+    std::fs::create_dir(&chosen).unwrap();
+    std::fs::create_dir(&unchosen).unwrap();
+    let first = chosen.join("First.wav");
+    let second = chosen.join("Second.wav");
+    let preexisting = chosen.join("First copy.wav");
+    let outside = unchosen.join("Outside.wav");
+    for (path, level) in [(&first, 0.125), (&second, 0.25), (&preexisting, 0.5), (&outside, -0.25)] {
+        write_workspace_audio(path, vec![level; 96]);
+    }
+    let originals = [std::fs::read(&first).unwrap(), std::fs::read(&second).unwrap(), std::fs::read(&preexisting).unwrap()];
+    let first_copy = chosen.join("First copy 2.wav");
+    let second_copy = chosen.join("Second copy.wav");
+    let scope = AutomationRoots::new(&[&chosen], &[&chosen]).unwrap().unwrap();
+    let error =
+        confine(Some(&scope), || soundcraft_engine::Engine::default().execute("workspace.duplicate_files", &json!({"paths": [first, outside]})));
+    assert!(error.is_err());
+    assert!(!first_copy.exists(), "the authorized part of the refused batch must roll back");
+    assert!(!unchosen.join("Outside copy.wav").exists());
+
+    let mut h = browse_workspace(&chosen);
+    let project = h.state().engine.session_arc();
+    h.get_by_label("🔊 First.wav").click();
+    h.run_steps(3);
+    h.get_by_label("🔊 Second.wav").click_modifiers(egui::Modifiers::COMMAND);
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("🔊 First.wav").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert_eq!(h.get_by_label("🔊 Second.wav").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    h.get_by_role_and_label(Role::Button, "Duplicate Files").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    wait_for_workspace(&mut h, |h| h.query_by_label("2 duplicated").is_some());
+    assert_eq!(std::fs::read(first_copy).unwrap(), originals[0]);
+    assert_eq!(std::fs::read(second_copy).unwrap(), originals[1]);
+    assert_eq!([std::fs::read(first).unwrap(), std::fs::read(second).unwrap(), std::fs::read(preexisting).unwrap()], originals);
+
+    h.state_mut().run("window.workspace", json!({"value": false})).unwrap();
+    h.run_steps(3);
+    h.state_mut().run("window.workspace", json!({"value": true})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("🔊 First copy 2.wav");
+    h.get_by_label("🔊 Second copy.wav");
+    assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn workspace_combines_filename_terms_using_any_or_all_within_the_selected_folder() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
 

@@ -134,10 +134,18 @@ impl Listing {
 
 /// Show a bounded page of sorted directory entries. Scanning can count the entire folder
 /// without retaining it, and the current page is reused until the directory changes.
-pub(super) fn show(ui: &mut egui::Ui, dir: &str, reveal: Option<&Path>, scroll_to_reveal: bool, selected: Option<&Path>) -> Option<(Entry, bool)> {
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    dir: &str,
+    reveal: Option<&Path>,
+    scroll_to_reveal: bool,
+    reload: bool,
+    selected: impl Fn(&Path) -> bool,
+) -> Option<(Entry, bool)> {
     let location = Location::new(dir, reveal);
     let cache_id = ui.scope_id().with("workspace-directory-listing");
-    let cached = ui.ctx().data(|data| data.get_temp::<Arc<Listing>>(cache_id)).filter(|listing| listing.matches(&location) && !scroll_to_reveal);
+    let cached =
+        ui.ctx().data(|data| data.get_temp::<Arc<Listing>>(cache_id)).filter(|listing| listing.matches(&location) && !scroll_to_reveal && !reload);
     let mut reset_scroll = cached.is_none();
     let mut listing = cached.unwrap_or_else(|| {
         let entry = reveal.map(|path| Entry::new(path.to_owned(), false));
@@ -204,7 +212,7 @@ pub(super) fn show(ui: &mut egui::Ui, dir: &str, reveal: Option<&Path>, scroll_t
             } else {
                 "🔊"
             };
-            let row = ui.push_id(path, |ui| ui.selectable_label(selected.or(reveal) == Some(path), format!("{icon} {name}"))).inner;
+            let row = ui.push_id(path, |ui| ui.selectable_label(selected(path), format!("{icon} {name}"))).inner;
             if scroll_to_reveal && reveal == Some(path) {
                 row.scroll_to_me(Some(egui::Align::Center));
             } else if row.gained_focus() {

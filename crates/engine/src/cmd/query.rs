@@ -31,6 +31,12 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!(v))
         }),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
+        cmd!(noundo "workspace.duplicate_files", "Duplicate Workspace Files", [], None, "{paths: [file]} — make uniquely named copies beside the originals", always, |_, p| {
+            let paths: Vec<std::path::PathBuf> = p.get("paths").and_then(|value| serde_json::from_value(value.clone()).ok())
+                .ok_or_else(|| bad("workspace.duplicate_files", "select files to duplicate"))?;
+            let copies = crate::io::duplicate_workspace_files(&paths)?;
+            Ok(json!({"paths": copies}))
+        }),
         cmd!(query "workspace.inspect_audio", "Inspect Workspace Audio", [], None, "{path, analyze_tempo?: bool} — bounded waveform preview, source duration and optional tempo in BPM", always, |_, p| {
             let id = "workspace.inspect_audio";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;

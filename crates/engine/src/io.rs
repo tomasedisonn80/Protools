@@ -34,6 +34,7 @@ mod source_folders;
 pub(crate) mod split_source;
 mod strip;
 mod workspace;
+mod workspace_files;
 
 pub use audio_relink::{
     AudioCandidate, AudioCandidateKind, MissingAudioReport, MissingAudioSearch, MissingAudioSource, can_substitute_audio, has_audio_identity,
@@ -72,6 +73,7 @@ pub use workspace::{
     decode_workspace_preview, inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index,
     search_track_presets, search_workspace, search_workspace_audio, search_workspace_filtered, search_workspace_indexed,
 };
+pub(crate) use workspace_files::duplicate_workspace_files;
 
 pub(crate) const TRACK_PRESET_FORMAT: &str = "soundcraft-track-preset";
 
@@ -1842,8 +1844,12 @@ fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
 /// Copies `from` to `to`, which must not exist yet; an existing entry, even a link, is never followed.
 fn copy_new(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut src = std::fs::File::open(from)?;
+    copy_open_file_new(&mut src, to)
+}
+
+fn copy_open_file_new(src: &mut std::fs::File, to: &Path) -> std::io::Result<()> {
     let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
-    if let Err(err) = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all()) {
+    if let Err(err) = std::io::copy(src, &mut dst).and_then(|_| dst.sync_all()) {
         #[cfg(not(target_arch = "wasm32"))]
         drop(dst);
         let _ = std::fs::remove_file(to);

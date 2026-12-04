@@ -1895,6 +1895,11 @@ automation	trim	微调
 	Any term	任一词语
 	All terms	所有词语
 	Update Media Index	更新媒体索引
+	Duplicate Files	复制文件
+	Make copies in the same folder. Ctrl-click or Command-click selects several files.	在同一文件夹内创建副本。按住 Ctrl 或 Command 并单击可选择多个文件。
+	Copying Workspace files…	正在复制工作区文件…
+	{count} duplicated	已复制 {count} 项
+	Workspace file operation stopped unexpectedly.	工作区文件操作意外停止。
 	Rebuild Media Index	重建媒体索引
 	Cancel Indexing	取消索引
 	Stopping media indexing…	正在停止媒体索引…

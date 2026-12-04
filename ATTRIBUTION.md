@@ -30,6 +30,7 @@ Filename search cases generate small constant-amplitude WAV files with different
 locations using the same Rust test module and license.
 The metadata index test uses the same original PCM generation to verify refreshes and
 uses an intentionally truncated fixture for a file whose header cannot be read.
+Workspace file operation tests also generate their disposable WAV fixtures from constant samples.
 
 `crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with
 `craft-audio` to test missing-media discovery, verification and playback. These test files are

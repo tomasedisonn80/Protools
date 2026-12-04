@@ -1,4 +1,4 @@
-use super::inspection::Inspector;
+use super::{files::WorkspaceFiles, inspection::Inspector};
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
 use soundcraft_engine::io::decode_workspace_preview;
@@ -14,6 +14,7 @@ type Completion = Result<Option<PreviewFrames>, String>;
 #[derive(Default)]
 pub(crate) struct WorkspacePreview {
     pub(super) selected: Option<PathBuf>,
+    pub(super) files: WorkspaceFiles,
     folder: String,
     pending: Option<Request>,
     worker: Option<Worker>,
@@ -48,11 +49,16 @@ impl WorkspacePreview {
             self.stop(player);
             folder.clone_into(&mut self.folder);
             self.selected = None;
+            self.files.clear_selection();
         }
     }
 
     pub(super) fn select(&mut self, path: &Path) {
-        self.selected = Some(path.to_owned());
+        self.select_file(path, false);
+    }
+
+    pub(super) fn select_file(&mut self, path: &Path, toggle: bool) {
+        self.selected = self.files.select(path, toggle).map(Path::to_owned);
         self.error = None;
     }
 
@@ -73,6 +79,7 @@ impl WorkspacePreview {
     pub(super) fn close(&mut self, player: Option<&Player>) {
         self.stop(player);
         self.inspection.clear();
+        self.files.clear_selection();
     }
 
     fn play(&mut self, player: &Player) {

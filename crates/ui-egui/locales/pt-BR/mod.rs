@@ -184,6 +184,13 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Any term" => "Qualquer termo",
         "All terms" => "Todos os termos",
         "Update Media Index" => "Atualizar índice de mídia",
+        "Duplicate Files" => "Duplicar arquivos",
+        "Make copies in the same folder. Ctrl-click or Command-click selects several files." => {
+            "Cria cópias na mesma pasta. Clique com Ctrl ou Command para selecionar vários arquivos."
+        }
+        "Copying Workspace files…" => "Copiando arquivos do espaço de trabalho…",
+        "{count} duplicated" => "{count} duplicados",
+        "Workspace file operation stopped unexpectedly." => "A operação com arquivos do espaço de trabalho foi interrompida inesperadamente.",
         "Rebuild Media Index" => "Reconstruir índice de mídia",
         "Cancel Indexing" => "Cancelar indexação",
         "Stopping media indexing…" => "Parando a indexação de mídia…",

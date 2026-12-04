@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 mod directory;
 mod favorites;
+mod files;
 mod indexing;
 mod inspection;
 mod preview;
@@ -48,6 +49,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             let dir = choose_folder(app, ui);
             ui.separator();
+            let mut files_changed = false;
             if !cfg!(target_arch = "wasm32") {
                 if app.workspace_search.presets {
                     app.workspace_preview.close(app.player.as_ref());
@@ -57,10 +59,14 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 app.workspace_preview.folder_changed(&dir, app.player.as_ref());
                 app.workspace_preview.inspection_panel(ui, app.services.workspace_waveform_cache.as_deref(), app.player.as_ref());
                 app.workspace_preview.controls(ui, app.player.as_ref());
-                search_field(app, ui, &dir);
+                files_changed = app.workspace_preview.files.controls(ui);
+                search_field(app, ui, &dir, files_changed);
                 if app.workspace_search.requested() {
-                    if let Some((path, open)) = search_results(ui, &app.workspace_search, app.workspace_preview.selected.as_deref()) {
-                        app.workspace_preview.select(&path);
+                    let preview = &app.workspace_preview;
+                    if let Some((path, open)) =
+                        search_results(ui, &app.workspace_search, |path| preview.files.selected(path, preview.selected.as_deref()))
+                    {
+                        app.workspace_preview.select_file(&path, ui.input(|input| input.modifiers.command) && !open);
                         if open {
                             open_entry(app, &path);
                         }
@@ -70,9 +76,11 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             }
             let reveal_path = reveal.as_ref().and_then(|target| (target.path.parent() == Some(Path::new(&dir))).then_some(target.path.as_path()));
             let scroll_to_reveal = reveal_path.is_some() && reveal.as_ref().is_some_and(|target| target.scroll);
-            if let Some((entry, open)) = directory::show(ui, &dir, reveal_path, scroll_to_reveal, app.workspace_preview.selected.as_deref()) {
+            let preview = &app.workspace_preview;
+            let select = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(reveal_path));
+            if let Some((entry, open)) = directory::show(ui, &dir, reveal_path, scroll_to_reveal, files_changed, select) {
                 if !entry.is_dir() {
-                    app.workspace_preview.select(&entry.path);
+                    app.workspace_preview.select_file(&entry.path, ui.input(|input| input.modifiers.command) && !open);
                     if open {
                         open_entry(app, &entry.path);
                     }
@@ -134,13 +142,13 @@ fn choose_folder(app: &mut SoundApp, ui: &mut egui::Ui) -> String {
 }
 
 fn show_preset_search(app: &mut SoundApp, ui: &mut egui::Ui, dir: &str) {
-    search_field(app, ui, dir);
+    search_field(app, ui, dir, false);
     let search = &mut app.workspace_search;
     if search.query.trim().is_empty() {
         ui.label(text("Enter a tag to find saved track presets in this folder and its subfolders."));
         return;
     }
-    if let Some((path, open)) = search_results(ui, search, search.selected_preset.as_deref()) {
+    if let Some((path, open)) = search_results(ui, search, |path| search.selected_preset.as_deref() == Some(path)) {
         search.selected_preset = Some(path.clone());
         if open {
             match crate::dialogs::unicode(&path) {
@@ -153,7 +161,7 @@ fn show_preset_search(app: &mut SoundApp, ui: &mut egui::Ui, dir: &str) {
     }
 }
 
-fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
+fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str, files_changed: bool) {
     use soundcraft_engine::io::WorkspaceTextMatch;
 
     let search = &mut app.workspace_search;
@@ -182,14 +190,14 @@ fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
     ui.horizontal(|ui| {
         let label = ui.label(text(if search.presets { "Search preset tags" } else { "Search filenames" }));
         let field = ui.add(egui::TextEdit::singleline(&mut search.query).desired_width(210.0)).labelled_by(label.id);
-        search.update(root, field.changed() || filter_changed || text_match_changed || index_changed, cache, ui.ctx());
+        search.update(root, field.changed() || filter_changed || text_match_changed || index_changed || files_changed, cache, ui.ctx());
         if search.busy() && ui.button(text("Cancel Search")).clicked() {
             search.cancel();
         }
     });
 }
 
-fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: Option<&Path>) -> Option<(PathBuf, bool)> {
+fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: impl Fn(&Path) -> bool) -> Option<(PathBuf, bool)> {
     let Some(report) = &search.result else {
         ui.label(text(if search.busy() { "Searching folders…" } else { "Search cancelled" }));
         return None;
@@ -227,7 +235,7 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: Option<
                 ui.label(crate::localized_format!("{} · Metadata unavailable", relative.display())).on_hover_text(path.to_string_lossy());
                 continue;
             }
-            let row = ui.selectable_label(selected == Some(path.as_path()), relative.to_string_lossy()).on_hover_text(path.to_string_lossy());
+            let row = ui.selectable_label(selected(path), relative.to_string_lossy()).on_hover_text(path.to_string_lossy());
             let activate = row_opened(ui, &row);
             if row.clicked() || activate {
                 open = Some((path.clone(), activate));
