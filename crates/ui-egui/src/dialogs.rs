@@ -190,6 +190,7 @@ pub enum Dialog {
     BounceMovie {
         path: String,
         picture: bool,
+        source_picture: bool,
         timecode: bool,
         audio: soundcraft_engine::io::MovieAudioCodec,
         sources: Vec<Option<BusId>>,
@@ -881,6 +882,7 @@ impl Dialogs {
             "file.bounce_movie" => Dialog::BounceMovie {
                 path: bounce_dialog_path(e, "mov"),
                 picture: true,
+                source_picture: false,
                 timecode: true,
                 audio: Default::default(),
                 sources: vec![None],
@@ -2908,7 +2910,7 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
-    let Dialog::BounceMovie { path, picture, timecode, audio, sources } = dialog else { return None };
+    let Dialog::BounceMovie { path, picture, source_picture, timecode, audio, sources } = dialog else { return None };
     use soundcraft_engine::io::MovieAudioCodec;
     let name = |codec| {
         crate::localization::text(match codec {
@@ -2921,10 +2923,12 @@ fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog,
         ui.selectable_value(audio, MovieAudioCodec::Aac, name(MovieAudioCodec::Aac));
     });
     crate::widgets::checkbox(ui, picture, crate::localization::text("Include picture"));
+    ui.add_enabled(*picture, egui::Checkbox::new(source_picture, crate::localization::text("Use source picture packets")));
     ui.add_enabled(*picture, egui::Checkbox::new(timecode, crate::localization::text("Include timecode track")));
     movie_audio_sources(ui, app.engine.session(), sources);
     path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
         params["picture"] = json!(picture);
+        params["source_picture"] = json!(*picture && *source_picture);
         params["sources"] = json!(sources);
         params["timecode"] = json!(timecode);
         params["audio"] = json!(audio.id());

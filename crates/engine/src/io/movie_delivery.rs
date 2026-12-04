@@ -10,6 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod source_picture;
+use source_picture::SourcePicture;
+
 const COMMAND: &str = "file.bounce_movie";
 static NEXT_PART: AtomicU64 = AtomicU64::new(0);
 
@@ -47,6 +50,7 @@ struct AacDelivery {
 /// Choices shared by the movie bounce command and progress window.
 pub struct MovieBounceOptions {
     pub picture: bool,
+    pub source_picture: bool,
     pub timecode: bool,
     pub replace: bool,
     pub codec: MovieAudioCodec,
@@ -65,7 +69,8 @@ struct PictureDelivery {
     raster: (u32, u32),
     rgba: Vec<u8>,
     encoder: mjpeg::Encoder,
-    movie: (SourceId, Movie),
+    movie: Option<(SourceId, Movie)>,
+    source_picture: Option<Box<SourcePicture>>,
 }
 
 /// Finished picture and audio delivery.
@@ -117,7 +122,11 @@ impl MovieBounce {
         let mut options = WriterOptions::new(Brand::Mov);
         options.movie_timescale = sr.hz();
         let mut mux = Mp4Writer::new(out, options).map_err(|err| io_error(path, err))?;
-        let picture = opts.picture.then(|| PictureDelivery::new(&session, path, requested, opts.timecode, &mut mux)).transpose()?.map(Box::new);
+        let picture = opts
+            .picture
+            .then(|| PictureDelivery::new(&session, path, requested, opts.timecode, opts.source_picture, &mut mux))
+            .transpose()?
+            .map(Box::new);
         let range = picture
             .as_ref()
             .map_or_else(|| if requested.is_empty() { Range::new(0, session.content_end().max(1)) } else { requested }, |picture| picture.range);
@@ -279,7 +288,7 @@ impl AudioDelivery {
 }
 
 impl PictureDelivery {
-    fn new(session: &Session, path: &Path, requested: Range, timecode: bool, mux: &mut Mp4Writer<Out>) -> Result<Self> {
+    fn new(session: &Session, path: &Path, requested: Range, timecode: bool, passthrough: bool, mux: &mut Mp4Writer<Out>) -> Result<Self> {
         let overlaps = |clip: &soundcraft_model::Clip| clip.is_video() && !clip.muted && (requested.is_empty() || clip.range().overlaps(&requested));
         let main = crate::cmd::main_video_track(session);
         let track = session
@@ -293,9 +302,6 @@ impl PictureDelivery {
         let first_clip = track.clips().iter().find(|clip| overlaps(clip)).ok_or_else(|| bad("there is no picture in this range"))?;
         let source = first_clip.video_source().and_then(|id| session.video(id)).ok_or_else(|| bad("picture source is unavailable"))?;
         let source_id = source.id;
-        let movie = open_picture(source)?;
-        let info = movie.info();
-        let raster = fit_size(display_width(info.width, info.pixel_aspect), info.height, 1920, 1080);
         let requested = if requested.is_empty() {
             let end = track.clips().iter().filter(|clip| overlaps(clip)).map(soundcraft_model::Clip::end).max().unwrap_or(first_clip.end());
             Range::new(first_clip.start, end)
@@ -318,8 +324,28 @@ impl PictureDelivery {
         } else {
             None
         };
-        let stream =
-            mux.add_track(TrackConfig::new(SampleEntry::jpeg(raster.0 as u16, raster.1 as u16), timescale)).map_err(|err| io_error(path, err))?;
+        let mut movie = None;
+        let mut source_picture = None;
+        let mut raster = (0, 0);
+        let entry = if passthrough {
+            if requested != first_clip.range()
+                || range != requested
+                || first_clip.source_offset() != 0
+                || track.clips().iter().filter(|clip| overlaps(clip)).count() != 1
+            {
+                return Err(bad("source picture needs one untrimmed clip and a full, frame-aligned selection without cuts or gaps"));
+            }
+            let (reader, entry) = SourcePicture::new(source, timescale, picture_duration, end - first)?;
+            source_picture = Some(Box::new(reader));
+            entry
+        } else {
+            let decoder = open_picture(source)?;
+            let info = decoder.info();
+            raster = fit_size(display_width(info.width, info.pixel_aspect), info.height, 1920, 1080);
+            movie = Some((source_id, decoder));
+            SampleEntry::jpeg(raster.0 as u16, raster.1 as u16)
+        };
+        let stream = mux.add_track(TrackConfig::new(entry, timescale)).map_err(|err| io_error(path, err))?;
         if let Some(start_frame) = first_timecode_frame {
             let tmcd = TimecodeConfig {
                 flags: u32::from(rate.is_drop()),
@@ -342,7 +368,8 @@ impl PictureDelivery {
             raster,
             rgba: vec![0; raster.0 as usize * raster.1 as usize * 4],
             encoder: mjpeg::Encoder::default(),
-            movie: (source_id, movie),
+            movie,
+            source_picture,
         })
     }
 
@@ -365,18 +392,21 @@ impl PictureDelivery {
         }) else {
             return Ok(None);
         };
-        if self.movie.0 != source {
+        if self.movie.as_ref().is_none_or(|(id, _)| *id != source) {
             let source = session.video(source).ok_or_else(|| bad("picture source is unavailable"))?;
-            self.movie = (source.id, open_picture(source)?);
+            self.movie = Some((source.id, open_picture(source)?));
         }
-        let (_, movie) = &mut self.movie;
+        let (_, movie) = self.movie.as_mut().ok_or_else(|| bad("picture decoder is unavailable"))?;
         let aspect = movie.info().pixel_aspect;
         Ok(Some((movie.frame_at(secs).map_err(|err| io_error(path, err))?, aspect)))
     }
 
     fn write(&mut self, session: &Session, path: &Path, mux: &mut Mp4Writer<Out>, at: Samples) -> Result<()> {
-        let packet = self.encode(session, path, at)?;
-        mux.write_sample(self.stream, WriteSample { data: &packet, duration: self.frame_duration, composition_offset: 0, is_sync: true })
+        let (packet, is_sync) = match &self.source_picture {
+            Some(source) => source.packet((self.next - self.first) as usize)?,
+            None => (self.encode(session, path, at)?, true),
+        };
+        mux.write_sample(self.stream, WriteSample { data: &packet, duration: self.frame_duration, composition_offset: 0, is_sync })
             .map_err(|err| io_error(path, err))?;
         self.next += 1;
         Ok(())
@@ -441,6 +471,39 @@ mod tests {
     use serde_json::json;
     use soundcraft_time::FrameRate;
     use soundcraft_video::isobmff::{CodecConfig, open};
+
+    #[test]
+    fn source_picture_preserves_compressed_packets_and_rejects_a_trimmed_range() {
+        use soundcraft_video::isobmff::TrackKind as StreamKind;
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-source-picture").unwrap());
+        let input = dir.0.join("Source.mp4");
+        let output = dir.0.join("Delivery.mov");
+        let original = soundcraft_video::synth::h264_mp4_with(8, 2, 32, 18, 24, &|i, _, _| soundcraft_video::synth::frame_color(i)).unwrap();
+        std::fs::write(&input, &original).unwrap();
+        let mut engine = crate::Engine::default();
+        engine.session_mut().frame_rate = FrameRate::Fps24;
+        engine.execute("file.import_video", &json!({"path":input, "import_audio":false})).unwrap();
+        let result = engine.execute(COMMAND, &json!({"path":output,"source_picture":true})).unwrap();
+        assert_eq!(result["audio_samples"], 16_000);
+        assert_eq!(result["picture_frames"], 8);
+        let delivery = std::fs::read(&output).unwrap();
+        fn packets(bytes: &[u8]) -> Vec<Vec<u8>> {
+            let index = open(bytes).unwrap();
+            let (track, picture) = index.tracks.iter().enumerate().find(|(_, track)| track.kind == StreamKind::Video).unwrap();
+            (0..picture.samples.len()).map(|i| index.read_sample(&bytes, track, i).unwrap()).collect()
+        }
+        assert_eq!(packets(&original), packets(&delivery));
+        let trimmed = dir.0.join("Trimmed.mov");
+        let error = engine.execute(COMMAND, &json!({"path":trimmed,"source_picture":true,"start":2000,"end":16000})).unwrap_err();
+        assert!(error.to_string().contains("one untrimmed clip"));
+        assert!(!trimmed.exists());
+    }
 
     #[test]
     fn pcm_and_aac_deliver_the_same_picture_and_exact_audio_range() {

@@ -124,6 +124,8 @@ Clear **Include picture** to export an audio-only MOV. The requested endpoints s
 
 Choose the main mix or a bus for each **Audio mix**. Use **Add audio mix** and the ordering buttons to write up to sixteen separately named streams in that order. All streams use the same interval and audio codec. Automation can pass `sources` as an ordered array of bus names, bus IDs or `"main"`. The `source` parameter still selects one mix. The result's `audio_samples` applies to each of its `audio_streams`.
 
+Enable **Use source picture packets** (`source_picture:true`) to keep eligible compressed H.264, ProRes or Motion JPEG from a MOV or MP4. Select the entire untrimmed clip on session frame boundaries. The source must use the session frame rate, present frames in decode order, and start on a keyframe. SoundCraft reports any incompatibility before publishing a file.
+
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
 `{"steps": n}`. Use `--system-theme light|dark|none` to supply the initial OS appearance, and
