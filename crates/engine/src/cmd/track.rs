@@ -47,6 +47,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("track.group_duplicate", "Duplicate Group", [], None, "{group: id|name|key}", always, duplicate_group),
         cmd!("track.group_show_only", "Show Only Group Tracks", [], None, "{group: id|name|key}", always, show_only_group),
+        cmd!(
+            "track.group_pin",
+            "Pin Group Tracks",
+            [],
+            None,
+            "{group: id|name|key, value?: bool} — pins all members (or unpins if all are pinned)",
+            always,
+            pin_group
+        ),
         cmd!("track.ungroup", "Delete Group", [], None, "{group: id|name|key}", always, delete_group),
         cmd!("track.delete_active_groups", "Delete Active Groups", [], None, "{}", always, delete_active_groups),
         cmd!("track.group_toggle", "Toggle Group Active", [], None, "{group: id|name|key}", always, toggle_group),
@@ -587,6 +596,22 @@ fn show_only_group(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     show_only_tracks(e, &members);
     Ok(json!({"tracks": members}))
+}
+
+fn pin_group(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.group_pin";
+    let id = find_group(e, p, CMD)?;
+    let session = e.session();
+    let group = session.group(id).ok_or_else(|| bad(CMD, "unknown `group`"))?;
+    let tracks: Vec<_> = group.members.iter().filter(|&&id| session.track(id).is_some()).copied().collect();
+    if tracks.is_empty() {
+        return Err(bad(CMD, "the group has no tracks to pin"));
+    }
+    let mut params = json!({"tracks": tracks});
+    if let Some(value) = p.get("value") {
+        params["value"] = json!(value.as_bool().ok_or_else(|| bad(CMD, "`value` must be true or false"))?);
+    }
+    flag(e, &params, CMD, |track, pinned| track.pinned = pinned, |track| track.pinned)
 }
 
 fn group_copy_name(s: &Session, name: &str) -> String {

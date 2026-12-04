@@ -2409,6 +2409,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Phase Invert" => "Inverter fase",
         "Unpin Track" => "Desafixar faixa",
         "Track options for {}" => "Opções de faixa para {}",
+        "Pin Group Tracks" => "Fixar faixas do grupo",
+        "Unpin Group Tracks" => "Desafixar faixas do grupo",
         "Pin Track" => "Fixar faixa",
         "Place Audio File" => "Posicionar arquivo de áudio",
         "Play" => "Reproduzir",

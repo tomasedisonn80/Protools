@@ -416,6 +416,12 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                     let _ = app.run("track.group_show_only", json!({"group": id}));
                     ui.close();
                 }
+                let all_pinned = members.iter().all(|id| app.engine.session().track(TrackId(*id)).is_some_and(|track| track.pinned));
+                let label = if all_pinned { crate::localization::text("Unpin Group Tracks") } else { crate::localization::text("Pin Group Tracks") };
+                if ui.add_enabled(!members.is_empty(), egui::Button::new(label)).clicked() {
+                    let _ = app.run("track.group_pin", json!({"group": id, "value": !all_pinned}));
+                    ui.close();
+                }
                 if ui.button(crate::localization::text(if active { "Disable" } else { "Enable" })).clicked() {
                     let _ = app.run("track.group_toggle", json!({"group": id}));
                     ui.close();

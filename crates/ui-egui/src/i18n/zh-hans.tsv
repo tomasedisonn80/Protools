@@ -1195,6 +1195,8 @@ automation	trim	微调
 	Phase Invert	相位反转
 edit	Unpin Track	取消固定轨道
 edit	Track options for {}	{} 的轨道选项
+groups	Pin Group Tracks	固定编组轨道
+groups	Unpin Group Tracks	取消固定编组轨道
 	Pin Track	固定轨道
 	Place Audio File	放置音频文件
 	Play/Stop	播放/停止

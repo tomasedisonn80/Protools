@@ -1002,6 +1002,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Phase Invert" => "Inversion de phase",
         "Unpin Track" => "Désépingler la piste",
         "Track options for {}" => "Options de piste pour {}",
+        "Pin Group Tracks" => "Épingler les pistes du groupe",
+        "Unpin Group Tracks" => "Désépingler les pistes du groupe",
         "Pin Track" => "Épingler la piste",
         "Pinned Tracks" => "Pistes épinglées",
         "Pitch II" => "Pitch II",

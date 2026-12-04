@@ -4810,3 +4810,47 @@ fn pinning_from_the_track_header_keeps_reference_visible_on_the_shared_timeline(
     assert_eq!(row(&h, 0).top(), timeline(&h).top());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn pinning_a_group_keeps_member_lanes_visible_and_one_undo_restores_mixed_pins() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let reference = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Already pinned"));
+    let ordinary = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Outside the group"));
+    for index in 0..26 {
+        engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Scrolling {index}")));
+    }
+    let member = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Far member"));
+    engine.execute("track.pin", &json!({"track": reference, "value": true})).unwrap();
+    engine.execute("track.group", &json!({"name": "Dialogue pair", "tracks": [reference, member]})).unwrap();
+
+    let mut h = harness_with(engine);
+    assert_eq!(h.state().edit_layout.pinned_rows, 1);
+    h.get_by_label("Dialogue pair").click_secondary();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Button, "Pin Group Tracks").click();
+    h.run_steps(3);
+    let pins = |app: &SoundApp| [reference, member, ordinary].map(|id| app.engine.session().track(id).unwrap().pinned);
+    assert_eq!(pins(h.state()), [true, true, false]);
+    assert_eq!(h.state().edit_layout.pinned_rows, 2);
+    assert_eq!(row_ids(&h)[0..2], [reference, member]);
+    let members = [row(&h, 0), row(&h, 1)];
+    let before = row(&h, 2);
+    h.event(egui::Event::PointerMoved(timeline(&h).center()));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -415.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(12);
+    assert_eq!([row(&h, 0), row(&h, 1)], members);
+    assert!(row(&h, 2).top() < before.top() - 150.0);
+    assert!(h.query_by_label("Track options for Far member").is_some());
+    assert!(h.state_mut().engine.undo());
+    h.run_steps(3);
+    assert_eq!(pins(h.state()), [true, false, false]);
+    assert_eq!(h.state().edit_layout.pinned_rows, 1);
+}

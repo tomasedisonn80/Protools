@@ -1504,6 +1504,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Picture fitted to the Edit timeline" => "画面已适配编辑时间轴",
         "Unpin Track" => "取消固定轨道",
         "Track options for {}" => "{} 的轨道选项",
+        "Pin Group Tracks" => "固定编组轨道",
+        "Unpin Group Tracks" => "取消固定编组轨道",
         "Pin Track" => "固定轨道",
         "Pink" => "粉色",
         "Pinned Tracks" => "固定轨道",
