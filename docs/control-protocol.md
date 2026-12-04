@@ -154,6 +154,12 @@ Choose a **Picture pull** in the Video window to run picture monitoring at a sta
 soundcraft-cli app --port $P video.picture_pull '{"rate":"down_0_1"}'
 ```
 
+Set **Viewing color space** in the Video window to encode its decoded SDR preview as **sRGB** or **Display P3**. Use Display P3 with a display configured for that profile. This choice affects the Video window; movie delivery uses its own color settings.
+
+```sh
+soundcraft-cli app --port $P video.viewer_color_space '{"space":"display_p3"}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh

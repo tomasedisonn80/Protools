@@ -11,7 +11,7 @@ use crate::theme::regular;
 use egui::{Color32, Painter, Rect, pos2};
 use soundcraft_model::{ClipContent, ClipId, Session, SourceId, Track};
 use soundcraft_time::Samples;
-use soundcraft_video::{Frame, FrameSchedule, Movie, MovieInfo};
+use soundcraft_video::{Frame, FrameSchedule, Movie, MovieInfo, convert::ViewingSpace};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -35,10 +35,14 @@ impl MovieKey {
 
 /// A thumbnail request key: movie, time (ms) and pixel height.
 type ThumbKey = (MovieKey, i64, u32);
-type PictureRaster = Option<(u32, u32)>;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PreviewOptions {
+    pub raster: Option<(u32, u32)>,
+    pub space: ViewingSpace,
+}
 
 enum Job {
-    Frame { key: MovieKey, path: String, secs: f64, raster: PictureRaster },
+    Frame { key: MovieKey, path: String, secs: f64, preview: PreviewOptions },
     Thumb { key: MovieKey, path: String, secs: f64, h: u32, tk: ThumbKey },
 }
 
@@ -50,7 +54,7 @@ struct CachedMovieInfo {
 enum Done {
     Info(MovieKey, CachedMovieInfo),
     Schedule(MovieKey, FrameSchedule),
-    Frame(MovieKey, PictureRaster, Result<Arc<Frame>, String>),
+    Frame(MovieKey, PreviewOptions, Result<Arc<Frame>, String>),
     Thumb(ThumbKey, Result<Arc<Frame>, String>),
 }
 
@@ -80,7 +84,7 @@ impl Worker {
     fn run(&mut self, job: Job, send_schedule: impl FnOnce(Done)) -> Vec<Done> {
         let mut out = Vec::new();
         match job {
-            Job::Frame { key, path, secs, raster } => {
+            Job::Frame { key, path, secs, preview } => {
                 let announce = self.schedule_sent.replace(key) != Some(key) || !self.movies.contains_key(&key);
                 let decoded = match self.open(key, &path, &mut out) {
                     Some(m) => {
@@ -90,20 +94,24 @@ impl Worker {
                         }
                         let aspect = m.info().pixel_aspect;
                         m.frame_at(secs)
-                            .and_then(|frame| {
-                                let Some((width, height)) = raster else { return Ok(frame) };
-                                if (frame.width, frame.height) == (width, height) && aspect == 1.0 {
-                                    return Ok(frame);
+                            .and_then(|mut frame| {
+                                if let Some((width, height)) = preview.raster
+                                    && ((frame.width, frame.height) != (width, height) || aspect != 1.0)
+                                {
+                                    let mut rgba = vec![0; width as usize * height as usize * 4];
+                                    frame.letterbox_into(aspect, (width, height), true, &mut rgba)?;
+                                    frame = Arc::new(Frame { width, height, rgba, time: frame.time, index: frame.index });
                                 }
-                                let mut rgba = vec![0; width as usize * height as usize * 4];
-                                frame.letterbox_into(aspect, (width, height), true, &mut rgba)?;
-                                Ok(Arc::new(Frame { width, height, rgba, time: frame.time, index: frame.index }))
+                                if preview.space != ViewingSpace::Srgb {
+                                    preview.space.apply(&mut Arc::make_mut(&mut frame).rgba);
+                                }
+                                Ok(frame)
                             })
                             .map_err(|e| e.to_string())
                     }
                     None => Err("movie offline".to_string()),
                 };
-                out.push(Done::Frame(key, raster, decoded));
+                out.push(Done::Frame(key, preview, decoded));
             }
             Job::Thumb { key, path, secs, h, tk } => {
                 let r = match self.open(key, &path, &mut out) {
@@ -363,7 +371,7 @@ pub struct VideoPool {
     current: Option<(MovieKey, usize, egui::TextureHandle)>,
     current_err: Option<(MovieKey, String)>,
     /// Last frame request (to avoid re-sending identical requests).
-    last_req: Option<(MovieKey, i64, PictureRaster)>,
+    last_req: Option<(MovieKey, i64, PreviewOptions)>,
     /// Pictures shown in the Video window since start (diagnostics).
     pub frames_shown: u64,
     missed_frames: u64,
@@ -406,7 +414,7 @@ impl VideoPool {
                 }
                 self.latest_schedule = Some((k, schedule));
             }
-            Done::Frame(_, raster, _) if self.last_req.is_some_and(|(_, _, requested)| requested != raster) => {}
+            Done::Frame(_, preview, _) if self.last_req.is_some_and(|(_, _, requested)| requested != preview) => {}
             Done::Frame(k, _, r) => match r {
                 Ok(f) => {
                     let img = color_image(&f);
@@ -439,13 +447,30 @@ impl VideoPool {
     }
 
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn deliver_test_frame_at_raster(&mut self, ctx: &egui::Context, key: MovieKey, path: &str, secs: f64, raster: PictureRaster) {
+    pub(crate) fn deliver_test_frame_at_raster(&mut self, ctx: &egui::Context, key: MovieKey, path: &str, secs: f64, raster: Option<(u32, u32)>) {
+        let _ = self.deliver_test_preview(ctx, key, path, secs, PreviewOptions { raster, ..Default::default() });
+    }
+
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    pub(crate) fn deliver_test_preview(
+        &mut self,
+        ctx: &egui::Context,
+        key: MovieKey,
+        path: &str,
+        secs: f64,
+        preview: PreviewOptions,
+    ) -> Option<Arc<Frame>> {
         // The harness controls when a real decoded frame can reach the texture, with no thread race.
         self.backend_failed = true;
-        let done = Worker::default().run(Job::Frame { key, path: path.to_owned(), secs, raster }, |schedule| self.apply_done(ctx, schedule));
+        let done = Worker::default().run(Job::Frame { key, path: path.to_owned(), secs, preview }, |schedule| self.apply_done(ctx, schedule));
+        let mut picture = None;
         for done in done {
+            if let Done::Frame(_, _, Ok(frame)) = &done {
+                picture = Some(Arc::clone(frame));
+            }
             self.apply_done(ctx, done);
         }
+        picture
     }
 
     pub fn info(&self, key: MovieKey) -> Option<&Result<MovieInfo, String>> {
@@ -524,19 +549,19 @@ impl VideoPool {
     }
 
     /// Ask for the picture at `secs` of the movie (the Video window).
-    pub fn request_frame(&mut self, ctx: &egui::Context, key: MovieKey, path: &str, secs: f64, fps: f64, raster: PictureRaster) {
+    pub(crate) fn request_frame(&mut self, ctx: &egui::Context, key: MovieKey, path: &str, secs: f64, fps: f64, preview: PreviewOptions) {
         let q = (secs * fps.max(1.0) * 4.0).floor() as i64;
-        if self.last_req == Some((key, q, raster)) {
+        if self.last_req == Some((key, q, preview)) {
             return;
         }
-        if self.last_req.is_some_and(|(_, _, old)| old != raster) {
+        if self.last_req.is_some_and(|(_, _, old)| old != preview) {
             self.current = None;
             self.current_err = None;
         }
-        self.last_req = Some((key, q, raster));
+        self.last_req = Some((key, q, preview));
         let path = path.to_string();
         if let Some(b) = self.backend(ctx) {
-            b.submit(Job::Frame { key, path, secs, raster });
+            b.submit(Job::Frame { key, path, secs, preview });
         }
     }
 

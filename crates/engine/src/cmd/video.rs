@@ -4,6 +4,7 @@
 //! (`Session::videos`). Decoding happens in the UI (`soundcraft-video`), never in the engine.
 use super::{CommandSpec, always, bad, clip_id, clip_ids_param, position_param, track_param};
 use soundcraft_time::{MAX_POSITION, Range};
+use soundcraft_video::convert::ViewingSpace;
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
@@ -156,6 +157,23 @@ fn configure_picture_pull(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"rate":pull,"ratio":pull.ratio()}))
 }
 
+const VIEWER_DISPLAY_P3: &str = "video.viewer.display_p3";
+
+pub fn picture_viewing_space(session: &Session) -> ViewingSpace {
+    if session.edit.flag(VIEWER_DISPLAY_P3) { ViewingSpace::DisplayP3 } else { ViewingSpace::Srgb }
+}
+
+fn configure_picture_viewing_space(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "video.viewer_color_space";
+    if let Some(value) = p.get("space") {
+        let space: ViewingSpace = serde_json::from_value(value.clone()).map_err(|_| bad(ID, "choose srgb or display_p3"))?;
+        if space != picture_viewing_space(e.session()) {
+            e.session_mut().edit.set_flag(VIEWER_DISPLAY_P3, space == ViewingSpace::DisplayP3);
+        }
+    }
+    Ok(json!({"space":picture_viewing_space(e.session())}))
+}
+
 /// The explicitly selected picture track, if it still exists in this session.
 pub fn main_video_track(s: &Session) -> Option<TrackId> {
     s.edit
@@ -272,6 +290,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{rate?: nominal | up_0_1 | down_0_1 | 24_to_25 | 25_to_24} — picture monitoring speed relative to the session timeline",
             always,
             configure_picture_pull
+        ),
+        cmd!(
+            "video.viewer_color_space",
+            "Video Viewing Color Space",
+            [],
+            None,
+            "{space?: srgb | display_p3} — output encoding of the Video window",
+            always,
+            configure_picture_viewing_space
         ),
         cmd!(query "video.list", "Movies", [], None, "{} — lists session movies with media details, clip counts, `file_found`, and any recorded `offline` reason. \
              The top-level `online` flag reports the Video Track Online setting.", always, |e, _| {
@@ -477,6 +504,30 @@ mod tests {
         assert_eq!(reopened.session().frame_rate, soundcraft_time::FrameRate::Fps29_97Drop);
         reopened.execute("video.import_rate", &json!({"match":false})).unwrap();
         reopened.execute("file.import_video", &json!({"path":other,"at":96_000,"import_audio":false})).unwrap();
+    }
+
+    #[test]
+    fn viewer_color_space_round_trips_without_editing_the_picture() {
+        use soundcraft_video::convert::ViewingSpace;
+        struct Files(std::path::PathBuf);
+        impl Drop for Files {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder = Files(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-view-color").unwrap());
+        let (mut e, track) = video_engine();
+        let clips = e.session().track(track).unwrap().clips().to_vec();
+        assert_eq!(e.execute("video.viewer_color_space", &json!({})).unwrap()["space"], "srgb");
+        e.execute("video.viewer_color_space", &json!({"space":"display_p3"})).unwrap();
+        assert_eq!(super::picture_viewing_space(e.session()), ViewingSpace::DisplayP3);
+        assert!(e.execute("video.viewer_color_space", &json!({"space":"unsupported"})).is_err());
+        assert_eq!(e.session().track(track).unwrap().clips(), clips);
+        let path = folder.0.join("Display P3.scraft");
+        e.execute("session.save_as", &json!({"path":path})).unwrap();
+        let mut reopened = Engine::default();
+        crate::io::open_session(&mut reopened, &path).unwrap();
+        assert_eq!(reopened.execute("video.viewer_color_space", &json!({})).unwrap()["space"], "display_p3");
     }
 
     #[test]
