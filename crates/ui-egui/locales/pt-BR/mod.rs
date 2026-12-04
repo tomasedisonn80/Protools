@@ -276,6 +276,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Match Clip to Session Tempo" => "Ajustar clipe ao andamento da sessão",
         "Audition Next Take in Selection" => "Pré-escutar a próxima tomada na seleção",
         "Audition Previous Take in Selection" => "Pré-escutar a tomada anterior na seleção",
+        "Align edits to picture frames" => "Alinhar edições aos quadros de vídeo",
         "Render fades to linked audio" => "Renderizar fades em áudio vinculado",
         "Embed audio in the AAF" => "Incorporar áudio ao AAF",
         "Render fades to embedded audio" => "Renderizar fades em áudio incorporado",

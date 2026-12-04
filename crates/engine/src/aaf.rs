@@ -9,7 +9,7 @@ mod translation_report;
 use translation_report::TranslationReport;
 pub(crate) use translation_report::save as save_translation_report;
 
-pub(crate) use export::{ExportFormat, LinkedAudio, write_export};
+pub(crate) use export::{ExportFormat, ExportOptions, LinkedAudio, write_export};
 pub(crate) use omf::import_omf;
 
 use crate::{EngineError, Result};

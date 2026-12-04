@@ -2007,6 +2007,7 @@ automation	trim	微调
 	Source tempo could not be determined.	无法估算源速度。
 	Analyzing source audio…	正在分析源音频…
 	Save Translation Report…	保存转换报告…
+	Align edits to picture frames	将剪辑编辑对齐到画面帧
 	Render fades to linked audio	将淡化渲染为链接音频
 	Embed audio in the AAF	将音频嵌入 AAF
 	Render fades to embedded audio	将淡化渲染为嵌入音频

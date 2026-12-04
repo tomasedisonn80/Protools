@@ -31,6 +31,8 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 
 AAF composition event slots can supply point and range markers independently of audio tracks. In the AAF import dialog, select **Import Timeline Markers** to bring marker names, comments, and positions into the destination ruler using the chosen timecode mapping. The supported marker slots use a zero event origin.
 
+The AAF export dialog can align edits to picture frames. It rounds each exported boundary to the nearest frame at the session timecode rate, choosing the later frame at a tie. Adjacent edits share a boundary and retain their source in-points. Frame alignment requires enough audio after each in-point and leaves the source session's sample positions intact.
+
 ## Audio
 
 | Format | Pro Tools | Read | Write | Tests / notes |

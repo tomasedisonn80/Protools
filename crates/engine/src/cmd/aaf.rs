@@ -19,7 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::aaf::save_translation_report(path, report)
         }),
         cmd!(noundo "file.export_aaf", "Selected Tracks as AAF...", ["File", "Export"], None,
-            "{path, tracks?, start?, end?, render_fades?: bool, media?: linked|embedded} — editable mono or stereo audio", has_selection,
+            "{path, tracks?, start?, end?, render_fades?: bool, media?: linked|embedded, align_to_frames?: false} — editable mono or stereo audio", has_selection,
             |e,p| export(e, p, "file.export_aaf", ExportFormat::Aaf)),
         cmd!(noundo "file.export_omf", "Selected Tracks as OMF...", ["File", "Export"], None,
             "{path, tracks?, start?, end?} — OMF 2 with linked WAV files and a media manifest", has_selection,
@@ -73,7 +73,13 @@ fn export(e: &Engine, p: &Value, command: &str, format: ExportFormat) -> Result<
         Some(value) if value.as_str() == Some("embedded") && matches!(format, ExportFormat::Aaf) => true,
         _ => return Err(bad(command, "`media` must be linked, or embedded for AAF export")),
     };
-    crate::aaf::write_export(e.session(), Path::new(path), &tracks, range, format, render_fades, embedded)
+    let align_to_frames =
+        p.get("align_to_frames").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(command, "`align_to_frames` must be a boolean")))?;
+    if align_to_frames && !matches!(format, ExportFormat::Aaf) {
+        return Err(bad(command, "Frame alignment is available for AAF export"));
+    }
+    let options = crate::aaf::ExportOptions { format, render_fades, embedded, align_to_frames };
+    crate::aaf::write_export(e.session(), Path::new(path), &tracks, range, options)
 }
 fn stopped(e: &Engine) -> std::result::Result<(), String> {
     if e.transport.playing || e.transport.recording { Err("Stop playback and recording before importing session data".into()) } else { Ok(()) }
