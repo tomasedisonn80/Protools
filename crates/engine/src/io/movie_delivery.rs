@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod burn_timecode;
 mod source_picture;
 use source_picture::SourcePicture;
 
@@ -51,6 +52,7 @@ struct AacDelivery {
 pub struct MovieBounceOptions {
     pub picture: bool,
     pub source_picture: bool,
+    pub burn_timecode: bool,
     pub timecode: bool,
     pub replace: bool,
     pub codec: MovieAudioCodec,
@@ -66,6 +68,7 @@ struct PictureDelivery {
     end: i64,
     first_timecode_frame: Option<u32>,
     frame_duration: u32,
+    burn_timecode: bool,
     raster: (u32, u32),
     rgba: Vec<u8>,
     encoder: mjpeg::Encoder,
@@ -104,6 +107,9 @@ impl MovieBounce {
         if !path.extension().and_then(|s| s.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mov")) {
             return Err(bad("the movie filename must end in .mov"));
         }
+        if opts.burn_timecode && (!opts.picture || opts.source_picture) {
+            return Err(bad("timecode burn-in requires rendered picture. Clear source picture to burn timecode into frames"));
+        }
         if !(1..=MAX_MOVIE_AUDIO_STREAMS).contains(&opts.sources.len()) {
             return Err(bad("choose between one and sixteen audio mixes"));
         }
@@ -122,11 +128,7 @@ impl MovieBounce {
         let mut options = WriterOptions::new(Brand::Mov);
         options.movie_timescale = sr.hz();
         let mut mux = Mp4Writer::new(out, options).map_err(|err| io_error(path, err))?;
-        let picture = opts
-            .picture
-            .then(|| PictureDelivery::new(&session, path, requested, opts.timecode, opts.source_picture, &mut mux))
-            .transpose()?
-            .map(Box::new);
+        let picture = opts.picture.then(|| PictureDelivery::new(&session, path, requested, &opts, &mut mux)).transpose()?.map(Box::new);
         let range = picture
             .as_ref()
             .map_or_else(|| if requested.is_empty() { Range::new(0, session.content_end().max(1)) } else { requested }, |picture| picture.range);
@@ -288,7 +290,7 @@ impl AudioDelivery {
 }
 
 impl PictureDelivery {
-    fn new(session: &Session, path: &Path, requested: Range, timecode: bool, passthrough: bool, mux: &mut Mp4Writer<Out>) -> Result<Self> {
+    fn new(session: &Session, path: &Path, requested: Range, opts: &MovieBounceOptions, mux: &mut Mp4Writer<Out>) -> Result<Self> {
         let overlaps = |clip: &soundcraft_model::Clip| clip.is_video() && !clip.muted && (requested.is_empty() || clip.range().overlaps(&requested));
         let main = crate::cmd::main_video_track(session);
         let track = session
@@ -319,7 +321,7 @@ impl PictureDelivery {
         let end = rate.frames_at((range.end - 1).saturating_add(origin), sr).saturating_add(1);
         let (timescale, picture_duration) = rate.rational();
         let (timescale, picture_duration) = (timescale as u32, picture_duration as u32);
-        let first_timecode_frame = if timecode {
+        let first_timecode_frame = if opts.timecode {
             Some(i32::try_from(first).ok().filter(|&frame| frame >= 0).ok_or_else(|| bad("the first timecode frame is outside the MOV range"))? as u32)
         } else {
             None
@@ -327,7 +329,7 @@ impl PictureDelivery {
         let mut movie = None;
         let mut source_picture = None;
         let mut raster = (0, 0);
-        let entry = if passthrough {
+        let entry = if opts.source_picture {
             if requested != first_clip.range()
                 || range != requested
                 || first_clip.source_offset() != 0
@@ -342,6 +344,13 @@ impl PictureDelivery {
             let decoder = open_picture(source)?;
             let info = decoder.info();
             raster = fit_size(display_width(info.width, info.pixel_aspect), info.height, 1920, 1080);
+            if opts.burn_timecode && (raster.0 < 64 || raster.1 < 12) {
+                let scale = 64_u32.div_ceil(raster.0).max(12_u32.div_ceil(raster.1));
+                raster = (raster.0 * scale, raster.1 * scale);
+                if raster.0 > 1920 || raster.1 > 1080 {
+                    return Err(bad("picture aspect ratio leaves too little room for timecode burn-in"));
+                }
+            }
             movie = Some((source_id, decoder));
             SampleEntry::jpeg(raster.0 as u16, raster.1 as u16)
         };
@@ -365,6 +374,7 @@ impl PictureDelivery {
             end,
             first_timecode_frame,
             frame_duration: picture_duration,
+            burn_timecode: opts.burn_timecode,
             raster,
             rgba: vec![0; raster.0 as usize * raster.1 as usize * 4],
             encoder: mjpeg::Encoder::default(),
@@ -415,7 +425,8 @@ impl PictureDelivery {
     fn encode(&mut self, session: &Session, path: &Path, at: Samples) -> Result<Vec<u8>> {
         let (width, height) = self.raster;
         let frame = self.frame_at(session, path, at)?;
-        if let Some((frame, aspect)) = &frame
+        if !self.burn_timecode
+            && let Some((frame, aspect)) = &frame
             && frame.width == width
             && frame.height == height
             && *aspect == 1.0
@@ -433,6 +444,10 @@ impl PictureDelivery {
             for (src, dst) in pixels.chunks_exact(w * 4).zip(self.rgba.chunks_exact_mut(stride).skip(top)) {
                 dst[left..left + w * 4].copy_from_slice(src);
             }
+        }
+        if self.burn_timecode {
+            let label = session.format_position(at, soundcraft_time::TimeFormat::Timecode);
+            burn_timecode::draw(&mut self.rgba, self.raster, &label);
         }
         self.encoder.encode(width, height, 4, &self.rgba).map_err(|err| io_error(path, err))
     }
@@ -471,6 +486,47 @@ mod tests {
     use serde_json::json;
     use soundcraft_time::FrameRate;
     use soundcraft_video::isobmff::{CodecConfig, open};
+
+    #[test]
+    fn burn_timecode_draws_the_start_and_last_labels_only_into_enabled_picture() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-burn-timecode").unwrap());
+        let input = dir.0.join("Reference.mp4");
+        let picture = soundcraft_video::synth::h264_mp4_with(12, 2, 10, 6, 24, &|_, _, _| [90, 128, 128]).unwrap();
+        std::fs::write(&input, picture).unwrap();
+        let mut e = crate::Engine::default();
+        let s = e.session_mut();
+        s.frame_rate = FrameRate::Fps24;
+        s.timecode_start = s.sample_rate.samples(3600.0);
+        e.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+        let invalid = dir.0.join("Conflict.mov");
+        assert!(e.execute(COMMAND, &json!({"path":invalid,"source_picture":true,"burn_timecode":true})).is_err());
+        assert!(!invalid.exists());
+        for enabled in [false, true] {
+            let out = dir.0.join(format!("burn-{enabled}.mov"));
+            let result = e.execute(COMMAND, &json!({"path":out,"start":4000,"end":12000,"burn_timecode":enabled,"timecode":false})).unwrap();
+            assert_eq!(result["picture_frames"], 4);
+            assert!(result["first_timecode_frame"].is_null());
+            let mut movie = Movie::open(std::fs::read(out).unwrap()).unwrap();
+            for (i, label) in [(0, "01:00:00:02"), (3, "01:00:00:05")] {
+                let frame = movie.frame_at(i as f64 / 24.0).unwrap();
+                let mut expected = vec![0; frame.rgba.len()];
+                if enabled {
+                    burn_timecode::draw(&mut expected, (frame.width, frame.height), label);
+                }
+                let bright = |pixel: &[u8]| pixel[..3].iter().all(|v| *v >= 192);
+                assert!(
+                    frame.rgba.chunks_exact(4).zip(expected.chunks_exact(4)).all(|(actual, expected)| bright(actual) == bright(expected)),
+                    "enabled {enabled}, frame {i}, label {label}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn source_picture_preserves_compressed_packets_and_rejects_a_trimmed_range() {

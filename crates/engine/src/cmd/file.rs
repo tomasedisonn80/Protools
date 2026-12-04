@@ -196,7 +196,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
-            "{path: .mov file, start?, end?, picture?: true, source_picture?: false, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
+            "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -733,6 +733,8 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
     if source_picture && !picture {
         return Err(bad(CMD, "source picture requires picture output"));
     }
+    let burn_timecode =
+        p.get("burn_timecode").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(CMD, "`burn_timecode` must be a boolean")))?;
     let timecode = p.get("timecode").map_or(Ok(true), |value| value.as_bool().ok_or_else(|| bad(CMD, "`timecode` must be a boolean")))?;
     let replace = p.get("replace").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(CMD, "`replace` must be a boolean")))?;
     let codec = match p.get("audio") {
@@ -755,7 +757,7 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
         }
         None => vec![resolve_bounce_bus(e.session(), CMD, p.get("source"))?],
     };
-    let options = crate::io::MovieBounceOptions { picture, source_picture, timecode, replace, codec, sources };
+    let options = crate::io::MovieBounceOptions { picture, source_picture, burn_timecode, timecode, replace, codec, sources };
     crate::io::MovieBounce::new(e.session_arc(), std::path::Path::new(path), range, options)
 }
 

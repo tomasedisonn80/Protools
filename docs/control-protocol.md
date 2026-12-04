@@ -126,6 +126,8 @@ Choose the main mix or a bus for each **Audio mix**. Use **Add audio mix** and t
 
 Enable **Use source picture packets** (`source_picture:true`) to keep eligible compressed H.264, ProRes or Motion JPEG from a MOV or MP4. Select the entire untrimmed clip on session frame boundaries. The source must use the session frame rate, present frames in decode order, and start on a keyframe. SoundCraft reports any incompatibility before publishing a file.
 
+Enable **Burn timecode into picture** (`burn_timecode:true`) to draw the session timecode on each rendered video frame. **Include timecode track** independently adds the separate movie track. Clear **Use source picture packets** to enable burn-in.
+
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
 `{"steps": n}`. Use `--system-theme light|dark|none` to supply the initial OS appearance, and
