@@ -1530,6 +1530,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Recording stopped: {cause} The take is kept up to there. {then}" => "录音已停止：{cause} 已保留到此处的录音。{then}",
         "Recording stopped: {cause}. The take is kept up to there. {then}" => "录音已停止：{cause}。此前的录音已保留。{then}",
         "Recording stopped: {what} The take is kept up to there. {then}" => "录音已停止：{what} 已保留到此处的录音。{then}",
+        "Recording the remote Auto Edit range" => "正在录制远程自动编辑范围",
         "Recover" => "恢复",
         "Recover Unsaved Work" => "恢复未保存的工作",
         "Recovered Media Names" => "恢复的媒体名称",
