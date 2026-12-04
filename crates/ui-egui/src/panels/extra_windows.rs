@@ -11,6 +11,7 @@ use soundcraft_model::{
     surround_height::HeightMode,
 };
 
+mod renderer_monitor;
 mod renderer_scene;
 
 /// How often an auto-updating configuration is refreshed (seconds).
@@ -247,6 +248,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localized_format!("Main output: {}", fmt.label())).font(regular(11.0)).color(t.text));
             app.extra.renderer_view.controls(ui);
             renderer_monitor_controls(app, ui);
+            renderer_monitor::controls(app, ui);
             renderer_input_controls(app, ui);
             #[cfg(not(target_arch = "wasm32"))]
             renderer_link_controls(app, ui);

@@ -406,3 +406,19 @@ fn shared_codec_playback_and_seek_parity() {
         assert!(matches!(seek_movie.frame_at(f64::NAN), Err(VideoError::OutOfRange)));
     }
 }
+
+#[test]
+fn draft_converts_a_quarter_as_many_pixels_and_preserves_the_full_source_frame() {
+    use crate::PreviewQuality;
+    let original = crate::synth::h264_mp4_with(4, 1, 80, 45, 24, &|i, x, y| [if (x + y + i) % 2 == 0 { 60 } else { 160 }, 128, 128]).unwrap();
+    let mut movie = Movie::open(original).unwrap();
+    let full = movie.frame_at(0.055).unwrap();
+    let draft = movie.preview_frame_at(0.055, PreviewQuality::Draft).unwrap();
+    assert_eq!((full.width, full.height), (1280, 720));
+    assert_eq!((draft.width, draft.height), (640, 360));
+    assert_eq!((draft.index, draft.time), (full.index, full.time));
+    assert_eq!(draft.rgba.len() * 4, full.rgba.len());
+    assert_eq!(movie.info().width, full.width);
+    assert_eq!(movie.frame_at(0.055).unwrap(), full);
+    assert_eq!(&draft.rgba[..4], &full.rgba[..4]);
+}

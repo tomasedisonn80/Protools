@@ -86,6 +86,9 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         let plural = if n == 1 { "" } else { "s" };
         return Err(bad(CLEAR, format!("`{}` is used by {n} clip{plural} on the timeline; pass `with_clips: true` to remove them too", f.name)));
     }
+    if super::trimmed_group_sources(s).any(|source| sources.contains(&source)) {
+        return Err(bad(CLEAR, "restore or ungroup the trimmed clip group before clearing its source audio"));
+    }
     let affected_captures = captures.iter().filter(|clip| clip.source().is_some_and(|source| sources.contains(&source)));
     if !bool_or(p, "with_clips", false)
         && let Some(clip) = affected_captures.clone().find(|clip| !clips.contains(&clip.id))

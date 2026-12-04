@@ -4,9 +4,45 @@ use super::{CommandSpec, always, bad, bool_or, f32_or, f64_or, i64_or, position_
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
-    MUSICAL_TIMELINE, TimelineAxis, TimelineScale, TrackKind, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale,
+    MUSICAL_TIMELINE, Session, TimelineAxis, TimelineScale, TrackKind, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale,
 };
-use soundcraft_time::{FeetFramesValue, GridScale, GridValue, MAX_POSITION, NoteValue, TimeFormat, TimecodeValue};
+use soundcraft_time::{FeetFramesValue, FrameRate, GridScale, GridValue, MAX_POSITION, NoteValue, Samples, TimeFormat, Timecode, TimecodeValue};
+
+const SECONDARY_TIMECODE: &str = "view.secondary_timecode.";
+
+pub fn secondary_timecode_rate(session: &Session) -> Option<FrameRate> {
+    let rate = session.edit.flags.range(SECONDARY_TIMECODE.to_owned()..).next()?.strip_prefix(SECONDARY_TIMECODE)?;
+    FrameRate::ALL.into_iter().find(|r| r.label() == rate)
+}
+
+/// Timecode at the given rate, with the same sample-based session origin as the primary counter.
+pub fn timecode_at_rate(session: &Session, at: Samples, rate: FrameRate) -> String {
+    let absolute = at.saturating_add(session.timecode_start);
+    Timecode::from_samples(absolute, rate, session.sample_rate).format(rate)
+}
+
+fn configure_secondary_timecode(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "view.secondary_timecode";
+    let at = position_param(e, ID, p, "at")?.unwrap_or(e.session().edit.selection.start);
+    if let Some(value) = p.get("rate") {
+        let rate = if value.is_null() {
+            None
+        } else {
+            let label = value.as_str().ok_or_else(|| bad(ID, "choose a timecode rate label or null"))?;
+            Some(FrameRate::ALL.into_iter().find(|r| r.label().eq_ignore_ascii_case(label)).ok_or_else(|| bad(ID, "unknown timecode rate"))?)
+        };
+        if rate != secondary_timecode_rate(e.session()) {
+            let s = e.session_mut();
+            s.edit.flags.retain(|flag| !flag.starts_with(SECONDARY_TIMECODE));
+            if let Some(rate) = rate {
+                s.edit.set_flag(&format!("{SECONDARY_TIMECODE}{}", rate.label()), true);
+            }
+        }
+    }
+    let s = e.session();
+    let readout = |rate: FrameRate| json!({"rate":rate.label(),"text":timecode_at_rate(s,at,rate)});
+    Ok(json!({"at":at,"primary":readout(s.frame_rate),"secondary":secondary_timecode_rate(s).map(readout)}))
+}
 
 /// Returns commands that control saved view, counter, Grid, and Nudge state.
 pub fn specs() -> Vec<CommandSpec> {
@@ -18,6 +54,9 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"scale": scale.id()}))
         }),
+        cmd!(noundo "view.secondary_timecode", "Secondary Timecode", [], None,
+            "{rate?: timecode rate label or null (off), at?: timeline position (defaults to the Edit selection)} — reads both clocks at the same sample",
+            always, configure_secondary_timecode),
         cmd!(view "view.zoom_in", "Zoom In", [], Some("Cmd+]"), "{}", always, |e, _| zoom(e, 0.5, None)),
         cmd!(view "view.zoom_out", "Zoom Out", [], Some("Cmd+["), "{}", always, |e, _| zoom(e, 2.0, None)),
         cmd!(view "view.zoom_by", "Zoom By", [], None, "{factor: >1 zooms in, x?: px into the timeline to hold (else the insertion point if on screen)}", always, |e, p| {
@@ -371,6 +410,30 @@ pub fn grid_param(p: &Value, key: &str) -> Option<GridValue> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn both_timecodes_resolve_the_same_sample_with_a_nonzero_project_origin() {
+        use soundcraft_time::{FrameRate, Timecode};
+        let mut e = crate::Engine::default();
+        e.session_mut().frame_rate = FrameRate::Fps24;
+        e.session_mut().timecode_start = e.session().sample_rate.samples(3600.0);
+        let at = e.session().sample_rate.samples(61.5);
+        let result = e.execute("view.secondary_timecode", &json!({"rate":"29.97 Drop","at":at})).unwrap();
+        let session = e.session();
+        let absolute = at + session.timecode_start;
+        for (name, rate) in [("primary", FrameRate::Fps24), ("secondary", FrameRate::Fps29_97Drop)] {
+            assert_eq!(result[name]["rate"], rate.label());
+            let label = result[name]["text"].as_str().unwrap();
+            let tc = Timecode::parse(label).unwrap();
+            let frame = tc.to_samples(rate, session.sample_rate);
+            assert!(frame <= absolute && (absolute - frame) as f64 <= rate.samples_per_frame(session.sample_rate));
+        }
+        assert_eq!(session.frame_rate, FrameRate::Fps24);
+        assert_eq!(result["at"], at);
+        assert!(e.execute("view.secondary_timecode", &json!({"rate":"unknown"})).is_err());
+        assert_eq!(super::secondary_timecode_rate(e.session()), Some(FrameRate::Fps29_97Drop));
+        assert!(e.execute("view.secondary_timecode", &json!({"rate":null})).unwrap()["secondary"].is_null());
+    }
+
     #[test]
     fn fit_can_include_a_longer_default_edit_extent() {
         let mut engine = Engine::default();

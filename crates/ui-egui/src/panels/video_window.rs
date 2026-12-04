@@ -160,6 +160,24 @@ fn viewing_color_space_control(app: &mut SoundApp, ui: &mut egui::Ui, current: s
     });
 }
 
+fn preview_quality_control(app: &mut SoundApp, ui: &mut egui::Ui, current: soundcraft_video::PreviewQuality) {
+    use soundcraft_video::PreviewQuality;
+    let text = crate::localization::text;
+    let label = |quality| {
+        text(match quality {
+            PreviewQuality::Full => "Full",
+            PreviewQuality::Draft => "Draft",
+        })
+    };
+    egui::ComboBox::from_label(text("Picture quality")).selected_text(label(current)).show_ui(ui, |ui| {
+        for quality in [PreviewQuality::Full, PreviewQuality::Draft] {
+            if ui.selectable_label(quality == current, label(quality)).clicked() && quality != current {
+                let _ = app.run("video.preview_quality", serde_json::json!({"quality":quality}));
+            }
+        }
+    });
+}
+
 fn video(app: &mut SoundApp, ctx: &egui::Context) {
     app.video.poll(ctx);
     let pos = app.position();
@@ -167,7 +185,8 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
     let pic = picture_at(&s, pos);
     let raster = soundcraft_engine::cmd::picture_raster(&s);
     let space = soundcraft_engine::cmd::picture_viewing_space(&s);
-    let preview = crate::video_track::PreviewOptions { raster, space };
+    let quality = soundcraft_engine::cmd::picture_preview_quality(&s);
+    let preview = crate::video_track::PreviewOptions { raster, space, quality };
     let on = online(&s);
     let active_picture = pic.as_ref().filter(|pic| on && pic.path.is_ok());
     if let Some(picture) = active_picture
@@ -247,6 +266,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             picture_raster_control(app, ui, raster);
             picture_pull_control(app, ui, &s);
             viewing_color_space_control(app, ui, space);
+            preview_quality_control(app, ui, quality);
             let avail = ui.available_rect_before_wrap();
             let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(64.0, 36.0)), Sense::hover());
             let painter = ui.painter_at(r);
@@ -672,6 +692,78 @@ mod tests {
         assert_eq!(visible(&h), Range::new(start, start + 3 * length));
         assert_eq!(h.state().engine.session().track(track).unwrap().clips(), clips);
         assert_eq!(h.state().ui.status, "Picture fitted to the Edit timeline");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn draft_picture_shows_the_same_frame_with_fewer_pixels_without_moving_edits() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use soundcraft_video::PreviewQuality;
+        use std::sync::Arc;
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = Fixture(std::env::temp_dir().join(format!("sc-draft-picture-{}.mp4", std::process::id())));
+        // An original high-resolution preview with frame-specific colors.
+        let bytes = soundcraft_video::synth::h264_mp4_with(4, 1, 80, 45, 24, &|i, _, _| soundcraft_video::synth::frame_color(i)).unwrap();
+        std::fs::write(&file.0, &bytes).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_video", &json!({"path":file.0,"import_audio":false})).unwrap();
+        let at = 3_000;
+        let session = engine.session_mut();
+        let audio = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Reference cue"));
+        let source = soundcraft_engine::io::add_source(
+            session,
+            "Cue",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.7, 0.0]] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = session.new_clip_id();
+        soundcraft_engine::edit::place_clip(session, audio, Clip::audio(id, "Cue", source, 0, at, 2));
+        let tracks = session.tracks.clone();
+        engine.execute("edit.select", &json!({"start":at})).unwrap();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, state: &mut (crate::SoundApp, Option<Arc<soundcraft_video::Frame>>)| {
+                let (app, frame) = state;
+                let s = app.engine.session_arc();
+                if let Some(picture) = super::picture_at(&s, at)
+                    && app.video.current(picture.key).is_none()
+                    && let Ok(path) = picture.path
+                {
+                    let quality = soundcraft_engine::cmd::picture_preview_quality(&s);
+                    let preview = crate::video_track::PreviewOptions { quality, ..Default::default() };
+                    *frame = app.video.deliver_test_preview(ui.ctx(), picture.key, path, picture.target.secs_at(at), preview);
+                }
+                super::show(app, ui.ctx());
+            },
+            (app, None),
+        );
+        h.run_steps(3);
+        let full = h.state().1.as_ref().unwrap().clone();
+        assert_eq!((full.width, full.height), (1280, 720));
+        h.get_by_role_and_label(egui::Role::ComboBox, "Picture quality").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        h.get_by_label("Draft").click();
+        h.run_steps(4);
+        let draft = h.state().1.as_ref().unwrap();
+        assert_eq!((draft.width, draft.height), (640, 360));
+        assert_eq!((draft.index, draft.time), (full.index, full.time));
+        assert_eq!(draft.rgba.len() * 4, full.rgba.len());
+        assert_eq!(h.state().0.position(), at);
+        assert_eq!(h.state().0.engine.session().tracks, tracks);
+        assert_eq!(soundcraft_engine::cmd::picture_preview_quality(h.state().0.engine.session()), PreviewQuality::Draft);
+        assert_eq!(std::fs::read(&file.0).unwrap(), bytes);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

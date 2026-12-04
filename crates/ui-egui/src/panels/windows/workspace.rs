@@ -20,6 +20,7 @@ mod metadata_filters;
 mod preview;
 mod ratings;
 mod search;
+mod transfer_folders;
 use preview::WorkspacePreview;
 use search::WorkspaceSearch;
 
@@ -115,6 +116,7 @@ struct Host<'a> {
     asset_favorites: &'a mut WorkspaceAssetFavorites,
     asset_ratings: &'a mut WorkspaceAssetRatings,
     library_roots: &'a mut BTreeSet<PathBuf>,
+    transfer_only_roots: &'a mut BTreeSet<PathBuf>,
     index_priority: &'a crate::media_tasks::IndexPriority,
     status: &'a mut String,
 }
@@ -205,6 +207,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         asset_favorites: &mut app.ui.workspace_asset_favorites,
         asset_ratings: &mut app.ui.workspace_asset_ratings,
         library_roots: &mut app.ui.workspace_library_roots,
+        transfer_only_roots: &mut app.ui.workspace_transfer_only_roots,
         index_priority: app.media_tasks.index_priority(),
         status: &mut app.ui.status,
     };
@@ -423,6 +426,7 @@ fn choose_folder(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui) 
             let create = !cfg!(target_arch = "wasm32") && ui.button(text("New Workspace Window")).clicked();
             if !cfg!(target_arch = "wasm32") && !browser.search.presets {
                 library::menu(ui, host, Path::new(&browser.location), &mut browser.search);
+                transfer_folders::menu(ui, host, Path::new(&browser.location));
             }
             create
         })

@@ -1,6 +1,6 @@
 use crate::PadSample;
 
-use super::VOICES;
+use super::{VOICES, VoiceMix};
 
 struct SampleVoice {
     note: u8,
@@ -146,8 +146,8 @@ impl Samples {
             .unwrap_or(0)
     }
 
-    pub(super) fn render(&mut self, audible: impl Fn(u8) -> bool) -> [f32; 2] {
-        let mut output = [0.0; 2];
+    pub(super) fn render(&mut self, sends: &[u8; 128], audible: impl Fn(u8) -> bool) -> VoiceMix {
+        let mut output = VoiceMix::default();
         if self.active == 0 {
             return output;
         }
@@ -157,12 +157,14 @@ impl Samples {
             if let Some((_, PadSample::Audio { source, .. })) = sample {
                 let index = voice.frame as usize;
                 if audible(voice.note) {
-                    for (index_out, dest) in output.iter_mut().enumerate() {
+                    let send = f32::from(sends[usize::from(voice.note)]) * 0.01;
+                    for (index_out, balance) in voice.pan.into_iter().enumerate() {
                         if let Some(pcm) = source.channel(index_out).or_else(|| source.channel(0))
                             && let Some(&current) = pcm.get(index)
                         {
                             let next = pcm.get(index + 1).copied().unwrap_or(0.0);
-                            *dest += (current + (next - current) * voice.frame.fract() as f32) * voice.gain * voice.pan[index_out];
+                            let sample = (current + (next - current) * voice.frame.fract() as f32) * voice.gain * balance;
+                            output.add(index_out, sample, send);
                         }
                     }
                 }

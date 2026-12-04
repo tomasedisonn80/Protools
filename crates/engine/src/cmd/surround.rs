@@ -13,8 +13,8 @@ mod height_commit;
 mod object_presentation;
 mod renderer_inputs;
 mod renderer_motion;
-mod trajectory;
 mod spatial_cluster;
+mod trajectory;
 
 pub fn specs() -> Vec<CommandSpec> {
     let mut commands = vec![
@@ -25,6 +25,15 @@ pub fn specs() -> Vec<CommandSpec> {
         glide::spec(),
         height_commit::spec(),
         renderer_motion::spec(),
+        cmd!(
+            "setup.renderer_monitor",
+            "Renderer Monitor Profile",
+            [],
+            None,
+            "{profile?: {downmix, trim_db: [output, center, surround, height]}}",
+            always,
+            renderer_monitor_profile
+        ),
         cmd!(
             "mix.surround_pan",
             "Set Surround Pan",
@@ -374,4 +383,19 @@ mod tests {
         crate::io::open_session_bytes(&mut reopened, "Side contribution.scraftz", &bytes).unwrap();
         assert_eq!(measure(&reopened), phantom);
     }
+}
+
+fn renderer_monitor_profile(engine: &mut Engine, args: &Value) -> Result<Value> {
+    use soundcraft_model::renderer_monitor::Profile;
+
+    let current = Profile::read(&engine.session().edit);
+    let Some(profile) = args.get("profile") else { return Ok(json!({"profile":current})) };
+    let profile: Profile = serde_json::from_value(profile.clone()).map_err(|error| bad("setup.renderer_monitor", error.to_string()))?;
+    if !profile.is_valid() {
+        return Err(bad("setup.renderer_monitor", "monitor trim values must be between -24 and 12 dB"));
+    }
+    if profile != current {
+        profile.store(&mut engine.session_mut().edit);
+    }
+    Ok(json!({"profile":profile}))
 }

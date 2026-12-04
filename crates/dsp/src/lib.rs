@@ -292,6 +292,8 @@ pub trait Plugin: Send {
     fn set_pad_sample(&mut self, _note: u8, _minimum_velocity: u8, _slot: u8, _sample: PadSample) {}
     /// With round robin enabled, successive hits cycle the slots in the selected velocity band.
     fn set_pad_round_robin(&mut self, _note: u8, _enabled: bool) {}
+    /// Set the drum instrument’s internal delay send percentages by MIDI note.
+    fn set_drum_delay_sends(&mut self, _levels: &[u8; 128]) {}
     /// The plugin's complete internal state as an opaque blob (third-party plugins), as its
     /// [`Plugin::state_reader`] reads it. `None` when the plugin has no state beyond its
     /// parameters (built-ins) or the plugin refused. May allocate: never call it in steady-state

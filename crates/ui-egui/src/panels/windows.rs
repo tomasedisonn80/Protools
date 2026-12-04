@@ -830,9 +830,12 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
     snap.workspace_asset_favorites = Default::default();
     snap.workspace_asset_ratings = Default::default();
     snap.workspace_library_roots.clear();
+    snap.workspace_transfer_only_roots.clear();
     snap.defer_media_during_playback = false;
     snap.insert_default_presets.clear();
     snap.plugin_menu_organization = Default::default();
+    snap.renderer_monitor_default = Default::default();
+    snap.renderer_monitor_presets.clear();
     snap.default_eq = None;
     snap.default_dynamics = None;
     snap.group_link_presets.clear();
@@ -1044,9 +1047,12 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.workspace_asset_favorites.clone_from(&app.ui.workspace_asset_favorites);
     st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
     st.workspace_library_roots.clone_from(&app.ui.workspace_library_roots);
+    st.workspace_transfer_only_roots.clone_from(&app.ui.workspace_transfer_only_roots);
     st.defer_media_during_playback = app.ui.defer_media_during_playback;
     st.insert_default_presets = app.ui.insert_default_presets.clone();
     st.plugin_menu_organization = app.ui.plugin_menu_organization;
+    st.renderer_monitor_default = app.ui.renderer_monitor_default;
+    st.renderer_monitor_presets.clone_from(&app.ui.renderer_monitor_presets);
     st.default_eq = app.ui.default_eq.clone();
     st.default_dynamics = app.ui.default_dynamics.clone();
     st.group_link_presets = app.ui.group_link_presets.clone();

@@ -597,6 +597,11 @@ fn midi_render_landing(s: &Session, id: ClipId, offset: Samples, track: Option<T
 }
 
 fn trim_clip(app: &mut SoundApp, clip: ClipId, to: Samples, start: bool) {
+    if soundcraft_engine::cmd::is_clip_group_trim_member(app.engine.session(), clip) {
+        let edge = if start { "start" } else { "end" };
+        let _ = app.run("clip.trim_group", json!({"clip": clip, "edge": edge, "to": to}));
+        return;
+    }
     if soundcraft_engine::cmd::is_loop_resize_edge(app.engine.session(), clip, start) {
         let edge = if start { "start" } else { "end" };
         let _ = app.run("clip.resize_loop", json!({"clip": clip, "edge": edge, "to": to}));

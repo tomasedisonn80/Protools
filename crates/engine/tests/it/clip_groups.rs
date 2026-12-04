@@ -108,3 +108,64 @@ fn nested_groups_move_together_and_ungroup_one_level_at_a_time_after_reopen() {
     }
     assert!(soundcraft_mix::render_clips(e.session(), track, before_split) == expected);
 }
+
+#[test]
+fn trimming_a_mixed_group_restores_audio_handles_and_original_midi_after_reopen() {
+    let mut s = Session { bit_depth: BitDepthSetting::Float32, ..Default::default() };
+    let audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Group audio"));
+    let secondary = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Group late audio"));
+    let sources = [0.43, -0.32].map(|sample| {
+        let signal = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![sample; 45_000]] };
+        io::add_source(&mut s, "Original grouped signal", signal, None, FileFormat::Wav)
+    });
+    let primary = Clip::audio(s.new_clip_id(), "Group audio member", sources[0], 93, 2000, 36_000);
+    let late = Clip::audio(s.new_clip_id(), "Entirely hidden member", sources[1], 143, 20_000, 8000);
+    let neighbor = Clip::audio(s.new_clip_id(), "Following audio", sources[0], 112, 39_000, 1300);
+    place_clip(&mut s, audio, primary.clone());
+    place_clip(&mut s, secondary, late.clone());
+    place_clip(&mut s, audio, neighbor.clone());
+    let mut e = Engine::new(s);
+    let instrument =
+        e.execute("track.new", &json!({"kind": "instrument", "instrument": "subtractive_synth"})).unwrap()["tracks"][0].as_u64().unwrap();
+    let midi = e.execute("midi.new_clip", &json!({"track": instrument, "start": 4000, "length": 30_000})).unwrap()["clip"].as_u64().unwrap();
+    let midi = soundcraft_model::ClipId(midi);
+    for (key, start) in [(60, 0), (67, 680)] {
+        e.execute("midi.note_add", &json!({"clip": midi, "pitch": key, "start_ticks": start, "length_ticks": 120, "velocity": 90})).unwrap();
+    }
+    e.execute("edit.select", &json!({"clips": [primary.id, late.id, midi]})).unwrap();
+    e.execute("clip.group", &json!({})).unwrap();
+
+    let original = e.session_arc();
+    let audio_span = Range::new(2000, 38_000);
+    let original_pcm = [audio, secondary].map(|track| soundcraft_mix::render_clips(&original, track, audio_span));
+    let trimmed = e.execute("clip.trim_group", &json!({"clip": primary.id, "edge": "end", "to": 16_000})).unwrap();
+    assert_eq!(trimmed["end"], 16_000);
+    let after_cut = e.session_arc();
+    assert_eq!(after_cut.find_clip(primary.id).unwrap().1.range(), Range::new(2000, 16_000));
+    assert!(after_cut.find_clip(late.id).is_none());
+    let (_, midi_before) = after_cut.find_clip(midi).unwrap();
+    assert_eq!(midi_before.range(), Range::new(4000, 16_000));
+    let soundcraft_model::ClipContent::Midi { sequence } = &midi_before.content else { panic!("expected MIDI") };
+    assert_eq!(sequence.notes.iter().map(|note| note.pitch).collect::<Vec<_>>(), vec![60]);
+    for track in [audio, secondary] {
+        assert!(soundcraft_mix::render_clips(&after_cut, track, Range::new(16_000, 38_000))[0].iter().all(|sample| *sample == 0.0));
+    }
+    assert_eq!(after_cut.find_clip(neighbor.id).unwrap().1, &neighbor);
+    assert!(e.undo());
+    assert_eq!(e.session(), original.as_ref());
+    assert!(e.redo());
+    assert_eq!(e.session(), after_cut.as_ref());
+
+    let (bytes, _) = io::session_bundle(e.session()).unwrap();
+    let mut opened = Engine::default();
+    io::open_session_bytes(&mut opened, "A cut hiding audio and MIDI", &bytes).unwrap();
+    assert!(opened.session().pool.get(sources[1]).is_some());
+    opened.execute("clip.trim_group", &json!({"clip": primary.id, "edge": "end", "to": 38_000})).unwrap();
+    let restored = opened.session();
+    for id in [primary.id, late.id, midi, neighbor.id] {
+        assert_eq!(restored.find_clip(id), original.find_clip(id));
+    }
+    let restored_pcm = [audio, secondary].map(|track| soundcraft_mix::render_clips(restored, track, audio_span));
+    assert!(restored_pcm == original_pcm);
+    assert_eq!(restored.sources.len(), 2);
+}

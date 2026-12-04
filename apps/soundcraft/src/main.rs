@@ -205,6 +205,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "ui.save_logs" => rfd::FileDialog::new().add_filter("ZIP archive", &["zip"]),
                 "track.save_preset" => rfd::FileDialog::new().add_filter("SoundCraft Track Preset", &["json"]),
                 "workspace.catalog_create" => rfd::FileDialog::new().add_filter("SoundCraft Media Catalog", &["json"]),
+                "file.export_renderer_preset" => rfd::FileDialog::new().add_filter("SoundCraft Renderer Preset", &["json"]),
                 "file.export_aaf_report" | "session.export_missing_plugins" => rfd::FileDialog::new().add_filter("JSON report", &["json"]),
                 _ => rfd::FileDialog::new().add_filter("SoundCraft Session", &["scraft"]),
             };

@@ -5,30 +5,36 @@ use soundcraft_midi::{Note, Sequence, Smf, SmfTrack};
 use soundcraft_model::drum_pattern::{MAX_EXPORT_BARS, strikes};
 
 const ID: &str = "file.export_drum_pattern";
+const AUDIO: &str = "file.export_drum_pattern_audio";
 const MAX_NOTES: usize = 262_144;
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(
-        noundo "file.export_drum_pattern",
-        "Export Drum Pattern MIDI",
-        [],
-        None,
-        "{track?, path, bars?}: write the drum step pattern from bar 1 (default one bar)",
-        has_selection,
-        run
-    )]
+    vec![
+        cmd!(
+            noundo "file.export_drum_pattern",
+            "Export Drum Pattern MIDI",
+            [],
+            None,
+            "{track?, path, bars?}: write the drum step pattern from bar 1 (default one bar)",
+            has_selection,
+            run
+        ),
+        cmd!(
+            noundo "file.export_drum_pattern_audio",
+            "Export Drum Pattern Lane Audio",
+            [],
+            None,
+            "{track?, dir, bars?}: stream a time-aligned WAV from each programmed lane (default one bar)",
+            has_selection,
+            run_audio
+        ),
+    ]
 }
 
 fn run(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = drum_track(e, ID, p)?;
     let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(ID, "Choose a MIDI file path."))?;
-    let bars = match p.get("bars") {
-        Some(value) => value
-            .as_i64()
-            .filter(|count| (1..=i64::from(MAX_EXPORT_BARS)).contains(count))
-            .ok_or_else(|| bad(ID, "Export length must be between 1 and 64 bars."))?,
-        None => 1,
-    };
+    let bars = export_bars(p, ID)?;
     let session = e.session();
     let (track, insert) = session
         .track(id)
@@ -69,4 +75,23 @@ fn run(e: &mut Engine, p: &Value) -> Result<Value> {
     let bytes = soundcraft_midi::write_smf(&smf).map_err(|err| EngineError::Io(err.to_string()))?;
     crate::io::write_file(path, &bytes)?;
     Ok(json!({"track":id,"path":path,"notes":notes,"end_tick":end_tick}))
+}
+
+fn run_audio(e: &mut Engine, p: &Value) -> Result<Value> {
+    let track = drum_track(e, AUDIO, p)?;
+    let directory = str_param(p, "dir").filter(|dir| !dir.is_empty()).ok_or_else(|| bad(AUDIO, "Choose a folder for lane audio."))?;
+    let bars = export_bars(p, AUDIO)?;
+    let session = e.session();
+    let frames = session.tempo.tick_to_samples(session.tempo.bar_start_tick(bars + 1), session.sample_rate);
+    let files = crate::io::drum_pattern::bounce_lanes(session, track, directory, soundcraft_time::Range::new(0, frames))?;
+    let files: Vec<_> = files.into_iter().map(|(note, path)| json!({"note":note,"path":path})).collect();
+    Ok(json!({"track":track,"start":0,"frames":frames,"sample_rate":session.sample_rate.hz(),"files":files}))
+}
+
+fn export_bars(p: &Value, command: &str) -> Result<i64> {
+    let Some(value) = p.get("bars") else { return Ok(1) };
+    value
+        .as_i64()
+        .filter(|count| (1..=i64::from(MAX_EXPORT_BARS)).contains(count))
+        .ok_or_else(|| bad(command, "Export length must be between 1 and 64 bars."))
 }

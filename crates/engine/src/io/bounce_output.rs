@@ -26,13 +26,17 @@ struct PartFile {
 }
 
 impl PartFile {
-    fn start(path: &Path, options: &EncodeOptions, rate: u32, channels: u16, frames: u64) -> Result<Self> {
+    fn start(path: &Path, options: &EncodeOptions, rate: u32, channels: u16, frames: u64, publish_new: bool) -> Result<Self> {
         let name = path.file_name().map_or_else(|| "bounce".into(), |name| name.to_string_lossy().into_owned());
         let part = path.with_file_name(format!("{name}.part"));
         crate::file_access::check_write(path).map_err(EngineError::Io)?;
         crate::file_access::check_write(&part).map_err(EngineError::Io)?;
         let io_error = |error: &dyn std::fmt::Display| EngineError::Io(format!("{}: {error}", path.display()));
-        let out = Out::create(&part).map_err(|error| io_error(&error))?;
+        let out = if publish_new && cfg!(not(target_arch = "wasm32")) {
+            Out::create_exclusive(&part)?
+        } else {
+            Out::create(&part).map_err(|error| io_error(&error))?
+        };
         let mut file = Self { path: path.into(), part: Some(part), encoder: None };
         let encoder = FileEncoder::new(out, options, rate, channels).map_err(|error| io_error(&error))?;
         encoder.check_room(frames).map_err(|error| io_error(&error))?;
@@ -58,9 +62,14 @@ impl PartFile {
         Ok(())
     }
 
-    fn finish(mut self) -> Result<u64> {
+    fn finish(mut self, publish_new: bool) -> Result<u64> {
         let Some(encoder) = self.encoder.take() else { return Ok(0) };
         let out = encoder.finish().map_err(|error| EngineError::Io(format!("{}: {error}", self.path.display())))?;
+        if publish_new {
+            // Keep the staged file registered with Drop until exclusive publication is complete.
+            let Some(part) = self.part.as_ref() else { return Ok(0) };
+            return out.complete_new(part, &self.path);
+        }
         let Some(part) = self.part.take() else { return Ok(0) };
         out.complete(&part, &self.path)
     }
@@ -79,6 +88,7 @@ pub(super) struct BounceSink {
     pub path: PathBuf,
     pub rate: u32,
     pub frames: u64,
+    publish_new: bool,
     writer: Option<Result<PartFile>>,
     peak: f32,
     meter: LoudnessMeter,
@@ -86,8 +96,12 @@ pub(super) struct BounceSink {
 
 impl BounceSink {
     pub fn open(path: &Path, options: &EncodeOptions, rate: u32, channels: u16, frames: u64) -> Self {
-        let writer = Some(PartFile::start(path, options, rate, channels, frames));
-        Self { path: path.into(), rate, frames, writer, peak: 0.0, meter: LoudnessMeter::new(rate as f32, usize::from(channels)) }
+        Self::open_mode(path, options, rate, channels, frames, false)
+    }
+
+    pub(super) fn open_mode(path: &Path, options: &EncodeOptions, rate: u32, channels: u16, frames: u64, publish_new: bool) -> Self {
+        let writer = Some(PartFile::start(path, options, rate, channels, frames, publish_new));
+        Self { path: path.into(), rate, frames, publish_new, writer, peak: 0.0, meter: LoudnessMeter::new(rate as f32, usize::from(channels)) }
     }
 
     pub fn require_open(&mut self) -> Result<()> {
@@ -123,7 +137,7 @@ impl BounceSink {
 
     pub fn finish(&mut self) -> BounceFile {
         let result = match self.writer.take() {
-            Some(Ok(writer)) => writer.finish(),
+            Some(Ok(writer)) => writer.finish(self.publish_new),
             Some(Err(error)) => Err(error),
             None => Ok(0),
         }

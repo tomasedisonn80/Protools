@@ -2,7 +2,7 @@ use crate::{SoundApp, localization::text};
 use serde_json::json;
 use soundcraft_model::{
     Insert, TrackId,
-    drum_samples::{MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_round_robin_pads, drum_samples},
+    drum_samples::{MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_delay_sends, drum_round_robin_pads, drum_samples},
 };
 
 pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert) {
@@ -23,6 +23,17 @@ pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert
     {
         let _ = app.run("mix.drum_pad_round_robin", json!({"track": track, "note": note, "enabled": round_robin}));
     }
+
+    let mut send = drum_delay_sends(insert)[usize::from(note)];
+    ui.horizontal(|ui| {
+        let label = ui.label(text("Delay Send (%)"));
+        label.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, true, crate::localized_format!("Delay Send (%) for Pad {note}", note = note))
+        });
+        if ui.add(egui::DragValue::new(&mut send).range(0..=100)).labelled_by(label.id).changed() {
+            let _ = app.run("mix.drum_pad_delay_send", json!({"track":track,"note":note,"percent":send}));
+        }
+    });
 
     let velocity_state = ui.scope_id().with(("drum_sample_velocity", track));
     let mut velocity = ui.data(|data| data.get_temp::<u8>(velocity_state)).unwrap_or(1);

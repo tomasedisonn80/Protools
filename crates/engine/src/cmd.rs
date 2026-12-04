@@ -78,6 +78,8 @@ pub(crate) use clip::loop_resize::original as loop_template_source;
 pub use clip::loop_resize::{is_loop_period_edge, is_loop_resize_edge, loop_move_clips};
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
 pub use clip_groups::members as clip_group_members;
+pub use clip_groups::trim::is_member as is_clip_group_trim_member;
+pub(crate) use clip_groups::trim::retained_sources as trimmed_group_sources;
 pub(crate) use clip_pitch::pitch_correction_original;
 pub use clip_pitch::selected_pitch_shift;
 pub use clip_stretch_input::{MIN_ELASTIC_INPUT_DB, elastic_input_db};
@@ -95,9 +97,10 @@ pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note
 pub(crate) use video::establish_picture_import_rate;
 pub(crate) use video::locked_picture_edit;
 pub use video::{
-    PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_pull, picture_raster, picture_viewing_space,
-    video_edit_locked,
+    PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_preview_quality, picture_pull, picture_raster,
+    picture_viewing_space, video_edit_locked,
 };
+pub use view::{secondary_timecode_rate, timecode_at_rate};
 pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]

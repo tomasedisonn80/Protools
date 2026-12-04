@@ -57,6 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
             super::clip_groups::make
         ),
         cmd!("clip.ungroup", "Ungroup", ["Clip"], Some("Cmd+Alt+U"), "{clips?}", has_selection, super::clip_groups::ungroup),
+        cmd!("clip.trim_group", "Trim Clip Group", [], None, "{clip, edge: start|end, to: position}", always, super::clip_groups::trim::apply),
         cmd!("clip.ungroup_all", "Ungroup All", ["Clip"], None, "{}", always, super::clip_groups::ungroup_all),
         cmd!(
             "clip.loop",

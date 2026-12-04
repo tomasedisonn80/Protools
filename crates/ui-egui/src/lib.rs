@@ -139,6 +139,11 @@ pub struct UiState {
     pub default_dynamics: Option<String>,
     /// Grouping for the plugin browser in an audio insert menu.
     pub plugin_menu_organization: preferences::PluginMenuOrganization,
+    /// Monitor trim and stereo downmix to use when creating a session.
+    pub renderer_monitor_default: soundcraft_model::renderer_monitor::Profile,
+    /// Named, portable monitor profiles available to every project on this desktop.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub renderer_monitor_presets: std::collections::BTreeMap<String, soundcraft_model::renderer_monitor::Profile>,
     /// Saved mix link patterns shared by the new and existing group dialogs.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub group_link_presets: std::collections::BTreeMap<String, dialogs::GroupLinkPreset>,
@@ -301,6 +306,8 @@ pub struct UiState {
     pub workspace_asset_ratings: WorkspaceAssetRatings,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub workspace_library_roots: BTreeSet<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub workspace_transfer_only_roots: BTreeSet<std::path::PathBuf>,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -325,6 +332,8 @@ impl Default for UiState {
             default_eq: None,
             default_dynamics: None,
             plugin_menu_organization: preferences::PluginMenuOrganization::default(),
+            renderer_monitor_default: Default::default(),
+            renderer_monitor_presets: Default::default(),
             group_link_presets: Default::default(),
             session_locations: Vec::new(),
             session_templates: Default::default(),
@@ -439,6 +448,7 @@ impl Default for UiState {
             workspace_asset_favorites: WorkspaceAssetFavorites::default(),
             workspace_asset_ratings: WorkspaceAssetRatings::default(),
             workspace_library_roots: BTreeSet::new(),
+            workspace_transfer_only_roots: BTreeSet::new(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,

@@ -107,3 +107,27 @@ pub fn set_drum_round_robin(insert: &mut Insert, note: u8, enabled: bool) {
         insert.params.remove(&key);
     }
 }
+
+const DELAY_PREFIX: &str = "drum_delay_send.";
+
+pub fn drum_delay_sends(insert: &Insert) -> [u8; 128] {
+    use std::ops::Bound::{Included, Unbounded};
+    let mut levels = [0; 128];
+    if insert.plugin == DRUM_SYNTH_ID {
+        for (key, &value) in insert.params.range::<str, _>((Included(DELAY_PREFIX), Unbounded)).take_while(|(key, _)| key.starts_with(DELAY_PREFIX)) {
+            if let Some(note) = key.strip_prefix(DELAY_PREFIX).and_then(|note| digits(note, 3, 0..=127)) {
+                levels[usize::from(note)] = value.round().clamp(0.0, 100.0) as u8;
+            }
+        }
+    }
+    levels
+}
+
+pub fn set_drum_delay_send(insert: &mut Insert, note: u8, amount: u8) {
+    let key = format!("{DELAY_PREFIX}{note:03}");
+    if amount == 0 {
+        insert.params.remove(&key);
+    } else {
+        insert.params.insert(key, f32::from(amount.min(100)));
+    }
+}

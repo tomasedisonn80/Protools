@@ -14,8 +14,8 @@ pub use cache::{WorkspaceFileVersion, inspect_cached_workspace_waveform};
 mod catalog;
 pub(crate) use catalog::create_workspace_catalog_snapshot;
 pub use catalog::{
-    CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogTagQuery, WorkspaceCatalog, create_workspace_catalog, edit_workspace_catalog,
-    open_workspace_catalog, parse_catalog_tags,
+    CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogTagQuery, WorkspaceCatalog, collect_workspace_catalog, create_workspace_catalog,
+    edit_workspace_catalog, open_workspace_catalog, parse_catalog_tags,
 };
 mod placeholder;
 pub use placeholder::{CatalogPlaceholder, place_catalog_placeholder};

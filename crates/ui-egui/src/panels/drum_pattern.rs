@@ -5,6 +5,7 @@ use soundcraft_model::{Insert, TrackId, drum_pattern};
 
 const COMMAND: &str = "mix.drum_pattern";
 const EXPORT: &str = "file.export_drum_pattern";
+const EXPORT_AUDIO: &str = "file.export_drum_pattern_audio";
 
 pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert) {
     egui::CollapsingHeader::new(text("Step Sequencer")).show(ui, |ui| {
@@ -44,6 +45,19 @@ fn draw_export(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId) {
             match crate::dialogs::unicode(&path) {
                 Ok(path) => {
                     let _ = app.run(EXPORT, json!({"track":track,"path":path,"bars":bars}));
+                }
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+        let audio = ui.add_enabled(app.services.pick_folder.is_some(), egui::Button::new(text("Export Lane Audio…")));
+        if audio.clicked()
+            && let Some(directory) = app.services.pick_folder.as_ref().and_then(|pick| pick(std::path::Path::new(".")))
+        {
+            match crate::dialogs::unicode(&directory) {
+                Ok(directory) => {
+                    if app.run(EXPORT_AUDIO, json!({"track":track,"dir":directory,"bars":bars})).is_ok() {
+                        app.ui.status = text("Pattern lane audio exported.").into();
+                    }
                 }
                 Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
             }
