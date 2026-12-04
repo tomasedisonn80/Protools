@@ -14,6 +14,11 @@
 //!   advertised layout (2.0 once the host set the offline render mode through `clap.render`), -1.0
 //!   when they do not.
 //!
+//! - `org.soundcraft.test.offline-effect`: original stereo gain and sample delay for offline tests.
+//!   Mode B rejects a block that starts with a negative trigger. Mode C switches delay length.
+//! - `org.soundcraft.test.refuse-offline`: shares the gain controls and explicitly declines
+//!   offline rendering when the host sets render mode.
+//!
 //! The gain plugin also implements `clap.state` (gain and mode as two little-endian f64s) and a
 //! floating-only `clap.gui` without a real window: showing it "edits" the gain to 0.25 in the GUI,
 //! reported as an output parameter event by the next `process`.
@@ -24,18 +29,18 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::gui::*;
-use clap_sys::ext::state::*;
-use clap_sys::stream::*;
 use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::render::*;
+use clap_sys::ext::state::*;
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
 use clap_sys::plugin::*;
 use clap_sys::process::*;
+use clap_sys::stream::*;
 use clap_sys::version::CLAP_VERSION;
 use std::ffi::{CStr, c_char, c_void};
 
@@ -79,6 +84,11 @@ static GAIN_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
     features: GAIN_FEATURES.0.as_ptr(),
 };
 
+static OFFLINE_DESC: clap_plugin_descriptor =
+    clap_plugin_descriptor { id: c"org.soundcraft.test.offline-effect".as_ptr(), name: c"Fixture Offline Effect".as_ptr(), ..GAIN_DESC };
+static REFUSE_DESC: clap_plugin_descriptor =
+    clap_plugin_descriptor { id: c"org.soundcraft.test.refuse-offline".as_ptr(), name: c"Fixture Refuses Offline".as_ptr(), ..GAIN_DESC };
+
 static SYNTH_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
     clap_version: CLAP_VERSION,
     id: c"org.soundcraft.test.synth".as_ptr(),
@@ -113,8 +123,12 @@ struct Fx {
     gui_thread: Option<std::thread::ThreadId>,
     gui_visible: bool,
     gui_edit_pending: bool,
-    /// `clap.render` set the offline mode (wide fixtures only).
+    /// `clap.render` set the offline mode.
     offline: bool,
+    delayed_effect: bool,
+    refuses_offline: bool,
+    delay: [[f32; 16]; 2],
+    delay_pos: usize,
 }
 
 unsafe fn fx<'a>(p: *const clap_plugin) -> &'a mut Fx {
@@ -154,6 +168,8 @@ unsafe extern "C" fn activate(p: *const clap_plugin, sr: f64, min: u32, max: u32
     }
     f.active = true;
     f.latency = latency_for(f.mode);
+    f.delay.fill([0.0; 16]);
+    f.delay_pos = 0;
     true
 }
 
@@ -212,9 +228,7 @@ fn apply(f: &mut Fx, h: &clap_event_header) {
 
 /// Fill every output channel with `fit` when all ports have the wide layout, else -1.0.
 unsafe fn fill_wide(pr: &clap_process, ports: u32, channels: u32, n: usize, fit: f32) {
-    let fits = |bufs: *const clap_audio_buffer, n: u32| {
-        n == ports && (0..n as usize).all(|i| unsafe { &*bufs.add(i) }.channel_count == channels)
-    };
+    let fits = |bufs: *const clap_audio_buffer, n: u32| n == ports && (0..n as usize).all(|i| unsafe { &*bufs.add(i) }.channel_count == channels);
     let ok = fits(pr.audio_inputs, pr.audio_inputs_count) && fits(pr.audio_outputs, pr.audio_outputs_count);
     if pr.audio_outputs_count > 0 {
         let out = unsafe { &*pr.audio_outputs };
@@ -296,6 +310,9 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
         f.gain = 0.25;
         unsafe { push_gui_edit(pr) };
     }
+    if f.delayed_effect && !f.offline {
+        return CLAP_PROCESS_ERROR;
+    }
     let mut next = 0u32;
     let mut last_time = 0u32;
     for i in 0..n {
@@ -315,11 +332,21 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
             let v = match input {
                 Some(inp) => {
                     let x = unsafe { *(*inp.data32.add(c.min(inp.channel_count as usize - 1))).add(i) };
-                    x * f.gain as f32
+                    if f.delayed_effect {
+                        if f.mode == 1.0 && i == 0 && x < -0.9 {
+                            return CLAP_PROCESS_ERROR;
+                        }
+                        std::mem::replace(&mut f.delay[c][f.delay_pos], x * f.gain as f32)
+                    } else {
+                        x * f.gain as f32
+                    }
                 }
                 None => f.level as f32,
             };
             unsafe { *o.add(i) = v };
+        }
+        if f.delayed_effect {
+            f.delay_pos = (f.delay_pos + 1) % f.latency as usize;
         }
     }
     if latency_for(f.mode) != f.latency && !f.restart_wanted {
@@ -575,7 +602,11 @@ unsafe extern "C" fn render_hard_realtime(_p: *const clap_plugin) -> bool {
 }
 
 unsafe extern "C" fn render_set(p: *const clap_plugin, mode: clap_plugin_render_mode) -> bool {
-    unsafe { fx(p) }.offline = mode == CLAP_RENDER_OFFLINE;
+    let f = unsafe { fx(p) };
+    if f.refuses_offline && mode == CLAP_RENDER_OFFLINE {
+        return false;
+    }
+    f.offline = mode == CLAP_RENDER_OFFLINE;
     true
 }
 
@@ -596,7 +627,10 @@ unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> 
         &STATE as *const _ as *const c_void
     } else if id == CLAP_EXT_GUI && !synth {
         &GUI as *const _ as *const c_void
-    } else if id == CLAP_EXT_RENDER && unsafe { fx(p) }.wide.is_some() {
+    } else if id == CLAP_EXT_RENDER && {
+        let f = unsafe { fx(p) };
+        f.wide.is_some() || f.delayed_effect || f.refuses_offline
+    } {
         &RENDER as *const _ as *const c_void
     } else {
         std::ptr::null()
@@ -621,7 +655,7 @@ unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
 // ---- factory + entry ----
 
 unsafe extern "C" fn factory_count(_f: *const clap_plugin_factory) -> u32 {
-    5
+    7
 }
 
 unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
@@ -631,6 +665,8 @@ unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *co
         2 => &WIDE16_DESC,
         3 => &WIDE17_DESC,
         4 => &WIDE65_DESC,
+        5 => &OFFLINE_DESC,
+        6 => &REFUSE_DESC,
         _ => std::ptr::null(),
     }
 }
@@ -647,6 +683,10 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         (&WIDE17_DESC as *const _, false, Some((17, 2)))
     } else if id == c"org.soundcraft.test.wide65ch" {
         (&WIDE65_DESC as *const _, false, Some((1, 65)))
+    } else if id == c"org.soundcraft.test.offline-effect" {
+        (&OFFLINE_DESC as *const _, false, None)
+    } else if id == c"org.soundcraft.test.refuse-offline" {
+        (&REFUSE_DESC as *const _, false, None)
     } else {
         return std::ptr::null();
     };
@@ -681,6 +721,10 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         gui_visible: false,
         gui_edit_pending: false,
         offline: false,
+        delayed_effect: id == c"org.soundcraft.test.offline-effect",
+        refuses_offline: id == c"org.soundcraft.test.refuse-offline",
+        delay: [[0.0; 16]; 2],
+        delay_pos: 0,
     });
     let raw = Box::into_raw(b);
     unsafe {

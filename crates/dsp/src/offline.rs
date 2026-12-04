@@ -817,30 +817,78 @@ pub fn apply_plugin_with_tail(ch: &[Vec<f32>], plugin: &mut dyn Plugin, sample_r
     render(ch, plugin, sample_rate, (len + tail).min(MAX_OFFLINE_SAMPLES))
 }
 
+const PLUGIN_BLOCK: usize = 1024;
+
 fn render(ch: &[Vec<f32>], plugin: &mut dyn Plugin, sample_rate: f32, out_len: usize) -> Vec<Vec<f32>> {
-    const BLOCK: usize = 1024;
-    let sr = sane_sr(sample_rate);
-    let channels = ch.len();
-    plugin.prepare(sr, BLOCK, channels);
+    plugin.prepare(sane_sr(sample_rate), PLUGIN_BLOCK, ch.len());
     plugin.reset();
-    let lat = plugin.latency().min(MAX_OFFLINE_SAMPLES);
+    let latency = plugin.latency().min(MAX_OFFLINE_SAMPLES);
+    render_pass(ch, plugin, out_len, latency, false).unwrap_or_default()
+}
+
+/// Renders a hosted effect without changing the input. Reports preparation, channel, processing
+/// and latency failures rather than silently using unprocessed or misaligned audio.
+pub fn render_hosted_effect(
+    ch: &[Vec<f32>],
+    plugin: &mut dyn Plugin,
+    params: &[(String, f32)],
+    sample_rate: f32,
+    max_latency: usize,
+) -> Result<Vec<Vec<f32>>, &'static str> {
+    plugin.request_offline_render()?;
+    let len = max_len(ch);
+    let channels = ch.len();
+    for _ in 0..4 {
+        plugin.prepare(sane_sr(sample_rate), PLUGIN_BLOCK, channels);
+        if !plugin.prepared_for_channel_width(channels) {
+            return Err("the plugin refused offline preparation or cannot process the selected channel layout");
+        }
+        plugin.reset();
+        for (id, value) in params {
+            if !plugin.set_param(id, *value) {
+                return Err("the plugin refused a parameter");
+            }
+        }
+        let latency = plugin.latency();
+        if latency > max_latency {
+            return Err("the plugin's latency exceeds the supported limit");
+        }
+        match render_pass(ch, plugin, len, latency, true) {
+            Ok(output) => return Ok(output),
+            Err(RenderError::LatencyChanged) => {}
+            Err(RenderError::Processing) => return Err("the plugin failed while processing offline audio"),
+        }
+    }
+    Err("the plugin's latency did not settle during offline rendering")
+}
+
+enum RenderError {
+    LatencyChanged,
+    Processing,
+}
+
+fn render_pass(ch: &[Vec<f32>], plugin: &mut dyn Plugin, out_len: usize, latency: usize, checked: bool) -> Result<Vec<Vec<f32>>, RenderError> {
+    let channels = ch.len();
     let mut out: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; out_len]).collect();
-    let mut scratch: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; BLOCK]).collect();
-    let total = out_len + lat;
+    let mut scratch: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; PLUGIN_BLOCK]).collect();
+    let total = out_len + latency;
     let mut done = 0usize;
     while done < total {
-        let n = BLOCK.min(total - done);
+        let n = PLUGIN_BLOCK.min(total - done);
         for (s, c) in scratch.iter_mut().zip(ch) {
             for (i, v) in s.iter_mut().enumerate() {
                 *v = if i < n { c.get(done + i).copied().unwrap_or(0.0) } else { 0.0 };
             }
         }
         plugin.process(&mut scratch, n);
+        if checked {
+            verify_hosted_block(plugin, &scratch, n, latency)?;
+        }
         for (s, o) in scratch.iter().zip(out.iter_mut()) {
             for (i, v) in s.iter().take(n).enumerate() {
                 let idx = done + i;
-                if idx >= lat
-                    && let Some(d) = o.get_mut(idx - lat)
+                if idx >= latency
+                    && let Some(d) = o.get_mut(idx - latency)
                 {
                     *d = if v.is_finite() { *v } else { 0.0 };
                 }
@@ -848,7 +896,21 @@ fn render(ch: &[Vec<f32>], plugin: &mut dyn Plugin, sample_rate: f32, out_len: u
         }
         done += n;
     }
-    out
+    Ok(out)
+}
+
+fn verify_hosted_block(plugin: &mut dyn Plugin, scratch: &[Vec<f32>], frames: usize, latency: usize) -> Result<(), RenderError> {
+    if plugin.process_failed() || scratch.iter().any(|channel| channel.iter().take(frames).any(|v| !v.is_finite())) {
+        return Err(RenderError::Processing);
+    }
+    plugin.idle();
+    if !plugin.prepared_for_channel_width(scratch.len()) {
+        return Err(RenderError::Processing);
+    }
+    if plugin.latency() != latency {
+        return Err(RenderError::LatencyChanged);
+    }
+    Ok(())
 }
 
 /// Peak level of the buffers in dBFS (-144 for silence).

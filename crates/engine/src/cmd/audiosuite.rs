@@ -18,7 +18,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "AudioSuite Process",
             [],
             None,
-            "{process: <built-in plugin id (engine.plugins)> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
+            "{process: <effect id from engine.plugins, engine.clap_plugins or engine.vst3_plugins> | normalize | reverse | invert | gain | duplicate | time_stretch | pitch_shift | varispeed | speed_ramp | signal_generator, params?: {..}, clips?, tracks?, start?, end?, handle_seconds?: 0..60, use_in_playlist?: bool, continuous?: bool} — continuous=true renders the exact edit range on each selected audio track; use_in_playlist=false returns processed source IDs without placing clips; handles retain processed audio beyond the selected clips for length-preserving effects; signal_generator fills start..end (default: the selection) on each selected audio track; speed_ramp takes change (0 slow down, 1 speed up), selection (0 fit to, 1 extend) and fades (1 on, 0 off)",
             has_selection,
             process
         ),
@@ -109,6 +109,27 @@ fn frame_limit(name: &str, ratio: f64, semitones: f32, sr: f64, to: u32, selecti
     }
 }
 
+fn render_parameters(p: &Value, hosted: bool) -> Result<Vec<(String, f32)>> {
+    let Some(params) = p.get("params") else { return Ok(Vec::new()) };
+    let Some(values) = params.as_object() else {
+        return if hosted { Err(bad("audiosuite.process", "`params` must be an object")) } else { Ok(Vec::new()) };
+    };
+    let mut result = Vec::new();
+    for (id, value) in values {
+        if let Some(value) = value.as_f64().filter(|value| value.is_finite()) {
+            let value = value as f32;
+            if value.is_finite() || !hosted {
+                result.push((id.clone(), value));
+                continue;
+            }
+        }
+        if hosted {
+            return Err(bad("audiosuite.process", format!("parameter `{id}` must be a finite number")));
+        }
+    }
+    Ok(result)
+}
+
 /// Process each target clip's audio into a new source, optionally using it in the playlist.
 fn process(e: &mut Engine, p: &Value) -> Result<Value> {
     process_with_budget(e, p, soundcraft_mix::MAX_RENDER_SAMPLES)
@@ -118,11 +139,8 @@ fn process(e: &mut Engine, p: &Value) -> Result<Value> {
 /// session snapshot with a smaller budget because its results are temporary.
 fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Result<Value> {
     let name = str_param(p, "process").or_else(|| str_param(p, "plugin")).ok_or_else(|| bad("audiosuite.process", "`process` required"))?.to_string();
-    let params: Vec<(String, f32)> = p
-        .get("params")
-        .and_then(Value::as_object)
-        .map(|o| o.iter().filter_map(|(k, v)| v.as_f64().filter(|x| x.is_finite()).map(|x| (k.clone(), x as f32))).collect())
-        .unwrap_or_default();
+    let hosted = soundcraft_mix::is_third_party(&name);
+    let params = render_parameters(p, hosted)?;
     let get = |k: &str, d: f32| params.iter().find(|(n, _)| n == k).map_or(d, |(_, v)| *v);
     let known = soundcraft_dsp::plugin_info(&name).is_some()
         || matches!(
@@ -138,10 +156,7 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
                 | "speed_ramp"
                 | "dc_offset_removal"
         );
-    if !known && soundcraft_mix::is_third_party(&name) {
-        return Err(bad("audiosuite.process", format!("`{name}` is a hosted plugin; AudioSuite runs built-in plugins only (engine.plugins)")));
-    }
-    if !known {
+    if !known && !hosted {
         return Err(bad("audiosuite.process", format!("unknown process `{name}`")));
     }
     let use_in_playlist = match p.get("use_in_playlist") {
@@ -194,6 +209,7 @@ fn process_with_budget(e: &mut Engine, p: &Value, sample_budget: usize) -> Resul
             "pitch_shift" => soundcraft_dsp::offline::pitch_shift(&audio, semitones, srf),
             "varispeed" => soundcraft_dsp::offline::resample(&audio, sr.hz(), to),
             "speed_ramp" => soundcraft_dsp::offline::speed_ramp(&audio, change, selection, fades),
+            plugin if hosted => apply_hosted(plugin, &params, &audio, srf)?,
             plugin => {
                 apply(plugin, &params, &mut audio, srf)?;
                 audio
@@ -439,6 +455,27 @@ fn apply(id: &str, params: &[(String, f32)], audio: &mut [Vec<f32>], srf: f32) -
     Ok(())
 }
 
+fn apply_hosted(id: &str, params: &[(String, f32)], audio: &[Vec<f32>], rate: f32) -> Result<Vec<Vec<f32>>> {
+    let err = |reason: &str| bad("audiosuite.process", format!("`{id}`: {reason}"));
+    let mut plugin = if id.starts_with(soundcraft_clap_host::ID_PREFIX) {
+        soundcraft_clap_host::instantiate(id).map_err(|cause| err(&cause.to_string()))?
+    } else if id.starts_with(soundcraft_vst3_host::ID_PREFIX) {
+        soundcraft_vst3_host::instantiate(id).map_err(|cause| err(&cause.to_string()))?
+    } else {
+        return Err(err("Audio Units are unavailable for offline effects"));
+    };
+    if plugin.info().is_instrument {
+        return Err(err("offline processing requires an audio effect"));
+    }
+    for (param, _) in params {
+        if plugin.info().param(param).is_none() {
+            return Err(err(&format!("unknown parameter `{param}`")));
+        }
+    }
+    soundcraft_dsp::offline::render_hosted_effect(audio, plugin.as_mut(), params, rate, soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES as usize)
+        .map_err(err)
+}
+
 fn short(n: &str) -> String {
     let s: String = n.split('_').map(|w| w.chars().take(4).collect::<String>()).collect::<Vec<_>>().join("");
     s.chars().take(8).collect()
@@ -465,14 +502,13 @@ mod tests {
     }
 
     #[test]
-    fn hosted_plugin_ids_are_refused_with_the_reason() {
+    fn unavailable_hosted_plugins_are_refused_with_the_reason() {
         let (mut e, id) = gained_clip();
         for plugin in ["clap:com.example.reverb", "vst3:00112233445566778899AABBCCDDEEFF", "au:aufx:dely:appl"] {
             let err = e.execute("audiosuite.process", &json!({"process": plugin, "clips": [id.0]})).unwrap_err().to_string();
-            assert!(err.contains("built-in"), "{plugin}: {err}");
+            assert!(err.contains(plugin), "{plugin}: {err}");
+            assert!(err.contains("plugin") || err.contains("offline effects"), "{err}");
         }
-        let spec = specs().into_iter().find(|s| s.id == "audiosuite.process").unwrap();
-        assert!(spec.params.contains("<built-in plugin id"), "the help says which ids it takes: {}", spec.params);
     }
 
     #[test]

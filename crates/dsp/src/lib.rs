@@ -210,6 +210,15 @@ pub trait Plugin: Send {
     /// use better algorithms then, or wait for what they load instead of playing on without it.
     /// Called before `prepare`; plugins are realtime until told otherwise.
     fn set_offline(&mut self, _offline: bool) {}
+    /// Select offline mode for an effect render that must fail if the plugin refuses.
+    fn request_offline_render(&mut self) -> Result<(), &'static str> {
+        self.set_offline(true);
+        Ok(())
+    }
+    /// Whether the most recent block was rejected by the host or processor.
+    fn process_failed(&self) -> bool {
+        false
+    }
     fn reset(&mut self);
     /// Sets a parameter (clamped into range; NaN becomes the default). `false` if `id` is unknown.
     fn set_param(&mut self, id: &str, value: f32) -> bool;

@@ -405,6 +405,7 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                 }
                                 if root.path == "AudioSuite" {
                                     ui.separator();
+                                    crate::dialogs::hosted_effect_menu(app, ui);
                                     ui.label(
                                         egui::RichText::new(crate::localization::text("Processes selected clips offline")).small().color(t.text_dim),
                                     );

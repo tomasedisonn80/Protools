@@ -44,6 +44,7 @@ pub struct ClapPlugin {
     held: [bool; 128],
     channels: usize,
     max_block: usize,
+    process_failed: bool,
     latency: usize,
     /// What the last `prepare` was asked for, to restart the plugin the same way.
     prepared: Option<(f32, usize, usize)>,
@@ -70,6 +71,7 @@ impl ClapPlugin {
             held: [false; 128],
             channels: 2,
             max_block: 0,
+            process_failed: false,
             latency: 0,
             prepared: None,
             steady: 0,
@@ -290,6 +292,10 @@ impl Plugin for ClapPlugin {
         self.inst.set_render_mode(offline);
     }
 
+    fn request_offline_render(&mut self) -> Result<(), &'static str> {
+        self.inst.request_offline_render()
+    }
+
     fn reset(&mut self) {
         self.inst.reset();
         // Keep pending releases and release whatever is still held: CLAP asks `reset` to kill
@@ -320,6 +326,7 @@ impl Plugin for ClapPlugin {
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        self.process_failed = false;
         if !self.inst.is_active() || self.max_block == 0 {
             return;
         }
@@ -360,11 +367,18 @@ impl Plugin for ClapPlugin {
                 (Ok(_), Some(p)) => {
                     read_output(&self.outputs, p, io, ch, (start, n));
                 }
-                (Err(e), _) => log::debug!("{}: {e}", self.info.id),
+                (Err(e), _) => {
+                    self.process_failed = true;
+                    log::debug!("{}: {e}", self.info.id);
+                }
                 _ => {}
             }
             start += n;
         }
+    }
+
+    fn process_failed(&self) -> bool {
+        self.process_failed
     }
 
     fn latency(&self) -> usize {

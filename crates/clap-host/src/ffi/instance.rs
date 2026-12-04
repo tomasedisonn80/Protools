@@ -170,6 +170,21 @@ impl Instance {
         unsafe { set(self.plugin, mode) }
     }
 
+    /// Rejects an explicit realtime requirement or refusal. Without the extension CLAP uses
+    /// its ordinary process function and supports loading without a render-mode notification.
+    pub fn request_offline_render(&self) -> Result<(), &'static str> {
+        // SAFETY: the extension pointer, when non-null, refers to the plugin's render vtable.
+        let Some(render) = (unsafe { self.render.as_ref() }) else { return Ok(()) };
+        // SAFETY: the plugin is alive and the caller owns its main-thread instance.
+        if render.has_hard_realtime_requirement.is_some_and(|requires| unsafe { requires(self.plugin) }) {
+            return Err("the plugin requires realtime processing");
+        }
+        if render.set.is_some() && !self.set_render_mode(true) {
+            return Err("the plugin refused offline mode");
+        }
+        Ok(())
+    }
+
     /// Runs `on_main_thread` if the plugin asked for a callback.
     pub fn service_callback(&mut self) {
         if self.state.callback.swap(false, Ordering::Relaxed)

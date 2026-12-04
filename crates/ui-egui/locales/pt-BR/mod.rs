@@ -29,6 +29,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Move Earlier" => "Mover para cima",
         "Move Later" => "Mover para baixo",
         "Remove the alternate playlist {name} from this track?" => "Remover a playlist alternativa {name} desta faixa?",
+        "Hosted Effects" => "Efeitos de plugins",
+        "No hosted effects found." => "Nenhum plugin de efeito encontrado.",
         "No audio output is available for audition." => "Não há saída de áudio disponível para a pré-escuta.",
         "Preview Bypass" => "Pré-escuta sem efeito",
         "Read Loudness History" => "Ler histórico de loudness",

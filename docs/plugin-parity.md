@@ -40,9 +40,10 @@ and trades more high-frequency noise for less low-frequency noise. Existing enab
 Shaping settings load as First Order. Digital silence passes through as silence.
 
 AudioSuite: every catalog AudioSuite leaf maps to one of our processes (`AUDIOSUITE` in
-`crates/ui-egui/src/menus.rs`), so the AudioSuite menu is 100 % present. Depth: no preview,
-handles, "clip by clip / entire selection" and multi-input modes beyond the basics; hosted
-plugins can't be used offline as AudioSuite yet.
+`crates/ui-egui/src/menus.rs`), so the AudioSuite menu is 100 % present. AudioSuite previews and
+renders compatible CLAP and VST3 effects from **Hosted Effects**. For automation, pass the
+effect ID and parameter values to `audiosuite.process`. Render compensates for plug-in latency
+and reports refusals before committing an edit.
 
 Fidelity: **unmeasured.** Nothing compares a SoundCraft processor's frequency response, gain
 reduction curve or reverb tail with the Pro Tools equivalent (G-07 in [`gaps.md`](gaps.md)).

@@ -2024,3 +2024,5 @@ automation	trim	微调
 	Loudness window	响度时间窗
 	Peak {db:.1} dBTP at {time:.2} s	真峰值 {db:.1} dBTP，位于 {time:.2} 秒
 	{time:.2} s · {value:.1} {unit}	{time:.2} 秒 · {value:.1} {unit}
+	Hosted Effects	第三方效果器
+	No hosted effects found.	未找到第三方效果器。

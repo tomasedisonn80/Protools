@@ -54,6 +54,7 @@ pub struct Vst3Plugin {
     held: [bool; 128],
     channels: usize,
     max_block: usize,
+    process_failed: bool,
     latency: usize,
     tail: usize,
     position: i64,
@@ -100,6 +101,7 @@ impl Vst3Plugin {
             held: [false; 128],
             channels: 2,
             max_block: 0,
+            process_failed: false,
             latency: 0,
             tail: 0,
             position: 0,
@@ -303,6 +305,7 @@ impl Plugin for Vst3Plugin {
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        self.process_failed = false;
         if !self.inst.is_active() || self.max_block == 0 {
             return;
         }
@@ -352,12 +355,19 @@ impl Plugin for Vst3Plugin {
                 Ok(()) if self.has_output => {
                     read_output(&self.outputs, 0, io, ch, (start, n));
                 }
-                Err(e) => log::debug!("{}: {e}", self.info.id),
+                Err(e) => {
+                    self.process_failed = true;
+                    log::debug!("{}: {e}", self.info.id);
+                }
                 _ => {}
             }
             start += n;
         }
         self.controls.clear();
+    }
+
+    fn process_failed(&self) -> bool {
+        self.process_failed
     }
 
     fn latency(&self) -> usize {

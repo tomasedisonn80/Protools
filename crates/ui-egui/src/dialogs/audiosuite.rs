@@ -15,16 +15,18 @@ pub(crate) fn audiosuite_window_id() -> egui::Id {
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
     let mut open = true;
-    let title = soundcraft_dsp::plugin_info(&process).map_or_else(|| process.replace('_', " "), |p| p.name.to_string());
+    let info = crate::mix_window::plugin_info(&process);
+    let hosted = soundcraft_mix::is_third_party(&process);
+    let title = info.map_or_else(|| process.replace('_', " "), |p| p.name.to_string());
     egui::Window::new(format!("AudioSuite · {title}")).id(audiosuite_window_id()).open(&mut open).default_width(360.0).show(ctx, |ui| {
         let key = egui::Id::unique(("as_params", process.clone()));
         let mut params: std::collections::BTreeMap<String, f32> = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_default();
-        if let Some(info) = soundcraft_dsp::plugin_info(&process) {
+        if let Some(info) = info {
             for p in info.params {
                 let v = params.entry(p.id.to_string()).or_insert(p.default);
                 let mut wide = f64::from(*v);
                 crate::widgets::FineSlider::new(&mut wide, f64::from(p.min)..=f64::from(p.max))
-                    .text(crate::localization::text(p.name))
+                    .text(if hosted { p.name } else { crate::localization::text(p.name) })
                     .default_value(f64::from(p.default))
                     .show(ui);
                 *v = wide as f32;
@@ -141,6 +143,44 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             player.stop_offline_preview();
         }
     }
+}
+
+pub(crate) fn hosted_effect_menu(app: &mut SoundApp, ui: &mut egui::Ui) {
+    ui.menu_button(crate::localization::text("Hosted Effects"), |ui| {
+        ui.horizontal(|ui| {
+            if ui.button(crate::localization::text("Scan CLAP")).clicked() {
+                let _ = app.run("engine.clap_plugins", json!({"rescan": true}));
+            }
+            if ui.button(crate::localization::text("Scan VST3")).clicked() {
+                let _ = app.run("engine.vst3_plugins", json!({"rescan": true}));
+            }
+        });
+        let clap = soundcraft_clap_host::cached().unwrap_or_default();
+        let vst3 = soundcraft_vst3_host::cached().unwrap_or_default();
+        let mut effects = clap
+            .into_iter()
+            .filter(|plugin| !plugin.is_instrument)
+            .map(|plugin| (plugin.name, plugin.id, "CLAP"))
+            .chain(vst3.into_iter().filter(|plugin| !plugin.is_instrument).map(|plugin| (plugin.name, plugin.id, "VST3")))
+            .collect::<Vec<_>>();
+        effects.sort_by(|a, b| a.0.cmp(&b.0));
+        if effects.is_empty() {
+            ui.label(crate::localization::text("No hosted effects found."));
+        }
+        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+            for (name, id, format) in effects {
+                if ui.button(format!("{name} · {format}")).clicked() {
+                    if app.ui.audiosuite.as_deref() != Some(id.as_str())
+                        && let Some(player) = &app.player
+                    {
+                        player.stop_offline_preview();
+                    }
+                    app.ui.audiosuite = Some(id);
+                    ui.close();
+                }
+            }
+        });
+    });
 }
 
 #[cfg(test)]
