@@ -2890,3 +2890,6 @@ edit	Replace with Matching Alternate Take	替换为匹配的备用演奏
 edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
 	Pad Output	打击垫输出
 	Main Kit	鼓组主输出
+	Formant Shifter	共振峰移位器
+	Formant Shift	共振峰移位
+	Formant	共振峰

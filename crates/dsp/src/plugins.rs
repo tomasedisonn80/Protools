@@ -5,6 +5,7 @@ pub mod convolution;
 pub mod drums;
 pub mod dynamics;
 pub mod eq;
+pub mod formant;
 pub mod freq_shifter;
 pub mod harmonic;
 pub mod modulation;
@@ -42,6 +43,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &harmonic::RECT_INFO,
     &harmonic::SUB_INFO,
     &pitch::PITCH_INFO,
+    &formant::FORMANT_INFO,
     &utility::SHIFT_INFO,
     &utility::GAIN_INFO,
     &utility::TRIM_INFO,
@@ -80,6 +82,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "rectifier" => Box::new(harmonic::Rectifier::new()),
         "subharmonic" => Box::new(harmonic::SubHarmonic::new()),
         "pitch_shifter" => Box::new(pitch::PitchShifter::new()),
+        "formant_shifter" => Box::new(formant::FormantShifter::new()),
         "time_shift" => Box::new(utility::TimeShift::new()),
         "gain" => Box::new(utility::Gain::new()),
         "trim" => Box::new(utility::Trim::new()),

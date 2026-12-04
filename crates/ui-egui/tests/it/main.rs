@@ -35,6 +35,7 @@ mod elastic_analysis;
 mod elastic_copy;
 mod elastic_track_default;
 mod focused_dialog_buttons;
+mod formant_shift;
 mod folder_overview;
 mod group_dialog;
 mod hide_floating;
