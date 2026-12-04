@@ -178,9 +178,24 @@ fn renderer_input_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn renderer_link_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let actions = app.renderer_link.show(ui, app.engine.session(), app.engine.transport.playing);
+    if let Some(inputs) = actions.import
+        && let Ok(report) = app.run("setup.import_renderer_inputs", json!({"inputs":inputs}))
+    {
+        app.renderer_link.record_import(&report);
+    }
+    for positions in actions.positions.chunks(256) {
+        let _ = app.engine.execute_merged("automation.record_renderer_motion", &json!({"positions":positions}), "renderer-motion");
+    }
+}
+
 fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.extra.show_renderer;
     if !open {
+        #[cfg(not(target_arch = "wasm32"))]
+        app.renderer_link.disarm_motion();
         return;
     }
     let t = Tokens::current();
@@ -193,7 +208,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .iter()
         .filter(|tr| tr.kind != TrackKind::Master && is_object(&app.engine.session().edit, tr.id))
         .map(|tr| {
-            let sp = tr.mixer.surround.unwrap_or_default();
+            let sp = soundcraft_model::surround_automation::SurroundLane::read_position(tr, &app.engine.session().edit, app.position());
             let mode = HeightMode::read(&app.engine.session().edit, tr.id);
             let extent = ObjectPresentation::read(&app.engine.session().edit, tr.id).extent;
             renderer_scene::Object { name: tr.name.clone(), position: [sp.x, sp.y, mode.elevation(sp)], extent }
@@ -210,11 +225,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             renderer_monitor_controls(app, ui);
             renderer_input_controls(app, ui);
             #[cfg(not(target_arch = "wasm32"))]
-            if let Some(inputs) = app.renderer_link.show(ui, app.engine.session())
-                && let Ok(report) = app.run("setup.import_renderer_inputs", json!({"inputs":inputs}))
-            {
-                app.renderer_link.record_import(&report);
-            }
+            renderer_link_controls(app, ui);
             let side = ui.available_width().clamp(60.0, 360.0);
             let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             app.extra.renderer_view.paint(&ui.painter_at(rect), rect, fmt, &peaks, &objects);

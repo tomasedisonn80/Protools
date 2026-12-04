@@ -30,3 +30,11 @@ pub fn set_input(session: &mut Session, address: u16, bus: BusId) {
     session.edit.flags.retain(|flag| !flag.starts_with(&entry));
     session.edit.set_flag(&format!("{entry}{}", bus.0), true);
 }
+
+/// Sample-domain object coordinates sent by an enrolled renderer.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PositionUpdate {
+    pub address: u16,
+    pub sample: soundcraft_time::Samples,
+    pub position: [f32; 3],
+}

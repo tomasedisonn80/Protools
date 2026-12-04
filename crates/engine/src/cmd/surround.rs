@@ -12,6 +12,7 @@ mod glide;
 mod height_commit;
 mod object_presentation;
 mod renderer_inputs;
+mod renderer_motion;
 mod trajectory;
 mod spatial_cluster;
 
@@ -23,6 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
         divergence::spec(),
         glide::spec(),
         height_commit::spec(),
+        renderer_motion::spec(),
         cmd!(
             "mix.surround_pan",
             "Set Surround Pan",

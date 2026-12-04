@@ -297,3 +297,10 @@ The renderer can announce an `inputs` array in its hello response. Each entry ha
 zero is the bed. Positive addresses are objects. **Import Renderer Inputs** registers these
 paths in the session. A conflicting name or address is reported while independent inputs
 are imported. A matching input can be imported again without creating another path.
+
+While playback runs, **Record Renderer Motion** records addressed positions announced in
+a pong response. An optional `positions` array contains entries with integer `address`
+and `sample` fields and a `position` array holding left–right, front–back, and height.
+The sample index is relative to the project timeline. The first two coordinates range
+from −1 to 1 and height ranges from 0 to 1. Each writable track lane receives ordinary
+automation breakpoints at the announced times.

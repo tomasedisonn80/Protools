@@ -2630,3 +2630,4 @@ automation	trim	微调
 	Skipped renderer input {name} because its name or address is already used	已跳过渲染器输入 {name}，因为其名称或地址已被使用
 	Import rate: {rate} fps	导入帧率：{rate} fps
 	{width} × {height}	{width} × {height}
+	Record Renderer Motion	录制渲染器运动

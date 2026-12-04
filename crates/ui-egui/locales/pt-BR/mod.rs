@@ -3,6 +3,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
         "Import rate: {rate} fps" => "Taxa de importação de {rate} fps",
         "{width} × {height}" => "{width} × {height}",
+        "Record Renderer Motion" => "Gravar movimento do renderizador",
         "Step Number for Pad {note}" => "Número do passo do pad {note}",
         "Probability (%) for Pad {note}" => "Probabilidade (%) do pad {note}",
         "Pitch (semitones) for Pad {note}" => "Afinação (semitons) do pad {note}",

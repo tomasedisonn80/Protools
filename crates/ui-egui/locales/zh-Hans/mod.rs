@@ -1567,6 +1567,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Record (F12 or Cmd+Space)" => "录音（F12 或 Cmd+Space）",
         "Record Enable" => "启用录音",
         "Record Locks" => "录制锁定",
+        "Record Renderer Motion" => "录制渲染器运动",
         "Record enable for {}" => "{} 的录音启用",
         "Record multichannel takes as separate mono files" => "将多声道录音保存为独立的单声道文件",
         "Record on First MIDI Note" => "收到首个 MIDI 音符时开始录制",
