@@ -23,6 +23,7 @@ mod beat_anchors;
 pub mod clip_gain;
 mod conductor;
 pub mod console;
+pub mod drum_samples;
 pub mod freeze;
 pub mod multi_mono;
 

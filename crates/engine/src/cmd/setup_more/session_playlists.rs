@@ -15,7 +15,7 @@ pub(super) fn donor_source_ids(tracks: &[Track], clips: bool, inserts: bool, inc
         needed.extend(tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)));
     }
     if include_sampler {
-        needed.extend(tracks.iter().filter_map(|track| track.instrument.as_ref()?.sample));
+        needed.extend(tracks.iter().filter_map(|track| track.instrument.as_ref()).flat_map(soundcraft_model::drum_samples::instrument_sources));
     }
     needed.sort_unstable_by_key(|source| source.0);
     needed.dedup();

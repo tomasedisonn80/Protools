@@ -2416,3 +2416,13 @@ automation	trim	微调
 	Select one audio clip to load	选择一个要载入的音频片段
 	Edited clip loaded into the plug-in	已将编辑后的片段载入插件
 	Sample Input…	采样输入…
+	Pad MIDI Note	鼓垫 MIDI 音符
+	Load Pad Sample…	加载鼓垫采样…
+	Clear Pad Sample	清除鼓垫采样
+	Missing Sample	采样缺失
+	{name} · Sample Offline	{name} · 采样离线
+	Default Pad Sound	默认鼓垫声音
+	Load Drum Pad Sample	加载鼓垫采样
+	Clear Drum Pad Sample	清除鼓垫采样
+	Assign Session Sample…	分配工程采样…
+	No Available Samples	无可用采样

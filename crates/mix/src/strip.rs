@@ -78,6 +78,7 @@ pub(crate) struct Strip {
     pub(crate) frozen_input_delay: usize,
     /// The pool audio handed to the instrument with `set_sample` (sample-playing instruments).
     pub(crate) sample: Option<Arc<SourceAudio>>,
+    pub(crate) drum_samples: Vec<super::drum_samples::LoadedPad>,
     /// MIDI notes currently sounding on the instrument (pitch), for note-offs at stops/seek.
     pub(crate) held: Vec<u8>,
     /// Notes held by live MIDI input.
@@ -260,6 +261,7 @@ impl Strip {
             frozen_audio: None,
             frozen_input_delay: 0,
             sample: None,
+            drum_samples: Vec::new(),
             held: Vec::new(),
             live: LiveNotes::default(),
             mpe: ExpressionNotes::default(),

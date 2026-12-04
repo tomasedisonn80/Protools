@@ -103,6 +103,11 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         sample.hash(&mut h);
         // Which decoded audio it is, so new audio under the same id (another session) re-syncs.
         sample.and_then(|id| s.pool.get(id)).map(|a| Arc::as_ptr(a) as usize).hash(&mut h);
+        if let Some(instrument) = t.instrument.as_ref().filter(|i| i.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID) {
+            for (note, source) in soundcraft_model::drum_samples::drum_samples(instrument) {
+                (note, source, s.pool.get(source).map(Arc::as_ptr)).hash(&mut h);
+            }
+        }
     }
     for b in &s.busses {
         b.id.hash(&mut h);

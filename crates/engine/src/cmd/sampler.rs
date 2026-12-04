@@ -78,13 +78,7 @@ pub(crate) fn attach(e: &mut Engine, t: TrackId, name: &str, bytes: &[u8], path:
         return Err(bad(id, "only instrument tracks have a sampler"));
     }
     let info = soundcraft_dsp::plugin_info(SAMPLER).ok_or_else(|| bad(id, "the sampler is not available"))?;
-    let ext = Path::new(name).extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
-    let (file, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
-    if buf.frames() == 0 || buf.num_channels() == 0 {
-        return Err(EngineError::Io(format!("{name}: no audio")));
-    }
-    let buf = crate::io::at_rate(buf, e.session().sample_rate.hz(), MAX_SAMPLE_VALUES)
-        .map_err(|r| EngineError::Io(format!("{name}: {}", r.message("too long for a sample (ten minutes of 192 kHz stereo at most)"))))?;
+    let (file, buf) = decode_sample(e, name, bytes)?;
     let channels = buf.num_channels();
     let s = e.session_mut();
     let src = crate::io::add_source(s, name, buf, path, soundcraft_model::FileFormat::of(&file));
@@ -152,6 +146,18 @@ fn load_hosted_clip(e: &mut Engine, p: &Value) -> Result<Value> {
     let instrument = s.track_mut(target).and_then(|track| track.instrument.as_mut()).ok_or_else(|| bad(ID, "no instrument"))?;
     instrument.sample = Some(source);
     Ok(json!({"track": target, "source": source, "frames": frames}))
+}
+
+/// Decode and rate-convert an instrument sample before any edit.
+pub(super) fn decode_sample(e: &Engine, name: &str, bytes: &[u8]) -> Result<(craft_audio::AudioInfo, craft_audio::AudioBuffer)> {
+    let ext = Path::new(name).extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
+    let (file, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
+    if buf.frames() == 0 || buf.num_channels() == 0 {
+        return Err(EngineError::Io(format!("{name}: no audio")));
+    }
+    let buf = crate::io::at_rate(buf, e.session().sample_rate.hz(), MAX_SAMPLE_VALUES)
+        .map_err(|r| EngineError::Io(format!("{name}: {}", r.message("too long for a sample (ten minutes of 192 kHz stereo at most)"))))?;
+    Ok((file, buf))
 }
 
 fn clear(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -22,6 +22,7 @@ mod commands_filter;
 mod conductor_rulers;
 mod docking_columns;
 mod docking_workflows;
+mod drum_samples;
 mod edit_menu;
 mod edit_modes;
 mod edit_window_headers;

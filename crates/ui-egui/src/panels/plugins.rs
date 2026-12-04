@@ -125,6 +125,9 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 if instrument && ins.plugin == crate::sampler_window::SAMPLER {
                     crate::sampler_window::sample_strip(app, ui, tid, &ins);
+                }
+                if instrument && ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID {
+                    super::drum_samples::draw(app, ui, tid, &ins);
                     ui.add_space(4.0);
                 }
                 if info.id == "eq_7band" || info.id == "eq_1band" {

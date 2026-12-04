@@ -1,4 +1,4 @@
-//! Drum Synth: fully synthesized kit on a General-MIDI-style note map.
+//! Drum Synth: synthesized kit and individual PCM pads on a MIDI note map.
 //!
 //! 35/36 kick, 37/39 clap, 38/40 snare, 42/44 closed hat (chokes open hat), 46 open hat,
 //! 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride.
@@ -9,7 +9,9 @@ use super::synth::{EventKind, EventQueue, MAX_EVENTS};
 use crate::biquad::{Biquad, FilterType};
 use crate::params::{Params, lin, log, param_plumbing};
 use crate::util::{Rng, Smoother, frames_in, ms_to_samples, sane_channels, sane_sr};
-use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
+use crate::{Category, PadSample, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
+
+mod samples;
 
 pub const PAD_NAMES: [&str; 11] = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Floor Tom", "Low Tom", "Mid Tom", "High Tom", "Crash", "Ride"];
 pub const PAD_MUTE: &str = "pad_mute";
@@ -69,6 +71,10 @@ fn pad_for(note: u8) -> Option<(u8, Kind)> {
         51 | 59 => (10, Kind::Ride),
         _ => return None,
     })
+}
+
+fn note_audible(note: u8, mask: u16, solo_active: bool) -> bool {
+    pad_for(note).map_or(!solo_active, |(pad, _)| mask & (1 << pad) != 0)
 }
 
 /// Inharmonic partials (Hz) for the metallic cymbal/hat oscillator bank.
@@ -136,7 +142,9 @@ pub struct DrumSynth {
     events: EventQueue,
     counter: u64,
     audible_pads: u16,
+    solo_active: bool,
     level: Smoother,
+    samples: samples::Samples,
 }
 
 impl Default for DrumSynth {
@@ -218,7 +226,9 @@ impl DrumSynth {
             events: EventQueue::new(),
             counter: 0,
             audible_pads: ALL_PADS,
+            solo_active: false,
             level: Smoother::new(0.5),
+            samples: samples::Samples::new(),
         };
         d.update();
         d
@@ -228,14 +238,15 @@ impl DrumSynth {
         self.level.set(db_to_gain(self.p.v(0)));
         let muted = self.p.v(11).round() as u16 & ALL_PADS;
         let solo = self.p.v(12).round() as u16 & ALL_PADS;
+        self.solo_active = solo != 0;
         self.audible_pads = if solo == 0 { ALL_PADS & !muted } else { solo };
     }
 
     fn trigger(&mut self, note: u8, vel: u8) {
-        let Some((pad, kind)) = pad_for(note) else { return };
-        if vel == 0 || self.audible_pads & (1 << pad) == 0 {
+        if vel == 0 || !note_audible(note, self.audible_pads, self.solo_active) || self.samples.trigger(note, vel, self.sr) {
             return;
         }
+        let Some((pad, kind)) = pad_for(note) else { return };
         let sr = self.sr;
         if kind == Kind::ClosedHat {
             let choke = decay60(15.0, sr);
@@ -360,6 +371,7 @@ impl Plugin for DrumSynth {
             v.kind = None;
         }
         self.events.clear();
+        self.samples.reset();
         self.level.snap();
     }
 
@@ -385,10 +397,13 @@ impl Plugin for DrumSynth {
                 self.apply(kind);
                 next += 1;
             }
-            let y = self.render() * self.level.next();
-            for b in io.iter_mut().take(ch) {
+            let y = self.render();
+            let (mask, solo_active) = (self.audible_pads, self.solo_active);
+            let stereo = self.samples.render(|note| note_audible(note, mask, solo_active));
+            let gain = self.level.next();
+            for (channel, b) in io.iter_mut().take(ch).enumerate() {
                 if let Some(x) = b.get_mut(n) {
-                    *x = y;
+                    *x = (y + stereo.get(channel).copied().unwrap_or(0.0)) * gain;
                 }
             }
         }
@@ -398,7 +413,11 @@ impl Plugin for DrumSynth {
     }
 
     fn tail_samples(&self) -> usize {
-        ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize
+        (ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize).max(self.samples.tail(self.sr))
+    }
+
+    fn set_pad_sample(&mut self, note: u8, sample: PadSample) {
+        self.samples.set(note, sample);
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
@@ -418,6 +437,7 @@ impl DrumSynth {
             EventKind::On(n, v) => self.trigger(n, v),
             EventKind::Off(_) | EventKind::Sustain(_) | EventKind::Bend(_) | EventKind::ResetControllers | EventKind::Expression(_) => {}
             EventKind::AllOff => {
+                self.samples.reset();
                 let fast = decay60(30.0, self.sr);
                 for v in &mut self.voices {
                     v.amp_coef = v.amp_coef.min(fast);

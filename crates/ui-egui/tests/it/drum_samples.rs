@@ -1,0 +1,114 @@
+use craft_audio::{AudioBuffer, BitDepth, EncodeFormat, EncodeOptions};
+use egui::{accesskit::Role, vec2};
+use egui_kittest::{Harness, kittest::Queryable as _};
+use serde_json::json;
+use soundcraft_engine::Engine;
+use soundcraft_mix::{INSTRUMENT_SLOT, LiveMidi, MixEngine};
+use soundcraft_model::{Session, TrackId, drum_samples::drum_samples};
+use soundcraft_ui_egui::{Services, SoundApp};
+use std::{cell::RefCell, collections::VecDeque, path::Path, rc::Rc};
+
+/// Original WAV fixture. Each channel is a continuous generated tone for one short drum hit.
+fn wav(path: &Path, channels: &[(f32, f32)]) {
+    let sample_rate = 48_000;
+    let channels = channels
+        .iter()
+        .map(|&(freq, gain)| (0..4_800).map(|index| gain * (std::f32::consts::TAU * freq * index as f32 / sample_rate as f32).sin()).collect())
+        .collect();
+    let samples = AudioBuffer { sample_rate, channels };
+    let options = EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int16);
+    std::fs::write(path, craft_audio::encode(&samples, &options).unwrap()).unwrap();
+}
+
+fn kit(paths: impl IntoIterator<Item = std::path::PathBuf>) -> (Harness<'static, SoundApp>, TrackId) {
+    let mut engine = Engine::default();
+    engine.execute("track.new", &json!({"kind": "instrument", "format": "stereo", "name": "Kit"})).unwrap();
+    let track = engine.session().track_by_name("Kit").unwrap().id;
+    engine.execute("mix.instrument", &json!({"track": track, "plugin": "drum_synth"})).unwrap();
+    engine.execute("mix.record_arm", &json!({"track": track, "value": true})).unwrap();
+    let files = Rc::new(RefCell::new(paths.into_iter().collect::<VecDeque<_>>()));
+    let services = Services {
+        pick_open: Some(Box::new(move |purpose, _| {
+            assert_eq!(purpose, "mix.drum_pad_load");
+            files.borrow_mut().pop_front()
+        })),
+        ..Services::default()
+    };
+    let mut app = SoundApp::new(engine, None, services);
+    app.ui.plugin_windows.push((track, INSTRUMENT_SLOT));
+    let mut harness =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1200.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    harness.run_steps(6);
+    (harness, track)
+}
+
+fn hit(session: &Session, pitch: u8, velocity: u8) -> Vec<Vec<f32>> {
+    let mut mix = MixEngine::new(session.sample_rate.hz() as f32, 4_096);
+    mix.monitor_only = true;
+    mix.midi.push(LiveMidi { offset: 37, port: 0, status: 0x90, data1: pitch, data2: velocity });
+    let mut pcm = vec![vec![0.0; 4_096]; 2];
+    mix.render(session, 0, 4_096, &mut pcm);
+    assert!(pcm.iter().all(|channel| channel[..37].iter().all(|&sample| sample == 0.0)));
+    pcm
+}
+
+fn amplitude(samples: &[f32], freq: f32) -> f32 {
+    let (sine, cosine) = samples[37..].iter().enumerate().fold((0.0, 0.0), |(sine, cosine), (index, &sample)| {
+        let (s, c) = (std::f32::consts::TAU * freq * index as f32 / 48_000.0).sin_cos();
+        (sine + sample * s, cosine + sample * c)
+    });
+    sine.hypot(cosine) / samples.len() as f32
+}
+
+#[test]
+fn separate_drum_pad_assignments_render_only_their_own_samples_after_reopen() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-pad-samples").unwrap();
+    let stereo = root.join("Split tone.wav");
+    let mono = root.join("Mono tone.wav");
+    wav(&stereo, &[(440.0, 0.6), (770.0, 0.5)]);
+    wav(&mono, &[(1_270.0, 0.6)]);
+    let (mut harness, track) = kit([stereo.clone(), mono.clone()]);
+    harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+    harness.run_steps(2);
+    let _ = harness.get_by_label("Split tone");
+    harness.get_by_role_and_label(Role::SpinButton, "Pad MIDI Note").set_value_accesskit(38.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+    harness.run_steps(2);
+    let _ = harness.get_by_label("Mono tone");
+    let assignments: Vec<_> = drum_samples(harness.state().engine.session().track(track).unwrap().instrument.as_ref().unwrap()).collect();
+    assert_eq!(assignments.iter().map(|(note, _)| *note).collect::<Vec<_>>(), [36, 38]);
+    assert_ne!(assignments[0].1, assignments[1].1);
+    let path = root.join("Kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    std::fs::remove_file(stereo).unwrap();
+    std::fs::remove_file(mono).unwrap();
+
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track": track, "value": true})).unwrap();
+    let s = reopened.session();
+    let split = hit(s, 36, 117);
+    assert!(amplitude(&split[0], 440.0) > 0.08 && amplitude(&split[1], 770.0) > 0.07);
+    assert!(amplitude(&split[1], 440.0) < 0.003 && amplitude(&split[0], 770.0) < 0.003);
+    assert!(split.iter().all(|ch| amplitude(ch, 1_270.0) < 0.003));
+    let mono = hit(s, 38, 117);
+    assert_eq!(mono[0], mono[1]);
+    assert!(amplitude(&mono[0], 1_270.0) > 0.08 && amplitude(&mono[0], 440.0) < 0.003 && amplitude(&mono[0], 770.0) < 0.003);
+    let default_hat = hit(s, 42, 117);
+    assert!(default_hat[0].iter().any(|x| x.abs() > 0.02));
+    assert_eq!(default_hat[0], default_hat[1]);
+
+    reopened.execute("mix.drum_pad_clear", &json!({"track": track, "note": 38})).unwrap();
+    assert_eq!(hit(reopened.session(), 36, 117), split);
+    assert!(amplitude(&hit(reopened.session(), 38, 117)[0], 1_270.0) < 0.02);
+    reopened.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(hit(reopened.session(), 38, 117), mono);
+    std::fs::remove_dir_all(root).unwrap();
+}

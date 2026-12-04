@@ -284,6 +284,8 @@ pub trait Plugin: Send {
     fn set_sample(&mut self, _sample: Option<Arc<dyn SampleSource>>) -> bool {
         false
     }
+    /// Configure one drum pad on a host graph update, before processing.
+    fn set_pad_sample(&mut self, _note: u8, _sample: PadSample) {}
     /// The plugin's complete internal state as an opaque blob (third-party plugins), as its
     /// [`Plugin::state_reader`] reads it. `None` when the plugin has no state beyond its
     /// parameters (built-ins) or the plugin refused. May allocate: never call it in steady-state
@@ -375,6 +377,13 @@ pub trait SampleSource: Send + Sync {
     fn frames(&self) -> usize {
         (0..self.num_channels()).filter_map(|c| self.channel(c)).map(<[f32]>::len).min().unwrap_or(0)
     }
+}
+
+/// Audio assigned to an individual drum pad. An offline assignment stays silent.
+pub enum PadSample {
+    Unassigned,
+    Missing,
+    Audio(Arc<dyn SampleSource>),
 }
 
 /// A sample held in memory (tests, generated audio).

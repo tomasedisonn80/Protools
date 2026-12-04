@@ -62,6 +62,7 @@ mod automation;
 mod clip_filters;
 mod clips;
 mod console;
+mod drum_samples;
 mod instances;
 mod key_alignment;
 mod live_midi;
@@ -490,6 +491,7 @@ impl MixEngine {
                 cx.retire(old);
                 strip.instrument = want.and_then(|i| cx.make(t.id, INSTRUMENT_SLOT, i, ich, s, false));
                 strip.sample = None;
+                strip.drum_samples.clear();
             }
             if t.inactive
                 && let Some(instrument) = &mut strip.instrument
@@ -500,6 +502,9 @@ impl MixEngine {
                 slot.aux.configure(s, t.id, None, &slot.id, mb);
             }
             sync_sample(strip, want, s);
+            if want.is_some_and(|i| i.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID) {
+                drum_samples::sync(strip, want, s);
+            }
         }
         for track in soundcraft_model::ignored_reported_delays(&s.edit) {
             if let Some(strip) = self.strips.get_mut(&track) {
