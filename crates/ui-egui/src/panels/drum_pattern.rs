@@ -52,6 +52,7 @@ fn draw_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_p
         }
     });
     draw_timing(app, ui, track, lane);
+    draw_playback(app, ui, track, lane);
     egui::Grid::new("step_cells").spacing([3.0, 3.0]).show(ui, |ui| {
         for step in 1..=drum_pattern::STEPS {
             let active = step <= length;
@@ -85,5 +86,24 @@ fn draw_timing(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum
         if ui.add(egui::DragValue::new(&mut offset_ticks).range(-limit..=limit)).labelled_by(label.id).changed() {
             let _ = app.run(COMMAND, json!({"track": track, "action": "set_offset", "note": note, "offset_ticks": offset_ticks}));
         }
+    });
+}
+
+fn draw_playback(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
+    let drum_pattern::DrumPatternLane { note, subdivision, .. } = lane;
+    let current = text(subdivision.label);
+    let label = crate::localized_format!("Subdivision {value}", value = current);
+    let response = ui
+        .menu_button(label, |ui| {
+            for candidate in drum_pattern::DrumSubdivision::ALL {
+                if ui.selectable_label(candidate == subdivision, text(candidate.label)).clicked() {
+                    let _ = app.run(COMMAND, json!({"track": track, "action": "set_subdivision", "note": note, "subdivision": candidate.id}));
+                    ui.close();
+                }
+            }
+        })
+        .response;
+    response.widget_info(|| {
+        WidgetInfo::labeled(Role::Button, true, crate::localized_format!("Subdivision for Pad {note} · {value}", note = note, value = current))
     });
 }

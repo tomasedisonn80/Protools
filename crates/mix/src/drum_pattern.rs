@@ -1,42 +1,37 @@
-use crate::{Samples, Session, TICKS_PER_QUARTER};
+use crate::{Samples, Session};
 use soundcraft_dsp::Plugin;
 use soundcraft_model::{Insert, drum_pattern};
 
-const STEP_TICKS: i64 = TICKS_PER_QUARTER / 4;
-const MAX_SWING_TICKS: i64 = STEP_TICKS / 3;
-const MAX_OFFSET_TICKS: i64 = drum_pattern::MAX_OFFSET_TICKS as i64;
 const STRIKE_VELOCITY: u8 = 100;
 
-/// Schedule sixteenth notes in the host's sample window. Every boundary uses the tempo map,
-/// even when a tempo change lies inside the block. There is no running step counter to reset.
+/// Schedule each lane in the host's sample window, mapping shifted ticks through the same tempo map
+/// as the grid. The absolute step ordinal survives tempo changes, block splits, stops and locates.
 pub(crate) fn schedule(session: &Session, insert: &Insert, plugin: &mut dyn Plugin, start: Samples, frames: usize) {
     if frames == 0 || !drum_pattern::enabled(insert) {
         return;
     }
     let rate = session.sample_rate;
     let end = start.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
-    let step_at = |sample| (session.tempo.samples_to_ticks_f(sample, rate) / STEP_TICKS as f64).floor().max(0.0) as i64;
-    // A tick may round to the first sample of a block. Inspect the preceding sample as well.
-    let first = step_at(start.saturating_sub(1));
-    // An advanced hit can occur before the nominal step at the right edge.
-    let last = step_at(end).saturating_add(1);
-    for step in first.saturating_sub(1).max(0)..=last {
-        let tick = step.saturating_mul(STEP_TICKS);
-        let earliest = session.tempo.tick_to_samples(tick.saturating_sub(MAX_OFFSET_TICKS), rate);
-        let latest = session.tempo.tick_to_samples(tick.saturating_add(MAX_SWING_TICKS + MAX_OFFSET_TICKS), rate);
-        if earliest >= end || latest < start {
-            continue;
-        }
-        for lane in drum_pattern::lanes(insert) {
+    // Inspect one preceding sample in tick space, because tick-to-sample rounds on either side.
+    let start_tick = session.tempo.samples_to_ticks_f(start.saturating_sub(1), rate);
+    let end_tick = session.tempo.samples_to_ticks_f(end, rate);
+    for lane in drum_pattern::lanes(insert).filter(|lane| lane.steps != 0) {
+        let stride = lane.subdivision.ticks();
+        let offset = i64::from(lane.offset_ticks);
+        let swing = (stride * i64::from(lane.swing) + 150) / 300;
+        let step_at = |tick: f64| (tick / stride as f64).floor().max(0.0) as i64;
+        // Use the earliest and latest possible shifts so hits are found even when the full delay
+        // covers several callbacks, or the signed offset exceeds one triplet subdivision.
+        let first = step_at(start_tick - (offset + swing) as f64);
+        let last = step_at(end_tick - offset as f64);
+        for step in first..=last {
             let mask = 1u16 << (step % i64::from(lane.length));
             if lane.steps & mask == 0 {
                 continue;
             }
-            // Match MIDI grid swing: 100% delays the offbeat by one third of a step.
-            // Pairing uses the absolute grid, so a restart or an odd lane length cannot flip it.
-            let swing = if step & 1 == 0 { 0 } else { (MAX_SWING_TICKS * i64::from(lane.swing) + 50) / 100 };
-            let shifted = tick.saturating_add(swing + i64::from(lane.offset_ticks));
-            let at = session.tempo.tick_to_samples(shifted, rate);
+            let delay = if step & 1 == 0 { offset } else { offset + swing };
+            let tick = step.saturating_mul(stride).saturating_add(delay);
+            let at = session.tempo.tick_to_samples(tick, rate);
             if (start..end).contains(&at) {
                 plugin.note_on((at - start) as usize, lane.note, STRIKE_VELOCITY);
             }

@@ -2581,3 +2581,9 @@ automation	trim	微调
 	Commit Height Automation	提交高度自动化
 	Mute Beds	静音声床
 	Mute Objects	静音对象
+	Subdivision {value}	细分 {value}
+	Subdivision for Pad {note} · {value}	鼓垫 {note} 的细分 · {value}
+	1/4 triplet	四分三连音
+	1/8 triplet	八分三连音
+	1/16 triplet	十六分三连音
+	1/32 triplet	三十二分三连音

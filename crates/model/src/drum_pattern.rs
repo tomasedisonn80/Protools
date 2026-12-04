@@ -1,5 +1,5 @@
 //! The editable Drum Synth step pattern stored with its instrument.
-use crate::{Insert, drum_samples::DRUM_SYNTH_ID};
+use crate::{Insert, drum_samples::DRUM_SYNTH_ID, soundcraft_time::NoteValue};
 use std::ops::Bound::{Included, Unbounded};
 
 pub const STEPS: u8 = 16;
@@ -7,9 +7,37 @@ const ENABLED: &str = "drum_pattern.enabled";
 const LANE: &str = "drum_pattern.lane.";
 const SWING: &str = "drum_pattern.swing.";
 const OFFSET: &str = "drum_pattern.offset.";
+const SUBDIVISION: &str = "drum_pattern.subdivision.";
 pub const MAX_SWING: u8 = 100;
 /// Timing offsets span up to half a sixteenth note in either direction.
 pub const MAX_OFFSET_TICKS: i16 = (crate::soundcraft_time::TICKS_PER_QUARTER / 8) as i16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DrumSubdivision {
+    pub id: &'static str,
+    pub label: &'static str,
+    note: NoteValue,
+    triplet: bool,
+}
+
+impl DrumSubdivision {
+    pub const SIXTEENTH: Self = Self { id: "1/16", label: "1/16", note: NoteValue::Sixteenth, triplet: false };
+    pub const ALL: [Self; 8] = [
+        Self { id: "1/4", label: "1/4", note: NoteValue::Quarter, triplet: false },
+        Self { id: "1/4T", label: "1/4 triplet", note: NoteValue::Quarter, triplet: true },
+        Self { id: "1/8", label: "1/8", note: NoteValue::Eighth, triplet: false },
+        Self { id: "1/8T", label: "1/8 triplet", note: NoteValue::Eighth, triplet: true },
+        Self::SIXTEENTH,
+        Self { id: "1/16T", label: "1/16 triplet", note: NoteValue::Sixteenth, triplet: true },
+        Self { id: "1/32", label: "1/32", note: NoteValue::ThirtySecond, triplet: false },
+        Self { id: "1/32T", label: "1/32 triplet", note: NoteValue::ThirtySecond, triplet: true },
+    ];
+
+    pub fn ticks(self) -> i64 {
+        let ticks = self.note.ticks();
+        if self.triplet { ticks * 2 / 3 } else { ticks }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrumPatternLane {
@@ -18,6 +46,7 @@ pub struct DrumPatternLane {
     pub length: u8,
     pub swing: u8,
     pub offset_ticks: i16,
+    pub subdivision: DrumSubdivision,
 }
 
 pub fn enabled(insert: &Insert) -> bool {
@@ -49,7 +78,10 @@ pub fn lanes(insert: &Insert) -> impl Iterator<Item = DrumPatternLane> + '_ {
             let swing = lane_control(insert, SWING, suffix).round().clamp(0.0, f32::from(MAX_SWING)) as u8;
             let limit = f32::from(MAX_OFFSET_TICKS);
             let offset_ticks = lane_control(insert, OFFSET, suffix).round().clamp(-limit, limit) as i16;
-            Some(DrumPatternLane { note, steps: packed as u16, length, swing, offset_ticks })
+            let ticks = lane_control(insert, SUBDIVISION, suffix);
+            let subdivision =
+                DrumSubdivision::ALL.into_iter().find(|subdivision| subdivision.ticks() as f32 == ticks).unwrap_or(DrumSubdivision::SIXTEENTH);
+            Some(DrumPatternLane { note, steps: packed as u16, length, swing, offset_ticks, subdivision })
         })
 }
 
@@ -77,6 +109,9 @@ fn set_lane_control(insert: &mut Insert, prefix: &str, note: u8, value: f32) {
 pub fn set_lane(insert: &mut Insert, note: u8, lane: Option<DrumPatternLane>) {
     set_lane_control(insert, SWING, note, lane.map_or(0.0, |lane| f32::from(lane.swing)));
     set_lane_control(insert, OFFSET, note, lane.map_or(0.0, |lane| f32::from(lane.offset_ticks)));
+    let subdivision = lane.map_or(DrumSubdivision::SIXTEENTH, |lane| lane.subdivision);
+    let ticks = if subdivision == DrumSubdivision::SIXTEENTH { 0.0 } else { subdivision.ticks() as f32 };
+    set_lane_control(insert, SUBDIVISION, note, ticks);
     let key = format!("{LANE}{note:03}");
     if let Some(lane) = lane {
         // Keep the original representation for 16 steps. The other lengths fit above the mask.

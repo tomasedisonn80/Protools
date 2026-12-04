@@ -465,3 +465,43 @@ fn signed_lane_offset_advances_and_delays_hits_without_reprogramming_steps() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn independent_lane_subdivisions_keep_eighths_and_triplets_on_host_time() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-lane-subdivision").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    for note in [36, 38] {
+        harness.get_by_role_and_label(Role::SpinButton, &format!("Cycle Length for Pad {note}")).set_value_accesskit(3.0);
+        harness.run_steps(2);
+        for step in 1..=3 {
+            harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+            harness.run_steps(2);
+        }
+    }
+    let cells = pattern_cells(harness.state().engine.session(), track);
+    for (note, label) in [(36, "1/8"), (38, "1/8 triplet")] {
+        harness.get_by_role_and_label(Role::Button, &format!("Subdivision for Pad {note} · 1/16")).click();
+        harness.run_steps(2);
+        harness.get_by_label(label).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    assert_eq!(pattern_cells(harness.state().engine.session(), track), cells);
+    let path = root.join("Subdivision kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let session = reopened.session();
+    assert_eq!(pattern_cells(session, track), cells);
+
+    // An eighth is half a quarter, and an eighth triplet is one third at 120 BPM.
+    let expected = [(0..76_000).step_by(12_000).collect::<Vec<i64>>(), (0..76_000).step_by(8_000).collect::<Vec<i64>>()];
+    for block in [131, 1_021] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        assert_eq!(pattern_onsets(&mut mix, session, 0, 76_000, block), expected);
+        mix.reset();
+        assert_eq!(pattern_onsets(&mut mix, session, 13_000, 36_100, block), [vec![24_000, 36_000], vec![16_000, 24_000, 32_000]]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
