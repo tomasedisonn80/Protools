@@ -430,6 +430,7 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         ("Commit...", "track.commit"),
         ("Freeze", "track.freeze"),
         ("Move to New Folder...", "track.move_to_new_folder"),
+        ("Move to New Basic Folder", "track.move_to_new_basic_folder"),
         ("Group...", "track.group"),
     ];
     let selection: Vec<u64> = {

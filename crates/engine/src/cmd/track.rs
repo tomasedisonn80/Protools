@@ -76,14 +76,17 @@ pub fn specs() -> Vec<CommandSpec> {
             |t, v| t.inactive = v,
             |t| t.inactive
         )),
+        cmd!("track.move_to_new_folder", "Move to New Folder...", ["Track"], Some("Cmd+Alt+Shift+N"), "{tracks?, name?}", has_selection, |e, p| {
+            move_to_folder(e, p, true)
+        }),
         cmd!(
-            "track.move_to_new_folder",
-            "Move to New Folder...",
+            "track.move_to_new_basic_folder",
+            "Move to New Basic Folder",
             ["Track"],
-            Some("Cmd+Alt+Shift+N"),
+            None,
             "{tracks?, name?}",
             has_selection,
-            move_to_folder
+            |e, p| move_to_folder(e, p, false)
         ),
         cmd!("track.move_to_folder", "Move to Folder", [], None, "{tracks?, folder}", has_selection, move_into_folder),
         cmd!("track.remove_from_folder", "Remove from Folder", [], None, "{tracks?}", has_selection, remove_from_folder),
@@ -897,8 +900,10 @@ pub(super) fn unique_folder_bus_name(s: &Session, base: &str, own: Option<soundc
     format!("{base} {}", s.busses.len().saturating_add(3))
 }
 
-fn move_to_folder(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "track.move_to_new_folder", p)?;
+fn move_to_folder(e: &mut Engine, p: &Value, routing: bool) -> Result<Value> {
+    let command = if routing { "track.move_to_new_folder" } else { "track.move_to_new_basic_folder" };
+    let tracks = tracks_required(e, command, p)?;
+    let tracks = if routing { tracks } else { root_tracks(e.session(), tracks) };
     let name = str_param(p, "name").map(str::to_string);
     let s = e.session_mut();
     let first_idx = tracks.iter().filter_map(|t| s.track_index(*t)).min().unwrap_or(0);
@@ -908,17 +913,22 @@ fn move_to_folder(e: &mut Engine, p: &Value) -> Result<Value> {
         let f = s.tracks.remove(i);
         s.tracks.insert(first_idx.min(s.tracks.len()), f);
     }
-    // A routing folder sums its members through its own bus.
-    let fname = s.track(fid).map(|x| x.name.clone()).unwrap_or_else(|| "Folder".into());
-    let bus_name = unique_folder_bus_name(s, &format!("{fname} Bus"), None);
-    let bus = s.add_bus(&bus_name, ChannelFormat::Stereo);
-    if let Some(f) = s.track_mut(fid) {
-        f.mixer.input = Route::Bus(bus);
-    }
+    // A basic folder is a list container and does not create a summing path.
+    let bus = routing.then(|| {
+        let name = s.track(fid).map_or("Folder", |folder| folder.name.as_str());
+        let bus_name = unique_folder_bus_name(s, &format!("{name} Bus"), None);
+        let bus = s.add_bus(&bus_name, ChannelFormat::Stereo);
+        if let Some(folder) = s.track_mut(fid) {
+            folder.mixer.input = Route::Bus(bus);
+        }
+        bus
+    });
     for t in &tracks {
         if let Some(tr) = s.track_mut(*t) {
             tr.folder = Some(fid);
-            if tr.mixer.output == Route::Main {
+            if tr.mixer.output == Route::Main
+                && let Some(bus) = bus
+            {
                 tr.mixer.output = Route::Bus(bus);
             }
         }
@@ -2118,6 +2128,45 @@ mod tests {
         assert_eq!(folder.mixer.input, snare.mixer.output);
         assert_eq!(s.track_index(folder.id).unwrap() + 1, s.track_index(kick.id).unwrap());
         assert_eq!(s.track_index(kick.id).unwrap() + 1, s.track_index(snare.id).unwrap());
+    }
+
+    #[test]
+    fn a_basic_folder_preserves_the_members_routes_and_mix_through_collapse() {
+        use soundcraft_time::Range;
+        let mut session = Session::default();
+        let main = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Direct"));
+        let routed = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Routed"));
+        let aux = session.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Mix return"));
+        let bus = session.add_bus("Existing return", ChannelFormat::Mono);
+        session.track_mut(routed).unwrap().mixer.output = Route::Bus(bus);
+        session.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+        let source_audio = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.125; 1024]] };
+        let source = crate::io::add_source(&mut session, "Folder fixture", source_audio, None, soundcraft_model::FileFormat::Wav);
+        for (track, at) in [(main, 0), (routed, 512)] {
+            let clip = soundcraft_model::Clip::audio(session.new_clip_id(), "Signal", source, 0, at, 1024);
+            crate::edit::place_clip(&mut session, track, clip);
+        }
+        let mut e = Engine::new(session);
+        e.execute("edit.select", &json!({"tracks": [main, routed]})).unwrap();
+        let before = e.session().clone();
+        let render = |session| soundcraft_mix::render_range(session, Range::new(0, 1536), 128);
+        let expected = render(&before);
+        assert!(expected[0][100] > 0.0 && expected[0][1300] > 0.0);
+        let result = e.execute("track.move_to_new_basic_folder", &json!({"name": "Music"})).unwrap();
+        let folder = TrackId(result["folder"].as_u64().unwrap());
+        assert!(result["bus"].is_null());
+        assert_eq!(e.session().busses, before.busses);
+        assert!(!matches!(e.session().track(folder).unwrap().mixer.input, Route::Bus(_)));
+        for open in [false, true] {
+            e.execute("track.folder_toggle", &json!({"track": folder, "open": open})).unwrap();
+            for track in [main, routed] {
+                let after = e.session().track(track).unwrap();
+                assert_eq!(after.folder, Some(folder));
+                assert_eq!(after.mixer, before.track(track).unwrap().mixer);
+                assert_eq!(after.clips(), before.track(track).unwrap().clips());
+            }
+            assert_eq!(render(e.session()), expected);
+        }
     }
 
     #[test]

@@ -2148,3 +2148,14 @@ automation	trim	微调
 	Create companion MP3	创建配套 MP3
 	Bounce Track	导出单条轨道
 	Include Volume, Pan and Mute	包含音量、声像和静音
+	Relative trim offset	相对微调偏移
+	Send {} trim for {}	发送 {} 的微调，轨道 {}
+	Extract Movie Audio at Clip	在片段处提取视频音频
+	Pasted audio and picture {samples} samples earlier to align to a video frame.	为对齐视频帧，音频和画面提前了 {samples} 个采样点粘贴。
+	Pasted audio and picture {samples} samples later to align to a video frame.	为对齐视频帧，音频和画面延后了 {samples} 个采样点粘贴。
+	Play an active Trim track with writing enabled for this fader.	请播放处于微调模式的活动轨道，并启用此推子的自动化写入。
+	Keep Video on top	视频窗口置顶
+	Video overview	视频概览
+	Range start (samples)	范围起点（采样点）
+	Range end (samples)	范围终点（采样点）
+	Move to New Basic Folder	移至新建基本文件夹
