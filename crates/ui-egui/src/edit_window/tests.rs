@@ -2869,6 +2869,78 @@ fn the_playlist_selector_assigns_an_inactive_take_to_a_compatible_track() {
 }
 
 #[test]
+fn managing_alternate_playlists_preserves_the_active_take_and_designations_after_reopen() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Playlist};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let s = engine.session_mut();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Playlist fixture"));
+    let buffer = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; 8_000]] };
+    let source = soundcraft_engine::io::add_source(s, "Generated audio", buffer, None, FileFormat::Wav);
+    let names = ["Take A", "Main take", "Take B", "Take C"];
+    let takes = names
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| {
+            let clip = Clip::audio(s.new_clip_id(), name, source, (index * 100) as i64, (index * 2000) as i64, 1000);
+            Playlist { name: name.into(), clips: vec![clip] }
+        })
+        .collect::<Vec<_>>();
+    let managed_track = s.track_mut(track).unwrap();
+    managed_track.playlists = takes.clone();
+    managed_track.active_playlist = 1;
+    managed_track.view = "playlists".into();
+    s.edit.values.insert(format!("playlist.target.{track}"), 3.0);
+    s.edit.values.insert(format!("playlist.recent.{track}"), 2.0);
+    let document = engine.session_arc();
+    let mut h = harness_with(engine);
+
+    let action = |h: &mut Harness<'_, SoundApp>, name: &str, action: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Playlists for Playlist fixture").click();
+        h.run_steps(3);
+        h.hover_at(h.get_by_label("Manage Alternate Playlists").rect().center());
+        h.run_steps(20);
+        h.hover_at(h.get_by_label(&format!("{name}, manage alternate playlist")).rect().center());
+        h.run_steps(20);
+        h.get_by_label(action).click();
+        h.run_steps(3);
+    };
+    action(&mut h, "Take C", "Rename…");
+    h.event(egui::Event::Text("Edited take".into()));
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let renamed = h.state().engine.session().track(track).unwrap();
+    assert_eq!((renamed.playlists[3].name.as_str(), renamed.playlists[3].clips.as_slice()), ("Edited take", takes[3].clips.as_slice()));
+
+    action(&mut h, "Edited take", "Move Earlier");
+    action(&mut h, "Edited take", "Move Earlier");
+    assert_eq!(h.state().engine.session().edit.values[&format!("playlist.recent.{track}")], 3.0);
+    action(&mut h, "Take B", "Delete…");
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert!(!h.state().engine.session().edit.values.contains_key(&format!("playlist.recent.{track}")));
+    let check = |session: &Session| {
+        let managed = session.track(track).unwrap();
+        assert_eq!(managed.name, "Playlist fixture");
+        assert_eq!(managed.playlist(), Some(&takes[1]));
+        assert_eq!(managed.playlists.iter().map(|take| take.name.as_str()).collect::<Vec<_>>(), ["Edited take", "Take A", "Main take"]);
+        assert_eq!(managed.playlists[0].clips, takes[3].clips);
+        assert_eq!(managed.playlists[1].clips, takes[0].clips);
+        assert_eq!(session.edit.values[&format!("playlist.target.{track}")], 0.0);
+    };
+    let engine = &mut h.state_mut().engine;
+    check(engine.session());
+    let (bytes, _) = soundcraft_engine::io::session_bundle(engine.session()).unwrap();
+    for _ in 0..4 {
+        assert!(engine.undo());
+    }
+    assert_eq!(engine.session().tracks, document.tracks);
+    soundcraft_engine::io::open_session_bytes(engine, "Playlists.scraftz", &bytes).unwrap();
+    check(engine.session());
+}
+
+#[test]
 fn dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once() {
     use soundcraft_model::{ChannelFormat, FileFormat, Playlist};
 

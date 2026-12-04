@@ -172,6 +172,12 @@ pub enum Dialog {
         id: TrackId,
         name: String,
     },
+    EditAlternatePlaylist {
+        track: TrackId,
+        index: usize,
+        original: String,
+        rename: Option<String>,
+    },
     RenameClip {
         id: ClipId,
         name: String,
@@ -527,6 +533,8 @@ impl Dialogs {
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
             Dialog::RenameTrack { .. } => "rename_track",
+            Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "rename_alternate_playlist",
+            Dialog::EditAlternatePlaylist { rename: None, .. } => "delete_alternate_playlist",
             Dialog::RenameClip { .. } => "rename_clip",
             Dialog::BatchRename(_) => "batch_rename_clips",
             Dialog::NumberMarkers(_) => "number_markers",
@@ -584,6 +592,10 @@ impl Dialogs {
 
     pub fn open_rename_track(&mut self, id: TrackId, name: &str) {
         self.set(Dialog::RenameTrack { id, name: name.to_string() });
+    }
+
+    pub(crate) fn open_edit_alternate_playlist(&mut self, track: TrackId, index: usize, name: &str, rename: bool) {
+        self.set(Dialog::EditAlternatePlaylist { track, index, original: name.to_owned(), rename: rename.then(|| name.to_owned()) });
     }
 
     pub(crate) fn open_source_properties(&mut self, engine: &Engine, ctx: &egui::Context, id: SourceId, clip: Option<ClipId>) {
@@ -1525,6 +1537,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::RenameTrack { .. } => "Rename Track",
+        Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "Rename Alternate Playlist",
+        Dialog::EditAlternatePlaylist { rename: None, .. } => "Delete Alternate Playlist",
         Dialog::RenameClip { .. } => "Rename Clip",
         Dialog::BatchRename(_) => "Batch Rename Clips",
         Dialog::NumberMarkers(_) => "Number Marker Names",
@@ -1632,6 +1646,22 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     name_field(ui, name);
                     if buttons(ui, "OK", enter) {
                         action = Some(("track.rename".into(), json!({"track": id.0, "name": name})));
+                    }
+                }
+                Dialog::EditAlternatePlaylist { track, index, original, rename } => {
+                    if let Some(name) = rename {
+                        name_field(ui, name);
+                        if buttons(ui, "OK", enter) {
+                            action = Some((
+                                "track.playlist_rename".into(),
+                                json!({"track": track, "index": index, "expected_name": original, "name": name}),
+                            ));
+                        }
+                    } else {
+                        ui.label(crate::localized_format!("Remove the alternate playlist {name} from this track?", name = original));
+                        if buttons(ui, "Delete", enter) {
+                            action = Some(("track.playlist_delete".into(), json!({"track": track, "index": index, "expected_name": original})));
+                        }
                     }
                 }
                 Dialog::RenameClip { id, name } => {

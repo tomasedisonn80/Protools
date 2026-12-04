@@ -1981,3 +1981,16 @@ automation	trim	微调
 	Load Impulse Response…	加载脉冲响应…
 	Loaded impulse response {name}	已加载脉冲响应 {name}
 	No impulse response loaded	未加载脉冲响应
+	Rename Alternate Playlist	重命名备用播放列表
+	Delete Alternate Playlist	删除备用播放列表
+	Manage Alternate Playlists	管理备用播放列表
+	{name}, manage alternate playlist	{name}，管理备用播放列表
+	Delete…	删除…
+	Move Earlier	上移
+	Move Later	下移
+	Remove the alternate playlist {name} from this track?	要从此轨道删除备用播放列表 {name} 吗？
+	Record on First MIDI Note	收到首个 MIDI 音符时开始录制
+	Record on First MIDI Note requires only MIDI or instrument tracks to be record-enabled.	要在收到首个 MIDI 音符时开始录制，请只为 MIDI 轨道或乐器轨道启用录制。
+	Enable notes in the MIDI Input Filter before using Record on First MIDI Note.	要在收到首个 MIDI 音符时开始录制，请先在 MIDI 输入过滤器中启用音符。
+	Waiting for the first MIDI note	正在等待首个 MIDI 音符
+	Recording MIDI	正在录制 MIDI

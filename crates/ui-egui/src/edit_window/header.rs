@@ -240,7 +240,42 @@ fn playlist_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, hea
         }
         audition_alternate_range(app, ui, track);
         assign_alternate_playlist(app, ui, track);
+        manage_alternate_playlists(app, ui, track);
     });
+}
+
+fn manage_alternate_playlists(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    if track.playlists.len() < 2 {
+        return;
+    }
+    ui.menu_button(crate::localization::text("Manage Alternate Playlists"), |ui| {
+        let indices: Vec<_> = (0..track.playlists.len()).filter(|&index| index != track.active_playlist).collect();
+        for (row, &index) in indices.iter().enumerate() {
+            let name = &track.playlists[index].name;
+            ui.push_id(index, |ui| {
+                ui.menu_button(name, |ui| alternate_playlist_actions(app, ui, track.id, index, name, &indices, row))
+                    .response
+                    .accessible_name(crate::localized_format!("{name}, manage alternate playlist", name = name));
+            });
+        }
+    });
+}
+
+fn alternate_playlist_actions(app: &mut SoundApp, ui: &mut Ui, track: TrackId, index: usize, name: &str, indices: &[usize], row: usize) {
+    for (label, rename) in [("Rename…", true), ("Delete…", false)] {
+        if ui.button(crate::localization::text(label)).clicked() {
+            app.dialogs.open_edit_alternate_playlist(track, index, name, rename);
+            ui.close();
+        }
+    }
+    for (label, to) in [("Move Earlier", row.checked_sub(1)), ("Move Later", Some(row + 1))] {
+        if let Some(&to) = to.and_then(|to| indices.get(to))
+            && ui.button(crate::localization::text(label)).clicked()
+        {
+            let _ = app.run("track.playlist_reorder", json!({"track": track, "index": index, "to": to, "expected_name": name}));
+            ui.close();
+        }
+    }
 }
 
 fn audition_alternate_range(app: &mut SoundApp, ui: &mut Ui, track: &Track) {

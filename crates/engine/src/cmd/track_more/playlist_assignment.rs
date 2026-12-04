@@ -1,7 +1,7 @@
 use crate::cmd::{bad, more_util::activate_playlist, track_param};
 use crate::{Engine, Result};
 use serde_json::{Value, json};
-use soundcraft_model::{Session, Track, TrackId, TrackKind};
+use soundcraft_model::{MAX_NAME_CHARS, Session, Track, TrackId, TrackKind};
 
 const CMD: &str = "track.playlist_assign";
 
@@ -38,7 +38,11 @@ pub(super) fn assign(engine: &mut Engine, params: &Value) -> Result<Value> {
     if source.active_playlist > index {
         source.active_playlist -= 1;
     }
-    reindex_designations(s, source_id, index);
+    reindex_designations(s, source_id, |old| match old.cmp(&index) {
+        std::cmp::Ordering::Less => Some(old),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(old - 1),
+    });
     let destination = s.track_mut(destination_id).ok_or_else(|| bad(CMD, "receiving track is unavailable"))?;
     let new_index = destination.playlists.len();
     destination.playlists.push(moved);
@@ -46,16 +50,97 @@ pub(super) fn assign(engine: &mut Engine, params: &Value) -> Result<Value> {
     Ok(json!({"track": destination_id, "playlist": new_index}))
 }
 
-fn reindex_designations(session: &mut Session, track: TrackId, removed: usize) {
+pub(super) fn rename(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const CMD: &str = "track.playlist_rename";
+    let (track, index) = selected(engine, params, CMD)?;
+    let name = params.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty());
+    let Some(name) = name else { return Err(bad(CMD, "enter a playlist name")) };
+    let name: String = name.chars().take(MAX_NAME_CHARS).collect();
+    let id = track.id;
+    if track.playlists[index].name != name
+        && let Some(track) = engine.session_mut().track_mut(id)
+    {
+        track.playlists[index].name.clone_from(&name);
+    }
+    Ok(json!({"track": id, "index": index, "name": name}))
+}
+
+pub(super) fn delete(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const CMD: &str = "track.playlist_delete";
+    let (id, order, deleted, removed_clips) = {
+        let track = target_track(engine, params, CMD)?;
+        let mut indices = if let Some(values) = params.get("indices") {
+            let values = values.as_array().filter(|values| !values.is_empty()).ok_or_else(|| bad(CMD, "select at least one alternate playlist"))?;
+            values.iter().map(|value| alternate_index(track, value, CMD)).collect::<Result<Vec<_>>>()?
+        } else {
+            vec![selected(engine, params, CMD)?.1]
+        };
+        indices.sort_unstable();
+        indices.dedup();
+        let order: Vec<_> = (0..track.playlists.len()).filter(|index| indices.binary_search(index).is_err()).collect();
+        let removed_clips: std::collections::HashSet<_> = indices.iter().flat_map(|&i| track.playlists[i].clips.iter().map(|clip| clip.id)).collect();
+        (track.id, order, indices.len(), removed_clips)
+    };
+    let s = engine.session_mut();
+    apply_order(s, id, &order);
+    s.edit.selected_clips.retain(|clip| !removed_clips.contains(clip));
+    Ok(json!({"track": id, "deleted": deleted}))
+}
+
+pub(super) fn reorder(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const CMD: &str = "track.playlist_reorder";
+    let (track, index) = selected(engine, params, CMD)?;
+    let to = alternate_index(track, &params["to"], CMD)?;
+    let id = track.id;
+    if index != to {
+        let mut order: Vec<_> = (0..track.playlists.len()).collect();
+        order.remove(index);
+        order.insert(to, index);
+        apply_order(engine.session_mut(), id, &order);
+    }
+    Ok(json!({"track": id, "index": to, "moved": index != to}))
+}
+
+fn target_track<'a>(engine: &'a Engine, params: &Value, command: &str) -> Result<&'a Track> {
+    let id = track_param(engine, command, params, "track")?.ok_or_else(|| bad(command, "`track` required"))?;
+    engine.session().track(id).ok_or_else(|| bad(command, "track is unavailable"))
+}
+
+fn alternate_index(track: &Track, value: &Value, command: &str) -> Result<usize> {
+    value
+        .as_u64()
+        .and_then(|number| usize::try_from(number).ok())
+        .filter(|&index| index != track.active_playlist && index < track.playlists.len())
+        .ok_or_else(|| bad(command, "choose an inactive playlist"))
+}
+
+fn selected<'a>(engine: &'a Engine, params: &Value, command: &str) -> Result<(&'a Track, usize)> {
+    let track = target_track(engine, params, command)?;
+    let index = alternate_index(track, &params["index"], command)?;
+    if params.get("expected_name").is_some_and(|value| value.as_str() != Some(&track.playlists[index].name)) {
+        return Err(bad(command, "the chosen playlist changed before the edit"));
+    }
+    Ok((track, index))
+}
+
+fn apply_order(session: &mut Session, id: TrackId, order: &[usize]) {
+    let Some(track) = session.track_mut(id) else { return };
+    let remap = |previous| order.iter().position(|&index| index == previous);
+    let Some(active) = remap(track.active_playlist) else { return };
+    let mut old: Vec<_> = std::mem::take(&mut track.playlists).into_iter().map(Some).collect();
+    track.playlists = order.iter().filter_map(|&index| old.get_mut(index).and_then(Option::take)).collect();
+    track.active_playlist = active;
+    reindex_designations(session, id, remap);
+}
+
+fn reindex_designations(session: &mut Session, track: TrackId, remap: impl Fn(usize) -> Option<usize>) {
     for kind in ["target", "recent"] {
         let key = format!("playlist.{kind}.{}", track.0);
         if let Some(index) = session.edit.values.get_mut(&key).filter(|index| index.is_finite() && **index >= 0.0) {
-            match (*index as usize).cmp(&removed) {
-                std::cmp::Ordering::Equal => {
-                    session.edit.values.remove(&key);
-                }
-                std::cmp::Ordering::Greater => *index -= 1.0,
-                std::cmp::Ordering::Less => {}
+            if let Some(next) = remap(*index as usize) {
+                *index = next as f64;
+            } else {
+                session.edit.values.remove(&key);
             }
         }
     }

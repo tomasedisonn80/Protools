@@ -236,6 +236,33 @@ pub fn specs() -> Vec<CommandSpec> {
             playlist_assignment::assign
         ),
         cmd!(
+            "track.playlist_rename",
+            "Rename Alternate Playlist",
+            [],
+            None,
+            "{track, index, name, expected_name?}",
+            has_tracks,
+            playlist_assignment::rename
+        ),
+        cmd!(
+            "track.playlist_delete",
+            "Delete Alternate Playlists",
+            [],
+            None,
+            "{track, index | indices, expected_name?}",
+            has_tracks,
+            playlist_assignment::delete
+        ),
+        cmd!(
+            "track.playlist_reorder",
+            "Reorder Alternate Playlist",
+            [],
+            None,
+            "{track, index, to, expected_name?}",
+            has_tracks,
+            playlist_assignment::reorder
+        ),
+        cmd!(
             query "track.playlist_cycle_range",
             "Audition Alternate Audio in Selection",
             [],
