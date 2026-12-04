@@ -28,6 +28,7 @@ pub fn loops(range: Range) -> bool {
     range.len() > 64
 }
 
+pub mod beat_clock;
 pub mod devices;
 pub mod midi;
 pub mod record;
@@ -186,6 +187,7 @@ struct Shared {
     offline_preview: scrub::OfflineAudition,
     loudness: Mutex<loudness::Published>,
     loudness_reset: std::sync::atomic::AtomicU64,
+    beat_clock: beat_clock::Output,
 }
 
 impl Default for Shared {
@@ -202,6 +204,7 @@ impl Default for Shared {
             offline_preview: scrub::OfflineAudition::default(),
             loudness: Mutex::default(),
             loudness_reset: std::sync::atomic::AtomicU64::new(0),
+            beat_clock: Default::default(),
         }
     }
 }
@@ -503,6 +506,11 @@ impl Player {
     pub fn update_session(&self, s: Arc<Session>) {
         let (instances, gone) = {
             let mut side = self.side();
+            let (enabled, destination, offset) = beat_clock::settings(&s);
+            let destination = destination.filter(|_| enabled);
+            if let Err(error) = side.beat_clock.set(&self.shared, destination, offset) {
+                log::warn!("MIDI Beat Clock output: {error}");
+            }
             (side.prepare(&s), side.gone_tracks(&s))
         };
         let _ = self.tx.send(Cmd::Session(s, instances));
@@ -584,6 +592,11 @@ impl Player {
     /// (see `PluginEditor::value_text`). Main thread only.
     pub fn editor_value_text(&self, track: TrackId, slot: usize, id: &str, value: f32) -> Option<String> {
         self.side().editors.get_mut(&(track, slot))?.value_text(id, value)
+    }
+
+    /// Report a failure to open the selected MIDI Beat Clock output.
+    pub fn midi_beat_clock_error(&self) -> Option<String> {
+        self.side().beat_clock.error.clone()
     }
 
     /// Start playback at `from`, stopping at `end`, or looping `looped`.

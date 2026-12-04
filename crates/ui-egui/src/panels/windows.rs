@@ -1346,6 +1346,36 @@ fn midi_inputs(app: &mut SoundApp, ui: &mut egui::Ui) {
     ui.data_mut(|d| d.insert_temp(debug_id, debug));
 }
 
+fn midi_beat_clock(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (mut enabled, original, mut offset) = soundcraft_playback::beat_clock::settings(app.engine.session());
+    let mut selected = original.map(str::to_owned);
+    let ports_id = egui::Id::unique("midi_beat_clock_destinations");
+    let ports = ui.ctx().data(|data| data.get_temp::<Arc<Vec<String>>>(ports_id)).unwrap_or_else(|| {
+        let ports = Arc::new(soundcraft_playback::beat_clock::destinations());
+        ui.ctx().data_mut(|data| data.insert_temp(ports_id, Arc::clone(&ports)));
+        ports
+    });
+    let mut changed = ui.checkbox(&mut enabled, crate::localization::text("Send MIDI Beat Clock")).changed();
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_label(crate::localization::text("Beat Clock Destination"))
+            .selected_text(original.unwrap_or(crate::localization::text("None")))
+            .show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+                for port in ports.iter() {
+                    changed |= ui.selectable_value(&mut selected, Some(port.clone()), port).changed();
+                }
+            });
+        let label = ui.label(crate::localization::text("Beat Clock Offset (samples)"));
+        changed |= ui.add(egui::DragValue::new(&mut offset).range(-10_000_000..=10_000_000)).labelled_by(label.id).changed();
+    });
+    if let Some(error) = app.player.as_ref().and_then(|player| player.midi_beat_clock_error()) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localized_format!("MIDI Beat Clock output: {error}", error = error));
+    }
+    if changed {
+        let _ = app.run("setup.midi_beat_clock", json!({"enabled": enabled, "offset": offset, "destination": selected}));
+    }
+}
+
 /// What the Playback Engine says when a change made elsewhere replaced its unapplied edits.
 const REPLACED_EDITS: &str = "The audio settings were changed outside this window; your unapplied changes were replaced.";
 
@@ -1502,6 +1532,8 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
             app.reconnect_audio();
         }
         ui.separator();
+        midi_beat_clock(app, ui);
+        ui.separator();
         midi_inputs(app, ui);
         ui.separator();
         ui.strong(crate::localization::text("MIDI Machine Control"));
@@ -1524,6 +1556,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
             d.remove_temp::<(AudioConfig, AudioConfig)>(draft_id);
             d.remove_temp::<bool>(replaced_id);
             d.remove_temp::<Arc<Vec<AudioSystem>>>(egui::Id::unique("audio_systems"));
+            d.remove_temp::<Arc<Vec<String>>>(egui::Id::unique("midi_beat_clock_destinations"));
         });
     }
     app.ui.show_playback_engine = open;

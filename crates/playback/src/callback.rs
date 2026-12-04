@@ -232,6 +232,8 @@ pub(crate) struct AudioState {
     /// The transport speed of the last callback: the playhead moved at it while the events the
     /// next callback takes were arriving.
     midi_speed: f64,
+    clock_running: Option<u64>,
+    pub(crate) clock_playback_delay: u64,
     /// Times loop recording went back to the start of the loop since the take was last written
     /// to. A short loop goes round several times in one callback.
     midi_wraps: u32,
@@ -327,6 +329,8 @@ impl AudioState {
             midi_loss_seen: [i64::MIN; 64],
             midi_flag_seen: [i64::MIN; 64],
             midi_speed: 1.0,
+            clock_running: None,
+            clock_playback_delay: 0,
             midi_wraps: 0,
             midi_ended: None,
             midi_stopped: None,
@@ -773,7 +777,7 @@ impl AudioState {
     }
 
     /// Render the next block at the session rate into `pending`.
-    fn render_next(&mut self, quantum: usize) {
+    fn render_next(&mut self, quantum: usize, clock: Option<(u64, u64, f64)>) {
         let mut n = quantum.clamp(1, BLOCK);
         if let Some(l) = self.looped
             && self.pos >= l.end
@@ -798,6 +802,15 @@ impl AudioState {
                 n = 0;
             } else {
                 n = n.min(usize::try_from(e - self.pos).unwrap_or(BLOCK));
+            }
+        }
+        if let Some((generation, due, micros_per_sample)) = clock {
+            let output = &self.shared.beat_clock;
+            if self.playing {
+                let segment = crate::beat_clock::Segment { generation, at: self.pos, end: self.pos.saturating_add(n as i64), due, micros_per_sample };
+                crate::beat_clock::schedule(output, &self.session, &mut self.clock_running, segment);
+            } else {
+                crate::beat_clock::stop(output, &mut self.clock_running, self.pos, due);
             }
         }
         if n == 0 {
@@ -927,6 +940,17 @@ impl AudioState {
         // A command may have installed a session at another sample rate: the audio is rendered
         // at the rate that is there now, at the same speed.
         let step = self.step(speed);
+        let clock = self.shared.beat_clock.selected().map(|generation| {
+            let started = self.shared.beat_clock.now().saturating_add(self.clock_playback_delay);
+            (generation, started)
+        });
+        if let Some((_, due)) = clock {
+            if !self.playing {
+                crate::beat_clock::stop(&self.shared.beat_clock, &mut self.clock_running, self.pos, due);
+            }
+        } else {
+            self.clock_running = None;
+        }
         let midi_live = self.midi.as_ref().is_some_and(|f| f.connected() > 0) && has_midi_thru(&self.session);
         let monitoring = self.note_audition.active()
             || midi_live
@@ -952,13 +976,17 @@ impl AudioState {
             self.drop_midi();
         }
         let protect = self.shared.noise_burst_protection.load(Ordering::Relaxed);
-        for frame in out.chunks_mut(channels) {
+        for (index, frame) in out.chunks_mut(channels).enumerate() {
             while self.read >= self.pending_len as f64 {
                 self.read -= self.pending_len as f64;
                 if !self.playing && !monitoring {
                     break;
                 }
-                self.render_next(quantum);
+                let clock = clock.map(|(generation, due)| {
+                    let delay = (index as f64 * 1_000_000.0 / self.device_rate) as u64;
+                    (generation, due.saturating_add(delay), 1_000_000.0 / (self.device_rate * step))
+                });
+                self.render_next(quantum, clock);
                 if self.pending_len == 0 {
                     break;
                 }
@@ -1210,6 +1238,7 @@ pub(crate) struct Side {
     old_sessions: Option<Receiver<Arc<Session>>>,
     /// The tracks of the session last sent, to tell the audio thread which ones went.
     tracks: HashSet<TrackId>,
+    pub(crate) beat_clock: crate::beat_clock::Device,
 }
 
 impl Side {
@@ -1223,6 +1252,7 @@ impl Side {
             garbage,
             old_sessions: None,
             tracks: HashSet::new(),
+            beat_clock: Default::default(),
         }
     }
 

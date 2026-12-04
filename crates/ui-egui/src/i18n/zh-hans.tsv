@@ -74,6 +74,8 @@
 	Automation Follows Edit	自动化跟随编辑
 	BF-76	BF-76
 	Bars|Beats	小节|拍
+	Beat Clock Destination	节拍时钟目标
+	Beat Clock Offset (samples)	节拍时钟偏移（采样）
 	Beat Detective	节拍探测
 	Big Counter	大计数器
 	Bounce Mix...	导出混音...
@@ -260,6 +262,7 @@
 	Low Latency Monitoring	低延迟监听
 	Lower Dock	下方停靠区
 	MIDI	MIDI
+	MIDI Beat Clock output: {error}	MIDI 节拍时钟输出：{error}
 	MIDI Beat Clock...	MIDI 节拍时钟...
 	MIDI Controls	MIDI 控制
 	MIDI Editor	MIDI 编辑器
@@ -458,6 +461,7 @@
 	Send H	发送 H
 	Send I	发送 I
 	Send J	发送 J
+	Send MIDI Beat Clock	发送 MIDI 节拍时钟
 	Send To...	发送到...
 	Send to Back	移到后面
 	Sends A-E	发送 A-E
