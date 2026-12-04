@@ -519,6 +519,66 @@ fn a_picture_lane_drag_and_the_regular_paste_menu_align_to_frames() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_spot_gesture_uses_the_selected_stopped_deck_and_falls_back_when_it_moves() {
+    use soundcraft_playback::midi::MidiInputs;
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("edit.tool", &json!({"tool":"grabber"})).unwrap();
+    engine.execute("edit.mode", &json!({"mode":"spot"})).unwrap();
+    engine.execute("options.auto_spot_clips", &json!({"value":true})).unwrap();
+    engine.execute("setup.midi_timecode_input", &json!({"source":"Fixture deck"})).unwrap();
+    let session = engine.session_mut();
+    session.edit.zoom.samples_per_px = 64.0;
+    session.timecode_start = 48_000;
+    let track = session.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Deck edit"));
+    // Original silent test clip and independently encoded full-frame and quarter-frame MIDI.
+    let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; 4_096]] };
+    let source = soundcraft_engine::io::add_source(session, "Deck edit", buffer, None, soundcraft_model::FileFormat::Wav);
+    let clip = session.new_clip_id();
+    soundcraft_engine::edit::place_clip(session, track, Clip::audio(clip, "Edit reference", source, 0, 4_000, 4_096));
+    let mut h = harness_with(engine);
+    let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture deck".into(), "Other deck".into()]);
+    let feed = inputs.feed().clone();
+    let chosen = feed.ports().assign("Fixture deck");
+    let other = feed.ports().assign("Other deck");
+    h.state_mut().midi_inputs = Some(inputs);
+    h.run_steps(2);
+    let locate = |port, frame| feed.receive(port, &[0xF0, 0x7E, 0x7F, 0x01, 0x01, 0, 0, 1, frame, 0xF7]);
+    locate(chosen, 8);
+    locate(other, 10);
+    h.run_steps(2);
+    let point = |h: &Harness<SoundApp>| {
+        let s = h.state().engine.session();
+        let (_, clip) = s.find_clip(clip).unwrap();
+        pos2(x_of(s, timeline(h), clip.start + 2_048), row(h, 0).center().y)
+    };
+    let at = |h: &Harness<SoundApp>| h.state().engine.session().find_clip(clip).unwrap().1.start;
+    let target = point(&h);
+    click(&mut h, target);
+    h.run_steps(2);
+    assert_eq!(at(&h), 16_000);
+    assert_eq!(h.state().engine.transport.position, 0);
+    assert!(h.state().dialogs.open_name().is_none());
+
+    feed.receive(chosen, &[0xF1, 0x00]);
+    h.run_steps(2);
+    let target = point(&h);
+    click(&mut h, target);
+    assert_eq!(h.state().dialogs.open_name(), Some("spot"));
+    assert_eq!(at(&h), 16_000);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    locate(chosen, 12);
+    h.run_steps(2);
+    h.state_mut().run("options.auto_spot_clips", json!({"value":false})).unwrap();
+    let target = point(&h);
+    click(&mut h, target);
+    assert_eq!(h.state().dialogs.open_name(), Some("spot"));
+    assert_eq!(at(&h), 16_000);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn mixed_picture_and_audio_drag_selection_pastes_with_an_accessible_shift_notice() {
     use egui_kittest::kittest::NodeT;
 

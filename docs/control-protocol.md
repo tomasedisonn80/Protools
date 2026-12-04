@@ -67,6 +67,8 @@ In Playback Engine, **External timecode span** sets the earliest and latest MIDI
 
 In **Session Setup**, choose **Feet+Frames rate** independently of **Timecode Rate**. The film counter, Feet+Frames ruler, and Spot fields use the selected film rate. Pass `feet_frames_rate:24` or `feet_frames_rate:23.976` to `setup.session`, or pass `null` to follow the session timecode rate. Positions can be addressed with `feet_frames:120+08`.
 
+With **Auto-Spot Clips** enabled, spotting a clip uses the last stopped position reported by the MIDI Timecode input, even with local transport offline. Choose the input with `setup.midi_timecode_input` and enable the option with `options.auto_spot_clips`. A moving timecode reference or unavailable stopped position opens the Spot dialog.
+
 - Tracks: id (number) or name (`"Kick"`).
 - Clips: id (from `session.inspect`).
 - Positions: samples (`96000`), seconds (`{"seconds": 2.5}`), or a time string in any timebase,

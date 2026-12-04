@@ -2018,16 +2018,43 @@ impl SoundApp {
             .flatten()
     }
 
-    pub(crate) fn receive_midi_timecode(&mut self) {
-        let Some(inputs) = &self.midi_inputs else { return };
-        let source = self
-            .online_timecode_source()
+    fn connected_timecode_port(&self, inputs: &soundcraft_playback::midi::MidiInputs) -> Option<u8> {
+        soundcraft_engine::cmd::midi_timecode_source(self.engine.session())
             .filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name))
             .map(|source| inputs.feed().ports().assign(source))
-            .filter(|&port| port != u8::MAX);
+            .filter(|&port| port != u8::MAX)
+    }
+
+    /// Convert the external address using the same origin, span and offset as transport chase.
+    fn timecode_position(&self, position: soundcraft_playback::midi::MidiTimecode) -> Option<Samples> {
+        let session = self.engine.session();
+        let at = if let Some(span) = soundcraft_engine::cmd::external_timecode_span(session) {
+            span.locate(position.frame, position.rate, session.sample_rate, session.timecode_start)?
+        } else {
+            position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start)
+        };
+        let offset = session.edit.value("sync.external_offset", 0.0) as i64;
+        Some(at.saturating_add(offset))
+    }
+
+    pub(crate) fn external_spot_position(&self) -> Option<Samples> {
+        let inputs = self.midi_inputs.as_ref()?;
+        let source = self.connected_timecode_port(inputs)?;
+        let at = self.timecode_position(inputs.feed().stationary_timecode(source)?)?;
+        (0..=soundcraft_time::MAX_POSITION).contains(&at).then_some(at)
+    }
+
+    pub(crate) fn receive_midi_timecode(&mut self) {
+        let Some(inputs) = &self.midi_inputs else { return };
+        let online = self.online_timecode_source().is_some();
+        let observe = online || self.engine.session().edit.flag("options.auto_spot_clips");
+        let source = observe.then(|| self.connected_timecode_port(inputs)).flatten();
         let (changed, position) = inputs.feed().timecode(source);
-        if changed || source.is_none() {
+        if changed || !online || source.is_none() {
             self.midi_chase_started = false;
+        }
+        if !online {
+            return;
         }
         let Some(position) = position else { return };
         let session = self.engine.session();
@@ -2035,17 +2062,10 @@ impl SoundApp {
         if self.engine.transport.recording || (self.midi_chase_started && (span.is_none() || !position.locate)) {
             return;
         }
-        let offset = session.edit.value("sync.external_offset", 0.0) as i64;
-        let at = if let Some(span) = span {
-            let Some(at) = span.locate(position.frame, position.rate, session.sample_rate, session.timecode_start) else {
-                self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the external span").into();
-                return;
-            };
-            at
-        } else {
-            position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start)
-        }
-        .saturating_add(offset);
+        let Some(at) = self.timecode_position(position) else {
+            self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the external span").into();
+            return;
+        };
         if !(0..=soundcraft_time::MAX_POSITION).contains(&at) {
             if span.is_some() {
                 self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the session timeline").into();

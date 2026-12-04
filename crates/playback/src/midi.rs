@@ -515,7 +515,14 @@ impl MidiFeed {
             if writers.timecode.source != Some(port) || open.is_some_and(|gate| !gate.load(Ordering::Acquire)) {
                 return;
             }
+            if matches!(bytes, [0xF1, _]) {
+                // A moving reference supersedes even a complete stopped label.
+                writers.timecode.stationary = None;
+            }
             let Some(position) = writers.timecode.decoder.receive(bytes) else { return };
+            if position.locate {
+                writers.timecode.stationary = Some(position);
+            }
             if !position.locate && writers.timecode.latest.is_some_and(|pending| pending.locate) {
                 return;
             }
@@ -541,6 +548,12 @@ impl MidiFeed {
     /// Mapped messages go to the surface owner instead of musical monitoring or recording.
     pub fn take_surface_actions(&self, route: Option<(u8, u8)>) -> Vec<SurfaceAction> {
         self.writers.lock().unwrap_or_else(PoisonError::into_inner).surface.drain(route)
+    }
+
+    /// Latest full-frame label from the selected input, before any moving reference.
+    pub fn stationary_timecode(&self, source: u8) -> Option<MidiTimecode> {
+        let writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        (writers.timecode.source == Some(source)).then_some(writers.timecode.stationary).flatten()
     }
 
     /// UI thread: pitches physically held on the devices and channels routed to `input`.

@@ -558,12 +558,22 @@ fn trim_clip(app: &mut SoundApp, clip: ClipId, to: Samples, start: bool) {
     spot_or_run(app, spot);
 }
 
-/// Spot mode asks for exact positions first; the other modes make the edit straight away.
+/// Spot mode can place clips at a stopped external address or ask for an exact position.
 pub(super) fn spot_or_run(app: &mut SoundApp, spot: Option<Spot>) {
-    let Some(spot) = spot else { return };
+    let Some(mut spot) = spot else { return };
     if app.engine.session().edit.edit_mode == EditMode::Spot {
-        app.dialogs.set(Dialog::Spot(spot));
-    } else if let Some((id, params)) = spot.command(app.engine.session()) {
+        if !matches!(spot.target, crate::dialogs::spot::Target::Clips { .. }) || !app.engine.session().edit.flag("options.auto_spot_clips") {
+            app.dialogs.set(Dialog::Spot(spot));
+            return;
+        }
+        let Some(at) = app.external_spot_position() else {
+            app.ui.status = crate::localization::text("Waiting for a stopped external timecode position").into();
+            app.dialogs.set(Dialog::Spot(spot));
+            return;
+        };
+        spot.start = at;
+    }
+    if let Some((id, params)) = spot.command(app.engine.session()) {
         let _ = app.run(&id, params);
     }
 }

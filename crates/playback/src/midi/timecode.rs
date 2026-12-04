@@ -73,6 +73,7 @@ pub(super) struct Input {
     pub(super) source: Option<u8>,
     pub(super) decoder: Decoder,
     pub(super) latest: Option<MidiTimecode>,
+    pub(super) stationary: Option<MidiTimecode>,
 }
 
 #[cfg(test)]

@@ -433,10 +433,7 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
                     ids.push(c.id.0);
                     let _ = app.run("edit.select", json!({"clips": ids}));
                     if s.edit.edit_mode == EditMode::Spot {
-                        match Spot::clips(s, vec![c.id], None, 0) {
-                            Some(spot) => app.dialogs.set(Dialog::Spot(spot)),
-                            None => app.dialogs.open = None,
-                        }
+                        spot_or_run(app, Spot::clips(s, vec![c.id], None, 0));
                     }
                 }
             }
