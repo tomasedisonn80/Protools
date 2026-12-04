@@ -1,6 +1,8 @@
 use super::{Color32, Sense, SoundApp, Stroke, Tokens, Ui, json, mono, pos2, vec2};
 use std::io::Write as _;
 
+mod editor_target;
+
 pub(crate) fn plugin_window_id(track: soundcraft_model::TrackId, slot: usize) -> egui::Id {
     egui::Id::unique(("plugin", track.0, slot))
 }
@@ -8,6 +10,7 @@ pub(crate) fn plugin_window_id(track: soundcraft_model::TrackId, slot: usize) ->
 /// Draw plugin windows for instrument and insert slots that still exist, removing closed ones from the list.
 pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
     let wins = app.ui.plugin_windows.clone();
+    app.plugin_window_ids.retain(|target, _| wins.contains(target));
     let mut keep = Vec::new();
     for (tid, slot) in wins {
         // The instrument slot (an instrument track's instrument) or an insert slot.
@@ -29,13 +32,16 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
             Vec::new()
         };
         let place = if instrument { "instrument".to_string() } else { char::from(b'a'.saturating_add(slot as u8)).to_string() };
+        let id = editor_target::window_id(app, (tid, slot));
         let mut open = true;
+        let mut target = None;
         let shown = egui::Window::new(format!("{tname} · {place} · {}", info.name))
-            .id(plugin_window_id(tid, slot))
+            .id(id)
             .open(&mut open)
             .default_width(340.0)
             .default_pos(egui::pos2(ctx.content_rect().width() - 380.0, 120.0))
             .show(ctx, |ui| {
+                target = editor_target::select(app, ui, (tid, slot), &tname, &place);
                 ui.horizontal(|ui| {
                     // Bypass and presets act on insert slots.
                     if !instrument {
@@ -202,9 +208,15 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
             crate::sampler_window::drop_target(app, ctx, w.response.rect, tid);
         }
         if open {
-            keep.push((tid, slot));
+            if let Some(target) = target {
+                editor_target::retarget(app, (tid, slot), target, id);
+                keep.push(target);
+            } else {
+                keep.push((tid, slot));
+            }
         }
     }
+    app.plugin_window_ids.retain(|target, _| keep.contains(target));
     app.ui.plugin_windows = keep;
 }
 

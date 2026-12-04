@@ -597,6 +597,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Edit note {note} at tick {tick}" => "在刻度 {tick} 编辑音符 {note}",
         "Edit/Tool Mode Keyboard Lock" => "编辑/工具模式键盘锁定",
         "Edited Clip" => "已编辑的片段",
+        "Editor Target" => "编辑器目标",
+        "Editor Target for {}, slot {}" => "{} 的编辑器目标，插槽 {}",
         "Effective {} dB" => "实际音量 {} dB",
         "Elastic Audio" => "弹性音频",
         "Elastic Properties" => "弹性属性",

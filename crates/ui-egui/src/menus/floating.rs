@@ -47,7 +47,10 @@ pub(super) fn close_foreground(app: &mut SoundApp) {
     let doc = app.doc_epoch;
     tools.extend(ui.output_windows.iter().map(|&track| (crate::mix_window::output_window_id(doc, track), Tool::Output(track))));
     tools.extend(ui.send_windows.iter().map(|&(track, slot)| (crate::mix_window::send_window_id(doc, track, slot), Tool::Send(track, slot))));
-    tools.extend(ui.plugin_windows.iter().map(|&(track, slot)| (crate::panels::plugin_window_id(track, slot), Tool::Plugin(track, slot))));
+    tools.extend(ui.plugin_windows.iter().map(|&(track, slot)| {
+        let id = app.plugin_window_ids.get(&(track, slot)).copied().unwrap_or_else(|| crate::panels::plugin_window_id(track, slot));
+        (id, Tool::Plugin(track, slot))
+    }));
     if ui.show_preferences {
         tools.push((Id::unique("preferences_window"), Tool::Preferences));
     }

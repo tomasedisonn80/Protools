@@ -18,6 +18,7 @@ impl SoundApp {
     /// one's pixels, so every replacement path bumps the epoch.
     pub(crate) fn document_replaced(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        self.plugin_window_ids.clear();
         self.cancel_zoom_once();
         self.edit_layout.discard_zoom_drag();
         self.computer_keyboard.release(self.midi_inputs.as_ref());

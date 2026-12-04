@@ -1981,6 +1981,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Move Clips" => "Mover clipes",
         "Copy Insert" => "Copiar inserção",
         "Move Insert" => "Mover insert",
+        "Editor Target" => "Destino do editor",
+        "Editor Target for {}, slot {}" => "Destino do editor de {}, slot {}",
         "Move Notes" => "Mover notas",
         "Move Track" => "Mover faixa",
         "Movies" => "Filmes",
