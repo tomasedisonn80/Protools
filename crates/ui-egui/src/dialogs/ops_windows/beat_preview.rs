@@ -160,6 +160,7 @@ fn edit_assignments(app: &mut SoundApp, ui: &mut egui::Ui) {
         }
     });
     let n = preview.cues.iter().filter(|cue| cue.approved).count();
+    crate::widgets::checkbox(ui, &mut app.ops.beat_preserve_samples, localization::text("Keep Selected Clips at Sample Positions"));
     if ui.add_enabled(n >= 2, egui::Button::new(localization::text("Generate Tempo Map"))).clicked() {
         let triggers = preview
             .cues
@@ -168,15 +169,26 @@ fn edit_assignments(app: &mut SoundApp, ui: &mut egui::Ui) {
             .map(|cue| json!({"sample": cue.sample, "bar": cue.bar, "beat": cue.beat}))
             .collect::<Vec<_>>();
         let selection = preview.selection;
-        app.ops.beat_map_status =
-            match app.run("event.tempo_map_from_triggers", json!({"start": selection.start, "end": selection.end, "triggers": triggers})) {
-                Ok(_) => localization::format_positional("Tempo map generated from {} triggers", &[localization::Arg::new(&n)]),
-                Err(message) => localization::error_text(&message),
-            };
+        let params = json!({"start": selection.start, "end": selection.end, "triggers": triggers, "preserve_samples": app.ops.beat_preserve_samples});
+        app.ops.beat_map_status = match app.run("event.tempo_map_from_triggers", params) {
+            Ok(report) => tempo_map_status(n, &report),
+            Err(message) => localization::error_text(&message),
+        };
     }
     if !app.ops.beat_map_status.is_empty() {
         ui.label(&app.ops.beat_map_status);
     }
+}
+
+fn tempo_map_status(count: usize, report: &Value) -> String {
+    use localization::{Arg, format_positional};
+    let mut status = format_positional("Tempo map generated from {} triggers", &[Arg::new(&count)]);
+    let rounding = report["midi_rounding_samples"].as_u64().unwrap_or(0);
+    if rounding > 0 {
+        status.push('\n');
+        status.push_str(&format_positional("MIDI tick rounding moved events by up to {} samples.", &[Arg::new(&rounding)]));
+    }
+    status
 }
 
 fn assignment_row(ui: &mut egui::Ui, index: usize, cue: &mut Cue) {

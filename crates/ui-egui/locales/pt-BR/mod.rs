@@ -59,6 +59,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Approve trigger {}" => "Aprovar disparo {}",
         "Trigger {} bar" => "Compasso do disparo {}",
         "Trigger {} beat" => "Tempo do disparo {}",
+        "Keep Selected Clips at Sample Positions" => "Manter os clipes selecionados nas posições de amostra",
+        "MIDI tick rounding moved events by up to {} samples." => "O arredondamento dos pulsos MIDI moveu eventos em até {} amostras.",
         "Tempo map generated from {} triggers" => "Mapa de andamento gerado a partir de {} disparos",
         "Bar" => "Compasso",
         "Beat" => "Tempo",

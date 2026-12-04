@@ -37,6 +37,7 @@ pub struct OpsState {
     beat_map_status: String,
     #[serde(skip)]
     beat_collections: beat_collections::CollectionForm,
+    beat_preserve_samples: bool,
     pub tempo_curve: String,
     pub tempo_start: f64,
     pub tempo_end: f64,
@@ -123,6 +124,7 @@ impl Default for OpsState {
             beat_edit_assignments: false,
             beat_map_status: String::new(),
             beat_collections: beat_collections::CollectionForm::default(),
+            beat_preserve_samples: false,
             tempo_curve: "linear".into(),
             tempo_start: 100.0,
             tempo_end: 120.0,

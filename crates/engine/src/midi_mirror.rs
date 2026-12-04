@@ -165,7 +165,8 @@ pub(crate) fn reconcile(e: &mut Engine, before: &Session, command: &str) -> Resu
     let previous = linked_clips(before, &membership);
     let current = linked_clips(after, &membership);
     let edited = collect_changes(&previous, &current);
-    let plan = if after.edit.mirrored_midi {
+    // Tempo fitting re-encodes sample-anchored copies for their own timeline position.
+    let plan = if after.edit.mirrored_midi && command != "event.tempo_map_from_triggers" {
         Plan { separate: Vec::new(), replace: mirrored_replacements(command, &membership, &previous, &current, &edited)? }
     } else {
         Plan { separate: edited, replace: Vec::new() }

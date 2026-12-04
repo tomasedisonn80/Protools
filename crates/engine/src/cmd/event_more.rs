@@ -165,7 +165,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Generate Tempo Map from Triggers",
             [],
             None,
-            "{start?, end?, triggers: [{sample, bar, beat}]} — fits approved triggers while keeping the surrounding tempo map",
+            "{start?, end?, triggers: [{sample, bar, beat}], preserve_samples?: bool, clips?} — fits approved triggers while keeping the surrounding tempo map",
             has_range,
             trigger_map::apply
         ),

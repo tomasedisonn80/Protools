@@ -2324,6 +2324,8 @@ automation	trim	微调
 	Approve trigger {}	批准触发点 {}
 	Trigger {} bar	触发点 {} 的小节
 	Trigger {} beat	触发点 {} 的拍
+	Keep Selected Clips at Sample Positions	将选定片段保持在原采样位置
+	MIDI tick rounding moved events by up to {} samples.	MIDI 刻度取整使事件最多移动了 {} 个采样点。
 	Tempo map generated from {} triggers	已根据 {} 个触发点生成速度图
 	Bar	小节
 	Beat	拍
