@@ -346,8 +346,7 @@ impl Engine {
         self.transport_requests.push(TransportRequest::ResetSession);
         self.doc = Arc::new(s);
         self.saved = Arc::clone(&self.doc);
-        self.undo.clear();
-        self.redo.clear();
+        self.clear_history();
         self.last_selection = None;
         self.playlist_range_preview = None;
         self.last_zoom_toggle_scale = None;
@@ -404,6 +403,19 @@ impl Engine {
     /// The next redo entry and the time of its original edit.
     pub fn timed_redo_entry(&self) -> Option<(&str, SystemTime)> {
         self.redo.last().map(|entry| (entry.label.as_str(), entry.created))
+    }
+
+    /// Redo history in playback order, starting with the next available edit.
+    pub fn timed_redo_history(&self) -> Vec<(String, SystemTime)> {
+        self.redo.iter().rev().map(|entry| (entry.label.clone(), entry.created)).collect()
+    }
+
+    /// Discard both histories while retaining the active document and its saved baseline.
+    pub fn clear_history(&mut self) -> usize {
+        let count = self.undo.len() + self.redo.len();
+        self.undo.clear();
+        self.redo.clear();
+        count
     }
 
     /// Bound Undo and Redo together, dropping farthest redo entries before oldest undo entries.

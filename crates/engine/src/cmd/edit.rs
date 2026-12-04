@@ -14,7 +14,8 @@ use soundcraft_model::{AutomationPoint, Clip, ClipId, EditMode, Fade, FadeShape,
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "edit.undo", "Undo", ["Edit"], Some("Cmd+Z"), "{}", can_undo, |e, _| Ok(json!({"undone": e.undo()}))),
-        cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{}", can_redo, |e, _| Ok(json!({"redone": e.redo()}))),
+        cmd!(noundo "edit.redo", "Redo", ["Edit"], Some("Cmd+Shift+Z"), "{steps?: 1}", can_redo, redo_steps),
+        cmd!(noundo "edit.clear_history", "Clear Undo History", [], None, "{}", always, |e, _| Ok(json!({"cleared": e.clear_history()}))),
         cmd!(noundo "edit.restore_last_selection", "Restore Last Selection", ["Edit"], Some("Cmd+Alt+Z"), "{}", has_last_selection, restore_selection),
         cmd!("edit.cut", "Cut", ["Edit"], Some("Cmd+X"), "{tracks?, start?, end?}", has_range, |e, p| cut_copy(e, p, true, "edit.cut")),
         cmd!(noundo "edit.copy", "Copy", ["Edit"], Some("Cmd+C"), "{tracks?, start?, end?}", has_range, |e, p| cut_copy(e, p, false, "edit.copy")),
@@ -282,6 +283,17 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("edit.consolidate", "Consolidate", ["Edit"], Some("Alt+Shift+3"), "{tracks?, start?, end?}", has_range, consolidate),
     ]
+}
+
+fn redo_steps(e: &mut Engine, p: &Value) -> Result<Value> {
+    let steps = p.get("steps").map_or(Some(1), Value::as_u64).and_then(|steps| usize::try_from(steps).ok());
+    let Some(steps) = steps.filter(|&steps| (1..=e.redo.len()).contains(&steps)) else {
+        return Err(bad("edit.redo", "`steps` must be between one and the number of remaining redo steps"));
+    };
+    for _ in 0..steps {
+        e.redo();
+    }
+    Ok(json!({"redone": true}))
 }
 
 fn shuffle(s: &Session) -> bool {
