@@ -294,6 +294,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Channel {index}" => "通道 {index}",
         "Channel {}" => "声道 {}",
         "Character" => "特性",
+        "MIDI Polyphonic Expression" => "MIDI 复音表情",
+        "Playback uses a compatible instrument and preserves expression on each MIDI channel." => "播放时使用兼容乐器，并保留各 MIDI 通道的表情。",
         "Chase Held MIDI Notes" => "追踪已按住的 MIDI 音符",
         "Check for Updates" => "检查更新",
         "Check for Updates…" => "检查更新…",

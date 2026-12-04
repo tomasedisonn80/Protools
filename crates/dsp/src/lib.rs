@@ -258,6 +258,14 @@ pub trait Plugin: Send {
     /// Instruments: any other MIDI 1.0 channel message (control change, pitch bend, pressure,
     /// program change) at a sample offset within the next block.
     fn midi(&mut self, _offset: usize, _msg: [u8; 3]) {}
+    /// Whether the instrument consumes MIDI Polyphonic Expression channel messages.
+    fn supports_mpe(&self) -> bool {
+        false
+    }
+    /// Deliver a note or controller with its original MIDI channel.
+    fn mpe_midi(&mut self, offset: usize, msg: [u8; 3]) {
+        self.midi(offset, msg);
+    }
     fn all_notes_off(&mut self) {}
     /// Sample-playing instruments (the Sampler): the recorded audio to play, `None` to clear it.
     /// `false` when the plugin does not play samples. Does not allocate; sounding voices stop.

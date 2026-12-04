@@ -479,6 +479,14 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         }
     }
     if app.engine.session().track(id).is_some_and(|track| track.kind.is_midi()) {
+        let mut expression = soundcraft_mix::midi_expression_enabled(app.engine.session(), id);
+        if ui
+            .checkbox(&mut expression, crate::localization::text("MIDI Polyphonic Expression"))
+            .on_hover_text(crate::localization::text("Playback uses a compatible instrument and preserves expression on each MIDI channel."))
+            .changed()
+        {
+            let _ = app.run("track.midi_expression", json!({"tracks": selection, "enabled": expression}));
+        }
         let mut chase = soundcraft_mix::midi_note_chase_enabled(app.engine.session(), id);
         if ui.checkbox(&mut chase, crate::localization::text("Chase Held MIDI Notes")).changed() {
             let _ = app.run("track.midi_note_chase", json!({"tracks": selection, "enabled": chase}));

@@ -1,5 +1,6 @@
 use super::clips::Key;
 use super::live_midi::LiveNotes;
+use super::mpe::ExpressionNotes;
 use super::strip::{PluginSlot, Strip};
 use super::{Clip, ClipContent, CtrlKind, Range, SampleSource, Samples, Session, SourceAudio, Track, TrackId};
 use soundcraft_midi::{Note, ops::QuantizeOptions};
@@ -237,10 +238,11 @@ pub fn midi_note_chase_enabled(session: &Session, track: TrackId) -> bool {
     Key::new(format_args!("{MIDI_NOTE_CHASE_DISABLED_PREFIX}{}", track.0)).is_none_or(|key| !session.edit.flag(key.as_str()))
 }
 
-pub(crate) struct NotePlayback {
+pub(crate) struct NotePlayback<'a> {
     pub(crate) chase: bool,
     /// For a pass with note chase disabled, the first allowed onset in session samples.
     pub(crate) onsets_from: Option<Samples>,
+    pub(crate) expression: Option<&'a mut ExpressionNotes>,
 }
 
 /// Send note on/offs and controllers for MIDI clips overlapping the block. With `chase` (the
@@ -262,7 +264,7 @@ pub(crate) fn schedule_notes(
     inst: &mut PluginSlot,
     held: &mut Vec<u8>,
     live: &mut LiveNotes,
-    playback: NotePlayback,
+    mut playback: NotePlayback<'_>,
 ) {
     let sr = s.sample_rate;
     // MIDI Track Offsets: the track's notes sound `offset` samples later (earlier if negative), so
@@ -299,19 +301,28 @@ pub(crate) fn schedule_notes(
                 continue;
             }
             if (on >= pos && on < end) || (playback.chase && on < pos && off > pos) {
-                inst.plugin.note_on(usize::try_from(on - pos).unwrap_or(0), n.pitch, n.velocity);
+                let at = usize::try_from(on - pos).unwrap_or(0);
+                if let Some(notes) = playback.expression.as_deref_mut() {
+                    notes.clip_on(inst.plugin.as_mut(), at, n);
+                } else {
+                    inst.plugin.note_on(at, n.pitch, n.velocity);
+                }
                 if !held.contains(&n.pitch) && held.len() < 128 {
                     held.push(n.pitch);
                 }
             }
             if off >= pos && off < end {
                 let at = usize::try_from(off - pos).unwrap_or(0);
-                if live.holds(n.pitch) {
+                if let Some(notes) = playback.expression.as_deref_mut() {
+                    notes.clip_off(inst.plugin.as_mut(), at, n);
+                } else if live.holds(n.pitch) {
                     live.clip_off_held_back(n.pitch, at);
                 } else {
                     inst.plugin.note_off(at, n.pitch);
                 }
-                held.retain(|p| *p != n.pitch);
+                if playback.expression.as_deref().is_none_or(|notes| !notes.clip_holds(n.pitch)) {
+                    held.retain(|p| *p != n.pitch);
+                }
             }
         }
         // Events before tick 0 are what a start trim hid: they don't play.
@@ -326,7 +337,13 @@ pub(crate) fn schedule_notes(
                 if matches!(c.kind, CtrlKind::PolyPressure(_)) {
                     message[1] = clip_transform.map_pitch(message[1]);
                 }
-                inst.plugin.midi(usize::try_from(at - pos).unwrap_or(0), message);
+                let at = usize::try_from(at - pos).unwrap_or(0);
+                if playback.expression.is_some() {
+                    message[0] |= c.channel & 0x0F;
+                    inst.plugin.mpe_midi(at, message);
+                } else {
+                    inst.plugin.midi(at, message);
+                }
             }
         }
     }
@@ -353,13 +370,26 @@ fn ctrl_message(kind: CtrlKind, value: i32, transpose: i64) -> [u8; 3] {
 /// `n` for CC `n`.
 pub(crate) fn chase_controllers(s: &Session, t: &Track, pos: Samples, inst: &mut PluginSlot) -> u128 {
     inst.plugin.midi(0, [0xB0, 121, 0]);
+    let [values] = prior_controllers::<1>(s, t, pos);
+    let mut sent = 0u128;
+    for (kind, value) in controller_values(&values) {
+        inst.plugin.midi(0, ctrl_message(kind, value, 0));
+        if let CtrlKind::Cc(number) = kind {
+            sent |= 1u128 << number;
+        }
+    }
+    sent
+}
+
+const BEND: usize = 128;
+const PRESSURE: usize = 129;
+const PROGRAM: usize = 130;
+type ControllerValues = [(i64, i32); 131];
+
+fn prior_controllers<const CHANNELS: usize>(s: &Session, t: &Track, pos: Samples) -> [ControllerValues; CHANNELS] {
     let (offset, delay) = rtp_offset(s, t);
     let pos = pos.saturating_sub(offset);
-    const BEND: usize = 128;
-    const PRESSURE: usize = 129;
-    const PROGRAM: usize = 130;
-    let mut last = [(i64::MIN, 0i32); 131];
-    let mut sent = 0u128;
+    let mut last = [[(i64::MIN, 0); 131]; CHANNELS];
     let sr = s.sample_rate;
     for clip in t.clips() {
         let ClipContent::Midi { sequence } = &clip.content else { continue };
@@ -377,29 +407,39 @@ pub(crate) fn chase_controllers(s: &Session, t: &Track, pos: Samples, inst: &mut
                 CtrlKind::PolyPressure(_) => continue,
             };
             let at = s.tempo.tick_to_samples(base.saturating_add(c.tick.saturating_add(delay).max(0)), sr);
+            let channel = if CHANNELS == 1 { 0 } else { usize::from(c.channel & 0x0F) };
             if at < until
-                && let Some(l) = last.get_mut(slot)
-                && at >= l.0
+                && let Some(value) = last.get_mut(channel).and_then(|slots| slots.get_mut(slot))
+                && at >= value.0
             {
-                *l = (at, c.value);
+                *value = (at, c.value);
             }
         }
     }
-    for (slot, &(at, value)) in last.iter().enumerate() {
+    last
+}
+
+fn controller_values(values: &ControllerValues) -> impl Iterator<Item = (CtrlKind, i32)> + '_ {
+    values.iter().enumerate().filter_map(|(slot, &(at, value))| {
         let kind = match slot {
             BEND => CtrlKind::PitchBend,
             PRESSURE => CtrlKind::ChannelPressure,
             PROGRAM => CtrlKind::Program,
             n => CtrlKind::Cc(u8::try_from(n).unwrap_or(0)),
         };
-        if at != i64::MIN {
-            inst.plugin.midi(0, ctrl_message(kind, value, 0));
-            if slot < 128 {
-                sent |= 1u128 << slot;
-            }
+        (at != i64::MIN).then_some((kind, value))
+    })
+}
+
+pub(crate) fn chase_expression(s: &Session, t: &Track, pos: Samples, inst: &mut PluginSlot) {
+    for (channel, values) in (0..16u8).zip(prior_controllers::<16>(s, t, pos)) {
+        inst.plugin.mpe_midi(0, [0xB0 | channel, 121, 0]);
+        for (kind, value) in controller_values(&values) {
+            let mut message = ctrl_message(kind, value, 0);
+            message[0] |= channel;
+            inst.plugin.mpe_midi(0, message);
         }
     }
-    sent
 }
 
 /// Session audio shared with a sample-playing instrument.

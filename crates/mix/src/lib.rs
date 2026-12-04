@@ -67,6 +67,7 @@ mod key_alignment;
 mod live_midi;
 mod meter;
 mod midi;
+mod mpe;
 mod offline;
 mod pan;
 mod routing;
@@ -90,6 +91,7 @@ pub use midi::{
     MIDI_CLIP_RTP_PREFIX, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform,
     MidiRtpQuantize, midi_clip_rtp, midi_note_chase_enabled, midi_rtp_delay_ms, midi_rtp_quantize,
 };
+pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
 pub use offline::{
     MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_insert_prefix,
     render_track_insert_prefix_with_tail, render_track_pre_fader, render_track_pre_fader_with_tail, render_track_selection, source_channels,
@@ -311,6 +313,7 @@ impl MixEngine {
                 }
             }
             if let Some(i) = &mut s.instrument {
+                s.mpe.release_all(i.plugin.as_mut());
                 i.plugin.all_notes_off();
                 i.plugin.reset();
                 if i.failed && !i.retried {
@@ -650,7 +653,8 @@ impl MixEngine {
     pub fn has_pending_live_midi(&self, session: &Session) -> bool {
         session.tracks.iter().filter(|track| track.kind.is_midi() && !track.inactive).any(|track| {
             self.strips.get(&track.id).is_some_and(|strip| {
-                (strip.live.touched() || strip.live.audition_pending()) && strip.instrument.as_ref().is_some_and(|instrument| !instrument.failed)
+                (strip.live.touched() || strip.live.audition_pending() || strip.mpe.pending())
+                    && strip.instrument.as_ref().is_some_and(|instrument| !instrument.failed)
             })
         })
     }
@@ -664,6 +668,7 @@ impl MixEngine {
                 // Seek: silence held notes and ringing plugins.
                 for st in self.strips.values_mut() {
                     if let Some(i) = &mut st.instrument {
+                        st.mpe.release_all(i.plugin.as_mut());
                         i.plugin.all_notes_off();
                     }
                     st.held.clear();

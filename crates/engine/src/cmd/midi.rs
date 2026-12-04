@@ -20,6 +20,15 @@ pub fn specs() -> Vec<CommandSpec> {
             set_note_chase
         ),
         cmd!(
+            "track.midi_expression",
+            "MIDI Polyphonic Expression",
+            ["Track"],
+            None,
+            "{track? | tracks?, enabled?: bool}",
+            has_selection,
+            set_expression
+        ),
+        cmd!(
             "track.midi_key_name",
             "Set MIDI Key Name",
             [],
@@ -173,6 +182,22 @@ fn set_note_chase(e: &mut Engine, p: &Value) -> Result<Value> {
     for track in &tracks {
         let flag = format!("{}{}", soundcraft_mix::MIDI_NOTE_CHASE_DISABLED_PREFIX, track.0);
         s.edit.set_flag(&flag, !enabled);
+    }
+    Ok(json!({"tracks": tracks, "enabled": enabled}))
+}
+
+fn set_expression(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "track.midi_expression";
+    let tracks: Vec<_> =
+        tracks_required(e, command, p)?.into_iter().filter(|id| e.session().track(*id).is_some_and(|track| track.kind.is_midi())).collect();
+    let Some(&first) = tracks.first() else { return Err(bad(command, "choose a MIDI or Instrument track")) };
+    let enabled = match p.get("enabled") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(command, "enabled must be a boolean"))?,
+        None => !soundcraft_mix::midi_expression_enabled(e.session(), first),
+    };
+    let edit = &mut e.session_mut().edit;
+    for track in &tracks {
+        edit.set_flag(&format!("{}{}", soundcraft_mix::MIDI_EXPRESSION_PREFIX, track.0), enabled);
     }
     Ok(json!({"tracks": tracks, "enabled": enabled}))
 }

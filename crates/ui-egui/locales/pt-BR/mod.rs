@@ -818,6 +818,10 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Thin Automation After Pass" => "Simplificar a automação ao concluir a passagem",
         "Thinning Tolerance" => "Tolerância da simplificação",
         "Alt-drag an audio edge to stretch without changing pitch" => "Arraste uma borda de áudio com Alt para esticar sem mudar a altura",
+        "MIDI Polyphonic Expression" => "Expressão polifônica MIDI",
+        "Playback uses a compatible instrument and preserves expression on each MIDI channel." => {
+            "A reprodução usa um instrumento compatível e preserva a expressão de cada canal MIDI."
+        }
         "Chase Held MIDI Notes" => "Reproduzir notas MIDI já em curso",
         "Clip overview for {}" => "Visão geral dos clipes de {}",
         "Collapse members of {}" => "Recolher pistas de {}",

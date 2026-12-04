@@ -703,7 +703,7 @@ fn playback_quantization_snaps_the_sounding_attack_and_bypass_restores_it() {
             &mut inst,
             &mut Vec::new(),
             &mut LiveNotes::default(),
-            NotePlayback { chase: false, onsets_from: None },
+            NotePlayback { chase: false, onsets_from: None, expression: None },
         );
         assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offset, 62)]);
         let ClipContent::Midi { sequence } = &session.find_clip(id).unwrap().1.content else { panic!("MIDI clip required") };
@@ -755,7 +755,7 @@ fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
                 &mut inst,
                 &mut Vec::new(),
                 &mut live,
-                NotePlayback { chase: false, onsets_from: None },
+                NotePlayback { chase: false, onsets_from: None, expression: None },
             );
         }
         assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offsets[0] as usize, 65), (offsets[1] as usize, 67)]);

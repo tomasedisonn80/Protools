@@ -4,7 +4,8 @@ use super::instances::{
     INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_convolution, create_instance_for, insert_media, is_third_party, prepare_off_thread,
 };
 use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, MidiThru};
-use super::midi::{NotePlayback, chase_controllers, midi_note_chase_enabled, schedule_notes};
+use super::midi::{NotePlayback, chase_controllers, chase_expression, midi_note_chase_enabled, schedule_notes};
+use super::mpe::{ExpressionNotes, midi_expression_enabled};
 use super::pan::{PanSpec, apply_matrix, build_matrix, identity_matrix};
 use super::routing::solo_muted;
 use super::send_automation::SignalAge;
@@ -76,6 +77,7 @@ pub(crate) struct Strip {
     pub(crate) held: Vec<u8>,
     /// Notes held by live MIDI input.
     pub(crate) live: LiveNotes,
+    pub(crate) mpe: ExpressionNotes,
     /// The instrument's next block starts somewhere new: send it the controllers in effect there.
     pub(crate) chase: bool,
     /// First allowed note onset when the current playback pass skipped held notes at its start.
@@ -247,6 +249,7 @@ impl Strip {
             sample: None,
             held: Vec::new(),
             live: LiveNotes::default(),
+            mpe: ExpressionNotes::default(),
             chase: true,
             note_onsets_from: None,
             restore_controllers: false,
@@ -454,83 +457,25 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
 /// Render the track's instrument into the strip.
 fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput<'_>, blk: Block, transport: &Transport) {
     let Block { pos, frames, .. } = blk;
-    if let Some(inst) = strip.instrument.as_mut().filter(|i| !i.failed) {
+    if let Some(mut inst) = strip.instrument.take() {
+        if inst.failed {
+            strip.instrument = Some(inst);
+            return;
+        }
         // #152: push the instrument's stored parameter values into the live plugin
         // before processing, the same way inserts do below. Without this, the values
         // loaded from a session (or set via `mix.insert_state`) never reach the plugin
         // instance and the rendered audio matches the plugin's defaults — e.g. a saved
         // `level = -12 dB` sounds the same as `level = -6 dB`.
         if let Some(ins) = &t.instrument {
-            apply_params(inst, ins, t, INSTRUMENT_SLOT, pos, blk.automation_suspended);
+            apply_params(&mut inst, ins, t, INSTRUMENT_SLOT, pos, blk.automation_suspended);
         }
         inst.plugin.set_transport(transport);
-        // Whether the clips' controller values were sent to the instrument for this block.
-        // A start or seek: notes already sounding are struck again too (not when only a live
-        // source went away, below; those notes are still held).
-        let restart = std::mem::take(&mut strip.restart_clip_notes);
-        if restart {
-            for pitch in strip.held.drain(..) {
-                if !strip.live.holds(pitch) {
-                    inst.plugin.note_off(0, pitch);
-                }
-            }
-        }
-        let chase = std::mem::take(&mut strip.chase) || restart;
-        if chase {
-            strip.note_onsets_from = (!midi_note_chase_enabled(s, t.id)).then_some(pos);
-        }
-        let mut chased = chase | std::mem::take(&mut strip.restore_controllers);
-        if chased {
-            let from_clips = chase_controllers(s, t, pos, inst);
-            strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
-        }
-        // Live sources that went away (a port that lost input, an input the track no longer
-        // listens to) let go first, before anything of this block reaches the instrument. The
-        // clip notes are the ones held when the block starts (told at the end of the last one).
-        // When such a source had moved the instrument's controllers and the track still plays
-        // live input, nothing else would set them back: the clips' values as they stand at the
-        // start of the block, then those of the devices that are still there. The clips' own
-        // events of this block come after that, so a controller a clip changes right at the
-        // start of the block keeps its new value.
-        strip.live.begin_block();
-        let monitor_midi = live.midi_thru.monitors(t);
-        if monitor_midi && strip.live.reconcile(t, live.midi_lost, live.ports, inst.plugin.as_mut()) {
-            let from_clips = chase_controllers(s, t, pos, inst);
-            strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
-            strip.live.resend_controllers(inst.plugin.as_mut());
-            chased = true;
-        }
-        if !live.monitor_only {
-            let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from };
-            schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
-            strip.clips_played = true;
+        update_expression_mode(s, t, strip, &mut inst);
+        if strip.mpe.active {
+            render_expression(s, t, strip, live, blk, &mut inst);
         } else {
-            // Stopped: the clips are silent, only live MIDI input plays. Playback that ran to its
-            // end left the clips' notes without their note-offs: end them here, except a pitch a
-            // live key still holds.
-            for note in strip.held.drain(..) {
-                if !strip.live.holds(note) {
-                    inst.plugin.note_off(0, note);
-                }
-            }
-            // The clips' sustain pedal goes up too (its own pedal-up will not be played), or the
-            // instrument would hold those notes for good. Live input keeps its pedal in
-            // `strip.live`, not on the instrument, so keys held live are not released by this.
-            // The same after the clips' controllers were sent again while stopped (a live device
-            // went away): a pedal the clips hold down there has no pedal-up coming either.
-            if std::mem::take(&mut strip.clips_played) || chased {
-                inst.plugin.midi(0, [0xB0, 64, 0]);
-            }
-        }
-        strip.live.set_clip_notes(&strip.held);
-        for event in live.audition.iter().flatten().filter(|event| event.track == t.id) {
-            strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity, s.sample_rate.hz());
-        }
-        if monitor_midi {
-            strip.live.play(t, inst.plugin.as_mut(), live.midi, live.ports, frames);
-        } else if strip.live.touched() && strip.live.release(inst.plugin.as_mut()) {
-            // Live controllers moved the instrument: the next block sets them from the clips.
-            strip.restore_controllers = true;
+            render_standard_midi(s, t, strip, live, blk, &mut inst);
         }
         if strip.buf.len() >= 2 {
             inst.plugin.process(&mut strip.buf, frames);
@@ -546,9 +491,122 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
             }
         }
         strip.live.advance_audition_tail(frames);
-        if contain_failure(inst, &mut strip.buf, frames) {
+        if contain_failure(&mut inst, &mut strip.buf, frames) {
             strip.failures.record(INSTRUMENT_SLOT);
         }
+        strip.instrument = Some(inst);
+    }
+}
+
+fn update_expression_mode(s: &Session, t: &Track, strip: &mut Strip, inst: &mut PluginSlot) {
+    let enabled = midi_expression_enabled(s, t.id) && inst.plugin.supports_mpe();
+    if enabled != strip.mpe.active {
+        strip.mpe.release_all(inst.plugin.as_mut());
+        inst.plugin.all_notes_off();
+        inst.plugin.midi(0, [0xB0, 121, 0]);
+        strip.mpe.active = enabled;
+        strip.live.clear();
+        strip.held.clear();
+        strip.chase = true;
+    }
+}
+
+fn render_expression(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput<'_>, blk: Block, inst: &mut PluginSlot) {
+    let Block { pos, frames, .. } = blk;
+    let restart = std::mem::take(&mut strip.restart_clip_notes);
+    if restart || (live.monitor_only && std::mem::take(&mut strip.clips_played)) {
+        strip.mpe.release_clips(inst.plugin.as_mut());
+        strip.held.clear();
+    }
+    let chase = std::mem::take(&mut strip.chase) || restart;
+    if chase {
+        strip.note_onsets_from = (!midi_note_chase_enabled(s, t.id)).then_some(pos);
+        if !live.monitor_only {
+            chase_expression(s, t, pos, inst);
+        }
+    }
+    if !live.monitor_only {
+        let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: Some(&mut strip.mpe) };
+        schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
+        strip.clips_played = true;
+    }
+    strip.live.begin_block();
+    for event in live.audition.iter().flatten().filter(|event| event.track == t.id) {
+        strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity, s.sample_rate.hz());
+    }
+    let route = soundcraft_model::MidiInput::of(&t.mixer.input);
+    strip.mpe.monitor(inst.plugin.as_mut(), route, live, frames, live.midi_thru.monitors(t));
+}
+
+fn render_standard_midi(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput<'_>, blk: Block, inst: &mut PluginSlot) {
+    let Block { pos, frames, .. } = blk;
+    // Whether the clips' controller values were sent to the instrument for this block.
+    // A start or seek: notes already sounding are struck again too (not when only a live
+    // source went away, below; those notes are still held).
+    let restart = std::mem::take(&mut strip.restart_clip_notes);
+    if restart {
+        for pitch in strip.held.drain(..) {
+            if !strip.live.holds(pitch) {
+                inst.plugin.note_off(0, pitch);
+            }
+        }
+    }
+    let chase = std::mem::take(&mut strip.chase) || restart;
+    if chase {
+        strip.note_onsets_from = (!midi_note_chase_enabled(s, t.id)).then_some(pos);
+    }
+    let mut chased = chase | std::mem::take(&mut strip.restore_controllers);
+    if chased {
+        let from_clips = chase_controllers(s, t, pos, inst);
+        strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
+    }
+    // Live sources that went away (a port that lost input, an input the track no longer
+    // listens to) let go first, before anything of this block reaches the instrument. The
+    // clip notes are the ones held when the block starts (told at the end of the last one).
+    // When such a source had moved the instrument's controllers and the track still plays
+    // live input, nothing else would set them back: the clips' values as they stand at the
+    // start of the block, then those of the devices that are still there. The clips' own
+    // events of this block come after that, so a controller a clip changes right at the
+    // start of the block keeps its new value.
+    strip.live.begin_block();
+    let monitor_midi = live.midi_thru.monitors(t);
+    if monitor_midi && strip.live.reconcile(t, live.midi_lost, live.ports, inst.plugin.as_mut()) {
+        let from_clips = chase_controllers(s, t, pos, inst);
+        strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
+        strip.live.resend_controllers(inst.plugin.as_mut());
+        chased = true;
+    }
+    if !live.monitor_only {
+        let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: None };
+        schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
+        strip.clips_played = true;
+    } else {
+        // Stopped: the clips are silent, only live MIDI input plays. Playback that ran to its
+        // end left the clips' notes without their note-offs: end them here, except a pitch a
+        // live key still holds.
+        for note in strip.held.drain(..) {
+            if !strip.live.holds(note) {
+                inst.plugin.note_off(0, note);
+            }
+        }
+        // The clips' sustain pedal goes up too (its own pedal-up will not be played), or the
+        // instrument would hold those notes for good. Live input keeps its pedal in
+        // `strip.live`, not on the instrument, so keys held live are not released by this.
+        // The same after the clips' controllers were sent again while stopped (a live device
+        // went away): a pedal the clips hold down there has no pedal-up coming either.
+        if std::mem::take(&mut strip.clips_played) || chased {
+            inst.plugin.midi(0, [0xB0, 64, 0]);
+        }
+    }
+    strip.live.set_clip_notes(&strip.held);
+    for event in live.audition.iter().flatten().filter(|event| event.track == t.id) {
+        strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity, s.sample_rate.hz());
+    }
+    if monitor_midi {
+        strip.live.play(t, inst.plugin.as_mut(), live.midi, live.ports, frames);
+    } else if strip.live.touched() && strip.live.release(inst.plugin.as_mut()) {
+        // Live controllers moved the instrument: the next block sets them from the clips.
+        strip.restore_controllers = true;
     }
 }
 

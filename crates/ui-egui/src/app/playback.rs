@@ -2132,6 +2132,123 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn an_expressive_take_replays_equal_pitches_as_independent_member_voices() {
+        use soundcraft_midi::CtrlKind;
+        use soundcraft_model::{ChannelFormat, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session::default();
+        let id = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Expression fixture"));
+        let track = session.track_mut(id).unwrap();
+        track.mixer.record_arm = true;
+        let mut synth = Insert::new("subtractive_synth");
+        synth.params.extend([
+            ("osc1_wave".into(), 2.0),
+            ("osc_mix".into(), 0.0),
+            ("filter_env_amount".into(), 0.0),
+            ("cutoff".into(), 12_000.0),
+            ("amp_attack".into(), 1.0),
+            ("amp_release".into(), 3.0),
+        ]);
+        track.instrument = Some(synth);
+        session.edit.selected_tracks.push(id);
+        let mut engine = crate::Engine::new(session);
+        engine.execute("track.midi_expression", &json!({"track": id.0, "enabled": true})).unwrap();
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let ports = MidiInputs::with_port_names(Vec::new(), vec!["Expressive fixture keys".into()]);
+        let feed = ports.feed().clone();
+        let port = feed.ports().assign("Expressive fixture keys");
+        app.midi_inputs = Some(ports);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(app.engine.transport.recording);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+
+        // Original fixture: the same pitch on two members. Member 2 bends up one octave,
+        // while member 3 keeps its own pressure and timbre at the unbent frequency.
+        for message in [[0x91, 65, 105], [0x92, 65, 97], [0xE1, 0, 80], [0xD2, 92, 0], [0xB2, 74, 84]] {
+            feed.receive(port, &message);
+        }
+        for _ in 0..28 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003));
+        feed.receive(port, &[0x81, 65, 41]);
+        for _ in 0..20 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003), "releasing member 2 leaves member 3 audible");
+        feed.receive(port, &[0x82, 65, 38]);
+        for _ in 0..12 {
+            callback(&mut output);
+        }
+        assert!(output.iter().all(|sample| sample.abs() < 0.003));
+        app.run("transport.stop", json!({})).unwrap();
+        std::thread::scope(|scope| {
+            let (done, completed) = std::sync::mpsc::channel();
+            let input = feed.clone();
+            scope.spawn(move || {
+                while matches!(completed.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    if input.pass_owed() {
+                        callback(&mut output);
+                    }
+                    std::thread::yield_now();
+                }
+            });
+            app.handle_transport(0.0);
+            let _ = done.send(());
+        });
+        assert!(feed.captured(1));
+        assert!(!app.engine.transport.recording);
+
+        let session = app.engine.session();
+        let clip = &session.track(id).unwrap().clips()[0];
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+        assert_eq!(sequence.notes.len(), 2);
+        let first = sequence.notes.iter().find(|note| note.channel == 1).unwrap();
+        let second = sequence.notes.iter().find(|note| note.channel == 2).unwrap();
+        assert_eq!((first.pitch, second.pitch), (65, 65));
+        assert!(first.end() < second.end());
+        for (channel, kind) in [(1, CtrlKind::PitchBend), (2, CtrlKind::ChannelPressure), (2, CtrlKind::Cc(74))] {
+            assert!(sequence.ctrls.iter().any(|controller| controller.channel == channel && controller.kind == kind));
+        }
+
+        let rate = session.sample_rate.as_f64();
+        let sample_at = |tick| {
+            let base = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+            session.tempo.tick_to_samples(base + tick, session.sample_rate) as usize
+        };
+        let overlap = sample_at(first.start.max(second.start)) + 2048..sample_at(first.end()) - 512;
+        let remaining = sample_at(first.end()) + 2048..sample_at(second.end()) - 512;
+        let audio = soundcraft_mix::render_range(session, Range::new(0, clip.end()), 512);
+
+        let magnitude = |samples: &[f32], hz: f64| {
+            let (i, q) = samples.iter().enumerate().fold((0.0, 0.0), |(i, q), (n, &sample)| {
+                let (sin, cos) = (std::f64::consts::TAU * hz * n as f64 / rate).sin_cos();
+                (i + f64::from(sample) * cos, q + f64::from(sample) * sin)
+            });
+            i.hypot(q) / samples.len() as f64
+        };
+        let hz = 440.0 * 2.0f64.powf((65.0 - 69.0) / 12.0);
+        let (both, last) = (&audio[0][overlap.clone()], &audio[0][remaining]);
+        assert!(magnitude(both, hz) > 0.003 && magnitude(both, hz * 2.0) > 0.003, "both member-channel frequencies survive replay");
+        assert!(magnitude(last, hz) > 0.003 && magnitude(last, hz * 2.0) < magnitude(both, hz * 2.0) * 0.1);
+
+        let mut no_pressure = session.clone();
+        let rendered_clip = no_pressure.find_clip_mut(clip.id).unwrap();
+        let ClipContent::Midi { sequence } = &mut rendered_clip.content else { panic!("expected a MIDI clip") };
+        sequence.ctrls.retain(|controller| controller.kind != CtrlKind::ChannelPressure);
+        let neutral = soundcraft_mix::render_range(&no_pressure, Range::new(0, clip.end()), 512);
+        let neutral = &neutral[0][overlap];
+        assert!(magnitude(both, hz) < magnitude(neutral, hz) * 0.94, "pressure changes only the unbent member's level");
+        assert!((magnitude(both, hz * 2.0) / magnitude(neutral, hz * 2.0) - 1.0).abs() < 0.02);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_desktop_midi_take_waits_and_places_the_triggering_note_on_the_insertion() {
         use soundcraft_engine::{Engine, io::MidiPass};
         use soundcraft_model::{ChannelFormat, ClipContent, Session, TrackKind};

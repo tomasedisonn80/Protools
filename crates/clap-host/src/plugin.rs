@@ -438,6 +438,24 @@ impl Plugin for ClapPlugin {
         }
     }
 
+    fn supports_mpe(&self) -> bool {
+        self.midi_in
+    }
+
+    fn mpe_midi(&mut self, offset: usize, data: [u8; 3]) {
+        if self.midi_in {
+            let [status, key, value] = data;
+            let release = match status & 0xF0 {
+                0x80 => true,
+                0x90 => value == 0,
+                0xB0 => matches!(key, 120 | 121 | 123) || (key == 64 && value < 64),
+                _ => false,
+            };
+            let event = Event::Midi { time: u32::try_from(offset).unwrap_or(u32::MAX), data };
+            push_event(&mut self.queue, event, release);
+        }
+    }
+
     fn all_notes_off(&mut self) {
         for k in 0..128u8 {
             if self.held.get(k as usize).copied().unwrap_or(false) {
