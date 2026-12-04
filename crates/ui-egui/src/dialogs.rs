@@ -167,6 +167,7 @@ pub enum Dialog {
     TrackBounce {
         track: TrackId,
         path: String,
+        include_mix_controls: bool,
     },
     Bounce {
         path: String,
@@ -890,7 +891,7 @@ impl Dialogs {
                 let Some(source) = e.session().track(*track) else { return false };
                 let name = soundcraft_engine::io::sanitize_name(&source.name);
                 let path = std::path::Path::new(&bounce_dialog_path(e, "wav")).with_file_name(format!("{name} Bounce.wav"));
-                Dialog::TrackBounce { track: *track, path: path.to_string_lossy().into_owned() }
+                Dialog::TrackBounce { track: *track, path: path.to_string_lossy().into_owned(), include_mix_controls: false }
             }
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
             "session.missing_plugins" => {
@@ -1855,12 +1856,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
 
                 Dialog::DisableElastic(track) => (keep, action) = elastic_timing::show(ui, *track),
-                Dialog::TrackBounce { track, path } => {
+                Dialog::TrackBounce { track, path, include_mix_controls } => {
                     if let Some(source) = app.engine.session().track(*track) {
                         ui.label(crate::localized_format!("Track: {}", source.name));
                     }
+                    ui.checkbox(include_mix_controls, crate::localization::text("Include Volume, Pan and Mute"));
                     track_bounce_params = path_prompt_form(app, ui, "track.bounce", path, "path", enter).map(|(_, mut params)| {
                         params["track"] = json!(track);
+                        params["include_mix_controls"] = json!(include_mix_controls);
                         params
                     });
                 }

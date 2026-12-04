@@ -699,3 +699,51 @@ fn track_bounce_writes_only_the_frozen_track_and_leaves_project_and_linked_media
     assert!(Arc::ptr_eq(&e.session_arc(), &original));
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn track_bounce_can_include_or_omit_live_volume_and_pan_automation() {
+    use soundcraft_model::{AutoParam, AutomationMode};
+
+    const FRAMES: usize = 4_096;
+    let mut s = Session::new("Frozen mix automation", SampleRate::new(8_000).unwrap());
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Panning tone"));
+    let signal: Vec<_> = (0..FRAMES).map(|frame| if frame % 2 == 0 { 0.4 } else { -0.4 }).collect();
+    let source =
+        io::add_source(&mut s, "Generated bipolar signal", AudioBuffer { sample_rate: 8_000, channels: vec![signal.clone()] }, None, FileFormat::Wav);
+    let clip = s.new_clip_id();
+    soundcraft_engine::edit::place_clip(&mut s, track, Clip::audio(clip, "Original mono signal", source, 0, 0, FRAMES as i64));
+    let t = s.track_mut(track).unwrap();
+    t.mixer.automation_mode = AutomationMode::Read;
+    let volume = t.lane_mut(&AutoParam::Volume);
+    volume.set_point(0, -12.0);
+    volume.set_point(3_072, 0.0);
+    let pan = t.lane_mut(&AutoParam::Pan(0));
+    pan.set_point(0, -1.0);
+    pan.set_point(3_072, 1.0);
+    let mut e = Engine::new(s);
+    e.execute("track.freeze", &json!({"track": track})).unwrap();
+    let before = e.session_arc();
+    let range = Range::new(0, FRAMES as i64);
+    let heard = soundcraft_mix::render_range(&before, range, 1024);
+    assert!(heard[0][0] > 0.09 && heard[0][0] < 0.11 && heard[1][0].abs() < 0.000_001);
+    assert!(heard[0][3_100].abs() < 0.000_001 && heard[1][3_100] > 0.39);
+
+    let temp = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-track-bounce-mix-controls").unwrap();
+    for include_mix_controls in [false, true] {
+        let path = temp.join(if include_mix_controls { "Post.wav" } else { "Pre.wav" });
+        e.execute(
+            "track.bounce",
+            &json!({"track": track, "path": path, "start": range.start, "end": range.end,
+            "bit_depth": "32f", "include_mix_controls": include_mix_controls}),
+        )
+        .unwrap();
+        let (_, bounce) = craft_audio::decode(&std::fs::read(&path).unwrap(), Some("wav")).unwrap();
+        if include_mix_controls {
+            assert_audio_eq(&bounce.channels, &heard);
+        } else {
+            assert_audio_eq(&bounce.channels, std::slice::from_ref(&signal));
+        }
+        assert!(Arc::ptr_eq(&e.session_arc(), &before));
+    }
+    std::fs::remove_dir_all(temp).unwrap();
+}

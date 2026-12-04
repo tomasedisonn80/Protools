@@ -4,7 +4,15 @@ use super::{Arc, Bounce, ChannelFormat, Engine, EngineError, Path, PathBuf, Rang
 use craft_audio::EncodeOptions;
 use soundcraft_model::{AutoParam, Mixer, Route};
 
-pub(crate) fn job(e: &Engine, id: TrackId, path: &Path, range: Range, encoding: &EncodeOptions, replace: bool) -> Result<Bounce> {
+pub(crate) fn job(
+    e: &Engine,
+    id: TrackId,
+    path: &Path,
+    range: Range,
+    encoding: &EncodeOptions,
+    replace: bool,
+    include_mix_controls: bool,
+) -> Result<Bounce> {
     let s = e.session();
     let bad = |message: String| EngineError::BadParams("track.bounce".into(), message);
     let t = s
@@ -31,20 +39,24 @@ pub(crate) fn job(e: &Engine, id: TrackId, path: &Path, range: Range, encoding: 
     let center_pan_compensation =
         if source_layout == ChannelFormat::Mono { -soundcraft_model::stereo_pan_depth(&s.edit).unwrap_or(-3.0) as f32 } else { 0.0 };
     let mut snapshot = s.clone();
-    let bus = snapshot.add_bus("Track Bounce", source_layout);
+    // A mono source needs two output channels to represent movement through its pan control.
+    let layout = if include_mix_controls && source_layout == ChannelFormat::Mono { ChannelFormat::Stereo } else { source_layout };
+    let bus = snapshot.add_bus("Track Bounce", layout);
     if let Some(t) = snapshot.track_mut(id) {
         t.inactive = false;
         t.mixer.record_arm = false;
         t.mixer.input_monitor = false;
         t.mixer.output = Route::Bus(bus);
         t.mixer.sends.fill(None);
-        t.mixer.volume_db = center_pan_compensation;
-        t.mixer.mute = false;
         t.mixer.solo_safe = true;
-        t.mixer.vca = None;
-        t.mixer.pan = Mixer::new(source_layout).pan;
-        t.mixer.surround = None;
-        t.automation.retain(|lane| matches!(lane.param, AutoParam::Plugin { slot, .. } if usize::from(slot) < soundcraft_model::INSERT_SLOTS));
+        if !include_mix_controls {
+            t.mixer.volume_db = center_pan_compensation;
+            t.mixer.mute = false;
+            t.mixer.vca = None;
+            t.mixer.pan = Mixer::new(source_layout).pan;
+            t.mixer.surround = None;
+            t.automation.retain(|lane| matches!(lane.param, AutoParam::Plugin { slot, .. } if usize::from(slot) < soundcraft_model::INSERT_SLOTS));
+        }
     }
     snapshot.edit.set_flag(&soundcraft_model::inactive_output_flag(id), false);
     Bounce::new(Arc::new(snapshot), path, range, encoding, Some(bus), false, false)

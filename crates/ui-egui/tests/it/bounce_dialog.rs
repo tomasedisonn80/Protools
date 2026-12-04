@@ -122,6 +122,9 @@ fn track_menu_bounce_browses_and_exports_without_committing_a_track() {
     harness.run_steps(3);
     harness.get_by_label("Browse…").click();
     harness.run_steps(3);
+    harness.get_by_label("Include Volume, Pan and Mute").click();
+    harness.run_steps(3);
+    assert!(matches!(harness.state().dialogs.open, Some(Dialog::TrackBounce { include_mix_controls: true, .. })));
     let before = harness.state().engine.session_arc();
     harness.get_by_label("Bounce").click();
     harness.run_steps(12);

@@ -28,11 +28,14 @@ pub fn track_bounce_job(e: &Engine, params: &Value) -> Result<Bounce> {
         _ => return Err(bad(CMD, "`bit_depth` must be 16, 24, or 32f")),
     };
     let replace = params.get("replace").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(CMD, "`replace` must be a boolean")))?;
+    let include_mix_controls = params
+        .get("include_mix_controls")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(CMD, "`include_mix_controls` must be a boolean")))?;
     let encoding = craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(false);
     let target = path.to_str().ok_or_else(|| bad(CMD, "Choose a Unicode file path"))?;
     let destination = super::bounce_destination::destination(e, Some(target), format.extension())?;
     let range = range_param(e, CMD, params)?;
-    let start = || crate::io::track_bounce::job(e, *track, &destination.path, range, &encoding, replace);
+    let start = || crate::io::track_bounce::job(e, *track, &destination.path, range, &encoding, replace, include_mix_controls);
     match destination.project.as_ref() {
         Some((root, folder)) => crate::io::with_project_bounce_folder(root, Path::new(folder), start),
         None => start(),
