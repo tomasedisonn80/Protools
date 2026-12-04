@@ -4,7 +4,7 @@
 //! (`Session::videos`). Decoding happens in the UI (`soundcraft-video`), never in the engine.
 use super::{CommandSpec, always, bad, clip_id, clip_ids_param, position_param, track_param};
 use soundcraft_time::{MAX_POSITION, Range};
-use soundcraft_video::convert::ViewingSpace;
+use soundcraft_video::{PreviewQuality, convert::ViewingSpace};
 
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
@@ -174,6 +174,23 @@ fn configure_picture_viewing_space(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"space":picture_viewing_space(e.session())}))
 }
 
+const DRAFT_PREVIEW: &str = "video.preview.draft";
+
+pub fn picture_preview_quality(session: &Session) -> PreviewQuality {
+    if session.edit.flag(DRAFT_PREVIEW) { PreviewQuality::Draft } else { PreviewQuality::Full }
+}
+
+fn configure_picture_preview_quality(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "video.preview_quality";
+    if let Some(value) = p.get("quality") {
+        let quality: PreviewQuality = serde_json::from_value(value.clone()).map_err(|_| bad(ID, "choose full or draft"))?;
+        if quality != picture_preview_quality(e.session()) {
+            e.session_mut().edit.set_flag(DRAFT_PREVIEW, quality == PreviewQuality::Draft);
+        }
+    }
+    Ok(json!({"quality":picture_preview_quality(e.session())}))
+}
+
 /// The explicitly selected picture track, if it still exists in this session.
 pub fn main_video_track(s: &Session) -> Option<TrackId> {
     s.edit
@@ -299,6 +316,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{space?: srgb | display_p3} — output encoding of the Video window",
             always,
             configure_picture_viewing_space
+        ),
+        cmd!(
+            "video.preview_quality",
+            "Picture Preview Quality",
+            [],
+            None,
+            "{quality?: full | draft} — draft converts a half-width, half-height preview from the same source frame",
+            always,
+            configure_picture_preview_quality
         ),
         cmd!(query "video.list", "Movies", [], None, "{} — lists session movies with media details, clip counts, `file_found`, and any recorded `offline` reason. \
              The top-level `online` flag reports the Video Track Online setting.", always, |e, _| {

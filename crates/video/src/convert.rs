@@ -71,15 +71,23 @@ pub struct Planes<'a> {
 /// Planar 8-bit Y'CbCr with chroma subsampled by `cx` horizontally and `cy` vertically
 /// (1 or 2 each) → packed RGBA. Missing samples (short planes) read as black / neutral.
 pub fn planar_to_rgba(p: &Planes<'_>, m: &Matrix) -> Vec<u8> {
+    planar_to_rgba_at_step(p, m, 1)
+}
+
+/// Convert selected source pixels directly, avoiding a full-size intermediate RGBA frame.
+pub(crate) fn planar_to_rgba_at_step(p: &Planes<'_>, m: &Matrix, step: usize) -> Vec<u8> {
     let Planes { width, height, y, y_stride, u, v, uv_stride, cx, cy } = *p;
     let (cx, cy) = (cx.max(1), cy.max(1));
-    let mut out = vec![0u8; width.saturating_mul(height).saturating_mul(4)];
-    for (row, line) in out.chunks_exact_mut(width.max(1) * 4).enumerate().take(height) {
+    let (out_width, out_height) = (width.div_ceil(step), height.div_ceil(step));
+    let mut out = vec![0u8; out_width.saturating_mul(out_height).saturating_mul(4)];
+    for (row, line) in out.chunks_exact_mut(out_width.max(1) * 4).enumerate().take(out_height) {
+        let row = row * step;
         let yl = y.get(row * y_stride..).unwrap_or(&[]);
         let crow = (row / cy) * uv_stride;
         let ul = u.get(crow..).unwrap_or(&[]);
         let vl = v.get(crow..).unwrap_or(&[]);
         for (col, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let col = col * step;
             let yy = yl.get(col).copied().unwrap_or(16);
             let cb = ul.get(col / cx).copied().unwrap_or(128);
             let cr = vl.get(col / cx).copied().unwrap_or(128);

@@ -166,6 +166,12 @@ In the **Big Counter**, choose a **Secondary timecode rate** to show the session
 soundcraft-cli app --port $P view.secondary_timecode '{"rate":"29.97 Drop","at":{"seconds":61.5}}'
 ```
 
+Set **Picture quality** to **Draft** in the Video window to convert fewer pixels per frame. Draft uses the same source frame at half width and half height before any fixed output raster is applied. **Full** is the default.
+
+```sh
+soundcraft-cli app --port $P video.preview_quality '{"quality":"draft"}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh

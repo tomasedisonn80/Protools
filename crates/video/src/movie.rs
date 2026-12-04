@@ -1,6 +1,6 @@
 //! [`Movie`]: open an MP4/MOV, report its picture format, and decode frames at times to RGBA.
 
-use crate::convert::{Matrix, Planes, planar_to_rgba, scale_rgba};
+use crate::convert::{Matrix, Planes, planar_to_rgba_at_step, scale_rgba};
 use crate::isobmff::{self, ByteSource, CodecConfig, Mp4File, TrackKind};
 use crate::{Result, VideoError};
 use std::collections::VecDeque;
@@ -11,6 +11,29 @@ pub type SharedSource = Arc<dyn ByteSource + Send + Sync>;
 
 /// Largest picture we decode (bounds every allocation derived from the file).
 pub(crate) const MAX_PIXELS: u64 = 8192 * 8192;
+
+/// Output resolution of the desktop preview. Decoding uses the same source frame in both modes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewQuality {
+    #[default]
+    Full,
+    Draft,
+}
+
+impl PreviewQuality {
+    fn step(self) -> usize {
+        match self {
+            Self::Full => 1,
+            Self::Draft => 2,
+        }
+    }
+
+    fn raster(self, width: u32, height: u32) -> (u32, u32) {
+        let step = self.step() as u32;
+        (width.div_ceil(step), height.div_ceil(step))
+    }
+}
 
 /// A decoded picture, packed RGBA (8 bits per channel, `width * height * 4` bytes).
 #[derive(Debug, Clone, PartialEq)]
@@ -212,7 +235,7 @@ pub struct Movie {
     rank: Vec<usize>,
     schedule: FrameSchedule,
     h264: Option<H264State>,
-    cache: Lru<usize>,
+    cache: Lru<(usize, PreviewQuality)>,
     thumbs: Lru<(usize, u32)>,
     /// Decoded frames since open (statistics for tests and the UI).
     pub decoded: u64,
@@ -442,33 +465,42 @@ impl Movie {
 
     /// Decode the frame shown at `secs` (full size).
     pub fn frame_at(&mut self, secs: f64) -> Result<Arc<Frame>> {
+        self.preview_frame_at(secs, PreviewQuality::Full)
+    }
+
+    /// Show the presentation frame at this source time, converting only the needed preview pixels.
+    pub fn preview_frame_at(&mut self, secs: f64, quality: PreviewQuality) -> Result<Arc<Frame>> {
         let i = self.frame_index_at(secs).ok_or(VideoError::OutOfRange)?;
-        self.frame(i)
+        self.frame_with_quality(i, quality)
     }
 
     /// True if frame `index` is in the cache (no decoding needed).
     pub fn is_cached(&self, index: usize) -> bool {
-        self.cache.contains(index)
+        self.cache.contains((index, PreviewQuality::Full))
     }
 
     /// Decode frame `index` (presentation order), using the cache and decoding forward from the
     /// previous keyframe when needed.
     pub fn frame(&mut self, index: usize) -> Result<Arc<Frame>> {
+        self.frame_with_quality(index, PreviewQuality::Full)
+    }
+
+    fn frame_with_quality(&mut self, index: usize, quality: PreviewQuality) -> Result<Arc<Frame>> {
         if index >= self.order.len() {
             return Err(VideoError::OutOfRange);
         }
-        if let Some(f) = self.cache.get(index) {
+        if let Some(f) = self.cache.get((index, quality)) {
             return Ok(f);
         }
         let f = match &self.codec {
             Codec::Unsupported(why) => return Err(VideoError::Unsupported(why.clone())),
             Codec::ProRes | Codec::Jpeg => {
                 let s = self.order.get(index).copied().ok_or(VideoError::OutOfRange)?;
-                Arc::new(self.decode_intra(s, index)?)
+                Arc::new(self.decode_intra(s, index, quality)?)
             }
-            Codec::H264 { .. } => self.decode_h264(index)?,
+            Codec::H264 { .. } => self.decode_h264(index, quality)?,
         };
-        self.cache.put(index, Arc::clone(&f));
+        self.cache.put((index, quality), Arc::clone(&f));
         Ok(f)
     }
 
@@ -488,7 +520,7 @@ impl Movie {
         if let Some(f) = self.thumbs.get((key, max_h)) {
             return Ok(f);
         }
-        let full = if let Some(f) = self.cache.get(key) {
+        let full = if let Some(f) = self.cache.get((key, PreviewQuality::Full)) {
             f
         } else {
             match &self.codec {
@@ -500,7 +532,7 @@ impl Movie {
                 }
                 _ => {
                     let s = self.order.get(key).copied().ok_or(VideoError::OutOfRange)?;
-                    Arc::new(self.decode_intra(s, key)?)
+                    Arc::new(self.decode_intra(s, key, PreviewQuality::Full)?)
                 }
             }
         };
@@ -536,7 +568,7 @@ impl Movie {
         self.mp4.read_sample(&*self.src, self.track, sample).map_err(|e| VideoError::Container(e.to_string()))
     }
 
-    fn decode_intra(&mut self, sample: usize, index: usize) -> Result<Frame> {
+    fn decode_intra(&mut self, sample: usize, index: usize, quality: PreviewQuality) -> Result<Frame> {
         let data = self.read(sample)?;
         let time = self.frame_time(index).unwrap_or(0.0);
         self.decoded += 1;
@@ -556,8 +588,13 @@ impl Movie {
                 let (y, u, v) = (narrow(&f.y), narrow(&f.cb), narrow(&f.cr));
                 let cx = if cw < w { 2 } else { 1 };
                 let m = Matrix::for_code(f.color.matrix, f.height, false);
-                let rgba = planar_to_rgba(&Planes { width: w, height: h, y: &y, y_stride: w, u: &u, v: &v, uv_stride: cw, cx, cy: 1 }, &m);
-                Ok(Frame { width: f.width, height: f.height, rgba, index, time })
+                let rgba = planar_to_rgba_at_step(
+                    &Planes { width: w, height: h, y: &y, y_stride: w, u: &u, v: &v, uv_stride: cw, cx, cy: 1 },
+                    &m,
+                    quality.step(),
+                );
+                let (width, height) = quality.raster(f.width, f.height);
+                Ok(Frame { width, height, rgba, index, time })
             }
             Codec::Jpeg => {
                 // The frame's own size is checked from its header before a pixel is decoded: a frame may
@@ -566,16 +603,17 @@ impl Movie {
                     craft_video::mjpeg::Error::Limit(_) => VideoError::Decode("picture too large".into()),
                     e => VideoError::Decode(e.to_string()),
                 })?;
-                let rgba = mjpeg_rgba(&decoded)?;
-                Ok(Frame { width: decoded.width, height: decoded.height, rgba, index, time })
+                let rgba = if quality == PreviewQuality::Full { mjpeg_rgba(&decoded)? } else { mjpeg_draft_rgba(&decoded)? };
+                let (width, height) = quality.raster(decoded.width, decoded.height);
+                Ok(Frame { width, height, rgba, index, time })
             }
             _ => Err(VideoError::Unsupported("not an intra-frame codec".into())),
         }
     }
 
-    fn h264_to_frame(&self, p: &crate::h264::Picture, index: usize) -> Frame {
+    fn h264_to_frame(&self, p: &crate::h264::Picture, index: usize, quality: PreviewQuality) -> Frame {
         let m = Matrix::for_code(p.color.matrix, p.height, p.color.full_range);
-        let rgba = planar_to_rgba(
+        let rgba = planar_to_rgba_at_step(
             &Planes {
                 width: p.width as usize,
                 height: p.height as usize,
@@ -588,8 +626,10 @@ impl Movie {
                 cy: 2,
             },
             &m,
+            quality.step(),
         );
-        Frame { width: p.width, height: p.height, rgba, index, time: self.frame_time(index).unwrap_or(0.0) }
+        let (width, height) = quality.raster(p.width, p.height);
+        Frame { width, height, rgba, index, time: self.frame_time(index).unwrap_or(0.0) }
     }
 
     /// Decode one sample with a fresh decoder (keyframe thumbnails).
@@ -601,7 +641,7 @@ impl Movie {
         pics.extend(dec.flush());
         self.decoded += 1;
         let p = pics.iter().find(|p| p.pts == index as i64).or(pics.first()).ok_or_else(|| VideoError::Decode("no picture decoded".into()))?;
-        Ok(self.h264_to_frame(p, index))
+        Ok(self.h264_to_frame(p, index, PreviewQuality::Full))
     }
 
     /// Most sample bytes one frame request feeds the decoder (eight samples at the 256 MiB cap):
@@ -612,7 +652,7 @@ impl Movie {
     /// at most 16, so a stream that produces nothing for this long will produce nothing.
     const MAX_SAMPLES_WITHOUT_PICTURE: usize = 256;
 
-    fn decode_h264(&mut self, index: usize) -> Result<Arc<Frame>> {
+    fn decode_h264(&mut self, index: usize, quality: PreviewQuality) -> Result<Arc<Frame>> {
         let Codec::H264 { avcc } = &self.codec else { return Err(VideoError::Unsupported("not H.264".into())) };
         let target = self.order.get(index).copied().ok_or(VideoError::OutOfRange)?;
         let key = self.mp4.tracks.get(self.track).map_or(0, |t| t.sync_sample_before(target));
@@ -633,7 +673,7 @@ impl Movie {
             let Some(st) = self.h264.as_mut() else { break };
             st.ready.retain(|q, _| *q >= index);
             if let Some(p) = st.ready.remove(&index) {
-                return Ok(Arc::new(self.h264_to_frame(&p, index)));
+                return Ok(Arc::new(self.h264_to_frame(&p, index, quality)));
             }
             if st.next == usize::MAX {
                 break;
@@ -719,4 +759,26 @@ pub(crate) fn mjpeg_rgba(frame: &craft_video::mjpeg::Frame) -> Result<Vec<u8>> {
             _ => [0, 0, 0, 255],
         })
         .collect())
+}
+
+fn mjpeg_draft_rgba(frame: &craft_video::mjpeg::Frame) -> Result<Vec<u8>> {
+    let channels = usize::from(frame.channels);
+    if channels != 1 && channels != 3 {
+        return Err(VideoError::Decode(format!("{channels}-channel Motion JPEG picture")));
+    }
+    let (width, height) = PreviewQuality::Draft.raster(frame.width, frame.height);
+    let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+    let sample = |index: usize| match &frame.samples {
+        craft_video::mjpeg::Samples::U8(samples) => samples.get(index).copied(),
+        craft_video::mjpeg::Samples::U16(samples) => samples.get(index).map(|&value| (value >> 8) as u8),
+    };
+    for row in (0..frame.height as usize).step_by(2) {
+        for col in (0..frame.width as usize).step_by(2) {
+            let at = (row * frame.width as usize + col) * channels;
+            let red = sample(at).ok_or_else(|| VideoError::Decode("short Motion JPEG picture".into()))?;
+            let (green, blue) = if channels == 1 { (red, red) } else { (sample(at + 1).unwrap_or(red), sample(at + 2).unwrap_or(red)) };
+            rgba.extend_from_slice(&[red, green, blue, 255]);
+        }
+    }
+    Ok(rgba)
 }

@@ -11,7 +11,7 @@ use crate::theme::regular;
 use egui::{Color32, Painter, Rect, pos2};
 use soundcraft_model::{ClipContent, ClipId, Session, SourceId, Track};
 use soundcraft_time::Samples;
-use soundcraft_video::{Frame, FrameSchedule, Movie, MovieInfo, convert::ViewingSpace};
+use soundcraft_video::{Frame, FrameSchedule, Movie, MovieInfo, PreviewQuality, convert::ViewingSpace};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -39,6 +39,7 @@ type ThumbKey = (MovieKey, i64, u32);
 pub(crate) struct PreviewOptions {
     pub raster: Option<(u32, u32)>,
     pub space: ViewingSpace,
+    pub quality: PreviewQuality,
 }
 
 enum Job {
@@ -93,7 +94,7 @@ impl Worker {
                             send_schedule(Done::Schedule(key, m.frame_schedule()));
                         }
                         let aspect = m.info().pixel_aspect;
-                        m.frame_at(secs)
+                        m.preview_frame_at(secs, preview.quality)
                             .and_then(|mut frame| {
                                 if let Some((width, height)) = preview.raster
                                     && ((frame.width, frame.height) != (width, height) || aspect != 1.0)

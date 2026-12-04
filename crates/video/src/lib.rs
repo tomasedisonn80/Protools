@@ -30,7 +30,7 @@ pub use craft_media::{bitstream, isobmff};
 pub use craft_video::{h264 as h264_encoder, h264::decode as h264, mjpeg, prores};
 
 pub use isobmff::ByteSource;
-pub use movie::{Frame, FrameSchedule, Movie, MovieInfo, SharedSource, fit_size};
+pub use movie::{Frame, FrameSchedule, Movie, MovieInfo, PreviewQuality, SharedSource, fit_size};
 
 /// Errors from opening or decoding a movie.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]

@@ -97,8 +97,8 @@ pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note
 pub(crate) use video::establish_picture_import_rate;
 pub(crate) use video::locked_picture_edit;
 pub use video::{
-    PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_pull, picture_raster, picture_viewing_space,
-    video_edit_locked,
+    PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_preview_quality, picture_pull, picture_raster,
+    picture_viewing_space, video_edit_locked,
 };
 pub use view::{secondary_timecode_rate, timecode_at_rate};
 pub use view_more::{marker_ruler_name, track_marker_visibility};
