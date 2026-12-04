@@ -80,8 +80,8 @@ mod send_automation;
 mod strip;
 mod threads;
 
-pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
 use automation::surround::SurroundAutomation;
+pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at};
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
@@ -133,6 +133,17 @@ pub fn track_processing_width(kind: TrackKind, format: ChannelFormat, main_chann
         TrackKind::Instrument => format.channels().clamp(2, MAX_CHANNELS),
         _ => format.channels().clamp(1, MAX_CHANNELS),
     }
+}
+
+/// For a master assigned to an internal path, use that bus's channel count when preparing inserts.
+pub fn master_path_width(session: &Session, track: &Track) -> usize {
+    if track.kind == TrackKind::Master
+        && let Route::Bus(id) = track.mixer.output
+        && let Some(bus) = session.bus(id)
+    {
+        return bus.format.channels().clamp(1, MAX_CHANNELS);
+    }
+    main_channels(session)
 }
 
 /// Actual channel count a processor at this insert position receives and returns.
@@ -412,7 +423,7 @@ impl MixEngine {
         let console_post_inserts: HashSet<_> = soundcraft_model::console::post_insert_tracks(&s.edit).collect();
         let console_bypassed: HashSet<_> = soundcraft_model::console::bypassed_tracks(&s.edit).collect();
         for t in &s.tracks {
-            let widths = StripWidths::new(t, main_ch);
+            let widths = StripWidths::new(t, master_path_width(s, t));
             let ch = widths.through(usize::MAX);
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
             strip.key_inputs = self.route_settings.keys(t.id);
@@ -538,10 +549,25 @@ impl MixEngine {
         }
         for b in &s.busses {
             let n = b.format.channels().clamp(1, MAX_CHANNELS);
-            let bus = self.busses.entry(b.id).or_insert_with(|| BusBuf { fmt: b.format, buf: Vec::new(), age: send_automation::SignalAge::Empty });
+            let bus = self.busses.entry(b.id).or_insert_with(|| BusBuf {
+                fmt: b.format,
+                buf: Vec::new(),
+                age: send_automation::SignalAge::Empty,
+                masters: Vec::new(),
+                mastered: false,
+            });
             bus.fmt = b.format;
+            bus.masters.clear();
             if bus.buf.len() != n {
                 bus.buf = vec![vec![0.0; mb]; n];
+            }
+        }
+        for track in s.tracks.iter().filter(|track| track.kind == TrackKind::Master && !track.inactive) {
+            if let Route::Bus(id) = track.mixer.output
+                && !self.route_settings.output(track.id)
+                && let Some(bus) = self.busses.get_mut(&id)
+            {
+                bus.masters.push(track.id);
             }
         }
         self.busses.retain(|id, _| s.bus(*id).is_some());
@@ -586,7 +612,9 @@ impl MixEngine {
             let Some(strip) = self.strips.get_mut(&track.id) else { continue };
             note_insert_latency(track, strip, blk, &s.edit);
             if track.kind == TrackKind::Master {
-                masters = masters.saturating_add(strip.compensation_latency());
+                if !matches!(track.mixer.output, Route::Bus(_)) {
+                    masters = masters.saturating_add(strip.compensation_latency());
+                }
             } else if reads_bus(track, bus_monitor) {
                 returns = returns.max(strip.alignment_floor());
             } else {
@@ -750,6 +778,7 @@ impl MixEngine {
         self.main_meter.console_activity = None;
         for b in self.busses.values_mut() {
             b.age = send_automation::SignalAge::Empty;
+            b.mastered = false;
             for c in b.buf.iter_mut() {
                 c.iter_mut().take(frames).for_each(|x| *x = 0.0);
             }
@@ -801,7 +830,9 @@ impl MixEngine {
             for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive) {
                 if let Some(st) = self.strips.get_mut(&t.id) {
                     note_insert_latency(t, st, blk, &s.edit);
-                    lmax_m = lmax_m.saturating_add(st.compensation_latency());
+                    if !matches!(t.mixer.output, Route::Bus(_)) {
+                        lmax_m = lmax_m.saturating_add(st.compensation_latency());
+                    }
                 }
             }
         }
@@ -856,7 +887,9 @@ impl MixEngine {
         let pdc = s.edit.delay_compensation;
         let lmax_a = self.aux_latency;
         let bus_monitor = self.bus_monitor();
+        let transport = transport_at(s, blk.pos, !self.monitor_only, self.recording);
         for t in order.iter().filter_map(|&i| s.tracks.get(i)).filter(|t| is_live(t) && reads_bus(t, bus_monitor)) {
+            self.finish_input_busses(s, t, &transport, blk);
             let Some(mut st) = self.strips.remove(&t.id) else { continue };
             if st.scratch.len() < self.max_block {
                 st.scratch.resize(self.max_block, 0.0);
@@ -876,42 +909,28 @@ impl MixEngine {
         }
     }
 
-    /// Master faders process the main mix.
-    fn render_masters(&mut self, s: &Session, blk: Block) {
-        let Block { pos, frames, .. } = blk;
-        // Master faders process the main mix.
-        let transport = transport_at(s, pos, !self.monitor_only, self.recording);
-        for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive) {
+    /// A bus is processed after its upstream contributors and before its first downstream reader.
+    fn finish_input_busses(&mut self, s: &Session, track: &Track, transport: &Transport, block: Block) {
+        let program = match track.mixer.input {
+            Route::Bus(id) if !self.route_settings.input(track.id) => Some(id),
+            _ => None,
+        };
+        for id in program.into_iter().chain(self.route_settings.keys(track.id).into_iter().flatten()) {
+            if let Some(path) = self.busses.get_mut(&id) {
+                finish_bus(s, path, &mut self.strips, &mut self.meters, transport, block);
+            }
+        }
+    }
+
+    /// Finish unconsumed bus sends for metering and offline delivery, then process the main path.
+    fn render_masters(&mut self, s: &Session, block: Block) {
+        let transport = transport_at(s, block.pos, !self.monitor_only, self.recording);
+        for path in self.busses.values_mut() {
+            finish_bus(s, path, &mut self.strips, &mut self.meters, &transport, block);
+        }
+        for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive && !matches!(t.mixer.output, Route::Bus(_))) {
             if let Some(strip) = self.strips.get_mut(&t.id) {
-                for (dst, src) in strip.buf.iter_mut().zip(self.main.iter()) {
-                    if let (Some(d), Some(sr)) = (dst.get_mut(..frames), src.get(..frames)) {
-                        d.copy_from_slice(sr);
-                    }
-                }
-                let mut reported = 0_usize;
-                for (i, ins) in t.mixer.inserts.iter().enumerate() {
-                    if let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i))
-                        && ins.active
-                        && !ins.bypass
-                        && !slot.failed
-                    {
-                        apply_params(slot, ins, t, i, pos, &s.edit);
-                        slot.set_audio_transport(&transport);
-                        slot.process_audio(&mut strip.buf, frames);
-                        if contain_failure(slot, &mut strip.buf, frames) {
-                            strip.failures.record(i);
-                        } else {
-                            reported = reported.saturating_add(slot.plugin.latency());
-                        }
-                    }
-                }
-                // Read at every sample, like track faders: a breakpoint acts on its own sample.
-                let fader = FaderAutomation::new(t, &s.edit);
-                copy_with_gain(&fader.levels, pos, frames, fader.max_db, &strip.buf, &mut self.main);
-                let m = self.meters.entry(t.id).or_default();
-                m.measure(&self.main, frames, 0.0);
-                m.plugin_failures = strip.failures;
-                m.delay = Some(StripDelay { reported, compensation: 0 });
+                process_master_path(s, t, strip, &mut self.main, self.meters.entry(t.id).or_default(), &transport, block);
             }
         }
     }
@@ -1032,8 +1051,14 @@ impl MixEngine {
             let stereo = if src.len() == 1 { [snd.pan, 0.0] } else { [-1.0, 1.0] };
             let surround = snd.surround.as_ref().or(if snd.follow_main_pan && !lfe_only { track_surround.as_ref() } else { None });
             let path = if snd.follow_main_pan && snd.surround.is_none() { trajectory } else { None };
-            let mut m =
-                build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None, object: None, path, divergence: None }, law);
+            let mut m = build_matrix(
+                src_fmt,
+                src.len(),
+                dst.fmt,
+                dst.buf.len(),
+                &PanSpec { stereo, surround, spatial: None, object: None, path, divergence: None },
+                law,
+            );
             if let Some(side) = side.filter(|_| snd.follow_main_pan && snd.surround.is_none() && surround.is_some()) {
                 pan::side_mix(&mut m, dst.fmt, side, None);
             }
@@ -1105,7 +1130,14 @@ impl MixEngine {
                     base
                 }
             });
-            let spec = PanSpec { stereo, surround: position.as_ref(), spatial: self.route_settings.spatial_cluster(t.id), object, path: trajectory, divergence };
+            let spec = PanSpec {
+                stereo,
+                surround: position.as_ref(),
+                spatial: self.route_settings.spatial_cluster(t.id),
+                object,
+                path: trajectory,
+                divergence,
+            };
             let destinations = dst.len();
             let matrix = |panner: &PanSpec<'_>| {
                 if dry_object_output && src.len() == destinations {
@@ -1137,6 +1169,63 @@ impl MixEngine {
 
 std::thread_local! {
     static AUDIO_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn finish_bus(
+    session: &Session,
+    path: &mut BusBuf,
+    strips: &mut HashMap<TrackId, Strip>,
+    meters: &mut HashMap<TrackId, StripMeter>,
+    transport: &Transport,
+    block: Block,
+) {
+    if path.masters.is_empty() || std::mem::replace(&mut path.mastered, true) {
+        return;
+    }
+    for &id in &path.masters {
+        if let (Some(track), Some(strip)) = (session.track(id), strips.get_mut(&id)) {
+            process_master_path(session, track, strip, &mut path.buf, meters.entry(id).or_default(), transport, block);
+        }
+    }
+}
+
+fn process_master_path(
+    session: &Session,
+    track: &Track,
+    strip: &mut Strip,
+    path: &mut [Vec<f32>],
+    meter: &mut StripMeter,
+    transport: &Transport,
+    block: Block,
+) {
+    let Block { pos, frames, .. } = block;
+    for (dst, src) in strip.buf.iter_mut().zip(path.iter()) {
+        if let (Some(d), Some(sr)) = (dst.get_mut(..frames), src.get(..frames)) {
+            d.copy_from_slice(sr);
+        }
+    }
+    let mut reported = 0_usize;
+    for (i, (insert, slot)) in track.mixer.inserts.iter().zip(&mut strip.plugins).enumerate() {
+        if let (Some(insert), Some(slot)) = (insert, slot)
+            && insert.active
+            && !insert.bypass
+            && !slot.failed
+        {
+            apply_params(slot, insert, track, i, pos, &session.edit);
+            slot.set_audio_transport(transport);
+            slot.process_audio(&mut strip.buf, frames);
+            if contain_failure(slot, &mut strip.buf, frames) {
+                strip.failures.record(i);
+            } else {
+                reported = reported.saturating_add(slot.plugin.latency());
+            }
+        }
+    }
+    let fader = FaderAutomation::new(track, &session.edit);
+    copy_with_gain(&fader.levels, pos, frames, fader.max_db, &strip.buf, path);
+    meter.measure(path, frames, 0.0);
+    meter.plugin_failures = strip.failures;
+    meter.delay = Some(StripDelay { reported, compensation: 0 });
 }
 
 fn is_live(t: &Track) -> bool {

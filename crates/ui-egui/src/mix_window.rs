@@ -974,7 +974,13 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, s
     let t = Tokens::current();
     // Fader + meter.
     let fh = (r.max.y - STRIP_FOOT_H - y).max(120.0);
-    let wide_meter = (if track.kind == TrackKind::Master { app.engine.session().main_format() } else { track.format }).channels() > 2;
+    let session = app.engine.session();
+    let strip_fmt = match (track.kind, &track.mixer.output) {
+        (TrackKind::Master, Route::Bus(bus)) => session.bus(*bus).map_or_else(|| session.main_format(), |bus| bus.format),
+        (TrackKind::Master, _) => session.main_format(),
+        _ => track.format,
+    };
+    let wide_meter = strip_fmt.channels() > 2;
     let fr = Rect::from_min_size(pos2(x0, y), vec2(inner_w * if wide_meter { 0.45 } else { 0.6 }, fh));
     if let Some((db, ignore_groups)) =
         track_fader(ui, fr, app.displayed_volume(track), ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name))
@@ -987,9 +993,8 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, s
     if !narrow && !wide_meter {
         meter_scale(ui.painter(), mr, mr.min.x - 1.0);
     }
-    let strip_fmt = if track.kind == TrackKind::Master { app.engine.session().main_format() } else { track.format };
     let all_chans = strip_fmt.channels().min(soundcraft_mix::MAX_CHANNELS);
-    let chans = if track.kind == TrackKind::Master { 2 } else { track.channels().min(2) };
+    let chans = strip_fmt.channels().min(2);
     if all_chans > 2 {
         // One bar per channel, labelled (L R C LFE …).
         let peaks = snap.and_then(|s| s.tracks.get(&id)).map(|m| m.peaks.as_slice()).unwrap_or(&[]);

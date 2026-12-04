@@ -11,7 +11,7 @@ fn target<'a>(e: &'a Engine, id: &str, p: &Value) -> Result<(TrackId, usize, usi
     let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
     let session = e.session();
     let entry = session.track(track).ok_or_else(|| bad(id, "no track"))?;
-    let width = soundcraft_mix::insert_processing_width(entry, soundcraft_mix::main_channels(session), slot);
+    let width = soundcraft_mix::insert_processing_width(entry, soundcraft_mix::master_path_width(session, entry), slot);
     let insert = entry
         .mixer
         .inserts

@@ -423,3 +423,62 @@ mod no_input_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod bus_master_tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn master_output_selector_controls_only_the_assigned_bus_and_its_return() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let target = session.add_bus("Dialogue Submix", ChannelFormat::Stereo);
+        let other = session.add_bus("Separate Feed", ChannelFormat::Stereo);
+        let master = session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Bus Control"));
+        let receiver = session.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Dialogue Return"));
+        session.track_mut(receiver).unwrap().mixer.input = Route::Bus(target);
+        for (name, route, pcm) in
+            [("Dialogue", Route::Bus(target), [0.2, 0.15]), ("Direct", Route::Main, [0.05, 0.1]), ("Outside", Route::Bus(other), [0.03, 0.06])]
+        {
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+            session.track_mut(track).unwrap().mixer.output = route;
+            let source = soundcraft_engine::io::add_source(
+                &mut session,
+                name,
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm.map(|sample| vec![sample; 1_024]).into() },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 1_024);
+            soundcraft_engine::edit::place_clip(&mut session, track, clip);
+        }
+        let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1_600.0, 1_000.0))
+            .build_ui_state(|ui, app| super::super::content(app, ui), app);
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Output for Bus Control").click();
+        h.run_steps(3);
+        h.get_by_label("Dialogue Submix").click();
+        h.run_steps(3);
+        assert_eq!(h.state().engine.session().track(master).unwrap().mixer.output, Route::Bus(target));
+        h.state_mut().run("mix.volume", json!({"track":master,"db":-6.0206})).unwrap();
+        let s = h.state().engine.session();
+        let span = Range::new(0, 256);
+        let [target_pcm, outside, main] = [
+            soundcraft_mix::render_bus(s, target, span, 256),
+            soundcraft_mix::render_bus(s, other, span, 256),
+            soundcraft_mix::render_range(s, span, 256),
+        ];
+        for (actual, expected) in [(&target_pcm, [0.1, 0.075]), (&outside, [0.03, 0.06]), (&main, [0.15, 0.175])] {
+            for (channel, target) in actual.iter().zip(expected) {
+                assert!((channel[64] - target).abs() < 1e-5, "{} vs {target}", channel[64]);
+            }
+        }
+    }
+}
