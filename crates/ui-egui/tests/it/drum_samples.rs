@@ -802,3 +802,50 @@ fn export_pattern_lane_audio_delivers_isolated_pads_with_common_start_and_length
     assert_eq!(pattern_cells(harness.state().engine.session(), track), cells);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn internal_delay_send_echoes_one_pad_while_the_other_remains_dry() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-pad-delay").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    for (note, step) in [(36, 1), (38, 2)] {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::SpinButton, "Delay Send (%) for Pad 36").set_value_accesskit(50.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    let cells = pattern_cells(harness.state().engine.session(), track);
+    let path = root.join("Delay kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    let session = reopened.session();
+    assert_eq!(pattern_cells(session, track), cells);
+
+    // The default 250 ms return is 12,000 frames. A 50% send into a 40% return
+    // adds a 20% first echo, with the next echo attenuated by the 35% feedback.
+    for block in [127, 997] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        let mut pcm = [Vec::new(), Vec::new()];
+        let mut buffer = vec![vec![0.0; block]; 2];
+        let mut position = 0;
+        while position < 30_000 {
+            let count = block.min(30_000 - position);
+            mix.render(session, position as i64, count, &mut buffer);
+            for (channel, data) in pcm.iter_mut().zip(&buffer) {
+                channel.extend_from_slice(&data[..count]);
+            }
+            position += count;
+        }
+        let [wet, dry] = &pcm;
+        assert!(wet[0] > 0.2 && dry[6_000] > 0.2);
+        assert!((wet[12_000] / wet[0] - 0.2).abs() < 0.000_1);
+        assert!((wet[24_000] / wet[12_000] - 0.35).abs() < 0.000_1);
+        assert!(wet[8..12_000].iter().all(|sample| sample.abs() < 0.000_01));
+        assert!(dry[..6_000].iter().chain(&dry[6_008..]).all(|sample| sample.abs() < 0.000_01));
+        mix.reset();
+        assert!(pattern_onsets(&mut mix, session, 14_000, 30_000, block).iter().all(Vec::is_empty));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

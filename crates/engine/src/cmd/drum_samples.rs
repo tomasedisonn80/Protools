@@ -4,7 +4,8 @@ use serde_json::{Value, json};
 use soundcraft_model::{
     FileFormat, Insert, SourceId, TrackId,
     drum_samples::{
-        DRUM_SYNTH_ID, DrumLayer, DrumSample, MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_samples, set_drum_round_robin, set_drum_sample,
+        DRUM_SYNTH_ID, DrumLayer, DrumSample, MAX_DRUM_SAMPLE_GAIN, MAX_DRUM_SAMPLE_SLOT, drum_samples, set_drum_delay_send, set_drum_round_robin,
+        set_drum_sample,
     },
 };
 use std::path::Path;
@@ -13,6 +14,7 @@ const LOAD: &str = "mix.drum_pad_load";
 const CLEAR: &str = "mix.drum_pad_clear";
 const GAIN: &str = "mix.drum_pad_gain";
 const ROUND_ROBIN: &str = "mix.drum_pad_round_robin";
+const DELAY_SEND: &str = "mix.drum_pad_delay_send";
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -51,6 +53,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track?, note, enabled}: cycle sample slots by velocity band, restarting on stop, seek, or pad edits",
             has_selection,
             round_robin
+        ),
+        cmd!(
+            "mix.drum_pad_delay_send",
+            "Set Drum Pad Delay Send",
+            [],
+            None,
+            "{track?, note, percent}: set this pad’s send to the instrument’s internal delay (0–100)",
+            has_selection,
+            delay_send
         ),
     ]
 }
@@ -170,4 +181,17 @@ fn round_robin(e: &mut Engine, p: &Value) -> Result<Value> {
         set_drum_round_robin(instrument, note, enabled);
     }
     Ok(json!({"track": track, "note": note, "enabled": enabled}))
+}
+
+fn delay_send(e: &mut Engine, p: &Value) -> Result<Value> {
+    let (track, note) = track_note(e, DELAY_SEND, p)?;
+    let percent = p
+        .get("percent")
+        .and_then(Value::as_u64)
+        .filter(|&value| value <= 100)
+        .ok_or_else(|| bad(DELAY_SEND, "Delay send must be between 0 and 100 percent."))? as u8;
+    if let Some(instrument) = e.session_mut().track_mut(track).and_then(|t| t.instrument.as_mut()) {
+        set_drum_delay_send(instrument, note, percent);
+    }
+    Ok(json!({"track":track,"note":note,"percent":percent}))
 }

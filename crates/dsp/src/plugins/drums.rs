@@ -11,6 +11,7 @@ use crate::params::{Params, lin, log, param_plumbing};
 use crate::util::{Rng, Smoother, frames_in, ms_to_samples, sane_channels, sane_sr};
 use crate::{Category, PadSample, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
 
+mod delay;
 mod samples;
 
 pub const PAD_NAMES: [&str; 11] = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Floor Tom", "Low Tom", "Mid Tom", "High Tom", "Crash", "Ride"];
@@ -18,7 +19,7 @@ pub const PAD_MUTE: &str = "pad_mute";
 pub const PAD_SOLO: &str = "pad_solo";
 const ALL_PADS: u16 = (1 << PAD_NAMES.len()) - 1;
 
-static DRUM_PARAMS: [ParamInfo; 13] = [
+static DRUM_PARAMS: [ParamInfo; 16] = [
     lin("level", "Level", -48.0, 6.0, -6.0, Unit::Db),
     lin("kick_tune", "Kick Tune", -12.0, 12.0, 0.0, Unit::Semitones),
     log("kick_decay", "Kick Decay", 50.0, 2000.0, 450.0, Unit::Ms),
@@ -32,6 +33,9 @@ static DRUM_PARAMS: [ParamInfo; 13] = [
     log("cymbal_decay", "Cymbal Decay", 200.0, 6000.0, 2000.0, Unit::Ms),
     lin(PAD_MUTE, "Pad Mute Mask", 0.0, ALL_PADS as f32, 0.0, Unit::None),
     lin(PAD_SOLO, "Pad Solo Mask", 0.0, ALL_PADS as f32, 0.0, Unit::None),
+    log("delay_time", "Delay Time", 10.0, delay::MAX_DELAY_MS, 250.0, Unit::Ms),
+    lin("delay_feedback", "Delay Feedback", 0.0, 80.0, 35.0, Unit::Percent),
+    lin("delay_return", "Delay Return", 0.0, 100.0, 40.0, Unit::Percent),
 ];
 
 pub static DRUM_INFO: PluginInfo = PluginInfo {
@@ -86,6 +90,7 @@ const OFF: f32 = 1.0e-4;
 struct DrumVoice {
     kind: Option<Kind>,
     pad: u8,
+    note: u8,
     vel: f32,
     t: usize,
     amp: f32,
@@ -111,6 +116,7 @@ impl DrumVoice {
         Self {
             kind: None,
             pad: 0,
+            note: 0,
             vel: 0.0,
             t: 0,
             amp: 0.0,
@@ -149,6 +155,22 @@ pub struct DrumSynth {
     solo_active: bool,
     level: Smoother,
     samples: samples::Samples,
+    delay_sends: [u8; 128],
+    delay: delay::PadDelay,
+}
+
+#[derive(Default)]
+struct VoiceMix {
+    dry: [f32; 2],
+    send: [f32; 2],
+}
+
+impl VoiceMix {
+    #[inline]
+    fn add(&mut self, channel: usize, sample: f32, send: f32) {
+        self.dry[channel] += sample;
+        self.send[channel] += sample * send;
+    }
 }
 
 impl Default for DrumSynth {
@@ -233,6 +255,8 @@ impl DrumSynth {
             solo_active: false,
             level: Smoother::new(0.5),
             samples: samples::Samples::new(),
+            delay_sends: [0; 128],
+            delay: delay::PadDelay::default(),
         };
         d.update();
         d
@@ -244,6 +268,7 @@ impl DrumSynth {
         let solo = self.p.v(12).round() as u16 & ALL_PADS;
         self.solo_active = solo != 0;
         self.audible_pads = if solo == 0 { ALL_PADS & !muted } else { solo };
+        self.delay.configure(self.sr, self.p.v(13), self.p.v(14) * 0.01, self.p.v(15) * 0.01);
     }
 
     fn trigger(&mut self, note: u8, vel: u8, semitones: i8, pan: i8) {
@@ -288,6 +313,7 @@ impl DrumSynth {
         dv.pitch_env = 1.0;
         dv.pitch_ratio = pitch;
         dv.pan = balance;
+        dv.note = note;
         match kind {
             Kind::Kick => {
                 dv.f_start = 170.0 * kick_tune * pitch;
@@ -344,11 +370,11 @@ impl DrumSynth {
     }
 
     #[inline]
-    fn render(&mut self) -> (f32, [f32; 2]) {
+    fn render(&mut self) -> (f32, VoiceMix) {
         let sr = self.sr;
         let clap_gap = ms_to_samples(11.0, sr).max(1.0) as usize;
         let mut centered = 0.0;
-        let mut stereo = [0.0; 2];
+        let mut stereo = VoiceMix::default();
         for v in &mut self.voices {
             let Some(kind) = v.kind else { continue };
             let y = voice_sample(v, kind, sr, clap_gap);
@@ -362,15 +388,16 @@ impl DrumSynth {
             }
             if self.audible_pads & (1 << v.pad) != 0 {
                 let sample = y * v.vel;
-                for (output, balance) in stereo.iter_mut().zip(v.pan) {
-                    *output += sample * balance;
+                let send = f32::from(self.delay_sends[usize::from(v.note)]) * 0.01;
+                for (channel, balance) in v.pan.into_iter().enumerate() {
+                    stereo.add(channel, sample * balance, send);
                 }
                 if v.pan == [1.0; 2] {
                     centered += sample;
                 }
             }
         }
-        (centered * 0.5, stereo.map(|sample| sample * 0.5))
+        (centered, stereo)
     }
 }
 
@@ -381,6 +408,7 @@ impl Plugin for DrumSynth {
         self.sr = sane_sr(sample_rate);
         self.ch = sane_channels(channels);
         self.level.set_time(20.0, self.sr);
+        self.delay.prepare(self.sr);
         self.update();
         self.reset();
     }
@@ -391,6 +419,7 @@ impl Plugin for DrumSynth {
         }
         self.events.clear();
         self.samples.reset();
+        self.delay.reset();
         self.level.snap();
     }
 
@@ -418,11 +447,13 @@ impl Plugin for DrumSynth {
             }
             let (centered, synth) = self.render();
             let (mask, solo_active) = (self.audible_pads, self.solo_active);
-            let stereo = self.samples.render(|note| note_audible(note, mask, solo_active));
+            let samples = self.samples.render(&self.delay_sends, |note| note_audible(note, mask, solo_active));
+            let wet = self.delay.process(std::array::from_fn(|channel| synth.send[channel] * 0.5 + samples.send[channel]));
             let gain = self.level.next();
             for (channel, b) in io.iter_mut().take(ch).enumerate() {
                 if let Some(x) = b.get_mut(n) {
-                    *x = (synth.get(channel).copied().unwrap_or(centered) + stereo.get(channel).copied().unwrap_or(0.0)) * gain;
+                    let dry = synth.dry.get(channel).copied().unwrap_or(centered) * 0.5 + samples.dry.get(channel).copied().unwrap_or(0.0);
+                    *x = (dry + wet.get(channel).copied().unwrap_or(0.0)) * gain;
                 }
             }
         }
@@ -432,11 +463,16 @@ impl Plugin for DrumSynth {
     }
 
     fn tail_samples(&self) -> usize {
-        (ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize).max(self.samples.tail(self.sr))
+        let dry = (ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize).max(self.samples.tail(self.sr));
+        if self.delay.active() || self.delay_sends.iter().any(|&value| value != 0) { dry.saturating_add(self.delay.tail()) } else { dry }
     }
 
     fn set_pad_sample(&mut self, note: u8, minimum_velocity: u8, slot: u8, sample: PadSample) {
         self.samples.set(note, minimum_velocity, slot, sample);
+    }
+
+    fn set_drum_delay_sends(&mut self, levels: &[u8; 128]) {
+        self.delay_sends = *levels;
     }
 
     fn set_pad_round_robin(&mut self, note: u8, enabled: bool) {

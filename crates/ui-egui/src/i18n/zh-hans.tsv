@@ -2678,3 +2678,9 @@ automation	trim	微调
 	Export Lane Audio…	导出鼓轨音频…
 	Export Drum Pattern Lane Audio	导出鼓型各轨音频
 	Pattern lane audio exported.	已导出鼓型各轨音频。
+	Delay Send (%)	延迟发送量 (%)
+	Delay Send (%) for Pad {note}	打击垫 {note} 的延迟发送量 (%)
+	Delay Time	延迟时间
+	Delay Feedback	延迟反馈
+	Delay Return	延迟返回量
+	Set Drum Pad Delay Send	设置打击垫延迟发送
