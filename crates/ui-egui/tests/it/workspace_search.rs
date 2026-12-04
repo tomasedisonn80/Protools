@@ -1414,6 +1414,99 @@ fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
 }
 
 #[test]
+fn workspace_preview_gain_and_channel_meters_leave_the_playing_project_mix_unchanged() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_playback::{MeterSnapshot, Player};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Preview-Gain").unwrap();
+    let library = fixture.join("Library");
+    std::fs::create_dir(&library).unwrap();
+    let audition = library.join("Stereo Cue.wav");
+    let bed = fixture.join("Project Bed.wav");
+    let encode = |left, right| {
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![left; 48_000], vec![right; 48_000]] };
+        craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap()
+    };
+    let audition_bytes = encode(0.375, -0.125);
+    let bed_bytes = encode(0.125, 0.0625);
+    std::fs::write(&audition, &audition_bytes).unwrap();
+    std::fs::write(&bed, &bed_bytes).unwrap();
+    let roots = AutomationRoots::new(&[&fixture], &[]).unwrap().unwrap();
+    confine(Some(&roots), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_audio", &json!({"path": bed})).unwrap();
+        let track = engine.session().tracks[0].id;
+        engine.execute("mix.volume", &json!({"track": track, "db": -3.0})).unwrap();
+        let project = engine.session_arc();
+        let (player, mut render) = Player::callback_fixture(project.clone());
+        let mut app = SoundApp::new(engine, Some(player), Services::default());
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.state_mut().run("transport.play", json!({"from": 0})).unwrap();
+        h.run_steps(3);
+        let mut measure = |h: &Harness<'_, SoundApp>| {
+            let mut pcm = [0.0; 512];
+            render(&mut pcm);
+            let mut meters = MeterSnapshot::default();
+            assert!(h.state().player.as_ref().unwrap().take_meters(&mut meters));
+            ([pcm[256], pcm[257]], meters.main.peak)
+        };
+        let (bed, project_peaks) = measure(&h);
+        assert!(bed[0] > bed[1] && bed[1] > 0.0);
+        h.get_by_label("🔊 Stereo Cue.wav").click_accesskit();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Play Preview").click_accesskit();
+        wait_for_workspace(&mut h, |h| h.query_by_label("Previewing Stereo Cue.wav").is_some());
+        let (unity, peaks_at_unity) = measure(&h);
+        assert!((unity[0] - bed[0] - 0.375).abs() < 0.002);
+        assert!((unity[1] - bed[1] + 0.125).abs() < 0.002);
+        assert_eq!(peaks_at_unity, project_peaks);
+
+        h.get_by_label("Preview Options").click();
+        h.run_steps(3);
+        let level = |h: &Harness<'_, SoundApp>, label: &str| {
+            let value = h.get_by_role_and_label(Role::Meter, label).value().unwrap();
+            value.split_whitespace().next().unwrap().parse::<f32>().unwrap()
+        };
+        let loud = [level(&h, "Preview Left"), level(&h, "Preview Right")];
+        assert!(loud[0] > loud[1]);
+        h.get_by_role_and_label(Role::Slider, "Preview Gain").focus();
+        h.run_steps(2);
+        for _ in 0..6 {
+            h.key_press(egui::Key::ArrowLeft);
+            h.step();
+        }
+        let db = h.get_by_role_and_label(Role::Slider, "Preview Gain").accesskit_node().numeric_value().unwrap() as f32;
+        assert!(db < -3.0);
+        let gain = soundcraft_dsp::db_to_gain(db);
+        measure(&h);
+        h.run_steps(2);
+        let (attenuated, peaks_at_lower_gain) = measure(&h);
+        for channel in 0..2 {
+            assert!((attenuated[channel] - bed[channel] - (unity[channel] - bed[channel]) * gain).abs() < 0.002);
+        }
+        h.run_steps(2);
+        let quiet = [level(&h, "Preview Left"), level(&h, "Preview Right")];
+        assert!((quiet[0] - loud[0] - db).abs() < 0.2 && (quiet[1] - loud[1] - db).abs() < 0.2);
+        assert_eq!(peaks_at_lower_gain, project_peaks);
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Stop Preview").click_accesskit();
+        h.run_steps(3);
+        assert_eq!(measure(&h), (bed, project_peaks));
+        assert_eq!(h.state().engine.session().track(track).unwrap().mixer.volume_db, -3.0);
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        assert!(h.state().engine.transport.playing);
+    });
+    assert_eq!(std::fs::read(audition).unwrap(), audition_bytes);
+    assert_eq!(std::fs::read(bed).unwrap(), bed_bytes);
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_previews_split_stereo_in_channel_order_and_can_audition_just_the_selection() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
     use soundcraft_playback::Player;

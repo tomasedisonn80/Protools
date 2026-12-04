@@ -22,6 +22,8 @@ pub(crate) struct WorkspacePreview {
     error: Option<String>,
     inspection: Inspector,
     selected_channel_only: bool,
+    gain_db: f32,
+    peaks: [f32; 2],
 }
 
 struct Request {
@@ -71,6 +73,7 @@ impl WorkspacePreview {
 
     pub(crate) fn stop(&mut self, player: Option<&Player>) {
         self.pending = None;
+        self.peaks = [0.0; 2];
         if let Some(worker) = &self.worker {
             worker.canceled.store(true, Ordering::Relaxed);
         }
@@ -120,10 +123,8 @@ impl WorkspacePreview {
                 if ui.add_enabled(self.loading() || self.playing.is_some(), egui::Button::new(text("Stop Preview"))).clicked() {
                     self.stop(player);
                 }
-                if self.selected.as_deref().is_some_and(can_preview_split_stereo) {
-                    ui.menu_button(text("Preview Options"), |ui| {
-                        ui.checkbox(&mut self.selected_channel_only, text("Preview Selected Channel Only"));
-                    });
+                if audio_selected {
+                    self.options(ui, player);
                 }
                 if self.loading() {
                     ui.label(text("Preparing preview…"));
@@ -141,6 +142,23 @@ impl WorkspacePreview {
         requested
     }
 
+    fn options(&mut self, ui: &mut egui::Ui, player: Option<&Player>) {
+        ui.menu_button(text("Preview Options"), |ui| {
+            if self.selected.as_deref().is_some_and(can_preview_split_stereo) {
+                ui.checkbox(&mut self.selected_channel_only, text("Preview Selected Channel Only"));
+            }
+            let slider = egui::Slider::new(&mut self.gain_db, -60.0..=12.0).step_by(1.0).suffix(" dB").text(text("Preview Gain"));
+            if ui.add(slider).changed()
+                && self.playing.is_some()
+                && let Some(player) = player
+            {
+                player.set_file_preview_gain_db(self.gain_db);
+            }
+            preview_meter(ui, text("Preview Left"), self.peaks[0]);
+            preview_meter(ui, text("Preview Right"), self.peaks[1]);
+        });
+    }
+
     pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui, cache: Option<&Path>, player: Option<&Player>) -> bool {
         if let Some(path) = self.selected.as_deref().filter(|path| is_audio(path)) {
             let audition = egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path, cache)).inner;
@@ -153,8 +171,13 @@ impl WorkspacePreview {
 
     fn poll(&mut self, player: Option<&Player>, ctx: &egui::Context) {
         self.finish(player);
-        if self.playing.is_some() && player.is_none_or(|player| !player.file_preview_active()) {
-            self.playing = None;
+        if self.playing.is_some() {
+            if let Some(peaks) = player.and_then(Player::take_file_preview_peaks) {
+                self.peaks = peaks;
+            }
+            if player.is_none_or(|player| !player.file_preview_active()) {
+                self.playing = None;
+            }
         }
         if self.worker.is_none()
             && let Some(request) = self.pending.take()
@@ -179,9 +202,11 @@ impl WorkspacePreview {
         }
         match result {
             Ok(Some(frames)) => {
-                if let Some(player) = player.filter(|player| player.device_rate == worker.device_rate)
-                    && player.play_file_preview(frames)
-                {
+                let played = player.filter(|player| player.device_rate == worker.device_rate).is_some_and(|player| {
+                    player.set_file_preview_gain_db(self.gain_db);
+                    player.play_file_preview(frames)
+                });
+                if played {
                     self.playing = Some(worker.path.clone());
                 } else {
                     self.error = Some(text("The audio output changed. Start the preview again.").into());
@@ -191,6 +216,18 @@ impl WorkspacePreview {
             Err(error) => self.error = Some(error),
         }
     }
+}
+
+fn preview_meter(ui: &mut egui::Ui, label: &str, peak: f32) {
+    let db = crate::widgets::db_text(soundcraft_dsp::gain_to_db(peak));
+    let value = crate::localized_format!("{} dBFS", db);
+    let caption = crate::localized_format!("{label} {value}", label = label, value = value);
+    let response = ui.add(egui::ProgressBar::new(crate::widgets::level_pos(peak)).text(caption));
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Meter, true, label);
+        info.current_text_value = Some(value.clone());
+        info
+    });
 }
 
 fn is_audio(path: &Path) -> bool {

@@ -27,6 +27,7 @@ Workspace waveform and source tempo tests. The generated files are written only 
 For cue audition, the same module generates two pulses with opposite polarity to verify which
 part of the source reached the output.
 Split-stereo preview fixtures encode original constant PCM channels with different levels and sample rates.
+Preview gain tests use original stereo PCM cues and a separate generated project signal.
 Filename search cases generate small constant-amplitude WAV files with different names and
 locations using the same Rust test module and license.
 The metadata index test uses the same original PCM generation to verify refreshes and
