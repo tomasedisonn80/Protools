@@ -18,6 +18,7 @@ mod session_markers;
 mod session_matches;
 mod session_placement;
 mod session_playlists;
+mod surface_layouts;
 
 macro_rules! option {
     ($id:literal, $label:literal, $flag:literal) => {
@@ -179,6 +180,11 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             configure_midi_surface_parameter
         ),
+        cmd!(
+            noundo "setup.midi_surface_layout_export", "Export Surface Layout", [], None, "{track, slot, path}",
+            always, surface_layouts::export
+        ),
+        cmd!("setup.midi_surface_layout_import", "Import Surface Layout", [], None, "{track, slot, path}", always, surface_layouts::import),
         cmd!(noundo "setup.midi_studio", "MIDI Studio...", ["Setup", "MIDI"], None, "{devices?: [names]} — the MIDI devices in the studio", always, |e, p| {
             let s = e.session_mut();
             if let Some(a) = p.get("devices").and_then(Value::as_array) {
@@ -546,7 +552,7 @@ pub struct MidiSurfaceParameter {
 pub const MIDI_SURFACE_PARAMETER_CC: std::ops::RangeInclusive<u8> = 24..=31;
 
 pub fn midi_surface_parameter(session: &Session, cc: u8) -> Option<MidiSurfaceParameter> {
-    let saved = text(&session.edit, &format!("midi.surface.parameter.{cc}"))?;
+    let saved = text(&session.edit, &surface_layouts::binding_key(cc))?;
     let mut pieces = saved.splitn(4, ':');
     let track = TrackId(pieces.next()?.parse().ok()?);
     let slot: usize = pieces.next()?.parse().ok()?;
@@ -572,24 +578,14 @@ fn configure_midi_surface_parameter(e: &mut Engine, p: &Value) -> Result<Value> 
         let value = if binding.is_null() {
             None
         } else {
-            let track = track_param(e, id, binding, "track")?.ok_or_else(|| bad(id, "choose a track"))?;
-            let slot = binding
-                .get("slot")
-                .and_then(|value| super::mix::slot_value(value, soundcraft_model::INSERT_SLOTS))
-                .ok_or_else(|| bad(id, "choose an insert slot"))?;
-            let insert = e
-                .session()
-                .track(track)
-                .and_then(|t| t.mixer.inserts.get(slot))
-                .and_then(Option::as_ref)
-                .ok_or_else(|| bad(id, "choose a populated insert slot"))?;
+            let (track, slot, insert) = surface_layouts::target(e, id, binding)?;
             let parameter = str_param(binding, "param")
                 .and_then(|param| soundcraft_dsp::plugin_info(&insert.plugin)?.param(param))
                 .filter(|parameter| soundcraft_dsp::insert_automation_eligible(&insert.plugin, parameter))
                 .ok_or_else(|| bad(id, "choose a continuous built-in plug-in parameter"))?;
-            Some(format!("{}:{slot}:{}:{}", track.0, insert.plugin, parameter.id))
+            Some(surface_layouts::binding(track, slot, &insert.plugin, parameter.id))
         };
-        set_text(&mut e.session_mut().edit, &format!("midi.surface.parameter.{cc}"), value.as_deref());
+        set_text(&mut e.session_mut().edit, &surface_layouts::binding_key(cc), value.as_deref());
     }
     let binding =
         midi_surface_parameter(e.session(), cc).map(|binding| json!({"track": binding.track, "slot": binding.slot, "param": binding.parameter.id}));

@@ -86,6 +86,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 });
                 if !instrument && info.params.iter().any(|param| soundcraft_dsp::insert_automation_eligible(&ins.plugin, param)) {
+                    surface_layouts::menu(app, ui, tid, slot);
                     let flag = soundcraft_model::plugin_automation_protected_flag(tid, slot);
                     let mut protected = app.engine.session().edit.flag(&flag);
                     if ui
@@ -232,6 +233,8 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.plugin_windows = keep;
     app.stop_closed_preset_auditions();
 }
+
+mod surface_layouts;
 
 fn impulse_response(app: &mut SoundApp, ui: &mut Ui, track: soundcraft_model::TrackId, slot: usize, insert: &soundcraft_model::Insert) {
     let session = app.engine.session();

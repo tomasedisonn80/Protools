@@ -1135,6 +1135,9 @@ automation	trim	微调
 	Copy Insert	复制插入插件
 	Copy Plug-in Settings	复制插件设置
 	Paste Plug-in Settings	粘贴插件设置
+	Surface Layout	控制台布局
+	Export Surface Layout	导出控制台布局
+	Import Surface Layout	导入控制台布局
 	Move Insert	移动插入
 	Editor Target	编辑器目标
 	Editor Target for {}, slot {}	{} 的编辑器目标，插槽 {}
