@@ -1,6 +1,15 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Analyze Elastic Events" => "Analyser les événements Elastic",
+        "Remove Analysis Event" => "Supprimer l’événement d’analyse",
+        "Add Analysis Event" => "Ajouter un événement d’analyse",
+        "Search {name}" => "Rechercher dans {name}",
+        "Remove source folder {name}" => "Retirer le dossier source {name}",
+        "Matching recordings: {}" => "Enregistrements correspondants : {}",
+        "Skipped {} unreadable entries." => "{} entrées illisibles ignorées.",
+        "Channels: {}" => "Canaux : {}",
+        "{channel} — {name}" => "{channel} — {name}",
         "Online recording canceled" => "Enregistrement en ligne annulé",
         "Choose a MIDI Timecode source before starting online recording" => "Choisissez une source de code temporel MIDI avant l’enregistrement en ligne",
         "Record-enable a track before starting online recording" => "Armez une piste avant l’enregistrement en ligne",

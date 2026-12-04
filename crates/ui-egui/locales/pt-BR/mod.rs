@@ -1,6 +1,15 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Analyze Elastic Events" => "Analisar eventos elásticos",
+        "Remove Analysis Event" => "Remover evento de análise",
+        "Add Analysis Event" => "Adicionar evento de análise",
+        "Search {name}" => "Pesquisar em {name}",
+        "Remove source folder {name}" => "Remover pasta de origem {name}",
+        "Matching recordings: {}" => "Gravações correspondentes: {}",
+        "Skipped {} unreadable entries." => "{} entradas ilegíveis ignoradas.",
+        "Channels: {}" => "Canais: {}",
+        "{channel} — {name}" => "{channel} — {name}",
         "Online recording canceled" => "Gravação online cancelada",
         "Choose a MIDI Timecode source before starting online recording" => "Escolha uma fonte de código de tempo MIDI antes de iniciar a gravação online",
         "Record-enable a track before starting online recording" => "Arme uma faixa antes de iniciar a gravação online",

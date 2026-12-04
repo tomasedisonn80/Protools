@@ -124,6 +124,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let split = soundcraft_model::recording::split_mono(s);
             let mut linked = crate::io::split_source::saved_flags(s);
             linked.extend(crate::io::native_source::saved_flags(s));
+            linked.extend(crate::io::adm_link::saved_flags(s));
             linked.extend(s.edit.flags.iter().filter(|key| {
                 key.starts_with(soundcraft_model::AUTOMATION_WRITE_SAFE_PREFIX)
                     || key.starts_with(soundcraft_model::AUTOMATION_LANE_PREFIX)
@@ -131,6 +132,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     || key.starts_with(soundcraft_model::clip_gain::FADE_OFFSET_PREFIX)
                     || key.starts_with(soundcraft_model::fade_link::PREFIX)
                     || key.starts_with(super::clip_analysis::FLAG_PREFIX)
+                    || key.starts_with("adm.track.")
                     || key.starts_with(soundcraft_model::INACTIVE_INPUT_PREFIX)
                     || key.starts_with(soundcraft_model::SURROUND_LFE_ONLY_PREFIX)
             }).cloned());

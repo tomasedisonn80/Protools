@@ -33,6 +33,10 @@ pub(super) fn remove(session: &mut Session, id: SourceId) {
     session.edit.flags.retain(|key| !key.starts_with(&prefix));
 }
 
+pub(crate) fn saved_flags(session: &Session) -> impl Iterator<Item = String> + '_ {
+    session.edit.flags.iter().filter(|key| key.starts_with(PREFIX)).cloned()
+}
+
 pub(super) fn clear(session: &mut Session) {
     session.edit.flags.retain(|key| !key.starts_with(PREFIX));
 }

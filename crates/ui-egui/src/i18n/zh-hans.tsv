@@ -2841,3 +2841,12 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Apply Motion	应用运动
 	Apply ADM Object Motion	应用 ADM 对象运动
 	Link to Original ADM Master	链接到原始 ADM 母版
+	Analyze Elastic Events	分析弹性事件
+	Remove Analysis Event	移除分析事件
+	Add Analysis Event	添加分析事件
+	Search {name}	在 {name} 中搜索
+	Remove source folder {name}	移除源文件夹 {name}
+	Matching recordings: {}	匹配的录音：{}
+	Skipped {} unreadable entries.	已跳过 {} 个无法读取的条目。
+	Channels: {}	声道：{}
+	{channel} — {name}	{channel} — {name}
