@@ -1472,6 +1472,11 @@ pub(crate) fn with_project_bounce_folder<T>(root: &Path, folder: &Path, start: i
     Ok(job)
 }
 
+fn source_encode_format(source: &Source, requested: craft_audio::EncodeFormat, convert: bool) -> craft_audio::EncodeFormat {
+    // A take stored as AIFF keeps that container when the project is saved at the session rate.
+    if !convert && source.format == FileFormat::Aiff { craft_audio::EncodeFormat::Aiff } else { requested }
+}
+
 fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
     use craft_audio::EncodeFormat;
     use std::collections::HashMap;
@@ -1541,7 +1546,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
         if let Some(paths) = split_sources.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
-            let format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
+            let format = source_encode_format(src, encoding.format, convert);
             let reuse = same_dir && !options.complete_audio && !src.unsaved;
             let destination = SplitDestination { audio_dir: &audio_dir, folder, reuse, format, portable: options.preserve_folders };
             let (paths, planned) = plan_split_source(src, &from_doc, destination, s.pool.get(src.id).cloned(), paths)?;
@@ -1567,9 +1572,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             continue;
         }
         let Some(audio) = s.pool.get(src.id) else { continue };
-        // A take recorded before Save As or at a different device rate still uses its AIFF
-        // container when its samples have to be written into the saved project.
-        let encode_format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
+        let encode_format = source_encode_format(src, encoding.format, convert);
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
         let compatible_source = if options.preserve_compatible
