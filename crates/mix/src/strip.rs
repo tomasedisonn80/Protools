@@ -68,6 +68,8 @@ pub(crate) struct Strip {
     pub(crate) instrument: Option<PluginSlot>,
     /// Cached input and processed insert prefix, synchronized with the session outside the block loop.
     pub(crate) frozen_audio: Option<Arc<SourceAudio>>,
+    /// A cached aux input follows the independent track stage's live compensation.
+    pub(crate) frozen_input_delay: usize,
     /// The pool audio handed to the instrument with `set_sample` (sample-playing instruments).
     pub(crate) sample: Option<Arc<SourceAudio>>,
     /// MIDI notes currently sounding on the instrument (pitch), for note-offs at stops/seek.
@@ -241,6 +243,7 @@ impl Strip {
             plugins: Vec::new(),
             instrument: None,
             frozen_audio: None,
+            frozen_input_delay: 0,
             sample: None,
             held: Vec::new(),
             live: LiveNotes::default(),
@@ -649,7 +652,9 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let auto_input = if live.monitor_only { !live.mute_armed_while_stopped } else { live.recording };
     if let Some(audio) = &strip.frozen_audio {
         if !live.monitor_only {
-            copy_freeze_audio(audio, &mut strip.buf, pos, frames);
+            let delay = strip.frozen_input_delay;
+            input_age = input_age.delayed(delay);
+            copy_freeze_audio(audio, &mut strip.buf, pos.saturating_sub(delay as Samples), frames);
         }
     } else {
         match t.kind {

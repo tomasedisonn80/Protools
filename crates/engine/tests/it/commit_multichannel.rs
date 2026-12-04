@@ -421,3 +421,63 @@ fn frozen_cache_rejects_baked_edits_but_allows_live_faders_later_inserts_and_unr
     e.execute("clip.gain", &json!({"clips": [clip], "db": -6.0})).unwrap();
     assert_eq!(e.session().find_clip(clip).unwrap().1.gain_db, -6.0);
 }
+
+#[test]
+fn auxiliary_freeze_caches_routed_impulses_and_insert_tails_with_live_mix_alignment() {
+    let mut session = Session::new("Auxiliary freeze fixture", SampleRate::new(8_000).unwrap());
+    let bus = session.add_bus("Routed impulse", ChannelFormat::Stereo);
+    let source_track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Transient"));
+    let aux = session.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Echo return"));
+    let mut pcm = vec![vec![0.0; 64]; 2];
+    pcm[0][8] = 0.5;
+    pcm[1][8] = -0.4;
+    let audio = io::add_source(&mut session, "Synthesized transient", AudioBuffer { sample_rate: 8_000, channels: pcm }, None, FileFormat::Wav);
+    let clip = session.new_clip_id();
+    let start = 4_096;
+    soundcraft_engine::edit::place_clip(&mut session, source_track, Clip::audio(clip, "Transient", audio, 0, start, 64));
+    let source = session.track_mut(source_track).unwrap();
+    source.mixer.output = Route::Bus(bus);
+    let mut upstream = Insert::new("compressor");
+    upstream.params.insert("lookahead".into(), 5.0);
+    source.mixer.inserts[0] = Some(upstream);
+    let returned = session.track_mut(aux).unwrap();
+    returned.mixer.input = Route::Bus(bus);
+    let mut lookahead = Insert::new("compressor");
+    lookahead.params.insert("lookahead".into(), 10.0);
+    returned.mixer.inserts[0] = Some(lookahead);
+    let mut delay = Insert::new("mod_delay");
+    delay.params.extend([("mix".into(), 50.0), ("feedback".into(), 0.0)]);
+    returned.mixer.inserts[1] = Some(delay);
+    assert!(returned.clips().is_empty());
+
+    let mut e = Engine::new(session);
+    let range = Range::new(0, 8_192);
+    let original = e.session_arc();
+    let live_pcm = soundcraft_mix::render_range(&original, range, 1_024);
+    for index in [start + 8, start + 2_008] {
+        assert!(live_pcm[0][index as usize] > 0.15 && live_pcm[1][index as usize] < -0.1, "routed dry signal and tail must both exist");
+    }
+    let mut mix = soundcraft_mix::MixEngine::new(8_000.0, 1024);
+    assert_eq!(mix.reported_path_latency(&original, 0), 120);
+    e.execute("track.freeze", &json!({"track": aux})).unwrap();
+    let frozen = e.session_arc();
+    let track = frozen.track(aux).unwrap();
+    let cache = soundcraft_model::freeze::cache(&frozen, track).unwrap();
+    assert!(frozen.pool.contains(cache.source));
+    assert_eq!(track.mixer, original.track(aux).unwrap().mixer);
+    assert_eq!(mix.reported_path_latency(e.session(), 0), 40);
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live_pcm);
+
+    let error = e.execute("clip.gain", &json!({"clips": [clip], "db": -8.0})).unwrap_err().to_string();
+    assert!(error.contains("Unfreeze `Echo return` before editing its routed input audio"), "{error}");
+    assert!(Arc::ptr_eq(&e.session_arc(), &frozen));
+    e.execute("mix.volume", &json!({"track": aux, "db": -6.0})).unwrap();
+    let attenuated = soundcraft_mix::render_range(e.session(), range, 1024);
+    assert!(attenuated[0][(start + 2_008) as usize] < live_pcm[0][(start + 2_008) as usize] * 0.55);
+    e.execute("track.freeze", &json!({"track": aux, "value": false})).unwrap();
+    let unfrozen = e.session().track(aux).unwrap();
+    assert_eq!(unfrozen.mixer.input, Route::Bus(bus));
+    assert_eq!(unfrozen.mixer.inserts, original.track(aux).unwrap().mixer.inserts);
+    assert_eq!(mix.reported_path_latency(e.session(), 0), 120);
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &attenuated);
+}

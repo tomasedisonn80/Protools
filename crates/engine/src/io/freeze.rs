@@ -1,27 +1,41 @@
 use super::{AudioBuffer, Engine, EngineError, FileFormat, Result, Session, TrackId, TrackKind, add_source};
 use soundcraft_model::freeze::{self, FreezeCache};
 
+mod aux;
+use aux::AuxInput;
+
 pub(crate) fn freeze_track(e: &mut Engine, id: TrackId, through: usize) -> Result<()> {
     let s = e.session();
     let Some(track) = s.track(id) else { return Ok(()) };
     let invalid = |why: &str| EngineError::BadParams("track.freeze".into(), format!("{}: {why}", track.name));
-    if !matches!(track.kind, TrackKind::Audio | TrackKind::Instrument) || track.inactive {
-        return Err(invalid("freeze requires an active audio or instrument track"));
+    if !matches!(track.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Aux) || track.inactive {
+        return Err(invalid("freeze requires an active audio, instrument, or auxiliary track"));
     }
     if track.channels() > soundcraft_mix::MAX_CHANNELS {
         return Err(invalid("track format exceeds the renderable channel width"));
     }
-    let end = track.playlist().map_or(0, |playlist| playlist.end());
+    let aux = if track.kind == TrackKind::Aux {
+        Some(AuxInput::of(s, track, through).ok_or_else(|| invalid("auxiliary freeze requires a routed input bus"))?)
+    } else {
+        None
+    };
+    let end = aux.as_ref().map_or_else(|| track.playlist().map_or(0, |playlist| playlist.end()), |input| input.end(s));
     if end <= 0 {
-        return Err(invalid("freeze requires clips on the active playlist"));
+        return Err(invalid(if aux.is_some() {
+            "the routed input has no audio or MIDI clips to render"
+        } else {
+            "freeze requires clips on the active playlist"
+        }));
     }
-    if track.clips().iter().filter_map(|clip| clip.source()).any(|source| !s.pool.contains(source)) {
+    let feeds = aux.as_ref().map_or_else(Vec::new, AuxInput::tracks);
+    let projected = std::iter::once(id).chain(feeds.iter().copied()).filter_map(|id| s.track(id));
+    if projected.clone().flat_map(|track| track.clips()).filter_map(|clip| clip.source()).any(|source| !s.pool.contains(source)) {
         return Err(invalid("one or more clip sources are missing"));
     }
-    if track.instrument.as_ref().and_then(|instrument| instrument.sample).is_some_and(|source| !s.pool.contains(source)) {
+    if projected.filter_map(|track| track.instrument.as_ref()?.sample).any(|source| !s.pool.contains(source)) {
         return Err(invalid("the instrument sample is missing"));
     }
-    let channels = soundcraft_mix::render_freeze_audio(s, id, end, through)
+    let channels = soundcraft_mix::render_freeze_audio(s, id, &feeds, end, through)
         .ok_or_else(|| invalid("could not render the freeze cache within the offline limit; check the track’s plug-ins and duration"))?;
     let name = format!("{}.freeze", track.name);
     let buffer = AudioBuffer { sample_rate: s.sample_rate.hz(), channels };
@@ -56,8 +70,15 @@ pub(crate) fn invalidated(before: &Session, after: &Session) -> Option<String> {
         if freeze::cache(after, updated) != Some(cache) {
             continue;
         }
-        if let Some(why) = changed_input(before, after, original, updated, cache) {
+        if let Some(why) = changed_input(before, after, original, updated, cache.through) {
             return Some(format!("Unfreeze `{}` before editing {why}", original.name));
+        }
+        if original.kind == TrackKind::Aux {
+            let previous = AuxInput::of(before, original, cache.through);
+            let next = AuxInput::of(after, updated, cache.through);
+            if !matches!((previous, next), (Some(a), Some(b)) if !a.changed(&b, before, after)) {
+                return Some(format!("Unfreeze `{}` before editing its routed input audio", original.name));
+            }
         }
     }
     None
@@ -68,7 +89,7 @@ fn changed_input(
     after: &Session,
     original: &soundcraft_model::Track,
     updated: &soundcraft_model::Track,
-    cache: FreezeCache,
+    through: usize,
 ) -> Option<String> {
     let id = original.id;
     if (original.kind, original.format) != (updated.kind, updated.format) || before.sample_rate != after.sample_rate {
@@ -97,7 +118,7 @@ fn changed_input(
         return Some("its pre-insert console coloration".into());
     }
     let mut tempo_dependent = original.instrument.is_some() || original.ticks_timebase || updated.ticks_timebase;
-    for (slot, (old, new)) in original.mixer.inserts.iter().zip(&updated.mixer.inserts).enumerate().take(cache.through + 1) {
+    for (slot, (old, new)) in original.mixer.inserts.iter().zip(&updated.mixer.inserts).enumerate().take(through + 1) {
         let key = |s: &Session| soundcraft_model::sidechain::insert_key(&s.edit, id, slot);
         if old != new || key(before) != key(after) || !same_insert_automation(before, after, original, updated, slot as u8) {
             return Some(format!("cached insert {} or its automation", (b'A' + slot as u8) as char));

@@ -134,8 +134,12 @@ impl RangeRender {
         }
         if self.done == 0 {
             // The first block tells the mix's latency: render that much more and drop the head.
-            self.latency =
-                if self.strip.is_some() { self.eng.track_latency } else { self.bus.map_or(self.eng.latency, |bus| self.eng.bus_latency(bus)) };
+            self.latency = if let Some(id) = self.strip {
+                let returns = if s.track(id).is_some_and(super::is_aux) { self.eng.aux_latency } else { 0 };
+                self.eng.track_latency + returns
+            } else {
+                self.bus.map_or(self.eng.latency, |bus| self.eng.bus_latency(bus))
+            };
             self.total = self.total.saturating_add(self.latency);
         }
         let skip = self.latency.saturating_sub(self.done).min(n);
@@ -276,7 +280,7 @@ pub fn render_track_pre_fader_with_tail(s: &Session, track: TrackId, range: Rang
     let solo = track_render_session(s, track, None);
     let mut out = vec![Vec::new(); source_channels(&solo, None)];
     let render = RangeRender::new(&solo, None, range, 1024);
-    stream_track_and_tail(&solo, render, track, minimum_tail, |audio, frames, _| {
+    stream_track_and_tail(&solo, render, track, &[], minimum_tail, |audio, frames, _| {
         for (target, channel) in out.iter_mut().zip(audio) {
             target.extend_from_slice(channel.get(..frames).unwrap_or_default());
         }
@@ -292,7 +296,7 @@ pub fn track_insert_tail_end(s: &Session, track: TrackId, range: Range, minimum_
     let floor = if mono { floor / std::f32::consts::SQRT_2 } else { floor };
     let mut end = range.end;
     let render = RangeRender::new(&solo, None, range, 1024);
-    stream_track_and_tail(&solo, render, track, minimum_tail, |audio, frames, elapsed| {
+    stream_track_and_tail(&solo, render, track, &[], minimum_tail, |audio, frames, elapsed| {
         let after_source = source_frames.saturating_sub(elapsed);
         let last = audio.iter().filter_map(|channel| channel.get(after_source..frames)?.iter().rposition(|sample| sample.abs() > floor)).max();
         if let Some(last) = last {
@@ -303,7 +307,7 @@ pub fn track_insert_tail_end(s: &Session, track: TrackId, range: Range, minimum_
 }
 
 /// Render the editable track input and insert prefix at native strip width, before fader/pan.
-pub fn render_freeze_audio(s: &Session, track: TrackId, end: Samples, through: usize) -> Option<Vec<Vec<f32>>> {
+pub fn render_freeze_audio(s: &Session, track: TrackId, feeds: &[TrackId], end: Samples, through: usize) -> Option<Vec<Vec<f32>>> {
     let mut snapshot = s.clone();
     soundcraft_model::freeze::set_cache(&mut snapshot, track, None);
     soundcraft_model::set_manual_delay(&mut snapshot.edit, track, 0, true);
@@ -326,7 +330,7 @@ pub fn render_freeze_audio(s: &Session, track: TrackId, end: Samples, through: u
     let render = RangeRender::for_strip(&snapshot, track, Range::new(0, end))?;
     let mut out = vec![Vec::new(); render.tmp.len()];
     let minimum_tail = usize::try_from(snapshot.sample_rate.samples(2.0)).ok()?;
-    stream_track_and_tail(&snapshot, render, track, minimum_tail, |audio, frames, _| {
+    stream_track_and_tail(&snapshot, render, track, feeds, minimum_tail, |audio, frames, _| {
         for (target, channel) in out.iter_mut().zip(audio) {
             target.extend_from_slice(&channel[..frames]);
         }
@@ -338,6 +342,7 @@ fn stream_track_and_tail(
     s: &Session,
     mut render: RangeRender,
     track: TrackId,
+    feeds: &[TrackId],
     minimum_tail: usize,
     mut consume: impl FnMut(&[Vec<f32>], usize, usize),
 ) -> Option<()> {
@@ -351,7 +356,13 @@ fn stream_track_and_tail(
         consume(chunk, frames, elapsed);
         elapsed += frames;
     }
-    let tail = active_track_tail(&render.eng, s, track).max(minimum_tail);
+    // Routed contributors and the target can have processing in series. The sum provides
+    // a tail horizon even when an upstream effect rings after its last source clip.
+    let tail = std::iter::once(track)
+        .chain(feeds.iter().copied())
+        .map(|track| active_track_tail(&render.eng, s, track))
+        .fold(0_usize, usize::saturating_add)
+        .max(minimum_tail);
     if tail > max.saturating_sub(len) {
         return None;
     }

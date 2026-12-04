@@ -782,6 +782,7 @@ impl MixEngine {
             }
             let live_in = self.live_input(midi_thru);
             st.key_program_budget = pdc.then(|| st.alignment_delay(lmax_a));
+            st.frozen_input_delay = self.track_latency;
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);
             let ch = st.buf.len();
             let tail_alignment = if pdc { st.alignment_delay(lmax_a).saturating_sub(st.key_program_delay) } else { 0 };
