@@ -366,3 +366,25 @@ fn renderer_creates_repeatable_bed_and_object_input_paths_from_the_window() {
     harness.run_steps(2);
     assert_eq!(inputs(&harness), before);
 }
+
+#[test]
+fn renderer_object_output_selector_routes_two_tracks_to_distinct_inputs() {
+    use egui::accesskit::Role;
+    use soundcraft_model::Route;
+
+    let mut harness = open_room();
+    harness.get_by_label("Create Renderer Inputs").click();
+    harness.run_steps(2);
+    for (name,address) in [("Low fixture",1),("High fixture",2)] {
+        let track = harness.state().engine.session().track_by_name(name).unwrap().id;
+        harness.state_mut().run("edit.select", json!({"track":track,"start":0,"end":0})).unwrap();
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::ComboBox, "Renderer Object Output").click();
+        harness.run_steps(2);
+        harness.get_by_label(&format!("{address} · Renderer Object {address}")).click();
+        harness.run_steps(2);
+        let session = harness.state().engine.session();
+        let (_,bus) = soundcraft_model::renderer_inputs::inputs(session).find(|(number,_)| *number==address).unwrap();
+        assert_eq!(session.track(track).unwrap().mixer.output, Route::Bus(bus.id));
+    }
+}

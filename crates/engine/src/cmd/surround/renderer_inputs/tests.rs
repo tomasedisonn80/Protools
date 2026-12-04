@@ -21,3 +21,40 @@ fn renderer_defaults_keep_their_addresses_and_do_not_repurpose_existing_bus_name
     crate::io::open_session_bytes(&mut reopened, "Renderer routing", &bundle).unwrap();
     assert_eq!(reopened.execute("setup.renderer_inputs", &json!({})).unwrap(), create);
 }
+
+#[test]
+fn two_addressed_objects_render_separate_dry_pcm_and_reopen_on_the_same_inputs() {
+    use soundcraft_model::{Clip, FileFormat};
+    use soundcraft_time::Range;
+
+    let mut engine = Engine::default();
+    engine.execute("setup.create_renderer_inputs", &json!({})).unwrap();
+    let mut routed = Vec::new();
+    for (address, level) in [(1, 0.125), (2, -0.25)] {
+        let name = format!("Dry object {address}");
+        engine.execute("track.new", &json!({"name":name,"format":"mono"})).unwrap();
+        let id = engine.session().track_by_name(&name).unwrap().id;
+        engine.execute("mix.surround_pan", &json!({"track":id,"x":0.4,"y":0.0,"divergence":1.0})).unwrap();
+        let session = engine.session_mut();
+        let data = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 1024]] };
+        let source = crate::io::add_source(session, &name, data, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), &name, source, 0, 0, 1024);
+        session.track_mut(id).unwrap().playlist_mut().unwrap().clips.push(clip);
+        engine.execute("mix.assign_renderer_object", &json!({"track":id,"address":address})).unwrap();
+        routed.push((id, address, level));
+    }
+    assert!(engine.execute("mix.assign_renderer_object", &json!({"track":routed[0].0,"address":2})).is_err());
+    let (bundle, _) = crate::io::session_bundle(engine.session()).unwrap();
+    let mut reopened = Engine::default();
+    crate::io::open_session_bytes(&mut reopened, "Dry objects", &bundle).unwrap();
+
+    for (track, address, level) in routed {
+        let session = reopened.session();
+        let (_, bus) = renderer_inputs::inputs(session).find(|(number, _)| *number == address).unwrap();
+        assert_eq!(session.track(track).unwrap().mixer.output, Route::Bus(bus.id));
+        assert!(soundcraft_model::object_presentation::is_object(&session.edit, track));
+        let audio = soundcraft_mix::render_bus(session, bus.id, Range::new(0, 1024), 128);
+        assert_eq!(audio.len(), 1);
+        assert!(audio[0][128..896].iter().all(|value| *value == level));
+    }
+}

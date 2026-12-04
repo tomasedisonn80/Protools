@@ -145,8 +145,36 @@ fn renderer_monitor_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
 }
 
 fn renderer_input_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
-    if ui.button(crate::localization::text("Create Renderer Inputs")).clicked() {
+    let text = crate::localization::text;
+    if ui.button(text("Create Renderer Inputs")).clicked() {
         let _ = app.run("setup.create_renderer_inputs", json!({}));
+    }
+    let selected = app.engine.header_tracks();
+    let [track_id] = selected.as_slice() else { return };
+    let session = app.engine.session();
+    let Some(track) =
+        session.track(*track_id).filter(|track| track.kind.is_audio_path() && track.kind != TrackKind::Master && (1..=2).contains(&track.channels()))
+    else {
+        return;
+    };
+    let inputs: Vec<_> = soundcraft_model::renderer_inputs::inputs(session)
+        .filter(|(address, bus)| *address > 0 && bus.format.channels() == track.channels())
+        .collect();
+    if inputs.is_empty() {
+        return;
+    }
+    let selected = inputs.iter().find_map(|(address, bus)| (track.mixer.output == Route::Bus(bus.id)).then_some(*address));
+    let display =
+        inputs.iter().find_map(|(address, bus)| (selected == Some(*address)).then_some(bus.name.as_str())).unwrap_or_else(|| text("Main Mix"));
+    let mut next = selected;
+    egui::ComboBox::from_label(text("Renderer Object Output")).selected_text(display).show_ui(ui, |ui| {
+        ui.selectable_value(&mut next, None, text("Main Mix"));
+        for (address, bus) in &inputs {
+            ui.selectable_value(&mut next, Some(*address), format!("{address} · {}", bus.name));
+        }
+    });
+    if next != selected {
+        let _ = app.run("mix.assign_renderer_object", json!({"track":track_id,"address":next}));
     }
 }
 

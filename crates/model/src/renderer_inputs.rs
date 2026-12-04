@@ -21,5 +21,5 @@ pub fn inputs(session: &Session) -> impl Iterator<Item = (u16, &Bus)> + '_ {
 pub fn set_input(session: &mut Session, address: u16, bus: BusId) {
     let entry = format!("{PREFIX}{address}.");
     session.edit.flags.retain(|flag| !flag.starts_with(&entry));
-    session.edit.set_flag(&format!("{entry}{bus}"), true);
+    session.edit.set_flag(&format!("{entry}{}", bus.0), true);
 }

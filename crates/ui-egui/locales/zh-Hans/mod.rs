@@ -1644,6 +1644,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Render fades to embedded audio" => "将淡化渲染为嵌入音频",
         "Render fades to linked audio" => "将淡化渲染为链接音频",
         "Renderer" => "渲染器",
+        "Renderer Object Output" => "渲染器对象输出",
         "Renders and AudioSuite processes run to completion before returning." => "渲染与 AudioSuite 处理会执行完毕后再返回。",
         "Renders the entire edit range on each selected audio track." => "渲染每条选中的音频轨道上的完整编辑范围。",
         "Renumber Bars..." => "重新编号小节...",
