@@ -602,6 +602,10 @@ fn trim_clip(app: &mut SoundApp, clip: ClipId, to: Samples, start: bool) {
         let _ = app.run("clip.resize_loop", json!({"clip": clip, "edge": edge, "to": to}));
         return;
     }
+    if !start && soundcraft_engine::cmd::is_loop_period_edge(app.engine.session(), clip) {
+        let _ = app.run("clip.set_loop_period", json!({"clip": clip, "to": to}));
+        return;
+    }
     let spot = Spot::trim(app.engine.session(), clip, start, to);
     spot_or_run(app, spot);
 }

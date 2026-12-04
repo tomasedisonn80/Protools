@@ -99,6 +99,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             loop_resize::resize
         ),
+        cmd!(
+            "clip.set_loop_period",
+            "Set Loop Period",
+            [],
+            None,
+            "{clip, to: position} — end the first repetition here and refill the fixed outer loop span",
+            always,
+            loop_resize::set_period
+        ),
         cmd!("clip.rename", "Rename...", ["Clip"], Some("Cmd+Alt+Shift+R"), "{clip?, name}", has_selection, rename),
         cmd!(
             "clip.rename_batch",

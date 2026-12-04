@@ -1343,3 +1343,44 @@ fn grabbing_a_middle_loop_repetition_moves_every_repeat_as_one_edit() {
     assert!(h.state_mut().engine.undo());
     assert_eq!(h.state().engine.session(), before.as_ref());
 }
+
+#[test]
+fn trimming_the_first_repetition_repeats_the_shorter_unit_inside_the_original_loop_span() {
+    use soundcraft_time::Range;
+
+    let unit = 5120;
+    let shorter = 3520;
+    let pcm: Vec<_> = (0..unit).map(|frame| (frame as f32 * 0.125).sin() * 0.5).collect();
+    let (mut h, track, first, _) = elastic_harness(pcm.clone(), 4000, None);
+    h.state_mut().run("clip.loop", json!({"clip": first, "count": 4})).unwrap();
+    h.state_mut().run("edit.tool", json!({"tool": "trim"})).unwrap();
+    h.state_mut().engine.session_mut().edit.zoom.samples_per_px = 64.0;
+    h.run_steps(5);
+
+    let before = h.state().engine.session_arc();
+    let original = before.find_clip(first).unwrap().1;
+    let span = Range::new(original.start, original.start + 4 * unit);
+    let layout = &h.state().edit_layout;
+    let row = layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1;
+    let zoom = before.edit.zoom;
+    let x = |sample| layout.timeline[0] + ((sample - zoom.scroll) as f64 / zoom.samples_per_px) as f32;
+    let y = (row[1] + row[3]) * 0.5;
+    let from = pos2(x(original.end()) - 2.0, y);
+    let to = pos2(x(original.start + shorter), y);
+    h.hover_at(from);
+    h.drag_at(from);
+    h.hover_at(from + (to - from) * 0.75);
+    h.hover_at(to);
+    h.drop_at(to);
+    h.run_steps(5);
+
+    let after = h.state().engine.session();
+    let repeats = after.track(track).unwrap().clips();
+    assert_eq!(repeats.len(), 6);
+    assert_eq!(repeats[0].range(), Range::new(span.start, span.start + shorter));
+    assert_eq!(repeats[5].range(), Range::new(span.start + 5 * shorter, span.end));
+    let expected: Vec<_> = pcm[..shorter as usize].iter().copied().cycle().take(span.len() as usize).collect();
+    assert!(soundcraft_mix::render_clips(after, track, span)[0] == expected);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}

@@ -71,7 +71,7 @@ pub use audio_midi::audio_midi_drop_range;
 pub use clip::elastic_ratio;
 pub(crate) use clip::loop_fades::loop_fade_original;
 pub(crate) use clip::loop_resize::original as loop_template_source;
-pub use clip::loop_resize::{is_loop_resize_edge, loop_move_clips};
+pub use clip::loop_resize::{is_loop_period_edge, is_loop_resize_edge, loop_move_clips};
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
 pub(crate) use clip_pitch::pitch_correction_original;
 pub use clip_pitch::selected_pitch_shift;

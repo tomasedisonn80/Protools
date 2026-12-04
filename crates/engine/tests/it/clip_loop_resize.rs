@@ -123,3 +123,59 @@ fn moving_from_a_middle_repetition_shifts_the_whole_loop_and_preserves_pcm() {
     assert!(engine.execute("edit.move_clips", &json!({"clip": grabbed.id, "by": by})).unwrap_err().to_string().contains("unlock the loop"));
     assert_eq!(engine.session(), locked.as_ref());
 }
+
+#[test]
+fn trimming_the_first_loop_unit_refills_four_seconds_and_keeps_the_last_partial_repeat() {
+    let mut s = Session { bit_depth: BitDepthSetting::Float32, ..Default::default() };
+    let rate = i64::from(s.sample_rate.hz());
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Four-second loop"));
+    let source_offset = 381;
+    let samples: Vec<_> = (0..rate + source_offset + 100).map(|i| (i as f32 * 0.12).sin() * if i % 12_000 < 1000 { 0.65 } else { 0.2 }).collect();
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate as u32, channels: vec![samples.clone()] };
+    let source = io::add_source(&mut s, "Generated rhythmic loop unit", pcm, None, FileFormat::Wav);
+    let start = rate;
+    let span = Range::new(start, start + 4 * rate);
+    let clip = Clip::audio(s.new_clip_id(), "Loop unit", source, source_offset, start, rate);
+    let next = Clip::audio(s.new_clip_id(), "Following clip", source, 0, span.end + 100, 2000);
+    for audio in [&clip, &next] {
+        soundcraft_engine::edit::place_clip(&mut s, track, audio.clone());
+    }
+    let mut e = Engine::new(s);
+    e.execute("clip.loop", &json!({"clip": clip.id, "count": 4})).unwrap();
+    let before = e.session_arc();
+    let period = 7 * rate / 10;
+    let changed = e.execute("clip.set_loop_period", &json!({"clip": clip.id, "to": start + period})).unwrap();
+    assert_eq!(changed["period"], period);
+    assert_eq!(changed["repetitions"], 6);
+    assert_eq!(changed["start"], span.start);
+    assert_eq!(changed["end"], span.end);
+
+    let after = e.session_arc();
+    let repeats = &after.track(track).unwrap().clips()[..6];
+    for (index, repeat) in repeats.iter().enumerate() {
+        assert_eq!(repeat.start, start + period * index as i64);
+        assert_eq!(repeat.source(), Some(source));
+        assert_eq!(repeat.source_offset(), source_offset);
+        assert_eq!(repeat.length, if index == 5 { span.len() - 5 * period } else { period });
+    }
+    assert_eq!(after.find_clip(next.id).unwrap().1, &next);
+    let unit = &samples[source_offset as usize..(source_offset + period) as usize];
+    let expected: Vec<_> = unit.iter().copied().cycle().take(span.len() as usize).collect();
+    assert_eq!(after.sources.len(), 1);
+    assert!(soundcraft_mix::render_clips(&after, track, span)[0] == expected);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+    assert!(e.redo());
+    assert_eq!(e.session(), after.as_ref());
+
+    let (bytes, _) = io::session_bundle(e.session()).unwrap();
+    let mut opened = Engine::default();
+    io::open_session_bytes(&mut opened, "Shorter period", &bytes).unwrap();
+    let reopened = opened.session().track(track).unwrap().clips();
+    assert_eq!(&reopened[..6], repeats);
+    assert!(soundcraft_mix::render_clips(opened.session(), track, span)[0] == expected);
+    opened.execute("clip.resize_loop", &json!({"clip": reopened[5].id, "edge": "end", "to": span.end + 50})).unwrap();
+    let extended = Range::new(span.start, span.end + 50);
+    let expected: Vec<_> = unit.iter().copied().cycle().take(extended.len() as usize).collect();
+    assert!(soundcraft_mix::render_clips(opened.session(), track, extended)[0] == expected);
+}
