@@ -18,11 +18,17 @@ impl FolderCreation {
         self.form = None;
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, parent: &str) -> Option<String> {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, parent: &str, tools: impl FnOnce(&mut egui::Ui)) -> Option<String> {
         if self.form.as_ref().is_some_and(|form| form.parent != parent) {
             self.close();
         }
-        let open = ui.button(text("New Folder…"));
+        let open = ui
+            .horizontal_wrapped(|ui| {
+                let button = ui.button(text("New Folder…"));
+                tools(ui);
+                button
+            })
+            .inner;
         let opened = open.clicked();
         if opened {
             self.form = Some(CreateFolder { parent: parent.into(), name: String::new(), error: None });

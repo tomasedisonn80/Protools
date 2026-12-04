@@ -100,6 +100,16 @@ pub struct InsertDefaultPreset {
     pub params: std::collections::BTreeMap<String, f32>,
 }
 
+/// File favorites and per-library filter preferences on this machine.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct WorkspaceAssetFavorites {
+    assets: std::collections::BTreeSet<std::path::PathBuf>,
+    libraries: std::collections::BTreeSet<std::path::PathBuf>,
+    #[serde(skip)]
+    revision: u64,
+}
+
 /// UI state (serde, so agents can read and set it).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -265,6 +275,7 @@ pub struct UiState {
     pub workspace_dir: String,
     /// Saved paths for the Workspace’s Favorite Folders menu on this machine.
     pub workspace_favorite_folders: Vec<String>,
+    pub workspace_asset_favorites: WorkspaceAssetFavorites,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -395,6 +406,7 @@ impl Default for UiState {
             video_stretch_picture: false,
             workspace_dir: String::new(),
             workspace_favorite_folders: Vec::new(),
+            workspace_asset_favorites: WorkspaceAssetFavorites::default(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,

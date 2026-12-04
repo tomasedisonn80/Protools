@@ -487,6 +487,75 @@ fn workspace_drop_through_folder_picker_copies_to_another_volume_without_source_
 }
 
 #[test]
+fn workspace_favorites_filter_survives_restart_and_reacts_to_removing_a_file() {
+    use egui::accesskit::Toggled;
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_ui_egui::UiState;
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Asset-Favorites").unwrap();
+    let library = fixture.join("Library");
+    std::fs::create_dir(&library).unwrap();
+    let originals = ["Bells.wav", "Chimes.wav", "Strings.wav"].map(|name| {
+        let path = library.join(name);
+        write_workspace_audio(&path, vec![0.125; 96]);
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    let scope = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    let snapshot = confine(Some(&scope), || {
+        let mut h = browse_workspace(&library);
+        let project = h.state().engine.session_arc();
+        for name in ["🔊 Bells.wav", "🔊 Chimes.wav"] {
+            h.get_by_label(name).click();
+            h.run_steps(3);
+            let favorite = h.get_by_role_and_label(Role::Button, "Favorite File");
+            assert_eq!(favorite.accesskit_node().toggled(), Some(Toggled::False));
+            favorite.focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert_eq!(h.get_by_role_and_label(Role::Button, "Favorite File").accesskit_node().toggled(), Some(Toggled::True));
+        }
+        h.get_by_role_and_label(Role::CheckBox, "Favorites Only").click();
+        h.run_steps(3);
+        h.get_by_label("🔊 Bells.wav");
+        h.get_by_label("🔊 Chimes.wav");
+        assert!(h.query_by_label("🔊 Strings.wav").is_none());
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        serde_json::to_vec(&h.state().ui).unwrap()
+    });
+    let prefs = fixture.join("Workspace Preferences.json");
+    std::fs::write(&prefs, snapshot).unwrap();
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.ui = serde_json::from_slice::<UiState>(&std::fs::read(&prefs).unwrap()).unwrap();
+    app.run("window.workspace", json!({})).unwrap();
+    confine(Some(&scope), || {
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Favorites Only").accesskit_node().toggled(), Some(Toggled::True));
+        h.get_by_label("🔊 Bells.wav").click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::Button, "Favorite File").accesskit_node().toggled(), Some(Toggled::True));
+        h.get_by_role_and_label(Role::Button, "Favorite File").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("🔊 Bells.wav").is_none());
+        assert!(h.query_by_label("🔊 Strings.wav").is_none());
+        h.get_by_label("🔊 Chimes.wav");
+
+        h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text(".wav".into()));
+        wait_for_workspace(&mut h, |h| h.query_by_label("Chimes.wav").is_some());
+        assert!(h.query_by_label("Bells.wav").is_none());
+        assert!(h.query_by_label("Strings.wav").is_none());
+    });
+    for (path, expected) in originals {
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+    }
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_searches_two_persisted_libraries_while_one_is_disconnected_and_recovers_its_rows() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
 

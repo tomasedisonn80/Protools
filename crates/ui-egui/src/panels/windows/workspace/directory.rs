@@ -1,5 +1,8 @@
 use super::files::{FileDrag, drop_file, file_row};
-use crate::localization::{error_text, text};
+use crate::{
+    WorkspaceAssetFavorites,
+    localization::{error_text, text},
+};
 use soundcraft_engine::file_access::{self, AutomationRoots};
 use soundcraft_engine::io::is_workspace_media;
 use std::collections::BTreeSet;
@@ -44,7 +47,7 @@ struct Page {
 }
 
 impl Page {
-    fn read(dir: &str, reveal: Option<&Path>, anchor: Anchor<'_>) -> Result<Self, String> {
+    fn read(dir: &str, reveal: Option<&Path>, anchor: Anchor<'_>, favorites: Option<&WorkspaceAssetFavorites>) -> Result<Self, String> {
         file_access::check_read(dir)?;
         let mut page = Self::default();
         let mut entries = BTreeSet::new();
@@ -56,7 +59,7 @@ impl Page {
             if !revealed && (entry.file_name().to_string_lossy().starts_with('.') || !is_dir && !is_workspace_media(&path)) {
                 continue;
             }
-            if file_access::check_read(&path).is_err() {
+            if favorites.is_some_and(|favorites| !revealed && (is_dir || !favorites.contains(&path))) || file_access::check_read(&path).is_err() {
                 continue;
             }
 
@@ -88,20 +91,22 @@ impl Page {
 struct Location<'a> {
     dir: &'a str,
     reveal: Option<&'a Path>,
+    favorites: Option<&'a WorkspaceAssetFavorites>,
     roots: Option<Arc<AutomationRoots>>,
     modified: Option<SystemTime>,
 }
 
 impl<'a> Location<'a> {
-    fn new(dir: &'a str, reveal: Option<&'a Path>) -> Self {
+    fn new(dir: &'a str, reveal: Option<&'a Path>, favorites: Option<&'a WorkspaceAssetFavorites>) -> Self {
         let modified = file_access::check_read(dir).ok().and_then(|()| std::fs::metadata(dir).ok()).and_then(|info| info.modified().ok());
-        Self { dir, reveal, roots: file_access::current(), modified }
+        Self { dir, reveal, favorites, roots: file_access::current(), modified }
     }
 }
 
 struct Listing {
     dir: String,
     reveal: Option<PathBuf>,
+    favorite_revision: Option<u64>,
     roots: Option<Arc<AutomationRoots>>,
     modified: Option<SystemTime>,
     page: Result<Page, String>,
@@ -114,18 +119,23 @@ impl Listing {
             (None, None) => true,
             _ => false,
         };
-        same_roots && self.dir == location.dir && self.reveal.as_deref() == location.reveal && self.modified == location.modified
+        same_roots
+            && self.favorite_revision == location.favorites.map(WorkspaceAssetFavorites::revision)
+            && self.dir == location.dir
+            && self.reveal.as_deref() == location.reveal
+            && self.modified == location.modified
     }
 
     fn load(location: &Location<'_>, anchor: Anchor<'_>) -> Self {
-        let mut page = Page::read(location.dir, location.reveal, anchor);
+        let mut page = Page::read(location.dir, location.reveal, anchor, location.favorites);
         // A folder may change between painting the navigation and opening the next page.
         if page.as_ref().is_ok_and(|page| page.entries.is_empty() && page.total > 0) {
-            page = Page::read(location.dir, location.reveal, Anchor::First);
+            page = Page::read(location.dir, location.reveal, Anchor::First, location.favorites);
         }
         Self {
             dir: location.dir.to_owned(),
             reveal: location.reveal.map(Path::to_owned),
+            favorite_revision: location.favorites.map(WorkspaceAssetFavorites::revision),
             roots: location.roots.clone(),
             modified: location.modified,
             page,
@@ -146,9 +156,10 @@ pub(super) fn show(
     reveal: Option<&Path>,
     scroll_to_reveal: bool,
     reload: bool,
+    favorites: Option<&WorkspaceAssetFavorites>,
     selected: impl Fn(&Path) -> bool,
 ) -> Option<Action> {
-    let location = Location::new(dir, reveal);
+    let location = Location::new(dir, reveal, favorites);
     let cache_id = ui.scope_id().with("workspace-directory-listing");
     let cached =
         ui.ctx().data(|data| data.get_temp::<Arc<Listing>>(cache_id)).filter(|listing| listing.matches(&location) && !scroll_to_reveal && !reload);
