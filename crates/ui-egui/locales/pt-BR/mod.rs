@@ -5,6 +5,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Capture" => "Capturar",
         "Captured clip {name}" => "Clipe capturado {name}",
         "Clear Capture" => "Limpar captura",
+        "Recall a window configuration before updating it." => "Restaure uma configuração de janelas antes de atualizá-la.",
         "Volume Composite" => "Volume composto",
         "Volume Composite for {}" => "Volume composto de {}",
         "Base {} dB" => "Base {} dB",

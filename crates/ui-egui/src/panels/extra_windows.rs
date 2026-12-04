@@ -83,7 +83,10 @@ fn apply_customization(app: &mut SoundApp, ctx: &egui::Context) {
 }
 
 fn auto_update(app: &mut SoundApp, ctx: &egui::Context) {
-    if !app.extra.auto_update_config || app.ui.configurations.is_empty() {
+    if !app.extra.auto_update_config
+        || app.layout_history.active(app.ui.configurations.len()).is_none()
+        || ctx.input(|input| input.pointer.any_down())
+    {
         return;
     }
     let now = ctx.input(|i| i.time);

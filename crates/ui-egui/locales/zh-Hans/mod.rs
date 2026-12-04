@@ -1229,6 +1229,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Recall Plugin Preset" => "调用插件预设",
         "Recall Sends from Track Preset…" => "从轨道预设调用发送…",
         "Recall Window Configuration" => "调出窗口配置",
+        "Recall a window configuration before updating it." => "请先调出窗口配置，再更新它。",
         "Recall by Default" => "默认调用",
         "Recall saved groove settings" => "恢复已保存的律动设置",
         "Recalled bounce preset {name}" => "已加载混音导出预设 {name}",

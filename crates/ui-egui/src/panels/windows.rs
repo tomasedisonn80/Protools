@@ -781,14 +781,38 @@ impl LayoutScope {
 #[derive(Default)]
 pub(crate) struct LayoutHistory {
     scope: LayoutScope,
+    active: Option<usize>,
     undo: Vec<LayoutChange>,
     redo: Vec<LayoutChange>,
+}
+
+impl LayoutHistory {
+    pub(super) fn active(&self, configurations: usize) -> Option<usize> {
+        self.active.filter(|&index| index < configurations)
+    }
+
+    fn configuration_removed(&mut self, index: usize) {
+        let reindex = |active: &mut Option<usize>| {
+            *active = active.and_then(|active| match active.cmp(&index) {
+                std::cmp::Ordering::Less => Some(active),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(active - 1),
+            });
+        };
+        reindex(&mut self.active);
+        for entry in self.undo.iter_mut().chain(&mut self.redo) {
+            reindex(&mut entry.before_active);
+            reindex(&mut entry.after_active);
+        }
+    }
 }
 
 #[derive(Clone)]
 struct LayoutChange {
     before: Value,
     after: Value,
+    before_active: Option<usize>,
+    after_active: Option<usize>,
 }
 
 fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> {
@@ -814,7 +838,7 @@ pub(crate) fn configuration_command(app: &mut SoundApp, command: &str, params: &
         "window.config_recall" => {
             let index = params.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()).unwrap_or(usize::MAX);
             let saved = app.ui.configurations.get(index).map(|(_, saved)| saved.clone()).ok_or("select a saved window configuration")?;
-            let changed = recall_tracked(app, &saved)?;
+            let changed = recall_tracked(app, &saved, index)?;
             Ok(json!({"changed": changed}))
         }
         "window.layout_undo" | "window.layout_redo" => {
@@ -826,7 +850,16 @@ pub(crate) fn configuration_command(app: &mut SoundApp, command: &str, params: &
 }
 
 fn save_configuration(app: &mut SoundApp, params: &Value, update: bool) -> Result<Value, String> {
-    let old = update.then(|| app.ui.configurations.last()).flatten();
+    let index = if update {
+        Some(
+            app.layout_history
+                .active(app.ui.configurations.len())
+                .ok_or_else(|| crate::localization::text("Recall a window configuration before updating it.").to_owned())?,
+        )
+    } else {
+        None
+    };
+    let old = index.and_then(|index| app.ui.configurations.get(index));
     let scope = LayoutScope::parse(params.get("scope").or_else(|| old.and_then(|(_, saved)| saved.get("layout_scope"))))?;
     match scope {
         LayoutScope::All => crate::docking::validate(&app.ui.docking).and_then(|()| crate::docking::validate_mix(&app.ui.mix_docking))?,
@@ -835,7 +868,8 @@ fn save_configuration(app: &mut SoundApp, params: &Value, update: bool) -> Resul
     }
     let name = params.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
     let snapshot = layout_snapshot(app, scope)?;
-    if update && let Some((old_name, old_snapshot)) = app.ui.configurations.last_mut() {
+    if let Some(index) = index {
+        let (old_name, old_snapshot) = &mut app.ui.configurations[index];
         if let Some(name) = name {
             *old_name = name;
         }
@@ -843,22 +877,26 @@ fn save_configuration(app: &mut SoundApp, params: &Value, update: bool) -> Resul
     } else {
         let n = app.ui.configurations.len() + 1;
         app.ui.configurations.push((name.unwrap_or_else(|| format!("Configuration {n}")), snapshot));
+        app.layout_history.active = Some(n - 1);
     }
-    Ok(json!({"configurations": app.ui.configurations.len()}))
+    Ok(json!({"configurations": app.ui.configurations.len(), "active": app.layout_history.active}))
 }
 
-fn recall_tracked(app: &mut SoundApp, saved: &Value) -> Result<bool, String> {
+fn recall_tracked(app: &mut SoundApp, saved: &Value, index: usize) -> Result<bool, String> {
     let scope = LayoutScope::parse(saved.get("layout_scope"))?;
     let before = layout_snapshot(app, scope)?;
+    let before_active = app.layout_history.active;
     apply_configuration(app, saved, scope, false)?;
     let after = layout_snapshot(app, scope)?;
-    if before == after {
+    let after_active = Some(index);
+    app.layout_history.active = after_active;
+    if before == after && before_active == after_active {
         return Ok(false);
     }
     if app.layout_history.undo.len() >= 32 {
         app.layout_history.undo.remove(0);
     }
-    app.layout_history.undo.push(LayoutChange { before, after });
+    app.layout_history.undo.push(LayoutChange { before, after, before_active, after_active });
     app.layout_history.redo.clear();
     Ok(true)
 }
@@ -869,6 +907,7 @@ fn step_layout(app: &mut SoundApp, redo: bool) -> Result<bool, String> {
     let saved = if redo { &change.after } else { &change.before };
     let scope = LayoutScope::parse(saved.get("layout_scope"))?;
     apply_configuration(app, saved, scope, false)?;
+    app.layout_history.active = if redo { change.after_active } else { change.before_active };
     if redo {
         app.layout_history.redo.pop();
         app.layout_history.undo.push(change);
@@ -898,11 +937,13 @@ fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
         let names: Vec<_> = app.ui.configurations.iter().map(|(name, _)| name.clone()).collect();
         for (i, name) in names.iter().enumerate() {
             ui.horizontal(|ui| {
-                if ui.button(format!("{}  {name}", i + 1)).clicked() {
+                let active = app.layout_history.active == Some(i);
+                if ui.add(egui::Button::new(format!("{}  {name}", i + 1)).selected(active)).clicked() {
                     let _ = app.run("window.config_recall", json!({"index": i}));
                 }
                 if crate::widgets::close_button(ui, "Remove configuration").clicked() {
                     app.ui.configurations.remove(i);
+                    app.layout_history.configuration_removed(i);
                 }
             });
         }
@@ -1060,6 +1101,44 @@ mod configuration_tests {
         assert_eq!(ui.edit_views, ["color"]);
         assert_eq!(ui.docking, edit_docking);
         assert!(!ui.show_tracks_list);
+    }
+
+    #[test]
+    fn manual_and_automatic_updates_save_only_the_recalled_configuration() {
+        let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, crate::Services::default());
+        app.ui.show_configurations = true;
+        app.run("window.config_new", json!({"scope": "edit", "name": "A"})).unwrap();
+        app.run("ui.dock", json!({"operation": "float", "panel": "tracks", "rect": [80, 90, 260, 400]})).unwrap();
+        app.run("window.config_new", json!({"scope": "edit", "name": "B"})).unwrap();
+        let a = app.ui.configurations[0].clone();
+        let b = app.ui.configurations[1].clone();
+        let project = app.engine.session_arc();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_step_dt(0.25).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                configurations(app, ui.ctx());
+                crate::extra_windows::show(app, ui.ctx());
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_label("1  A").click();
+        h.run_steps(2);
+        let app = h.state_mut();
+        assert_eq!(app.layout_history.active, Some(0));
+        app.run("ui.dock", json!({"operation": "float", "panel": "clips", "rect": [280, 140, 260, 320]})).unwrap();
+        let manual = super::layout_snapshot(app, super::LayoutScope::Edit).unwrap();
+        crate::menus::invoke_menu(app, "window.config_update", "Window > Configurations > Update Active Configuration");
+        assert_ne!(manual, a.1);
+        assert_eq!(app.ui.configurations, [("A".into(), manual.clone()), b.clone()]);
+
+        app.run("window.config_auto_update", json!({"value": true})).unwrap();
+        app.run("ui.dock", json!({"operation": "float", "panel": "tracks", "rect": [430, 280, 230, 410]})).unwrap();
+        let automatic = super::layout_snapshot(app, super::LayoutScope::Edit).unwrap();
+        assert_ne!(automatic, manual);
+        h.run_steps(12);
+        let app = h.state();
+        assert_eq!(app.ui.configurations, [("A".into(), automatic), b]);
+        assert!(std::sync::Arc::ptr_eq(&app.engine.session_arc(), &project));
     }
 
     #[test]
