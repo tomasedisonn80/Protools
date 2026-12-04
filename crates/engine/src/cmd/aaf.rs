@@ -6,10 +6,10 @@ use std::path::Path;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "file.preview_aaf", "Analyze AAF", [], None, "{path, media_dir?, composition?} — read-only plan and source properties", always, |_,p| {
+        cmd!(query "file.preview_aaf", "Analyze AAF", [], None, "{path, media_dir?, composition?, effect_media?: supported|original|rendered} — read-only plan and source properties", always, |_,p| {
             let path = str_param(p,"path").ok_or_else(|| bad("file.preview_aaf","path required"))?;
             let media = str_param(p,"media_dir");
-            crate::aaf::preview(path,media,str_param(p,"composition"))
+            crate::aaf::preview_with_effect_media(path, media, str_param(p,"composition"), crate::aaf::effect_media(p)?)
         }),
         cmd!(noundo "file.export_aaf_report", "Save AAF Translation Report", [], None,
         "{path, report} — save translation_report from AAF analysis or import as JSON at a new path", always, |_,p| {
@@ -46,7 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session Data (AAF)...",
             ["File", "Import"],
             None,
-            "{plan, path? (required for embedded PCM), composition?, media_dir?, selected:[track indices], import_markers?: false, media?: copy, mapping?: absolute|relative, offset_samples?: 0} — new tracks, full source handles, undoable",
+            "{plan, path? (required for embedded PCM), composition?, media_dir?, effect_media?: supported|original|rendered (same as analysis), selected:[track indices], import_markers?: false, media?: copy, mapping?: absolute|relative, offset_samples?: 0} — new tracks, full source handles, undoable",
             stopped,
             |e, p| {
                 stopped(e).map_err(|why| bad("file.import_aaf", why))?;

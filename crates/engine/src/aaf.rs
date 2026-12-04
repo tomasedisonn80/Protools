@@ -6,6 +6,7 @@ mod omf_bento;
 mod render_fades;
 mod translation_report;
 
+pub use soundcraft_interchange::aaf::EffectMedia;
 use translation_report::TranslationReport;
 pub(crate) use translation_report::save as save_translation_report;
 
@@ -33,8 +34,18 @@ fn bad(message: impl Into<String>) -> EngineError {
     EngineError::Io(message.into())
 }
 
+pub(crate) fn effect_media(params: &Value) -> Result<EffectMedia> {
+    params.get("effect_media").map_or(Ok(EffectMedia::default()), |value| {
+        value.as_str().and_then(EffectMedia::parse).ok_or_else(|| bad("`effect_media` must be supported, original or rendered"))
+    })
+}
+
 pub fn preview(path: &str, media_dir: Option<&str>, composition: Option<&str>) -> Result<Value> {
-    let parsed = crate::io::read_aaf_plan(path, media_dir, composition, &HashSet::new(), |_, _| Ok(()))?;
+    preview_with_effect_media(path, media_dir, composition, EffectMedia::default())
+}
+
+pub(crate) fn preview_with_effect_media(path: &str, media_dir: Option<&str>, composition: Option<&str>, effect_media: EffectMedia) -> Result<Value> {
+    let parsed = crate::io::read_aaf_plan(path, media_dir, composition, effect_media, &HashSet::new(), |_, _| Ok(()))?;
     let marker_count = parsed.markers.len();
     let embedded_sources = parsed.sources.iter().filter(|source| embedded_key(&source.path).is_some()).count();
     let translation_report = TranslationReport::new(&parsed.name, parsed.sample_rate, &parsed.warnings, &parsed.skipped_edits, 0)?;
@@ -59,6 +70,7 @@ pub fn import_into(destination: &Session, params: &Value) -> Result<(Session, Va
     let mut plan: Plan = serde_json::from_value(plan_value.clone()).map_err(|e| bad(e.to_string()))?;
     let import_markers =
         params.get("import_markers").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("import_markers must be a boolean")))?;
+    effect_media(params)?;
     let markers = if import_markers { std::mem::take(&mut plan.markers) } else { Vec::new() };
     // The plan comes from the caller, so its media is confined again here, not only at analysis.
     let indices = params.get("selected").and_then(Value::as_array).ok_or_else(|| bad("`selected` track indices required"))?;
@@ -274,7 +286,7 @@ fn read_embedded(
     let keys = embedded.keys().map(|key| (*key).to_owned()).collect();
     let rate = session.sample_rate.hz();
     let mut converted = HashMap::new();
-    crate::io::read_aaf_plan(path, folder, params.get("composition").and_then(Value::as_str), &keys, |media, essence| {
+    crate::io::read_aaf_plan(path, folder, params.get("composition").and_then(Value::as_str), effect_media(params)?, &keys, |media, essence| {
         let original = embedded.get(media.key.as_str()).ok_or_else(|| ImportError("unexpected embedded PCM source".into()))?;
         if media.path != original.path || media_properties(media) != media_properties(original) {
             return Err(ImportError("embedded PCM changed since analysis".into()));

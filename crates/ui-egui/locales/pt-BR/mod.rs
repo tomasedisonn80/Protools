@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "AAF Effect Media" => "Mídia de efeito AAF",
+        "Use supported clip effects" => "Usar efeitos de clipe compatíveis",
+        "Use original source media" => "Usar a mídia de origem original",
+        "Use rendered effect media" => "Usar a mídia do efeito renderizado",
         "Lock Picture Edits" => "Bloquear edições de imagem",
         "Sample End" => "Fim da amostra",
         "Pad Mute Mask" => "Máscara de mudo dos pads",

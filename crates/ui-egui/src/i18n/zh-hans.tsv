@@ -2429,3 +2429,7 @@ automation	trim	微调
 	Minimum Velocity	最低力度
 	Velocity Layers	力度层
 	No Sample in Layer	此层无采样
+	AAF Effect Media	AAF 效果媒体
+	Use supported clip effects	使用支持的片段效果
+	Use original source media	使用原始源媒体
+	Use rendered effect media	使用已渲染的效果媒体

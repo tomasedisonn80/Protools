@@ -88,6 +88,7 @@ const PID_EVENT_COMMENT: u16 = 0x0602;
 const PID_OPERATION: u16 = 0x0B01;
 const PID_OPERATION_INPUTS: u16 = 0x0B02;
 const PID_OPERATION_PARAMETERS: u16 = 0x0B03;
+const PID_OPERATION_RENDERING: u16 = 0x0B05;
 const PID_SEQUENCE_COMPONENTS: u16 = 0x1001;
 const PID_SOURCE_ID: u16 = 0x1101;
 const PID_SOURCE_SLOT_ID: u16 = 0x1102;
@@ -160,7 +161,36 @@ pub trait MediaResolver {
     fn resolve(&mut self, locator: &Path) -> std::result::Result<MediaInfo, MediaError>;
 }
 
+/// Which audio to resolve for operations that provide a separate rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EffectMedia {
+    #[default]
+    SupportedEffects,
+    Original,
+    Rendered,
+}
+
+impl EffectMedia {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "supported" => Some(Self::SupportedEffects),
+            "original" => Some(Self::Original),
+            "rendered" => Some(Self::Rendered),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::SupportedEffects => "supported",
+            Self::Original => "original",
+            Self::Rendered => "rendered",
+        }
+    }
+}
+
 pub struct AafOptions<'a> {
+    pub effect_media: EffectMedia,
     /// Explicit CompositionMob MobID (`urn:smpte:umid:...`) when the file holds several.
     pub composition: Option<&'a str>,
     /// Folder of the AAF file, used for relative locators.
@@ -582,6 +612,23 @@ impl<F: Read + Seek> Store<F> {
         Ok((input.clone(), gain as f32, channels))
     }
 
+    fn effect_source(&mut self, group: &Obj, length: i64, media: EffectMedia) -> Result<Option<Obj>> {
+        if !group.has(PID_OPERATION_RENDERING) || media == EffectMedia::SupportedEffects {
+            return Ok(None);
+        }
+        let source = if media == EffectMedia::Rendered {
+            self.strong(group, PID_OPERATION_RENDERING, "operation rendering")?
+        } else {
+            let inputs = self.vector(group, PID_OPERATION_INPUTS, "operation inputs", true)?;
+            let [input] = inputs.as_slice() else { return Err(fail("Original effect media requires one input SourceClip")) };
+            input.clone()
+        };
+        if !source.is(CLASS_SOURCE_CLIP) || source.length()? != length {
+            return Err(fail("Operation media must be a SourceClip of the same length"));
+        }
+        Ok(Some(source))
+    }
+
     /// Short name of a component's data definition (`DataDef_` prefix removed), as pyaaf2's
     /// `media_kind`. Resolved through the file's referenced-property table, not built-ins.
     fn media_kind(&mut self, root: &Obj, component: &Obj) -> Result<Option<String>> {
@@ -813,8 +860,12 @@ impl<F: Read + Seek> Builder<'_, F> {
             return Ok((item, source, offset, None, None));
         }
         let (item, gain, channels) = if item.is(CLASS_OPERATION_GROUP) {
-            let (clip, gain, channels) = self.store.clip_gain_input(&item, length)?;
-            (clip, Some(gain), Some(channels))
+            if let Some(source) = self.store.effect_source(&item, length, self.options.effect_media)? {
+                (source, None, None)
+            } else {
+                let (clip, gain, channels) = self.store.clip_gain_input(&item, length)?;
+                (clip, Some(gain), Some(channels))
+            }
         } else if item.is(CLASS_SOURCE_CLIP) {
             (item, None, None)
         } else {

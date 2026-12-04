@@ -1,6 +1,10 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "AAF Effect Media" => "Medios de efecto AAF",
+        "Use supported clip effects" => "Usar efectos de clip compatibles",
+        "Use original source media" => "Usar el medio original",
+        "Use rendered effect media" => "Usar el medio del efecto renderizado",
         "Channel {}" => "Canal {}",
         "Import into Clip List only" => "Importar solo a la lista de clips",
         "Clip group {name}" => "Grupo de clips {name}",

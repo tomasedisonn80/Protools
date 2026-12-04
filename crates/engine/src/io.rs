@@ -2606,6 +2606,7 @@ pub(crate) fn read_aaf_plan(
     path: &str,
     media_dir: Option<&str>,
     composition: Option<&str>,
+    effect_media: soundcraft_interchange::aaf::EffectMedia,
     embedded_keys: &std::collections::HashSet<String>,
     accept: impl FnMut(
         &soundcraft_interchange::Media,
@@ -2637,7 +2638,7 @@ pub(crate) fn read_aaf_plan(
     check_file(std::fs::metadata(&aaf).map_err(|e| EngineError::Io(e.to_string()))?)?;
     let file = std::fs::File::open(&aaf).map_err(|e| EngineError::Io(e.to_string()))?;
     check_file(file.metadata().map_err(|e| EngineError::Io(e.to_string()))?)?;
-    let options = AafOptions { composition, base_dir: base, default_name: &stem };
+    let options = AafOptions { effect_media, composition, base_dir: base, default_name: &stem };
     read_aaf_embedded(std::io::BufReader::new(file), &options, &mut LocalMedia { media_dir: Some(folder) }, embedded_keys, accept)
         .map_err(|e| EngineError::Io(e.to_string()))
 }
@@ -2713,6 +2714,7 @@ pub(crate) fn read_aaf_plan(
     _: &str,
     _: Option<&str>,
     _: Option<&str>,
+    _: soundcraft_interchange::aaf::EffectMedia,
     _: &std::collections::HashSet<String>,
     _: impl FnMut(&soundcraft_interchange::Media, soundcraft_interchange::aaf::Essence) -> std::result::Result<(), soundcraft_interchange::ImportError>,
 ) -> Result<soundcraft_interchange::Plan> {

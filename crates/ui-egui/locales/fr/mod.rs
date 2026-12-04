@@ -1,6 +1,10 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "AAF Effect Media" => "Médias d'effet AAF",
+        "Use supported clip effects" => "Utiliser les effets de clip pris en charge",
+        "Use original source media" => "Utiliser le média source original",
+        "Use rendered effect media" => "Utiliser le média de l'effet rendu",
         "Channel {}" => "Canal {}",
         "Read Lane Automation" => "Lire l’automation de la ligne",
         "Write Lane Automation" => "Écrire l’automation de la ligne",
