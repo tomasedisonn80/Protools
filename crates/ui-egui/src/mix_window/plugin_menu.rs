@@ -29,6 +29,10 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
         run_pick(app, ui, "track.freeze", json!({"track": id.0, "through_slot": slot}));
         return;
     }
+    if can_freeze && ui.button(crate::localization::text("Commit Through This Insert")).clicked() {
+        run_pick(app, ui, "track.commit", json!({"track": id.0, "through_slot": slot}));
+        return;
+    }
     if occupied {
         let current = app.engine.session().track(id).and_then(|track| track.mixer.inserts.get(slot)).and_then(Option::as_ref);
         if let Some(insert) = current {

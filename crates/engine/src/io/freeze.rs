@@ -35,7 +35,7 @@ pub(crate) fn freeze_track(e: &mut Engine, id: TrackId, through: usize) -> Resul
     if projected.filter_map(|track| track.instrument.as_ref()?.sample).any(|source| !s.pool.contains(source)) {
         return Err(invalid("the instrument sample is missing"));
     }
-    let channels = soundcraft_mix::render_freeze_audio(s, id, &feeds, end, through)
+    let channels = soundcraft_mix::render_track_insert_prefix_with_tail(s, id, &feeds, end, through)
         .ok_or_else(|| invalid("could not render the freeze cache within the offline limit; check the track’s plug-ins and duration"))?;
     let name = format!("{}.freeze", track.name);
     let buffer = AudioBuffer { sample_rate: s.sample_rate.hz(), channels };

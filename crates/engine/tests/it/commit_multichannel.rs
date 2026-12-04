@@ -531,3 +531,60 @@ fn commit_selection_preserves_its_project_position_and_wet_preceding_context() {
         assert!((sample - expected).abs() <= 0.000_032, "separate clips retain every sample above the tail noise floor");
     }
 }
+
+#[test]
+fn commit_through_insert_bakes_only_the_prefix_with_live_suffix_at_its_original_slot() {
+    use soundcraft_model::{AutoParam, AutomationMode};
+
+    let (mut e, track, input) = fixture(ChannelFormat::Stereo);
+    let t = e.session_mut().track_mut(track).unwrap();
+    let mut suffix = Insert::new("compressor");
+    suffix.params.insert("makeup".into(), 4.0);
+    t.mixer.inserts[3] = Some(suffix);
+    t.mixer.volume_db = -5.0;
+    t.mixer.pan = vec![-0.5, 0.65];
+    t.mixer.phase_invert = true;
+    t.mixer.trim_db = -3.0;
+    t.mixer.automation_mode = AutomationMode::Read;
+    let param = AutoParam::Plugin { slot: 3, param: "makeup".into() };
+    t.lane_mut(&param).set_point(0, 12.0);
+    t.lane_mut(&param).set_point(1_024, 5.0);
+    let original = e.session_arc();
+    let range = Range::new(0, 2_048);
+    let live_pcm = soundcraft_mix::render_range(&original, range, 1024);
+    let mut no_suffix = original.as_ref().clone();
+    no_suffix.track_mut(track).unwrap().mixer.inserts[3].as_mut().unwrap().bypass = true;
+    let prefix_pcm = soundcraft_mix::render_range(&no_suffix, range, 1024);
+    assert!(prefix_pcm.iter().flatten().zip(live_pcm.iter().flatten()).any(|(prefix, live)| (prefix - live).abs() > 0.001));
+
+    let invalid = e.execute("track.commit", &json!({"track": track, "through_slot": 2}));
+    assert!(invalid.unwrap_err().to_string().contains("there is no insert in slot 3"));
+    assert!(Arc::ptr_eq(&e.session_arc(), &original));
+    let result = e.execute("track.commit", &json!({"track": track, "through_slot": 0})).unwrap();
+    let output = TrackId(result["tracks"][0].as_u64().unwrap());
+    let committed = e.session().track(output).unwrap();
+    let source = original.track(track).unwrap();
+    assert!(committed.mixer.inserts[..3].iter().all(Option::is_none));
+    assert_eq!(committed.mixer.inserts[3], source.mixer.inserts[3]);
+    assert_eq!(committed.lane(&param), source.lane(&param));
+    assert_eq!(committed.mixer.pan, source.mixer.pan);
+    assert_eq!(committed.mixer.volume_db, source.mixer.volume_db);
+    let rendered: Vec<_> = committed_audio(&e, output).channels.iter().map(|channel| channel[..SIGNAL_FRAMES].to_vec()).collect();
+    let input_trim = 10.0_f32.powf(-3.0 / 20.0);
+    let expected: Vec<_> = input.iter().map(|channel| channel.iter().map(|sample| sample * input_trim).collect()).collect();
+    assert_audio_eq(&rendered, &expected);
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live_pcm);
+
+    e.execute("mix.insert_bypass", &json!({"track": output, "slot": 3, "value": true})).unwrap();
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &prefix_pcm);
+    assert!(e.undo());
+    assert!(e.undo());
+    assert_eq!(e.session(), original.as_ref());
+
+    let selected = Range::new(26, 106);
+    let result = e.execute("track.commit", &json!({"track": track, "start": selected.start, "end": selected.end, "through_slot": 0})).unwrap();
+    let output = TrackId(result["tracks"][0].as_u64().unwrap());
+    assert_eq!(e.session().track(output).unwrap().clips()[0].range(), selected);
+    let expected: Vec<_> = expected.iter().map(|channel| channel[selected.start as usize..selected.end as usize].to_vec()).collect();
+    assert_audio_eq(&committed_audio(&e, output).channels, &expected);
+}

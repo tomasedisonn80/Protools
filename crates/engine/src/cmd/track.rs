@@ -184,7 +184,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index}",
             has_selection,
             commit
         ),
@@ -1403,32 +1403,31 @@ fn sort_tracks(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"tracks": order}))
 }
 
+fn render_boundary(e: &Engine, p: &Value, cmd: &str, tracks: &[TrackId]) -> Result<Option<usize>> {
+    let Some(value) = p.get("through_slot") else { return Ok(None) };
+    let slot = value
+        .as_u64()
+        .filter(|slot| *slot < soundcraft_model::INSERT_SLOTS as u64)
+        .map(|slot| slot as usize)
+        .ok_or_else(|| bad(cmd, "`through_slot` must be a zero-based insert slot"))?;
+    if let Some(track) =
+        tracks.iter().filter_map(|id| e.session().track(*id)).find(|track| track.mixer.inserts.get(slot).and_then(Option::as_ref).is_none())
+    {
+        return Err(bad(cmd, format!("{}: there is no insert in slot {}", track.name, slot + 1)));
+    }
+    Ok(Some(slot))
+}
+
 fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
     const CMD: &str = "track.freeze";
     let tracks = tracks_required(e, CMD, p)?;
-    let boundary = p
-        .get("through_slot")
-        .map(|value| {
-            value
-                .as_u64()
-                .filter(|slot| *slot < soundcraft_model::INSERT_SLOTS as u64)
-                .map(|slot| slot as usize)
-                .ok_or_else(|| bad(CMD, "`through_slot` must be a zero-based insert slot"))
-        })
-        .transpose()?;
+    let boundary = render_boundary(e, p, CMD, &tracks)?;
     let value = match p.get("value") {
         Some(value) => value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))?,
         None => boundary.is_some() || !tracks.iter().all(|track| e.session().track(*track).is_some_and(|track| track.frozen)),
     };
-    if let Some(slot) = boundary {
-        if !value {
-            return Err(bad(CMD, "`through_slot` applies when freezing a track"));
-        }
-        if let Some(track) =
-            tracks.iter().filter_map(|id| e.session().track(*id)).find(|track| track.mixer.inserts.get(slot).and_then(Option::as_ref).is_none())
-        {
-            return Err(bad(CMD, format!("{}: there is no insert in slot {}", track.name, slot + 1)));
-        }
+    if boundary.is_some() && !value {
+        return Err(bad(CMD, "`through_slot` applies when freezing a track"));
     }
     let through = boundary.unwrap_or(soundcraft_model::INSERT_SLOTS - 1);
     for &id in &tracks {
@@ -1449,7 +1448,7 @@ fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
-    use crate::io::CommitLayout;
+    use crate::io::{CommitLayout, CommitOptions};
     let flag = |key: &str| match p.get(key) {
         Some(value) => value.as_bool().ok_or_else(|| bad("track.commit", format!("`{key}` must be a boolean"))),
         None => Ok(false),
@@ -1471,8 +1470,10 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let tracks = tracks_required(e, "track.commit", p)?;
     let mut out = Vec::new();
+    let through = render_boundary(e, p, "track.commit", &tracks)?;
+    let options = CommitOptions { layout, selection, through };
     for t in tracks {
-        if let Some(id) = crate::io::commit_track_with_boundaries(e, t, layout, selection)? {
+        if let Some(id) = crate::io::commit_track_with_options(e, t, options)? {
             out.push(id);
         }
     }
