@@ -130,7 +130,7 @@ fn drag_event(h: &mut Harness<SoundApp>, from: Samples, to: Samples) {
 }
 
 fn drag_with_modifiers(h: &mut Harness<SoundApp>, from: Samples, to: Samples, modifiers: Modifiers) {
-    h.input_mut().modifiers = modifiers;
+    h.event(Event::ModifiersChanged(modifiers));
     let before = h.state().engine.session_arc();
     let from = point(h, from);
     let to = point(h, to);
@@ -145,7 +145,7 @@ fn drag_with_modifiers(h: &mut Harness<SoundApp>, from: Samples, to: Samples, mo
     assert_eq!(h.state().engine.session(), before.as_ref());
     h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
     h.run_steps(3);
-    h.input_mut().modifiers = Modifiers::NONE;
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
 }
 
 #[test]
@@ -218,7 +218,6 @@ fn alt_dragging_an_event_warps_only_the_selected_time_range() {
 #[test]
 fn elastic_properties_can_follow_a_tempo_change_entered_in_the_conductor_dialog() {
     use egui::accesskit::Role;
-    use egui_kittest::kittest::NodeT;
 
     let (mut h, clip) = harness_with_samples(vec![0.0; 98_000], 96_000);
     let track = h.state().engine.session().find_clip(clip.id).unwrap().0;
@@ -236,9 +235,10 @@ fn elastic_properties_can_follow_a_tempo_change_entered_in_the_conductor_dialog(
 
     h.state_mut().dialogs.open_tempo_change(&before, 36_000);
     h.run_steps(3);
-    h.get_by_role_and_label(Role::SpinButton, "Tempo (BPM)").set_value_accesskit(60.0);
+    let title = "Tempo Change (BPM)";
+    h.get_by_role_and_label(Role::Window, title).get_by_role_and_label(Role::SpinButton, "Tempo (BPM)").set_value_accesskit(60.0);
     h.run_steps(2);
-    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.get_by_role_and_label(Role::Window, title).get_by_role_and_label(Role::Button, "OK").click();
     h.run_steps(3);
     let s = h.state().engine.session();
     let current = s.find_clip(clip.id).unwrap().1;
