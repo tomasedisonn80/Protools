@@ -743,7 +743,7 @@ fn vca_compensate(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, id, p)?;
     let value = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))).transpose()?;
     let session = e.session();
-    if tracks.iter().any(|&id| !session.track(id).is_some_and(|track| soundcraft_mix::VcaMemberLevel::new(session, track).is_some())) {
+    if tracks.iter().any(|&id| session.track(id).is_none_or(|track| soundcraft_mix::VcaMemberLevel::new(session, track).is_none())) {
         return Err(bad(id, "choose tracks assigned to a VCA controller"));
     }
     let mut states = Vec::with_capacity(tracks.len());

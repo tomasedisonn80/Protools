@@ -152,6 +152,19 @@ fn import_form(app: &mut SoundApp, ui: &mut egui::Ui, import: &mut Import) {
     }
 }
 
+impl Import {
+    fn load(&mut self) {
+        self.error = None;
+        self.layouts.clear();
+        self.selected = 0;
+        match window_layouts::read(Path::new(self.path.trim())) {
+            Ok(layouts) if layouts.is_empty() => self.error = Some(localization::text("The session has no window configurations.").into()),
+            Ok(layouts) => self.layouts = layouts,
+            Err(error) => self.error = Some(error.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,18 +222,5 @@ mod tests {
         assert_eq!(app.engine.revision, revision);
         assert_eq!(app.engine.undo_history(), undo);
         std::fs::remove_dir_all(dir).unwrap();
-    }
-}
-
-impl Import {
-    fn load(&mut self) {
-        self.error = None;
-        self.layouts.clear();
-        self.selected = 0;
-        match window_layouts::read(Path::new(self.path.trim())) {
-            Ok(layouts) if layouts.is_empty() => self.error = Some(localization::text("The session has no window configurations.").into()),
-            Ok(layouts) => self.layouts = layouts,
-            Err(error) => self.error = Some(error.to_string()),
-        }
     }
 }
