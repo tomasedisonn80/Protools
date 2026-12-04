@@ -768,6 +768,10 @@
 	Ticks	Tick
 	Time Scale	时间刻度
 	MIDI Timecode Input...	MIDI 时间码输入…
+	MIDI Timecode Output...	MIDI 时间码输出…
+	MIDI Timecode Destination	MIDI 时间码目标
+	MIDI Timecode output supports 24, 25, 29.97 Drop, and 30 fps.	MIDI 时间码输出支持 24、25、29.97 丢帧和 30 帧/秒。
+	MIDI Timecode output: {error}	MIDI 时间码输出：{error}
 	MIDI Timecode Source	MIDI 时间码源
 	MIDI Timecode synchronized	MIDI 时间码已同步
 	Waiting for MIDI Timecode	正在等待 MIDI 时间码

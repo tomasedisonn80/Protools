@@ -1962,10 +1962,13 @@ impl SoundApp {
                 }
                 TransportRequest::Locate(at) => {
                     self.video.break_presentation_span();
-                    if self.is_playing() {
-                        if let Some(p) = &self.player {
-                            p.locate(at);
-                        }
+                    let playing = self.is_playing();
+                    if let Some(p) = &self.player
+                        && (playing || soundcraft_playback::timecode_output::destination(self.engine.session()).is_some())
+                    {
+                        p.locate(at);
+                    }
+                    if playing {
                         if let Some(sim) = &mut self.sim {
                             sim.0 = at;
                         }

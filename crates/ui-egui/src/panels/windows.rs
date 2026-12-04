@@ -1346,15 +1346,44 @@ fn midi_inputs(app: &mut SoundApp, ui: &mut egui::Ui) {
     ui.data_mut(|d| d.insert_temp(debug_id, debug));
 }
 
-fn midi_beat_clock(app: &mut SoundApp, ui: &mut egui::Ui) {
-    let (mut enabled, original, mut offset) = soundcraft_playback::beat_clock::settings(app.engine.session());
-    let mut selected = original.map(str::to_owned);
+fn midi_output_destinations(ui: &egui::Ui) -> Arc<Vec<String>> {
     let ports_id = egui::Id::unique("midi_beat_clock_destinations");
-    let ports = ui.ctx().data(|data| data.get_temp::<Arc<Vec<String>>>(ports_id)).unwrap_or_else(|| {
+    ui.ctx().data(|data| data.get_temp::<Arc<Vec<String>>>(ports_id)).unwrap_or_else(|| {
         let ports = Arc::new(soundcraft_playback::beat_clock::destinations());
         ui.ctx().data_mut(|data| data.insert_temp(ports_id, Arc::clone(&ports)));
         ports
-    });
+    })
+}
+
+fn midi_timecode_output(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let session = app.engine.session();
+    let original = soundcraft_playback::timecode_output::destination(session);
+    let mut selected = original.map(str::to_owned);
+    let ports = midi_output_destinations(ui);
+    let mut changed = false;
+    egui::ComboBox::from_label(crate::localization::text("MIDI Timecode Destination"))
+        .selected_text(original.unwrap_or(crate::localization::text("None")))
+        .show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+            for port in ports.iter() {
+                changed |= ui.selectable_value(&mut selected, Some(port.clone()), port).changed();
+            }
+        });
+    if selected.is_some() && !soundcraft_playback::timecode_output::supported(session.frame_rate) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("MIDI Timecode output supports 24, 25, 29.97 Drop, and 30 fps."));
+    }
+    if let Some(error) = app.player.as_ref().and_then(|player| player.midi_timecode_output_error()) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localized_format!("MIDI Timecode output: {error}", error = error));
+    }
+    if changed {
+        let _ = app.run("setup.midi_timecode_output", json!({"destination": selected}));
+    }
+}
+
+fn midi_beat_clock(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (mut enabled, original, mut offset) = soundcraft_playback::beat_clock::settings(app.engine.session());
+    let mut selected = original.map(str::to_owned);
+    let ports = midi_output_destinations(ui);
     let mut changed = ui.checkbox(&mut enabled, crate::localization::text("Send MIDI Beat Clock")).changed();
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_label(crate::localization::text("Beat Clock Destination"))
@@ -1540,6 +1569,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         midi_machine_control(app, ui);
         ui.separator();
         midi_timecode_input(app, ui);
+        midi_timecode_output(app, ui);
     });
     if refresh {
         audio_systems(ctx, true);
