@@ -44,7 +44,7 @@ pub(super) fn timeline_range(original: Option<Range>, anchor: Samples, at: Sampl
     }
 }
 
-fn release_pos(ctx: &egui::Context, button: egui::PointerButton) -> Option<Pos2> {
+pub(super) fn release_pos(ctx: &egui::Context, button: egui::PointerButton) -> Option<Pos2> {
     ctx.input(|i| {
         i.events.iter().rev().find_map(|event| match event {
             egui::Event::PointerButton { pos, button: released, pressed: false, .. } if *released == button => Some(*pos),

@@ -10,6 +10,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Main picture track" => "Faixa de vídeo principal",
         "Reset missed frames" => "Zerar quadros perdidos",
         "Missed video frames: {count}" => "Quadros de vídeo perdidos: {count}",
+        "Shift-drag to scale time horizontally or waveforms vertically" => {
+            "Use Shift e arraste na horizontal para ajustar o tempo ou na vertical para ajustar as formas de onda"
+        }
         "Zoom Once" => "Zoom temporário",
         "Nudge Clip Edge" => "Deslocar borda do clipe",
         "Start Earlier" => "Antecipar início",

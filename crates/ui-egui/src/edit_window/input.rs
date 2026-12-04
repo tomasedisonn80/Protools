@@ -127,7 +127,7 @@ struct LaneCtx<'a> {
 fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rect, tl: Rect) -> egui::Response {
     let id = ui.scope_id().with(("lane", track.id.0));
     let resp = ui.interact(lane, id, Sense::click_and_drag());
-    if app.edit_layout.zoom_once {
+    if zoom_pointer_on_lane(app, ui) {
         return resp;
     }
     // The clip menu is attached before the early return below: once the menu is open the pointer
@@ -495,7 +495,7 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
 /// trim, fade, automation and clip editing.
 pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rect, tl: Rect) {
     let resp = lane_menu_and_drops(app, ui, track, lane, tl);
-    if app.edit_layout.zoom_once {
+    if zoom_pointer_on_lane(app, ui) {
         zoom_pointer(app, ui, &resp, lane, tl);
         return;
     }
@@ -565,13 +565,30 @@ pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, l
     }
 }
 
+fn zoom_pointer_on_lane(app: &SoundApp, ui: &Ui) -> bool {
+    app.edit_layout.zoom_once
+        || (app.engine.session().edit.tool == Tool::Zoom
+            && (app.edit_layout.zoom_drag.is_some() || ui.input(|i| i.modifiers == egui::Modifiers::SHIFT)))
+}
+
 pub(super) fn zoom_pointer(app: &mut SoundApp, ui: &Ui, response: &egui::Response, area: Rect, tl: Rect) {
-    let out = ui.input(|i| i.modifiers.alt);
+    let modifiers = ui.input(|i| i.modifiers);
+    let out = modifiers.alt;
     if response.hovered() {
         ui.ctx().set_cursor_icon(if out { egui::CursorIcon::ZoomOut } else { egui::CursorIcon::ZoomIn });
     }
     let Some(pointer) = response.interact_pointer_pos() else { return };
     let primary = egui::PointerButton::Primary;
+    if app.edit_layout.zoom_drag.is_some() {
+        return;
+    }
+    if modifiers == egui::Modifiers::SHIFT
+        && response.drag_started_by(primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        super::zoom_drag::start(app, origin, pointer, tl);
+        return;
+    }
     if response.clicked_by(primary) {
         let _ = app.run("view.zoom_by", json!({"factor": if out { 0.5 } else { 2.0 }, "x": pointer.x - tl.min.x}));
         app.edit_layout.zoom_once = false;

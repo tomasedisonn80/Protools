@@ -298,7 +298,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
         let fmt = TimeFormat::from_id(id);
         if fmt.is_some() || id == "timecode2" {
             let pan = crate::localization::text("Middle-drag the ruler to pan the timeline");
-            let tip = if s.edit.link_timeline_edit && s.edit.tool != Tool::Zoom {
+            let tip = if s.edit.link_timeline_edit && s.edit.tool != Tool::Zoom && !app.edit_layout.zoom_once {
                 let select = crate::localization::text("Double-click the ruler to select all visible track material");
                 format!("{pan}\n{select}")
             } else {

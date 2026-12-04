@@ -27,6 +27,7 @@ mod tempo_draft;
 pub(crate) mod tempo_editor;
 mod tracks;
 mod universe;
+mod zoom_drag;
 
 #[cfg(test)]
 use automation::automation_id;
@@ -81,6 +82,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     if ui.input(|i| !i.focused || i.key_pressed(egui::Key::Escape)) {
         app.cancel_zoom_once();
     }
+    zoom_drag::update(app, ui.ctx());
     drive_drag(app, ui.ctx());
     egui::Panel::top("edit_toolbar").exact_size(toolbar::HEIGHT).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| toolbar::show(app, ui));
     egui::Panel::bottom("edit_status").exact_size(22.0).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| status_bar(app, ui));

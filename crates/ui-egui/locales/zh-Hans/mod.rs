@@ -1517,6 +1517,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Shift (seconds)" => "移位（秒）",
         "Shift-drag an audio edge to audition the trim" => "按住 Shift 拖动音频边缘可试听修剪",
         "Shift-drag to extend the edit selection from the insertion point" => "按住 Shift 拖动可从插入点扩展编辑选区",
+        "Shift-drag to scale time horizontally or waveforms vertically" => "按住 Shift 水平拖动以缩放时间轴，或垂直拖动以缩放波形",
         "Shift..." => "移位...",
         "Short-term" => "短时",
         "Show" => "显示",

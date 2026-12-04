@@ -24,11 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let f = p.get("factor").and_then(Value::as_f64).filter(|f| *f > 0.0).ok_or_else(|| bad("view.zoom_by", "factor must be a positive number"))?;
             zoom(e, 1.0 / f, p.get("x").and_then(Value::as_f64))
         }),
-        cmd!(view "view.zoom_set", "Set Zoom", [], None, "{samples_per_px}", always, |e, p| {
-            let v = f64_or(p, "samples_per_px", 1024.0).clamp(MIN_SPP, MAX_SPP);
-            e.zoom_mut().samples_per_px = v;
-            Ok(json!({"samples_per_px": v}))
-        }),
+        cmd!(view "view.zoom_set", "Set Zoom", [], None, "{samples_per_px, anchor?, x?: px into the timeline}", always, zoom_set),
         cmd!(view "view.zoom_to_range", "Zoom to Time Range", [], None, "{start, end, width_px?: 1200}", always, |e, p| {
             let cmd = "view.zoom_to_range";
             let start = position_param(e, cmd, p, "start")?.ok_or_else(|| bad(cmd, "start is required"))?.max(0);
@@ -253,6 +249,22 @@ const MIN_SPP: f64 = 0.25;
 const MAX_SPP: f64 = 1_000_000.0;
 /// Pixel column an off-screen edit cursor is brought to when zooming (the engine does not know the viewport width).
 const OFFSCREEN_CURSOR_PX: f64 = 500.0;
+
+fn zoom_set(e: &mut Engine, p: &Value) -> Result<Value> {
+    let spp = f64_or(p, "samples_per_px", 1024.0).clamp(MIN_SPP, MAX_SPP);
+    let scroll = position_param(e, "view.zoom_set", p, "anchor")?.map(|anchor| {
+        let axis = TimelineAxis::new(e.session());
+        let x = f64_or(p, "x", 0.0);
+        let target = axis.project(anchor) - x * spp;
+        axis.unproject(target.clamp(0.0, axis.project(MAX_POSITION)))
+    });
+    let zoom = e.zoom_mut();
+    zoom.samples_per_px = spp;
+    if let Some(scroll) = scroll {
+        zoom.scroll = scroll;
+    }
+    Ok(json!({"samples_per_px": spp}))
+}
 
 fn zoom(e: &mut Engine, f: f64, x: Option<f64>) -> Result<Value> {
     let s = e.session();

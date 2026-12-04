@@ -70,6 +70,8 @@ Scripted input (`ui.click`, `ui.drag`, `ui.scroll`, `ui.zoom`, `ui.key`, `ui.tex
   `"samples:48000"`.
 - Ranges: `start` + `end` (or `start` + `length`); omitted = the current edit selection.
 
+With the Zoom tool active, Shift-drag from the desired origin. Horizontal movement scales time around that screen position. Vertical movement scales waveform height. The dominant direction at the start of a drag chooses the scale, and Escape restores the initial zoom. To set a scale with a fixed origin programmatically, pass an `anchor` position and its X coordinate within the timeline to `view.zoom_set`.
+
 Choose **View > Zoom Once** or press Shift+F5, then drag an Edit lane or ruler to fit a range. The previously selected tool resumes after the gesture. Automation can arm or cancel the gesture with `view.zoom_once` and a Boolean `value`.
 
 **Edit > Nudge Clip Edge** extends or shortens the chosen edge of an audio clip by the toolbar Nudge Value. The opposite edge and audio alignment stay fixed. A trim stops at available source audio or a neighboring clip. Use `edit.nudge_clip_start_earlier`, `edit.nudge_clip_start_later`, `edit.nudge_clip_end_earlier`, or `edit.nudge_clip_end_later` with optional `clip`, `clips`, `count`, and `next` parameters.

@@ -4334,6 +4334,53 @@ fn one_shot_zoom_fits_the_range_and_the_next_drag_trims_the_clip() {
 }
 
 #[test]
+fn shift_drag_zooms_continuously_around_the_origin_or_changes_only_the_waveform_scale() {
+    let mut h = harness(1);
+    h.state_mut().run("edit.tool", json!({"tool": "zoom"})).unwrap();
+    h.state_mut().run("view.zoom_set", json!({"samples_per_px": 80})).unwrap();
+    h.state_mut().run("view.scroll", json!({"to": 48_000})).unwrap();
+    h.run_steps(2);
+    let tl = timeline(&h);
+    let origin = pos2(tl.left() + 240.0, row(&h, 0).center().y);
+    let before = h.state().engine.session_arc();
+    let anchor = sample_at(&before, tl, origin.x);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    start_drag(&mut h, origin);
+    h.hover_at(origin + vec2(120.0, 0.0));
+    h.step();
+    let horizontal = h.state().engine.session_arc();
+    assert!(horizontal.edit.zoom.samples_per_px < before.edit.zoom.samples_per_px);
+    assert!((sample_at(&horizontal, tl, origin.x) - anchor).abs() <= 1);
+    assert_eq!(horizontal.edit.zoom.waveform_zoom, before.edit.zoom.waveform_zoom);
+    h.hover_at(origin + vec2(180.0, 0.0));
+    h.step();
+    let further = h.state().engine.session_arc();
+    assert!(further.edit.zoom.samples_per_px < horizontal.edit.zoom.samples_per_px);
+    assert!((sample_at(&further, tl, origin.x) - anchor).abs() <= 1);
+    h.drop_at(origin + vec2(180.0, 0.0));
+    h.run_steps(2);
+    assert_eq!(h.state().engine.session().edit.zoom, further.edit.zoom);
+
+    h.hover_at(origin);
+    h.drag_at(origin);
+    h.hover_at(origin - vec2(0.0, 25.0));
+    h.step();
+    h.hover_at(origin - vec2(3.0, 80.0));
+    h.step();
+    let vertical = h.state().engine.session_arc();
+    assert!(vertical.edit.zoom.waveform_zoom > further.edit.zoom.waveform_zoom);
+    assert_eq!(vertical.edit.zoom.samples_per_px, further.edit.zoom.samples_per_px);
+    assert_eq!(vertical.edit.zoom.scroll, further.edit.zoom.scroll);
+    assert_eq!(vertical.edit.selection, before.edit.selection);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!(h.state().engine.session().edit.zoom, further.edit.zoom);
+    h.drop_at(origin);
+    h.step();
+}
+
+#[test]
 fn short_track_name_is_centered_and_long_name_is_left_aligned() {
     let mut h = harness(2);
     let s = h.state().engine.session_arc();

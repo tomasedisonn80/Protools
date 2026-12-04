@@ -48,6 +48,8 @@ pub struct EditLayout {
     pub scroll_y: f32,
     pub content_h: f32,
     pub(crate) zoom_once: bool,
+    #[serde(skip)]
+    pub(super) zoom_drag: Option<super::zoom_drag::ZoomDrag>,
     /// While Zoom Toggle is on: the vertical scroll to go back to.
     pub(super) zoom_back: Option<f32>,
     /// Fitted tracks on the previous frame.
@@ -73,6 +75,10 @@ pub struct EditLayout {
 }
 
 impl EditLayout {
+    pub(crate) fn discard_zoom_drag(&mut self) {
+        self.zoom_drag = None;
+    }
+
     pub fn scroll_by(&mut self, dy: f32, view_h: f32) {
         self.scroll_y = (self.scroll_y + dy).clamp(0.0, (self.content_h - view_h + 40.0).max(0.0));
     }

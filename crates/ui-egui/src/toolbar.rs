@@ -214,7 +214,10 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
                     let smart_member = cur == Tool::Smart && matches!(tool, Tool::Trim | Tool::Selector | Tool::Grabber);
                     let mut tip =
                         format!("{}{}", crate::localization::text(tool.label()), tool.fkey().map(|k| format!(" ({k})")).unwrap_or_default());
-                    if tool == Tool::Trim {
+                    if tool == Tool::Zoom {
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Shift-drag to scale time horizontally or waveforms vertically"));
+                    } else if tool == Tool::Trim {
                         tip.push('\n');
                         tip.push_str(crate::localization::text("Shift-drag an audio edge to audition the trim"));
                         tip.push('\n');

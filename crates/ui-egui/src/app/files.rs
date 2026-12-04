@@ -19,6 +19,7 @@ impl SoundApp {
     pub(crate) fn document_replaced(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
         self.cancel_zoom_once();
+        self.edit_layout.discard_zoom_drag();
         self.computer_keyboard.release(self.midi_inputs.as_ref());
         self.workspace_preview.stop(self.player.as_ref());
         crate::dialogs::stop_fade_audition(self);
