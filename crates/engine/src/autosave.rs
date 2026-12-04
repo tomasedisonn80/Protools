@@ -1147,7 +1147,7 @@ mod tests {
             }
             // The writer thread reports it as it reports any failed autosave.
             let failure = Arc::new(Mutex::new(None));
-            let pending = Some((e.session_arc(), None, None));
+            let pending = Some((e.session_arc(), None, Vec::new()));
             let mut w = Writer { root: dir.0.join("Writer"), failure: Arc::clone(&failure), folder: None, pending, last: None, written: Ok(()) };
             w.write_pending();
             let reported = failure.lock().unwrap().take().unwrap_or_default();
