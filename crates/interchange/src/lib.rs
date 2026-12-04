@@ -6,7 +6,7 @@ pub mod aaf;
 mod volume;
 
 use serde::{Deserialize, Serialize};
-use soundcraft_model::{ChannelFormat, Clip, ClipId, Session, Source, SourceId, Track, TrackId, TrackKind};
+use soundcraft_model::{ChannelFormat, Clip, ClipId, Fade, FadeShape, Session, Source, SourceId, Track, TrackId, TrackKind};
 use soundcraft_time::{FrameRate, MAX_POSITION, SampleRate};
 use std::collections::HashMap;
 
@@ -111,6 +111,9 @@ pub struct ImportTrack {
     pub name: String,
     pub channels: u16,
     pub clips: Vec<ImportClip>,
+    /// Indices of clips which crossfade with their immediate predecessor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crossfades: Vec<usize>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub volume: Vec<ImportVolumePoint>,
 }
@@ -227,35 +230,7 @@ pub fn build_session(plan: Plan) -> Result<Imported> {
         let track_id = TrackId(s.alloc());
         // Construct directly: add_track intentionally renames duplicates, interchange must not.
         let mut track = Track::new(track_id, &t.name, TrackKind::Audio, layout(t.channels)?, s.next_track_color());
-        let mut previous_end = 0;
-        for c in &t.clips {
-            name(&c.name)?;
-            let (source, frames, channels) = ids.get(c.source.as_str()).ok_or_else(|| invalid("unknown source key"))?;
-            if *channels != t.channels {
-                return Err(invalid("clip/track layout mismatch"));
-            }
-            let start = c.start.samples(sr.hz())?;
-            let end = c.end.samples(sr.hz())?;
-            let offset = c.offset.samples(sr.hz())?;
-            if end <= start || start < previous_end {
-                return Err(invalid("zero/negative duration or overlapping/out-of-order clips"));
-            }
-            let length = end - start;
-            let source_end = offset.checked_add(length).ok_or_else(|| invalid("source window overflow"))?;
-            if source_end > *frames as i64 {
-                return Err(invalid("clip extends beyond source; refusing truncated handles"));
-            }
-            let mut clip = Clip::audio(ClipId(s.alloc()), &c.name, *source, offset, start, length);
-            if let Some(gain) = c.gain_db {
-                if !(-144.0..=36.0).contains(&gain) {
-                    return Err(invalid("clip gain is outside the supported range"));
-                }
-                clip.gain_db = gain;
-            }
-            track.playlist_mut().ok_or_else(|| invalid("missing playlist"))?.clips.push(clip);
-            report.handles.push(HandleReport { clip: c.name.clone(), before: offset, after: *frames as i64 - source_end });
-            previous_end = end;
-        }
+        build_track_clips(&mut s, &mut track, t, &ids, &mut report)?;
         if !t.volume.is_empty() {
             let lane = volume::lane(&t.volume, sr.hz())?;
             volume_points += lane.points.len();
@@ -268,6 +243,61 @@ pub fn build_session(plan: Plan) -> Result<Imported> {
     }
     s.comments = "Imported by soundcraft-interchange schema v1; see accompanying import report for limitations.".into();
     Ok(Imported { session: s, report })
+}
+
+fn build_track_clips(
+    session: &mut Session,
+    track: &mut Track,
+    plan: &ImportTrack,
+    ids: &HashMap<&str, (SourceId, u64, u16)>,
+    report: &mut Report,
+) -> Result<()> {
+    let rate = session.sample_rate.hz();
+    let mut transitions = plan.crossfades.iter().copied().peekable();
+    let clips = &mut track.playlist_mut().ok_or_else(|| invalid("missing playlist"))?.clips;
+    for (index, c) in plan.clips.iter().enumerate() {
+        name(&c.name)?;
+        let (source, frames, channels) = ids.get(c.source.as_str()).ok_or_else(|| invalid("unknown source key"))?;
+        if *channels != plan.channels {
+            return Err(invalid("clip/track layout mismatch"));
+        }
+        let start = c.start.samples(rate)?;
+        let end = c.end.samples(rate)?;
+        let offset = c.offset.samples(rate)?;
+        if end <= start {
+            return Err(invalid("zero/negative edit duration"));
+        }
+        let length = end - start;
+        let source_end = offset.checked_add(length).ok_or_else(|| invalid("source window overflow"))?;
+        if source_end > *frames as i64 {
+            return Err(invalid("clip extends beyond source; refusing truncated handles"));
+        }
+        let mut clip = Clip::audio(ClipId(session.alloc()), &c.name, *source, offset, start, length);
+        if let Some(gain) = c.gain_db {
+            if !(-144.0..=36.0).contains(&gain) {
+                return Err(invalid("clip gain is outside the supported range"));
+            }
+            clip.gain_db = gain;
+        }
+        if transitions.next_if_eq(&index).is_some() {
+            let previous = clips.last_mut().ok_or_else(|| invalid("crossfade requires a preceding clip"))?;
+            let overlap = previous.end() - start;
+            if overlap <= 0 || start < previous.start + previous.fade_in.len || end <= previous.end() {
+                return Err(invalid("crossfade must overlap just the end of one clip and the start of the next"));
+            }
+            let fade = Fade { len: overlap, shape: FadeShape::Linear, curvature: 0.0 };
+            previous.fade_out = fade;
+            clip.fade_in = fade;
+        } else if clips.last().is_some_and(|previous| start < previous.end()) {
+            return Err(invalid("overlapping or out-of-order clips without a crossfade"));
+        }
+        clips.push(clip);
+        report.handles.push(HandleReport { clip: c.name.clone(), before: offset, after: *frames as i64 - source_end });
+    }
+    if transitions.next().is_some() {
+        return Err(invalid("invalid or out-of-order crossfade clip index"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -296,6 +326,7 @@ mod tests {
             tracks: vec![ImportTrack {
                 name: "DX".into(),
                 channels: 1,
+                crossfades: Vec::new(),
                 volume: Vec::new(),
                 clips: vec![ImportClip {
                     name: "cut".into(),
@@ -368,7 +399,7 @@ mod tests {
         let mut p = plan();
         p.sources[0].channels = 2;
         p.tracks[0].channels = 2;
-        p.tracks.push(ImportTrack { name: "DX".into(), channels: 1, clips: vec![], volume: Vec::new() });
+        p.tracks.push(ImportTrack { name: "DX".into(), channels: 1, clips: vec![], crossfades: Vec::new(), volume: Vec::new() });
         let s = build_session(p).unwrap().session;
         assert_eq!(s.tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), vec!["DX", "DX"]);
         assert_eq!(s.tracks[0].channels(), 2);

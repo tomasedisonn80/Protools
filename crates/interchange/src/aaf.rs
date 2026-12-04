@@ -97,6 +97,8 @@ const PID_START_TIME: u16 = 0x1201;
 const PID_TIMECODE_START: u16 = 0x1501;
 const PID_TIMECODE_FPS: u16 = 0x1502;
 const PID_TIMECODE_DROP: u16 = 0x1503;
+const PID_TRANSITION_OPERATION: u16 = 0x1801;
+const PID_TRANSITION_CUT_POINT: u16 = 0x1802;
 const PID_CONTENT_MOBS: u16 = 0x1901;
 const PID_CONTENT_ESSENCE: u16 = 0x1902;
 const PID_DEF_NAME: u16 = 0x1B02;
@@ -123,6 +125,7 @@ const PID_PARAMETER_DEFINITION: u16 = 0x4C01;
 const PID_CONSTANT_VALUE: u16 = 0x4D01;
 
 // AAF dictionary AUID wire encodings for MonoAudioGain, StereoAudioGain, Amplitude and Rational.
+const MONO_AUDIO_DISSOLVE: [u8; 16] = [0x44, 0xea, 0x3b, 0x0c, 0x05, 0xfc, 0xd2, 0x11, 0x8a, 0x09, 0x00, 0x60, 0x08, 0x14, 0x3e, 0x6f];
 const MONO_GAIN: [u8; 16] = [0x94, 0xa8, 0x2e, 0x9d, 0x68, 0x09, 0xd3, 0x11, 0x8a, 0x38, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
 const STEREO_GAIN: [u8; 16] = [0x95, 0xa8, 0x2e, 0x9d, 0x68, 0x09, 0xd3, 0x11, 0x8a, 0x38, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
 const AMPLITUDE: [u8; 16] = [0x21, 0x23, 0x96, 0xe4, 0x67, 0x22, 0xd3, 0x11, 0x8a, 0x4c, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
@@ -568,18 +571,44 @@ impl<F: Read + Seek> Store<F> {
         entries.into_iter().map(|(_, path)| self.object(&path)).collect()
     }
 
-    fn gain_operation_channels(&self, group: &Obj) -> Result<Option<u16>> {
+    fn operation_id<'a>(&self, group: &'a Obj) -> Result<&'a [u8]> {
         let (_, reference) =
-            group.props.get(&PID_OPERATION).filter(|(form, _)| *form == SF_WEAK_REF).ok_or_else(|| fail("missing gain operation reference"))?;
+            group.props.get(&PID_OPERATION).filter(|(form, _)| *form == SF_WEAK_REF).ok_or_else(|| fail("missing operation definition reference"))?;
         let index = usize::from(read_u16(reference, 0)?);
         if self.weakrefs.get(index).and_then(|path| path.last()) != Some(&PID_OPERATION_DEFINITIONS) {
-            return Err(fail("invalid gain operation reference"));
+            return Err(fail("invalid operation definition reference"));
         }
-        Ok(match reference.as_slice() {
-            [_, _, 0x01, 0x1b, 16, id @ ..] if id == MONO_GAIN => Some(1),
-            [_, _, 0x01, 0x1b, 16, id @ ..] if id == STEREO_GAIN => Some(2),
+        match reference.as_slice() {
+            [_, _, 0x01, 0x1b, 16, id @ ..] if id.len() == 16 => Ok(id),
+            _ => Err(fail("invalid operation definition ID")),
+        }
+    }
+
+    fn gain_operation_channels(&self, group: &Obj) -> Result<Option<u16>> {
+        Ok(match self.operation_id(group)? {
+            id if id == MONO_GAIN => Some(1),
+            id if id == STEREO_GAIN => Some(2),
             _ => None,
         })
+    }
+
+    fn check_linear_dissolve(&mut self, item: &Obj, len: i64) -> Result<()> {
+        let cut = item.i64(PID_TRANSITION_CUT_POINT, "transition cut point")?;
+        let group = self.strong(item, PID_TRANSITION_OPERATION, "transition operation")?;
+        if len <= 0
+            || !(0..=len).contains(&cut)
+            || !group.is(CLASS_OPERATION_GROUP)
+            || group.length()? != len
+            || self.operation_id(&group)? != MONO_AUDIO_DISSOLVE
+            || group.has(PID_OPERATION_INPUTS)
+            || group.has(PID_OPERATION_RENDERING)
+        {
+            return Err(fail("only standard audio dissolve transitions without rendered replacement are supported"));
+        }
+        if group.has(PID_OPERATION_PARAMETERS) {
+            self.check_linear_dissolve_curve(&group)?;
+        }
+        Ok(())
     }
 
     fn gain_parameters(&mut self, group: &Obj) -> Result<Vec<Obj>> {
@@ -1061,7 +1090,8 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         skipped_edit_text_bytes: 0,
         warnings: vec![
             "AAF subset: audio edits, supported clip gain and volume automation, and timeline markers.".into(),
-            "Fades, transitions, selectors and nested sequences are unsupported; encountered editorial structures fail.".into(),
+            "Standard linear audio dissolves are imported as editable crossfades. Other transitions, selectors and nested sequences are unsupported."
+                .into(),
         ],
     };
     let mut plan_tracks = Vec::new();
@@ -1109,77 +1139,12 @@ pub fn read_aaf_embedded<F: Read + Seek>(
                 fallback
             }
         };
-        let automation = b.store.track_volume(&seg, rr)?;
-        let seg = automation.as_ref().map_or(seg, |track| track.sequence.clone());
-        let items =
-            if seg.is(CLASS_SEQUENCE) { b.store.vector(&seg, PID_SEQUENCE_COMPONENTS, "sequence components", true)? } else { vec![seg.clone()] };
-        let mut cursor = 0i64;
-        let mut formats = Vec::new();
-        let mut clips = Vec::new();
-        for item in items {
-            count += 1;
-            if count > MAX_ITEMS {
-                return Err(fail("Too many components"));
-            }
-            let len = item.length()?;
-            if len < 0 {
-                return Err(fail("Negative component length"));
-            }
-            if item.is(CLASS_FILLER) {
-                cursor = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
-                continue;
-            }
-            let (item, sid, offset, gain_db, gain_channels) = b.resolve_edit(item, rr, len, &name)?;
-            let end = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
-            let start_time = Q::int(cursor).div(rr)?.plan()?;
-            let end_time = Q::int(end).div(rr)?.plan()?;
-            if b.report_missing_edit(&sid, plan_tracks.len(), &name, (start_time, end_time))? {
-                cursor = end;
-                continue;
-            }
-            let source = b.sources.iter().find(|s| s.key == sid).ok_or_else(|| fail("source missing"))?;
-            if gain_channels.is_some_and(|channels| channels != source.channels) {
-                return Err(fail("clip gain operation channel layout differs from its source"));
-            }
-            if !formats.contains(&source.channels) {
-                formats.push(source.channels);
-            }
-            let source_name = source.name.clone();
-            let clip_name = item
-                .bytes::<32>(PID_SOURCE_ID, "SourceID")
-                .ok()
-                .and_then(|id| b.mobs.get(&mob_urn(&id)))
-                .and_then(|m| m.string(PID_MOB_NAME))
-                .unwrap_or(source_name);
-            clips.push(ImportClip { name: clip_name, source: sid, start: start_time, end: end_time, offset: offset.plan()?, gain_db });
-            cursor = end;
+        let track = b.sound_track(seg, rr, name, plan_tracks.len(), &mut count)?;
+        volume_count += track.volume.len();
+        if volume_count > crate::volume::MAX_SOURCE_VOLUME_POINTS {
+            return Err(fail("too many track volume points"));
         }
-        if seg.is(CLASS_SEQUENCE) && seg.length()? != cursor {
-            return Err(fail("Sequence declared length differs from components"));
-        }
-        if formats.len() > 1 {
-            return Err(fail(format!("Mixed channel layouts in track: {name}")));
-        }
-        let channels = match formats.first() {
-            Some(c) => *c,
-            None => {
-                b.warnings.push(format!("Empty track {name}: mono layout assumed"));
-                1
-            }
-        };
-        let volume = if let Some(track) = automation {
-            if track.channels != channels && !clips.is_empty() {
-                return Err(fail("volume operation channel layout differs from its source"));
-            }
-            volume_count += track.points.len();
-            if volume_count > crate::volume::MAX_SOURCE_VOLUME_POINTS {
-                return Err(fail("too many track volume points"));
-            }
-            track.points
-        } else {
-            Vec::new()
-        };
-        plan_tracks.push(ImportTrack { name, channels, clips, volume });
+        plan_tracks.push(track);
     }
     let used: HashSet<_> = plan_tracks.iter().flat_map(|track| track.clips.iter().map(|clip| clip.source.as_str())).collect();
     b.sources.retain(|source| used.contains(source.key.as_str()));
@@ -1218,6 +1183,156 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         markers,
         skipped_edits: b.skipped_edits,
     })
+}
+
+impl<F: Read + Seek> Builder<'_, F> {
+    fn sound_track(&mut self, seg: Obj, rr: Q, name: String, track_index: usize, count: &mut usize) -> Result<ImportTrack> {
+        let automation = self.store.track_volume(&seg, rr)?;
+        let seg = automation.as_ref().map_or(seg, |track| track.sequence.clone());
+        let items =
+            if seg.is(CLASS_SEQUENCE) { self.store.vector(&seg, PID_SEQUENCE_COMPONENTS, "sequence components", true)? } else { vec![seg.clone()] };
+
+        let mut timing = DissolveCursor::default();
+        let mut formats = Vec::new();
+        let mut clips = Vec::new();
+        let mut crossfades = Vec::new();
+        for item in items {
+            *count += 1;
+            if *count > MAX_ITEMS {
+                return Err(fail("Too many components"));
+            }
+            let len = item.length()?;
+            let Some((start, end, transition)) = timing.enter(&mut self.store, &item, len)? else { continue };
+            let start_time = Q::int(start).div(rr)?.plan()?;
+            let end_time = Q::int(end).div(rr)?.plan()?;
+            let clip = self.audio_edit(item, rr, len, &name, track_index, (start_time, end_time))?;
+            let Some((clip, channels)) = clip else {
+                if transition.is_some() {
+                    self.missing_crossfade(&name);
+                }
+                timing.record(len, false);
+                continue;
+            };
+            if !formats.contains(&channels) {
+                formats.push(channels);
+            }
+            match transition {
+                Some(true) => crossfades.push(clips.len()),
+                Some(false) => self.missing_crossfade(&name),
+                None => {}
+            }
+            clips.push(clip);
+            timing.record(len, true);
+        }
+        timing.check_end(&seg)?;
+        if formats.len() > 1 {
+            return Err(fail(format!("Mixed channel layouts in track: {name}")));
+        }
+        let channels = match formats.first() {
+            Some(c) => *c,
+            None => {
+                self.warnings.push(format!("Empty track {name}: mono layout assumed"));
+                1
+            }
+        };
+        let volume = if let Some(track) = automation {
+            if track.channels != channels && !clips.is_empty() {
+                return Err(fail("volume operation channel layout differs from its source"));
+            }
+            track.points
+        } else {
+            Vec::new()
+        };
+        Ok(ImportTrack { name, channels, clips, crossfades, volume })
+    }
+
+    fn audio_edit(
+        &mut self,
+        item: Obj,
+        rate: Q,
+        len: i64,
+        name: &str,
+        track_index: usize,
+        range: (Rational, Rational),
+    ) -> Result<Option<(ImportClip, u16)>> {
+        let (item, sid, offset, gain_db, gain_channels) = self.resolve_edit(item, rate, len, name)?;
+        if self.report_missing_edit(&sid, track_index, name, range)? {
+            return Ok(None);
+        }
+        let source = self.sources.iter().find(|s| s.key == sid).ok_or_else(|| fail("source missing"))?;
+        if gain_channels.is_some_and(|channels| channels != source.channels) {
+            return Err(fail("clip gain operation channel layout differs from its source"));
+        }
+        let clip_name = item
+            .bytes::<32>(PID_SOURCE_ID, "SourceID")
+            .ok()
+            .and_then(|id| self.mobs.get(&mob_urn(&id)))
+            .and_then(|m| m.string(PID_MOB_NAME))
+            .unwrap_or_else(|| source.name.clone());
+        let (start, end) = range;
+        Ok(Some((ImportClip { name: clip_name, source: sid, start, end, offset: offset.plan()?, gain_db }, source.channels)))
+    }
+
+    fn missing_crossfade(&mut self, name: &str) {
+        self.warnings.push(format!("Skipped audio crossfade on {name} because adjacent media is missing"));
+    }
+}
+
+#[derive(Default)]
+struct DissolveCursor {
+    position: i64,
+    preceding: Option<(i64, bool)>,
+    pending: Option<(i64, bool)>,
+}
+
+impl DissolveCursor {
+    fn enter<F: Read + Seek>(&mut self, store: &mut Store<F>, item: &Obj, len: i64) -> Result<Option<(i64, i64, Option<bool>)>> {
+        if len < 0 {
+            return Err(fail("Negative component length"));
+        }
+        if item.is(CLASS_TRANSITION) {
+            store.check_linear_dissolve(item, len)?;
+            let Some((previous_len, retained)) = self.preceding.take() else {
+                return Err(fail("audio transition requires a preceding source edit"));
+            };
+            if len >= previous_len {
+                return Err(fail("audio transition is longer than its preceding edit"));
+            }
+            self.pending = Some((len, retained));
+            self.position = self.position.checked_sub(len).ok_or_else(|| fail("length overflow"))?;
+            return Ok(None);
+        }
+        let start = self.position;
+        let end = start.checked_add(len).ok_or_else(|| fail("length overflow"))?;
+        self.position = end;
+        if item.is(CLASS_FILLER) {
+            if self.pending.is_some() {
+                return Err(fail("audio transition requires a following source edit"));
+            }
+            self.preceding = None;
+            return Ok(None);
+        }
+        let overlap = match self.pending.take() {
+            Some((overlap, _)) if overlap >= len => return Err(fail("audio transition is longer than its following edit")),
+            Some((_, retained)) => Some(retained),
+            None => None,
+        };
+        Ok(Some((start, end, overlap)))
+    }
+
+    fn record(&mut self, len: i64, retained: bool) {
+        self.preceding = Some((len, retained));
+    }
+
+    fn check_end(self, sequence: &Obj) -> Result<()> {
+        if self.pending.is_some() {
+            return Err(fail("audio transition requires a following source edit"));
+        }
+        if sequence.is(CLASS_SEQUENCE) && sequence.length()? != self.position {
+            return Err(fail("Sequence declared length differs from components"));
+        }
+        Ok(())
+    }
 }
 
 fn comp_markers<F: Read + Seek>(b: &mut Builder<'_, F>, slot: &Obj, markers: &mut Vec<ImportMarker>) -> Result<()> {
