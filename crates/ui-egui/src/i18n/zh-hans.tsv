@@ -325,6 +325,18 @@
 	MIDI Operations Window	MIDI 操作窗口
 	MIDI Real-Time Properties	MIDI 实时属性
 	MIDI Studio...	MIDI 工作室...
+	Open Score in Notation App...	在记谱应用中打开乐谱...
+	Open Score in Notation App	在记谱应用中打开乐谱
+	Choose Notation App…	选择记谱应用…
+	MusicXML File	MusicXML 文件
+	Score Parts	乐谱声部
+	Open in Notation App	在记谱应用中打开
+	Choose a notation app.	请选择记谱应用。
+	Choose an absolute MusicXML path.	请选择 MusicXML 的绝对路径。
+	Notation app handoff is unavailable.	无法使用记谱应用打开功能。
+	Could not open score in notation app: {}	无法在记谱应用中打开乐谱：{}
+	MusicXML saved to {}. {}	MusicXML 已保存到 {}。{}
+	Opened score in notation app: {}	已在记谱应用中打开乐谱：{}
 	Export MIDI Studio...	导出 MIDI 工作室...
 	Import MIDI Studio...	导入 MIDI 工作室...
 	MIDI — Export MIDI Studio	MIDI — 导出 MIDI 工作室

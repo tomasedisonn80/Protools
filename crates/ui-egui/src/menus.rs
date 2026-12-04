@@ -99,6 +99,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.bounce_dialog", "Bounce Mix…", "", None),
     ("ui.set", "Set UI State", "", None),
     ("ui.save_logs", "Save Logs", "", None),
+    ("ui.open_score_handoff", "Open Score in Notation App...", "File > Export > Open Score in Notation App...", None),
     ("ui.recent.remove", "Remove Recent Session", "", None),
     ("ui.save_session_template", "Save Session Template in Category", "", None),
     ("ui.session_import_profile", "Session Import Profile", "", None),
@@ -825,6 +826,14 @@ pub(crate) fn commit_precision_menu(app: &mut SoundApp, ui: &mut egui::Ui, track
 
 /// Menu-style invocation: may open a dialog.
 pub fn invoke_menu(app: &mut SoundApp, id: &str, path: &str) {
+    if id == "ui.open_score_handoff" {
+        if app.services.launch_notation_companion.is_some() {
+            app.dialogs.open_score_handoff(&app.engine, app.notation_companion.clone());
+        } else {
+            app.ui.status = crate::localization::text("Notation app handoff is unavailable.").into();
+        }
+        return;
+    }
     if id == "file.import_aaf" || path == "File > Import > Session Data..." {
         let _ = crate::aaf_import::command(app, &json!({}));
         return;

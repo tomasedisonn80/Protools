@@ -359,6 +359,9 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::io::save_session(&mut tmp, &path)?;
             Ok(json!({"path": path}))
         }),
+        cmd!(noundo "file.prepare_score_handoff", "Prepare MusicXML for Handoff", [], None, "{path, tracks?}", always, |e, p| {
+            write_score(e, p, "file.prepare_score_handoff", false)
+        }),
         cmd!(noundo "file.export_sibelius", "MusicXML...", ["File", "Export"], None, "{path, tracks?} — MIDI tracks as MusicXML (.musicxml)", always, |e, p| {
             write_score(e, p, "file.export_sibelius", false)
         }),
@@ -1398,9 +1401,14 @@ fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> 
     };
     let path = match str_param(p, "path") {
         Some(p) => p.to_string(),
+        None if id == "file.prepare_score_handoff" => return Err(bad(id, "`path` is required")),
         None => std::env::temp_dir().join(format!("{}.{ext}", crate::io::sanitize_name(&setup.title))).to_string_lossy().to_string(),
     };
-    crate::io::write_file(&path, text.as_bytes())?;
+    if id == "file.prepare_score_handoff" && !cfg!(target_arch = "wasm32") {
+        crate::io::write_new_session_file(std::path::Path::new(&path), text.as_bytes())?;
+    } else {
+        crate::io::write_file(&path, text.as_bytes())?;
+    }
     let measures = parts.iter().map(|p| p.measures.len()).max().unwrap_or(0);
     Ok(json!({"path": path, "parts": parts.len(), "measures": measures}))
 }

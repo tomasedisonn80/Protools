@@ -117,6 +117,11 @@ retain their absolute time when written at the session rate.
 
 ## MIDI and notation
 
+**File › Export › Open Score in Notation App** writes the checked score parts
+to a new MusicXML file in the chosen location and opens it in the application
+selected in the dialog. SoundCraft keeps the MusicXML at that location. The app
+choice is remembered until SoundCraft closes.
+
 **Setup › MIDI › MIDI Studio** saves named MIDI input profiles with their port
 names and channel assignments. Choose a profile in a MIDI or Instrument track's
 input menu. Editing a profile updates the tracks that still use its binding.

@@ -42,6 +42,7 @@ mod midi_patch;
 mod midi_program;
 mod missing_audio;
 mod recording_recovery;
+mod score_handoff;
 mod session_credits;
 mod session_import_matches;
 pub(crate) mod session_import_profiles;
@@ -112,6 +113,7 @@ pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
     MidiPatch(midi_patch::MidiPatchPicker),
     MidiProgram(midi_program::MidiProgramForm),
+    ScoreHandoff(score_handoff::ScoreHandoff),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
@@ -620,12 +622,17 @@ impl Dialogs {
         self.set(Dialog::MissingPlugins { plugins, path: folder.join(filename).to_string_lossy().into_owned() });
     }
 
+    pub(crate) fn open_score_handoff(&mut self, engine: &Engine, application: Option<std::path::PathBuf>) {
+        self.set(Dialog::ScoreHandoff(score_handoff::ScoreHandoff::new(engine, application)));
+    }
+
     /// Returns the stable UI identifier of the currently open dialog.
     pub fn open_name(&self) -> Option<&'static str> {
         self.open.as_ref().map(|d| match d {
             Dialog::NewTracks(_) => "new_tracks",
             Dialog::MidiPatch(_) => "midi_patch_names",
             Dialog::MidiProgram(_) => "midi_program_output",
+            Dialog::ScoreHandoff(_) => "score_handoff",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::DeleteFolderTracks(_) => "delete_folder_tracks",
             Dialog::NewSession { .. } => "new_session",
@@ -1916,6 +1923,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::Session { .. } => "Session Setup",
         Dialog::MidiPatch(_) => "MIDI Patch Names",
         Dialog::MidiProgram(_) => "MIDI Program Output",
+        Dialog::ScoreHandoff(_) => "Open Score in Notation App",
         Dialog::Loop { .. } => "Clip Looping",
         Dialog::ScoreSetup { .. } => "Score Setup",
         Dialog::SaveChanges { then } if then.0 == "session.revert" => "Revert to Saved",
@@ -1945,6 +1953,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::MidiPatch(picker) => (keep, action) = picker.form(app, ui, enter),
                 Dialog::MidiProgram(program) => (keep, action) = program.form(app, ui, enter),
+                Dialog::ScoreHandoff(form) => keep = form.form(app, ui, enter),
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
                 }

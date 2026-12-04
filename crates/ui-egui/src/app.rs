@@ -53,6 +53,7 @@ impl SoundApp {
             renderer_punch: Vec::new(),
             recorder_failed: false,
             midi_inputs: None,
+            notation_companion: None,
             midi_activity: Default::default(),
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,

@@ -89,6 +89,7 @@ mod session_lifecycle;
 mod session_report;
 mod session_view_focus;
 mod shared_controls;
+mod score_handoff;
 mod shortcuts;
 mod side_lists_access;
 mod side_lists_text;
