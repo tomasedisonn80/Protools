@@ -78,7 +78,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             let path = parameter_path(params, "cache_root", "shared_project.validate_cache_root")?;
             let root = existing_dir(&path, true)?;
             let probe = OwnedDirectory::private(&root, ".soundcraft-cache-check")?;
-            std::fs::remove_dir(&probe.path).map_err(|why| error(&probe.path, why))?;
+            io::remove_dir_checked(&probe.path).map_err(|why| error(&probe.path, why))?;
             Ok(json!({"cache_root": leaf_path(&root)?}))
         }),
         cmd!(query "shared_project.cache_entries", "Cached Shared Projects", [], None, "{cache_root}", available, |_, params| {

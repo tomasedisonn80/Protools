@@ -650,6 +650,12 @@ fn file_identity(info: &Metadata) -> (u64, u64, i64, i64) {
     (info.dev(), info.ino(), info.ctime(), info.ctime_nsec())
 }
 
+/// Release an individually owned empty directory inside the write scope.
+pub(crate) fn remove_dir_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::remove_dir(path)
+}
+
 pub(crate) fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
     let fail = |error: io::Error| EngineError::Io(format!("{}: {error}", path.display()));
