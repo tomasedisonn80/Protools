@@ -867,6 +867,73 @@ fn renderer_monitor_trim_and_downmix_change_device_pcm_without_changing_authored
 }
 
 #[test]
+fn binaural_headphones_render_distinct_directions_without_altering_the_authored_mix() {
+    use soundcraft_model::{
+        ChannelFormat, Clip, SourceAudio, SourceId, Speaker, TrackKind,
+        object_presentation::{ObjectPresentation, SpeakerZone},
+        renderer_monitor::{Downmix, Profile},
+    };
+    let mut session = Session::default();
+    let format = ChannelFormat::Surround71;
+    session.outputs[0].format = format;
+    let track = session.add_track(TrackKind::Audio, format, Some("Directional test impulses"));
+    let mut pcm = vec![vec![0.0; 1024]; format.channels()];
+    for (speaker, position) in [(Speaker::L, 60), (Speaker::Rrs, 300), (Speaker::C, 540)] {
+        let channel = format.speakers().iter().position(|&channel| channel == speaker).unwrap();
+        pcm[channel][position] = 0.4;
+    }
+    session.pool.insert(SourceId(9), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm })));
+    let clip = Clip::audio(session.new_clip_id(), "Directional test impulses", SourceId(9), 0, 0, 1024);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let object = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Authored object"));
+    let presentation = ObjectPresentation { zone: SpeakerZone::Overhead, extent: 0.2 };
+    session.edit.set_flag(&format!("object.{object}"), true);
+    presentation.store(&mut session.edit, object);
+
+    let span = Range::new(0, 1024);
+    let authored = soundcraft_mix::render_range(&session, span, 256);
+    let profile = Profile { downmix: Downmix::Binaural, ..Profile::default() };
+    profile.store(&mut session.edit);
+    assert!(Profile::is_stored(&session.edit));
+    assert_eq!(Profile::read(&session.edit), profile);
+    assert_eq!(ObjectPresentation::read(&session.edit, object), presentation);
+    assert_eq!(soundcraft_mix::render_range(&session, span, 256), authored);
+
+    let (tx, rx) = channel();
+    let mut audio = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(session), 48_000.0, channel().0);
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut device = [0.0; 1536];
+    // Make both interaural arrivals span ordinary callback boundaries.
+    for block in device.chunks_mut(2 * 71) {
+        audio.fill(block, 2);
+    }
+    let at = |frame: usize, ear: usize| device[2 * frame + ear];
+    assert!(at(60, 0) > 0.2 && at(60, 1) == 0.0);
+    assert!((61..75).all(|frame| at(frame, 1) == 0.0));
+    assert!((75..83).any(|frame| at(frame, 1) > 0.025));
+    assert!(at(300, 1) > 0.12 && at(300, 0) == 0.0);
+    assert!((301..315).all(|frame| at(frame, 0) == 0.0));
+    assert!((315..325).any(|frame| at(frame, 0) > 0.01));
+    assert!(at(301, 1) > 0.015, "rear coloration sustains after the impulse");
+    assert!(at(540, 0) > 0.2 && (at(540, 0) - at(540, 1)).abs() < 1e-6);
+
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut speaker_output = [0.0; 8 * 256];
+    audio.fill(&mut speaker_output, 8);
+    for (index, frame) in speaker_output.chunks_exact(8).enumerate() {
+        assert_eq!(frame, &authored.iter().map(|channel| channel[index]).collect::<Vec<_>>());
+    }
+
+    // A locate discards any impulse still on the way to the opposite ear.
+    tx.send(Cmd::Play { from: 60, end: None, looped: None }).unwrap();
+    audio.fill(&mut [0.0; 2], 2);
+    tx.send(Cmd::Locate(700)).unwrap();
+    let mut after_locate = [9.0; 128];
+    audio.fill(&mut after_locate, 2);
+    assert!(after_locate.iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
 fn renderer_monitor_device_and_bus_bounce_share_the_master_filter_and_fader() {
     use soundcraft_model::{ChannelFormat, Clip, Insert, Route, SourceAudio, SourceId, TrackKind, renderer_inputs, renderer_monitor};
     let mut s = soundcraft_model::Session::default();

@@ -8,6 +8,7 @@ mod presets;
 fn mode_label(mode: Downmix) -> &'static str {
     text(match mode {
         Downmix::Itu => "ITU Stereo",
+        Downmix::Binaural => "Binaural Headphones",
         Downmix::FrontPair => "Front Left and Right",
     })
 }
@@ -51,7 +52,7 @@ pub(super) fn controls(app: &mut SoundApp, ui: &mut Ui) {
             ComboBox::from_id_salt("renderer downmix")
                 .selected_text(mode_label(proposed.downmix))
                 .show_ui(ui, |ui| {
-                    for mode in [Downmix::Itu, Downmix::FrontPair] {
+                    for mode in [Downmix::Itu, Downmix::FrontPair, Downmix::Binaural] {
                         ui.selectable_value(&mut proposed.downmix, mode, mode_label(mode));
                     }
                 })
@@ -115,6 +116,31 @@ mod tests {
         h.get_by_role_and_label(egui::Role::Button, "Bounce Monitor Feed…").click_accesskit();
         h.run_steps(3);
         assert!(matches!(h.state().dialogs.open, Some(crate::dialogs::Dialog::Bounce { source: Some(bus), .. }) if bus == feed));
+    }
+
+    #[test]
+    fn renderer_headphone_downmix_is_available_in_the_monitor_and_persists_on_reopen() {
+        let app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1_000.0, 750.0))
+            .build_ui_state(|ui, app| controls(app, ui), app);
+        h.run_steps(2);
+        h.get_by_label("Monitor Trim and Downmix").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Stereo Downmix").click();
+        h.run_steps(4);
+        h.get_by_label("Binaural Headphones").click_accesskit();
+        h.run_steps(4);
+        assert_eq!(Profile::read(&h.state().engine.session().edit).downmix, Downmix::Binaural);
+        let location = tempfile::tempdir().unwrap();
+        let path = location.path().join("Headphones.soundcraft");
+        let app = h.state_mut();
+        app.run("session.save", json!({"path":path})).unwrap();
+        app.run("session.new", json!({"name":"Another project"})).unwrap();
+        assert_eq!(Profile::read(&app.engine.session().edit).downmix, Downmix::Itu);
+        app.run("session.open", json!({"path":path})).unwrap();
+        assert_eq!(Profile::read(&app.engine.session().edit).downmix, Downmix::Binaural);
     }
 
     #[test]

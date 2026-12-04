@@ -319,6 +319,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Beats and Subdivisions" => "显示拍点及细分",
         "Beds {beds} · Objects {objects}" => "声床 {beds} · 对象 {objects}",
         "Big Counter" => "大计数器",
+        "Binaural Headphones" => "双耳耳机监听",
         "Bit Depth" => "位深",
         "Bit depth" => "位深",
         "Blank Room" => "空白房间",

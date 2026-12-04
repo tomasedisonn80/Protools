@@ -63,6 +63,7 @@ pub use callback::AudioHealth;
 pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 
 mod audition;
+mod binaural;
 mod callback;
 mod loudness;
 pub use loudness::{LoudnessHistory, LoudnessPoint, LoudnessReading};

@@ -263,6 +263,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "New Sessions" => "Novas sessões",
         "Stereo Downmix" => "Redução para estéreo",
         "ITU Stereo" => "Estéreo ITU",
+        "Binaural Headphones" => "Fones de ouvido binaurais",
         "Front Left and Right" => "Frontal esquerdo e direito",
         "Output Trim" => "Ajuste de saída",
         "Center Trim" => "Ajuste do centro",
