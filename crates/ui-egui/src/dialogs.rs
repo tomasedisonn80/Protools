@@ -1827,24 +1827,18 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::RenameTrack { id, name } => {
                     name_field(ui, name);
-                    if buttons(ui, "OK", enter) {
-                        action = Some(("track.rename".into(), json!({"track": id.0, "name": name})));
-                    }
+                    action = buttons(ui, "OK", enter).then(|| ("track.rename".into(), json!({"track": id.0, "name": name})));
                 }
                 Dialog::EditAlternatePlaylist { track, index, original, rename } => {
                     action = alternate_playlist_form(ui, *track, *index, original, rename.as_mut(), enter);
                 }
                 Dialog::RenameClip { id, name } => {
                     name_field(ui, name);
-                    if buttons(ui, "OK", enter) {
-                        action = Some(("clip.rename".into(), json!({"clip": id.0, "name": name})));
-                    }
+                    action = buttons(ui, "OK", enter).then(|| ("clip.rename".into(), json!({"clip": id.0, "name": name})));
                 }
                 Dialog::CaptureClip { name } => {
                     name_field(ui, name);
-                    if buttons(ui, "Capture", enter) {
-                        action = Some(("clip.capture".into(), json!({"name": name})));
-                    }
+                    action = buttons(ui, "Capture", enter).then(|| ("clip.capture".into(), json!({"name": name})));
                 }
                 Dialog::BatchTrackRename(rename) => {
                     action = rename.show(app.engine.session(), ui, enter).map(|params| ("track.rename_batch".into(), params));
@@ -1857,9 +1851,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::RenameMarker { id, name } => {
                     name_field(ui, name);
-                    if buttons(ui, "OK", enter) {
-                        action = Some(("markers.edit".into(), json!({"id": id.0, "rename": name})));
-                    }
+                    action = buttons(ui, "OK", enter).then(|| ("markers.edit".into(), json!({"id": id.0, "rename": name})));
                 }
                 Dialog::ClearClips { clips, sources, message } => {
                     ui.set_max_width(340.0);
