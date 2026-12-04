@@ -55,11 +55,16 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
-fn track_note(e: &Engine, command: &str, p: &Value) -> Result<(TrackId, u8)> {
+pub(super) fn drum_track(e: &Engine, command: &str, p: &Value) -> Result<TrackId> {
     let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
     if insert(e, track).is_none() {
         return Err(bad(command, "The selected track needs Drum Synth."));
     }
+    Ok(track)
+}
+
+fn track_note(e: &Engine, command: &str, p: &Value) -> Result<(TrackId, u8)> {
+    let track = drum_track(e, command, p)?;
     let note =
         p.get("note").and_then(Value::as_u64).filter(|note| *note <= 127).ok_or_else(|| bad(command, "MIDI note must be between 0 and 127."))?;
     Ok((track, note as u8))

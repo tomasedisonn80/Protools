@@ -506,6 +506,9 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         // `level = -12 dB` sounds the same as `level = -6 dB`.
         if let Some(ins) = &t.instrument {
             apply_params(&mut inst, ins, t, INSTRUMENT_SLOT, pos, &s.edit);
+            if !live.monitor_only {
+                super::drum_pattern::schedule(s, ins, inst.plugin.as_mut(), pos, frames);
+            }
         }
         inst.plugin.set_transport(transport);
         update_expression_mode(s, t, strip, &mut inst);

@@ -257,3 +257,83 @@ fn round_robin_repeats_slot_order_and_restarts_after_mixer_reset() {
     cycle_hit(&mut mix, &mut pcm, 1);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Create two short, original PCM pulses, one per output channel, for exact onset measurement.
+fn pattern_kit(root: &Path) -> (Harness<'static, SoundApp>, TrackId) {
+    let (mut harness, track) = kit([]);
+    for (note, channel) in [(36, 0), (38, 1)] {
+        let path = root.join(format!("Pulse {note}.wav"));
+        let mut channels = vec![vec![0.0; 32]; 2];
+        channels[channel][..8].fill(0.75);
+        let buffer = AudioBuffer { sample_rate: 48_000, channels };
+        let options = EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int16);
+        std::fs::write(&path, craft_audio::encode(&buffer, &options).unwrap()).unwrap();
+        harness.state_mut().engine.execute("mix.drum_pad_load", &json!({"track":track,"note":note,"path":path})).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+    harness.run_steps(2);
+    harness.get_by_label("Step Sequencer").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Add Pattern Lane").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Pattern MIDI Note").set_value_accesskit(38.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Add Pattern Lane").click();
+    harness.run_steps(2);
+    (harness, track)
+}
+
+fn pattern_onsets(mix: &mut MixEngine, session: &Session, start: i64, end: i64, block: usize) -> [Vec<i64>; 2] {
+    let mut output = vec![vec![0.0; block]; 2];
+    let mut onsets = [Vec::new(), Vec::new()];
+    let mut sounding = [false; 2];
+    let mut position = start;
+    while position < end {
+        let count = block.min((end - position) as usize);
+        mix.render(session, position, count, &mut output);
+        for (channel, pcm) in output.iter().enumerate() {
+            for (offset, &sample) in pcm[..count].iter().enumerate() {
+                let active = sample.abs() > 0.05;
+                if active && !sounding[channel] {
+                    onsets[channel].push(position + offset as i64);
+                }
+                sounding[channel] = active;
+            }
+        }
+        position += count as i64;
+    }
+    onsets
+}
+
+#[test]
+fn drum_step_pattern_uses_host_positions_across_block_sizes_stop_and_locate() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-step-pattern").unwrap();
+    let (mut harness, _) = pattern_kit(&root);
+    for (step, note) in [(1, 36), (4, 36), (3, 38), (5, 38)] {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    harness.state_mut().engine.session_mut().tempo.set_tempo(0, 123.0).unwrap();
+    let path = root.join("Step kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    let session = reopened.session();
+
+    let sample = |step| (f64::from(step) * 48_000.0 * 60.0 / (123.0 * 4.0)).round() as i64;
+    let end = sample(19);
+    let expected = [[0, 3, 16], [2, 4, 18]].map(|steps| steps.into_iter().map(sample).collect::<Vec<_>>());
+    for block in [127, 1_021] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        assert_eq!(pattern_onsets(&mut mix, session, 0, end, block), expected);
+        mix.reset();
+        mix.monitor_only = true;
+        assert_eq!(pattern_onsets(&mut mix, session, sample(3) - 11, sample(4) + 8, block), [Vec::<i64>::new(), Vec::<i64>::new()]);
+        mix.monitor_only = false;
+        let start = sample(3) + 13;
+        assert_eq!(pattern_onsets(&mut mix, session, start, sample(5), block), [Vec::<i64>::new(), vec![sample(4)]]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

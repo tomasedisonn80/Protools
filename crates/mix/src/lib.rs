@@ -62,6 +62,7 @@ mod automation;
 mod clip_filters;
 mod clips;
 mod console;
+mod drum_pattern;
 mod drum_samples;
 mod instances;
 mod key_alignment;

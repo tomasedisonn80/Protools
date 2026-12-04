@@ -2526,3 +2526,11 @@ automation	trim	微调
 	{name} · {rating}	{name} · {rating}
 	{} stars	{} 星
 	Stable timecode before play (frames)	播放前的稳定时间码（帧）
+	Step Sequencer	步进音序器
+	Play Step Pattern	播放步进节奏
+	Pattern MIDI Note	节奏 MIDI 音符
+	Add Pattern Lane	添加节奏行
+	Remove Lane	移除节奏行
+	Remove Lane for Pad {note}	移除鼓垫 {note} 的节奏行
+	Step {step} for Pad {note}	鼓垫 {note} 的第 {step} 步
+	Edit Drum Step Pattern	编辑鼓组步进节奏
