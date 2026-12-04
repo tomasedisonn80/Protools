@@ -112,6 +112,13 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
             }
         }
     }
+    if let Some(Gesture::RenderMidiClip { clip, landing: Some((track, start)), .. }) = &app.gesture
+        && let Some((_, clip)) = s.find_clip(*clip)
+        && let Some((_, row)) = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0)
+    {
+        let ghost = Rect::from_min_max(pos2(x_of(s, tl, *start), row[1] + 1.0), pos2(x_of(s, tl, start.saturating_add(clip.length)), row[3] - 1.0));
+        painter.rect_stroke(ghost, 2.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
+    }
     if let Some(Gesture::MidiClip { track, from, to }) = &app.gesture
         && let Some(r) = midi_clip_span(s, *track, *from, *to)
         && let Some((_, row)) = app.edit_layout.rows.iter().find(|(i, _)| *i == track.0)

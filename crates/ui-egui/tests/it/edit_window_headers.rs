@@ -486,6 +486,67 @@ fn track_commit_precision_menu_writes_the_requested_file_header() {
 }
 
 #[test]
+fn alt_drag_prints_one_midi_clip_onto_an_audio_lane_and_keeps_the_source() {
+    use soundcraft_model::{ChannelFormat, Clip, Insert, Session, TrackKind};
+
+    let mut session = Session::default();
+    let instrument = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Instrument"));
+    let print = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Print"));
+    let id = session.new_clip_id();
+    let sequence = soundcraft_midi::Sequence {
+        notes: vec![soundcraft_midi::Note { start: 0, length: 480, pitch: 64, velocity: 100, release_velocity: 64, channel: 0 }],
+        ..soundcraft_midi::Sequence::default()
+    };
+    let clip = Clip::midi(id, "Original cue", 0, 24_000, sequence);
+    let track = session.track_mut(instrument).unwrap();
+    track.instrument = Some(Insert::new("subtractive_synth"));
+    track.playlist_mut().unwrap().clips.push(clip.clone());
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("edit.tool", json!({"tool": "grabber"})).unwrap();
+    app.run("edit.mode", json!({"mode": "slip"})).unwrap();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    for _ in 0..6 {
+        step(&mut h);
+    }
+    let layout = &h.state().edit_layout;
+    let y = |track: TrackId| {
+        let (_, row) = layout.rows.iter().find(|(id, _)| *id == track.0).unwrap();
+        (row[1] + row[3]) * 0.5
+    };
+    let from = pos2(layout.timeline[0] + 16.0, y(instrument));
+    let to = pos2(from.x + 96.0, y(print));
+    for event in [
+        Event::ModifiersChanged(ALT),
+        Event::PointerMoved(from),
+        Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: ALT },
+        Event::PointerMoved(to),
+    ] {
+        h.state_mut().synthetic.push(event);
+        step(&mut h);
+    }
+    assert!(matches!(h.state().gesture, Some(Gesture::RenderMidiClip { clip, .. }) if clip == id));
+    h.state_mut().synthetic.push(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: ALT });
+    for _ in 0..4 {
+        step(&mut h);
+    }
+    let s = h.state().engine.session();
+    assert_eq!(s.find_clip(id).unwrap().1, &clip);
+    let [audio] = s.track(print).unwrap().clips() else { panic!("drop did not print one audio clip") };
+    assert!(audio.start > 0);
+    assert_eq!(audio.length, clip.length);
+    let pcm = &s.pool.get(audio.source().unwrap()).unwrap().buffer.channels;
+    assert!(pcm.iter().flatten().any(|sample| sample.abs() > 0.01));
+}
+
+#[test]
 fn offline_delay_reverse_control_renders_a_leading_echo() {
     use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
 

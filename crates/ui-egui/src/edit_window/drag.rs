@@ -136,7 +136,7 @@ fn prepare_pointer_drag(app: &mut SoundApp, ctx: &egui::Context, s: &Session, tl
         app.cancel_scrub();
         return None;
     }
-    if stretching && cancel_preview {
+    if (stretching && cancel_preview) || (cancel_pointer && matches!(app.gesture, Some(Gesture::RenderMidiClip { .. }))) {
         app.gesture = None;
         return None;
     }
@@ -188,6 +188,10 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
             }
             let plan = drag_plan(ctx, &s, app.engine.revision, clips, (*from_track, *tt), *grab_at);
             *delta = move_delta(&plan, &s, *from_track, at - *grab_at, ctx.input(|i| i.modifiers.command));
+        }
+        Some(Gesture::RenderMidiClip { clip, offset, landing }) => {
+            *landing = midi_render_landing(&s, *clip, *offset, to_track, at, flip);
+            ctx.set_cursor_icon(if landing.is_some() { egui::CursorIcon::Copy } else { egui::CursorIcon::NotAllowed });
         }
         Some(Gesture::TrimStart { clip, to, audition, .. }) => {
             let next = trim_drag_snap(&s, *clip, at, true, flip);
@@ -279,7 +283,7 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
         let _ = app.run("edit.select", params);
     }
     let out = p - inside;
-    if out != egui::Vec2::ZERO && matches!(app.gesture, Some(Gesture::Select { .. } | Gesture::MoveClips { .. })) {
+    if out != egui::Vec2::ZERO && matches!(app.gesture, Some(Gesture::Select { .. } | Gesture::MoveClips { .. } | Gesture::RenderMidiClip { .. })) {
         let k = 12.0 * ctx.input(|i| i.stable_dt).min(0.1);
         if out.x != 0.0 {
             let _ = app.engine.execute("view.scroll", &json!({"by_px": out.x * k}));
@@ -330,6 +334,15 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip:
             }
         }
         Some(Gesture::MoveClips { clips, delta, from_track, to_track, .. }) => drop_clips(app, clips, delta, from_track, to_track),
+        Some(Gesture::RenderMidiClip { clip, offset, .. }) => {
+            if let Some(p) = p.filter(|point| tl.contains(*point)) {
+                let track = nearest_track(&app.edit_layout.rows, p.y);
+                let at = sample_at(s, tl, p.x);
+                if let Some((track, at)) = midi_render_landing(s, clip, offset, track, at, flip) {
+                    let _ = app.run("clip.render_midi", json!({"clip": clip, "track": track, "at": at}));
+                }
+            }
+        }
         Some(Gesture::Fade { clip, fade_in, to, .. }) => {
             let to = p.map_or(to, |p| sample_at(s, tl, p.x).max(0));
             if let Some(fade) = s.find_clip(clip).and_then(|(_, c)| fade_drag_preview(c, fade_in, to)) {
@@ -527,6 +540,17 @@ fn drop_clips(app: &mut SoundApp, clips: Vec<ClipId>, delta: Samples, from: Trac
     let s = app.engine.session();
     let spot = Spot::clips(s, grabbed_first(s, &clips, from), (to != from).then_some(to), delta);
     spot_or_run(app, spot);
+}
+
+fn midi_render_landing(s: &Session, id: ClipId, offset: Samples, track: Option<TrackId>, at: Samples, flip: bool) -> Option<(TrackId, Samples)> {
+    let (source, clip) = s.find_clip(id)?;
+    let target = s.track(track?)?;
+    let format = soundcraft_engine::cmd::midi_render_format(s, clip, source)?;
+    if target.kind != soundcraft_model::TrackKind::Audio || target.inactive || target.frozen || target.format != format {
+        return None;
+    }
+    let at = drag_snap(s, at.saturating_sub(offset).max(0), flip).max(0);
+    Some((target.id, at))
 }
 
 fn trim_clip(app: &mut SoundApp, clip: ClipId, to: Samples, start: bool) {

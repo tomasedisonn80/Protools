@@ -7,10 +7,20 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 
 pub(super) mod loop_fades;
+pub(super) mod midi_render;
 mod rename_batch;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(
+            "clip.render_midi",
+            "Render MIDI Clip to Audio",
+            [],
+            None,
+            "{clip: MIDI clip ID, track: destination audio track, at: position}",
+            always,
+            midi_render::render
+        ),
         cmd!("clip.edit_lock", "Edit Lock/Unlock", ["Clip"], Some("Cmd+L"), "{clips?}", has_selection, |e, p| flag(
             e,
             p,

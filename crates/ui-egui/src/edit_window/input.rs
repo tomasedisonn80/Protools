@@ -324,6 +324,9 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
         app.gesture = match eff {
             Tool::Selector | Tool::Smart => Some(Gesture::Select { track: track.id, anchor: snap(s, at_origin), tracks: vec![track.id] }),
             Tool::Grabber => hit.as_ref().map(|c| {
+                if mods.alt && soundcraft_engine::cmd::midi_render_format(s, c, track.id).is_some() {
+                    return Gesture::RenderMidiClip { clip: c.id, offset: at_origin - c.start, landing: None };
+                }
                 let clips = if s.edit.selected_clips.contains(&c.id) { s.edit.selected_clips.clone() } else { vec![c.id] };
                 Gesture::MoveClips { clips, grab_at: at_origin, delta: 0, from_track: track.id, to_track: track.id }
             }),
@@ -532,6 +535,9 @@ pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, l
             _ => egui::CursorIcon::Default,
         };
         ui.ctx().set_cursor_icon(icon);
+        if eff == Tool::Grabber && hits.hit.as_ref().is_some_and(|clip| soundcraft_engine::cmd::midi_render_format(&s, clip, track.id).is_some()) {
+            egui::Tooltip::for_widget(&resp).show(|ui| ui.label(crate::localization::text("Alt-drag to an audio track to render a copy")));
+        }
     }
     let fade_corner = fade_corner_at(&inp, &hits);
     let curve_handle = hits.curve_handle;

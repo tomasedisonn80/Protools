@@ -1057,3 +1057,60 @@ fn track_commit_writes_chosen_pcm_precision_and_preserves_float_headroom_after_r
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn render_midi_clip_isolates_one_instrument_region_and_keeps_the_notes_editable() {
+    use soundcraft_midi::{Note, Sequence};
+
+    let rate = SampleRate::new(8_000).unwrap();
+    let mut session = Session::new("Original MIDI rendering fixture", rate);
+    let instrument = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Synth"));
+    let target = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Print"));
+    let wrong = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Wrong layout"));
+    let selected = session.new_clip_id();
+    let unrelated = session.new_clip_id();
+    let sequence = |pitch| Sequence {
+        notes: vec![Note { start: 0, length: 480, pitch, velocity: 100, release_velocity: 64, channel: 0 }],
+        ..Sequence::default()
+    };
+    let clip = Clip::midi(selected, "Passage", 4_000, 4_000, sequence(60));
+    let source = session.track_mut(instrument).unwrap();
+    source.instrument = Some(Insert::new("subtractive_synth"));
+    source.mixer.inserts[0] = Some(Insert::new("invert"));
+    source.playlist_mut().unwrap().clips = vec![clip.clone(), Clip::midi(unrelated, "Other phrase", 4_512, 4_000, sequence(71))];
+    let mut isolated = session.clone();
+    isolated.track_mut(instrument).unwrap().playlist_mut().unwrap().clips.retain(|clip| clip.id == selected);
+    let last = soundcraft_model::INSERT_SLOTS - 1;
+    let expected = soundcraft_mix::render_track_insert_prefix(&isolated, instrument, clip.range(), last).unwrap();
+    let both = soundcraft_mix::render_track_insert_prefix(&session, instrument, clip.range(), last).unwrap();
+    assert!(expected.iter().flatten().any(|pcm| pcm.abs() > 0.01));
+    assert!(both.iter().flatten().zip(expected.iter().flatten()).any(|(both, one)| (both - one).abs() > 0.01));
+    let mut engine = Engine::new(session);
+    let before = engine.session_arc();
+    let count = engine.undo_history().len();
+    assert!(engine.execute("clip.render_midi", &json!({"clip": selected, "track": wrong, "at": 2_000})).is_err());
+    assert_eq!(engine.session(), before.as_ref());
+    assert_eq!(engine.undo_history().len(), count);
+
+    let printed = engine.execute("clip.render_midi", &json!({"clip": selected, "track": target, "at": 2_000})).unwrap();
+    let printed = soundcraft_model::ClipId(printed["clip"].as_u64().unwrap());
+    let rendered = engine.session().find_clip(printed).unwrap().1;
+    assert_eq!((rendered.start, rendered.length), (2_000, clip.length));
+    assert_eq!(engine.session().track(instrument), before.track(instrument));
+    assert_audio_eq(&committed_audio(&engine, target).channels, &expected);
+    assert_eq!(engine.undo_history().len(), count + 1);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+    assert!(engine.redo());
+
+    let temp = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-midi-copy").unwrap();
+    let doc = temp.join("Rendered MIDI.scraft");
+    io::save_session(&mut engine, doc.to_str().unwrap()).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, doc.to_str().unwrap()).unwrap().is_empty());
+    assert_eq!(reopened.session().find_clip(selected).unwrap().1, &clip);
+    assert_audio_eq(&committed_audio(&reopened, target).channels, &expected);
+    let midi = reopened.execute("midi.notes", &json!({"clip": selected})).unwrap();
+    assert_eq!(midi["notes"][0]["pitch"], 60);
+    std::fs::remove_dir_all(temp).unwrap();
+}

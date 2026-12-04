@@ -106,6 +106,7 @@ pub use bounce_sources::{
     BounceBatch, BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, bounce_batch_job, delivery_reports,
     supports_companion_mp3, usable_bounce_source_names,
 };
+pub use clip::midi_render::midi_render_format;
 pub use file::{bounce_job, movie_bounce_job};
 pub use track::frozen_track_ids;
 pub use track_bounce::track_bounce_job;

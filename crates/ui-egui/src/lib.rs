@@ -450,6 +450,7 @@ pub struct MeterDisplay {
 pub enum Gesture {
     Select { track: TrackId, anchor: Samples, tracks: Vec<TrackId> },
     MoveClips { clips: Vec<soundcraft_model::ClipId>, grab_at: Samples, delta: Samples, from_track: TrackId, to_track: TrackId },
+    RenderMidiClip { clip: soundcraft_model::ClipId, offset: Samples, landing: Option<(TrackId, Samples)> },
     TrimStart { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
     TrimEnd { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
     StretchEdge { clip: soundcraft_model::ClipId, start: bool, to: Samples },
