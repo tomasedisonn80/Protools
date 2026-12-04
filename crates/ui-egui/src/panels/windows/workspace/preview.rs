@@ -1,7 +1,7 @@
 use super::{files::WorkspaceFiles, inspection::Inspector};
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
-use soundcraft_engine::io::decode_workspace_preview;
+use soundcraft_engine::io::{can_preview_split_stereo, decode_workspace_preview, decode_workspace_split_preview};
 use soundcraft_playback::Player;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +21,7 @@ pub(crate) struct WorkspacePreview {
     playing: Option<PathBuf>,
     error: Option<String>,
     inspection: Inspector,
+    selected_channel_only: bool,
 }
 
 struct Request {
@@ -28,6 +29,7 @@ struct Request {
     start_seconds: f64,
     device_rate: u32,
     roots: Option<Arc<AutomationRoots>>,
+    split_stereo: bool,
 }
 
 struct Worker {
@@ -49,6 +51,7 @@ impl WorkspacePreview {
             self.stop(player);
             folder.clone_into(&mut self.folder);
             self.selected = None;
+            self.selected_channel_only = false;
             self.files.clear_selection();
         }
     }
@@ -58,7 +61,11 @@ impl WorkspacePreview {
     }
 
     pub(super) fn select_file(&mut self, path: &Path, toggle: bool) {
-        self.selected = self.files.select(path, toggle).map(Path::to_owned);
+        let picked = self.files.select(path, toggle);
+        if picked != self.selected.as_deref() {
+            self.selected_channel_only = false;
+        }
+        self.selected = picked.map(Path::to_owned);
         self.error = None;
     }
 
@@ -86,8 +93,14 @@ impl WorkspacePreview {
     pub(super) fn play(&mut self, player: &Player) {
         let Some(path) = self.selected.clone() else { return };
         self.stop(Some(player));
-        self.pending =
-            Some(Request { path, start_seconds: self.inspection.start_seconds(), device_rate: player.device_rate, roots: file_access::current() });
+        let split_stereo = !self.selected_channel_only && can_preview_split_stereo(&path);
+        self.pending = Some(Request {
+            path,
+            start_seconds: self.inspection.start_seconds(),
+            device_rate: player.device_rate,
+            roots: file_access::current(),
+            split_stereo,
+        });
     }
 
     fn loading(&self) -> bool {
@@ -106,6 +119,11 @@ impl WorkspacePreview {
                     .on_disabled_hover_text(text("Select an audio file and enable an audio output device."));
                 if ui.add_enabled(self.loading() || self.playing.is_some(), egui::Button::new(text("Stop Preview"))).clicked() {
                     self.stop(player);
+                }
+                if self.selected.as_deref().is_some_and(can_preview_split_stereo) {
+                    ui.menu_button(text("Preview Options"), |ui| {
+                        ui.checkbox(&mut self.selected_channel_only, text("Preview Selected Channel Only"));
+                    });
                 }
                 if self.loading() {
                     ui.label(text("Preparing preview…"));
@@ -182,13 +200,17 @@ fn is_audio(path: &Path) -> bool {
 }
 
 fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { path, start_seconds, device_rate, roots } = request;
+    let Request { path, start_seconds, device_rate, roots, split_stereo } = request;
     let file = path.clone();
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (send, result) = channel();
     std::thread::Builder::new().name("workspace-preview".into()).spawn(move || {
-        let decode = || decode_workspace_preview(&file, || stop.load(Ordering::Relaxed)).map_err(|error| error.to_string());
+        let decode = || {
+            let canceled = || stop.load(Ordering::Relaxed);
+            if split_stereo { decode_workspace_split_preview(&file, canceled) } else { decode_workspace_preview(&file, canceled) }
+                .map_err(|error| error.to_string())
+        };
         let decoded = match roots.as_ref() {
             Some(roots) => file_access::confine(Some(roots), decode),
             None => file_access::unconfined(decode),

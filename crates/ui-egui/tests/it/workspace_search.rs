@@ -1414,6 +1414,68 @@ fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
 }
 
 #[test]
+fn workspace_previews_split_stereo_in_channel_order_and_can_audition_just_the_selection() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_playback::Player;
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Split-Preview").unwrap();
+    let fixture = [("Ambience.L.wav", 48_000, 0.375), ("Ambience.R.wav", 48_000, -0.25), ("Room.L.wav", 44_100, 0.5), ("Room.R.wav", 48_000, -0.125)]
+        .map(|(name, sample_rate, level)| {
+            let audio = craft_audio::AudioBuffer { sample_rate, channels: vec![vec![level; 9_600]] };
+            let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+            let path = library.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            (path, bytes)
+        });
+    let scope = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = browse_workspace(&library);
+        let doc = h.state().engine.session_arc();
+        let (player, mut render) = Player::callback_fixture(doc.clone());
+        h.state_mut().player = Some(player);
+        let select = |h: &mut Harness<'_, SoundApp>, name: &str| {
+            h.get_by_label(&format!("🔊 {name}")).click_accesskit();
+            h.run_steps(3);
+        };
+        let mut audition = |h: &mut Harness<'_, SoundApp>, name: &str| {
+            h.get_by_role_and_label(Role::Button, "Play Preview").click_accesskit();
+            h.run_steps(3);
+            wait_for_workspace(h, |h| h.query_by_label(&format!("Previewing {name}")).is_some());
+            let mut samples = [0.0; 512];
+            render(&mut samples);
+            [samples[256], samples[257]]
+        };
+        select(&mut h, "Ambience.R.wav");
+        let [left, right] = audition(&mut h, "Ambience.R.wav");
+        assert!((left - 0.375).abs() < 0.001 && (right + 0.25).abs() < 0.001);
+
+        h.get_by_label("Preview Options").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Preview Selected Channel Only").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        let [left, right] = audition(&mut h, "Ambience.R.wav");
+        assert!(left < -0.15 && (left - right).abs() < 0.001);
+
+        select(&mut h, "Room.R.wav");
+        let [left, right] = audition(&mut h, "Room.R.wav");
+        assert!(left < -0.08 && (left - right).abs() < 0.001, "a different sample rate should leave the selection in mono");
+        select(&mut h, "Ambience.L.wav");
+        let [left, right] = audition(&mut h, "Ambience.L.wav");
+        assert!((left - 0.375).abs() < 0.001 && (right + 0.25).abs() < 0.001);
+        assert!(std::sync::Arc::ptr_eq(&doc, &h.state().engine.session_arc()));
+        assert_eq!(h.state().engine.transport.position, 0);
+    });
+    for (path, expected) in fixture {
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+    }
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
 fn workspace_auditions_after_the_first_waveform_transient_without_moving_project_transport() {
     use soundcraft_playback::Player;
 
