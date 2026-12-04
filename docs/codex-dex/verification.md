@@ -1,18 +1,18 @@
 # Codex-Dex Linux verification
 
-Candidate `4836976f` has Linux regression evidence for **492** of the [1,000 inventoried workflows](parity.md).
-**508** inventory entries remain open.
+Candidate `fd04771c` has Linux regression evidence for **511** of the [1,000 inventoried workflows](parity.md).
+**489** inventory entries remain open.
 
-This checkpoint adds 25 workflows. Linux tests on `a120ae7a` passed 33 distinct acceptance cases and
-seven regression checks. The complete engine unit suite passed all 696 tests. The new cases cover
-MIDI file and clip workflows, mixer automation, named window configurations, Workspace search with
-offline libraries, movie delivery and track freeze. Strict Clippy passed on `4836976f` after
-reorganizing command feedback and preserving the same handler behavior.
+This checkpoint adds 19 workflows. Linux tests on `a60daff1` passed 23 acceptance cases and five
+regression checks. Both localization checks passed after adding the catalog relink confirmation to the
+Portuguese and Simplified Chinese catalogs at `3789ea06`. The scoped file-access test and strict Clippy
+also passed. The new cases cover WAV import and tagged loops, shared-source clip groups, MIDI and AAF
+interchange, Workspace catalogs, and H.264 movie delivery.
 
-The native Linux desktop and CLI at `2b68c3e2` passed a playtest under Xvfb. It reopened 11 tracks, verified
+The native Linux desktop and CLI at `1b7f1dd2` passed a playtest under Xvfb. It reopened 11 tracks, verified
 both arrangements of the native Edit and Mix windows with Transport visible, and exported 48 kHz WAV
-and MP3. FFmpeg independently checked the exports. Tests use generated audio, video, and MIDI, and
-some input and timing tests use a simulated device.
+and MP3. FFmpeg independently checked the exports. Tests use generated audio, video, and MIDI, and some
+input tests use simulated devices.
 
 | Inventory ID | Workflow | Passing Linux regression |
 | --- | --- | --- |
@@ -45,6 +45,7 @@ some input and timing tests use a simulated device.
 | DX-037 | Start a MIDI take on the first incoming note | `a_desktop_midi_take_waits_and_places_the_triggering_note_on_the_insertion` |
 | DX-038 | Add MIDI to existing material in Merge mode | `a_desktop_midi_take_overdubs_or_replaces_the_original_note_using_the_transport_mode` |
 | DX-039 | Keep separate MIDI takes from successive recording loop passes | `a_desktop_midi_loop_take_keeps_each_round_on_its_own_playlist` · `loop_rounds_are_selectable_takes_with_their_own_notes_and_timing` · `multiple_loop_wraps_in_one_callback_are_all_delivered_to_the_take` |
+| DX-040 | Apply one MIDI playback timing offset across the session | `global_midi_playback_offset_adds_to_two_track_offsets_without_moving_audio_or_clips` · `global_midi_playback_offset_applies_a_signed_sample_value` |
 | DX-044 | See when video playback misses a frame | `a_slow_video_presenter_counts_expired_frames_and_clears_with_the_keyboard_or_on_play` |
 | DX-045 | Read field-recorder metadata in a source listing | `polyphonic_wave_production_tags_survive_portable_session_reopen` · `invalid_ixml_does_not_block_decoding_the_wave` · `clip_list_shows_saved_field_recorder_tags_from_a_polyphonic_wave` |
 | DX-046 | Replace a guide clip with the matched source channel | `selects_the_matching_take_and_replaces_its_channel_at_the_original_edit_clock` · `omits_recordings_without_a_clock_or_without_the_full_synchronized_edit` · `guide_dialog_returns_the_explicit_recording_and_named_channel` |
@@ -76,6 +77,7 @@ some input and timing tests use a simulated device.
 | DX-087 | Edit a clip directly in an alternate playlist lane | `dragging_a_clip_within_its_alternate_lane_keeps_the_comp_and_survives_reopen` |
 | DX-088 | Filter alternate playlist lanes to takes that intersect the edit selection | `alternate_lanes_can_follow_the_current_edit_range_without_editing_contents` |
 | DX-101 | Recall favorite media folders | `workspace_favorite_folders_survive_restart_and_an_unavailable_favorite` |
+| DX-102 | Build a media catalog combining files from multiple roots | `workspace_catalog_round_trips_references_from_two_roots_and_removes_only_the_entry` |
 | DX-104 | Filter media by technical properties | `workspace_combines_audio_properties_and_reports_unknown_metadata_separately` · `the_workspace_combines_stereo_and_sample_rate_and_labels_unavailable_metadata` |
 | DX-107 | Inspect a waveform in the browser before opening the asset | `workspace_draws_different_waveforms_and_reloads_a_replaced_file` |
 | DX-109 | Search selected roots for missing session audio | `missing_audio_search_finds_nested_candidates_only_in_chosen_roots_and_reports_unresolved` |
@@ -171,6 +173,7 @@ some input and timing tests use a simulated device.
 | DX-297 | Commit only the selected time range | `commit_selection_preserves_its_project_position_and_wet_preceding_context` |
 | DX-298 | Choose what happens to the source track after a commit | `commit_source_disposition_preserves_requested_visibility_and_identical_generated_pcm` |
 | DX-299 | Commit the insert chain only through a chosen slot | `commit_through_insert_bakes_only_the_prefix_with_live_suffix_at_its_original_slot` |
+| DX-301 | Choose the precision used for track-render files | `track_commit_writes_chosen_pcm_precision_and_preserves_float_headroom_after_reopen` · `track_commit_precision_menu_writes_the_requested_file_header` |
 | DX-302 | Freeze a track to cache its processed audio and release insert work | `full_freeze_replaces_insert_work_and_reopens_with_the_same_signal` · `instrument_freeze_keeps_midi_and_insert_automation` |
 | DX-303 | Freeze through a selected insert and keep later effects live | `freeze_through_first_insert_keeps_later_insert_live_and_preserves_its_edits` · `a_filled_insert_menu_freezes_through_that_slot_and_keeps_the_next_insert_editable` |
 | DX-304 | Block edits that would invalidate a freeze until it is safely released | `frozen_cache_rejects_baked_edits_but_allows_live_faders_later_inserts_and_unrelated_clips` |
@@ -197,13 +200,20 @@ some input and timing tests use a simulated device.
 | DX-325 | Organize tracks using a basic folder that preserves their routing | `a_basic_folder_preserves_the_members_routes_and_mix_through_collapse` |
 | DX-326 | Choose whether to keep or remove a folder's tracks when deleting it | `deleting_folder_members_removes_each_descendant_once_and_keeps_siblings` · `folder_delete_menu_can_keep_members_delete_the_subtree_or_cancel` |
 | DX-327 | Display when each undoable edit was created | `undo_and_redo_preserve_original_history_times` · `showing_history_timestamps_changes_only_the_panel_preference` |
+| DX-328 | Choose sample-rate conversion quality when importing audio | `audio_import_resampling_modes_preserve_duration_and_reject_out_of_band_audio` |
+| DX-330 | Adopt an imported loop's declared tempo when starting a session | `audio_import_adopts_declared_loop_tempo_only_when_chosen_for_an_empty_session` |
+| DX-331 | Conform a tempo-tagged loop to the session while importing | `audio_import_conforms_a_tagged_two_bar_loop_and_leaves_the_one_shot_unchanged` |
+| DX-335 | Export clip range definitions that reference existing media | `clip_group_dialog_can_reopen_two_ranges_that_share_an_existing_media_file` |
 | DX-336 | Split a format-0 MIDI file into tracks by channel on import | `midi_import_dialog_splits_format_zero_notes_and_controllers_by_channel` |
 | DX-337 | Choose dedicated MIDI tracks as the import destination | `midi_import_dialog_creates_a_plain_midi_track_without_loading_an_instrument` |
 | DX-338 | Import MIDI as reusable clips without creating tracks | `midi_import_can_reopen_a_clip_list_phrase_and_place_it_at_the_destination_tempo` |
 | DX-339 | Import a MIDI file's key signatures independently of its tempo map | `midi_import_dialog_maps_key_changes_at_project_tempo_when_tempo_import_is_disabled` |
+| DX-340 | Import marker events from a Standard MIDI File into an unmarked session | `midi_import_dialog_keeps_named_markers_at_their_musical_positions` |
 | DX-341 | Export a single MIDI stream in Standard MIDI File format 0 | `midi_export_can_deliver_a_single_stream_with_tempo_and_both_channels` |
 | DX-342 | Bring selected marker rulers across in session import | `session_data_imports_only_the_chosen_marker_ruler_at_the_requested_offset` |
 | DX-343 | Preserve a selected folder hierarchy when importing session tracks | `session_import_remaps_nested_folders_without_reusing_an_existing_summing_bus` |
+| DX-344 | Import linked split-channel AAF sources into one coherent clip | `aaf_import_dialog_assembles_ordered_linked_mono_legs_at_the_same_clip_sample` |
+| DX-345 | Export an AAF with embedded media suitable for transfer without sidecars | `aaf_export_dialog_embeds_reusable_source_audio_and_leaves_no_sidecars` |
 | DX-348 | Choose the main picture track without reordering tracks | `choosing_the_lower_main_picture_track_changes_the_preview_without_reordering_lanes` |
 | DX-349 | Import picture without automatically creating an audio track | `video_import_dialog_uses_the_chosen_track_and_audio_setting` |
 | DX-350 | Extract a movie clip's audio at its current edit position | `extracted_movie_audio_uses_the_current_picture_offset_range_and_requested_track` · `extracting_from_the_video_clip_menu_creates_audio_at_the_trimmed_edit` |
@@ -291,6 +301,7 @@ some input and timing tests use a simulated device.
 | DX-579 | Quantize MIDI input during an ordinary recording pass | `ordinary_midi_recording_quantizes_only_when_input_quantize_is_enabled` · `input_quantize_dialog_controls_the_ordinary_midi_recording_path` |
 | DX-580 | Set how MIDI controllers release during merge recording | `a_latched_desktop_controller_take_keeps_the_physical_pedal_up_and_stops_overwriting_at_stop` · `midi_controller_overdub_preserves_the_performed_release_and_schedules_the_selected_policy` |
 | DX-581 | Fit newly recorded MIDI clips to bar boundaries without shifting notes | `bar_fitted_midi_takes_preserve_the_performance_across_a_meter_change` · `fitting_does_not_overwrite_material_before_the_recording_pass` · `fit_midi_recordings_to_bars_is_a_checked_session_option` |
+| DX-583 | Distinguish incoming MIDI activity from MIDI track playback activity | `edit_toolbar_distinguishes_live_input_from_native_midi_clip_playback` |
 | DX-584 | Identify played chords in a live MIDI input display | `edit_toolbar_tracks_routed_keys_and_updates_its_chord_as_notes_change` |
 | DX-585 | Play and record live notes from the computer keyboard | `computer_keys_monitor_and_record_until_key_up_or_window_blur` · `computer_keyboard_keeps_its_route_across_device_rescans` |
 | DX-590 | Set a default note-on velocity for manual note insertion | `each_pencil_note_uses_the_current_insertion_velocity` |
@@ -347,6 +358,8 @@ some input and timing tests use a simulated device.
 | DX-652 | Directly adjust center-channel contribution from the surround panner | `surround_center_control_switches_to_phantom_center_and_survives_reopen` |
 | DX-653 | Adjust a track's LFE send level from the surround controls | `surround_lfe_control_only_changes_its_channel_and_is_hidden_without_lfe` |
 | DX-663 | Move or duplicate an insert across tracks with state and automation intact | `an_automated_insert_copies_independently_and_moves_with_identical_playback_and_one_undo` |
+| DX-664 | Retarget an open plugin editor to a different track or insert | `a_plugin_editor_retargets_in_place_and_edits_only_its_new_slot` |
+| DX-667 | Copy a plugin settings snapshot directly to a compatible instance | `copied_plugin_settings_replay_on_another_instance_without_changing_its_curve_or_route` |
 | DX-668 | Recall a saved preset from the insert selector | `populated_slot_recalls_named_user_and_session_presets_without_opening_editor` |
 | DX-676 | Open an AAF sequence directly from Workspace | `workspace_opens_a_generated_aaf_in_session_data_and_cancel_keeps_the_project` |
 | DX-677 | Create a folder in the current Workspace location | `workspace_creates_and_opens_a_named_folder_and_preserves_a_conflicting_folder` |
@@ -357,6 +370,9 @@ some input and timing tests use a simulated device.
 | DX-684 | Combine text terms with either-match and all-match semantics | `workspace_combines_filename_terms_using_any_or_all_within_the_selected_folder` |
 | DX-685 | Match text within a chosen media metadata field using explicit operators | `workspace_applies_author_prefix_and_comment_exclusion_independently_of_filenames` |
 | DX-686 | Find previously indexed assets while their media volume is offline | `workspace_searches_two_persisted_libraries_while_one_is_disconnected_and_recovers_its_rows` |
+| DX-687 | Mark individual media assets as favorites within a library | `workspace_favorites_filter_survives_restart_and_reacts_to_removing_a_file` |
+| DX-688 | Create and rearrange folders inside a catalog independently of source media | `workspace_reopens_nested_catalog_folders_and_moves_references_without_moving_media` |
+| DX-689 | Relink a moved source directly from its catalog entry | `workspace_relinks_a_moved_catalog_asset_in_place_and_previews_its_new_path` |
 | DX-691 | Reuse browser waveform data for read-only files across restarts | `workspace_reuses_read_only_file_peaks_after_restart_and_invalidates_them_on_edit` |
 | DX-692 | Analyze a library audio file for native tempo before importing it | `workspace_estimates_loop_tempo_keeps_one_shots_in_seconds_and_clears_analysis` |
 | DX-693 | Start auditioning from a point within the browser waveform | `workspace_auditions_after_the_first_waveform_transient_without_moving_project_transport` |
@@ -390,7 +406,9 @@ some input and timing tests use a simulated device.
 | DX-793 | Include several ordered audio mixes as separate streams in one movie | `ordered_movie_mixes_have_independent_content_and_the_same_picture_duration` · `bounce_movie_dialog_keeps_the_user_order_of_audio_mixes` |
 | DX-794 | Export an audio-only MOV from the movie bounce workflow | `audio_only_mov_uses_the_requested_mix_and_keeps_exact_sample_bounds` · `bounce_movie_dialog_can_exclude_existing_picture_and_keep_the_sample_range` |
 | DX-795 | Pass through eligible compressed picture while replacing its sound | `source_picture_preserves_compressed_packets_and_rejects_a_trimmed_range` · `bounce_movie_dialog_offers_source_packets_and_visible_timecode_as_distinct_choices` |
+| DX-796 | Transcode bounced picture using a chosen supported codec and bitrate mode | `h264_quality_and_bitrate_targets_preserve_frame_order_and_audio_sync` · `bounce_movie_dialog_selects_h264_and_a_target_picture_bitrate` |
 | DX-797 | Burn session timecode into bounced picture frames | `burn_timecode_draws_the_start_and_last_labels_only_into_enabled_picture` · `bounce_movie_dialog_offers_source_packets_and_visible_timecode_as_distinct_choices` |
+| DX-798 | Encode movie delivery using the configured video color space | `rec709_delivery_signals_and_converts_black_and_white_to_the_selected_range` · `bounce_movie_dialog_signals_the_chosen_rec709_range` |
 | DX-799 | Produce a companion MP3 alongside a lossless master in one bounce | `companion_mp3_encodes_the_same_render_and_reports_publication_independently` · `the_bounce_dialog_delivers_a_lossless_master_and_its_companion_mp3` |
 | DX-845 | Keep track timebase, input and solo-safe state after Commit | `commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_inserts_twice` · `commit_menu_retains_tick_timebase_input_and_solo_safe` |
 | DX-846 | Extend or merge committed clips based on actual insert tails | `commit_merges_bridging_tails_and_captures_the_full_reported_insert_chain` |
@@ -400,6 +418,7 @@ some input and timing tests use a simulated device.
 | DX-852 | Freeze an auxiliary track from its routed audio | `auxiliary_freeze_caches_routed_impulses_and_insert_tails_with_live_mix_alignment` |
 | DX-853 | Freeze or unfreeze eligible tracks by type across the session | `freeze_by_type_processes_only_eligible_tracks_and_reverses_as_one_transaction` · `track_menu_freezes_the_selected_type_and_shows_the_session_count` |
 | DX-854 | Choose whether track-file bounce includes volume and pan automation | `track_bounce_can_include_or_omit_live_volume_and_pan_automation` · `track_menu_bounce_browses_and_exports_without_committing_a_track` |
+| DX-855 | Record an internal submix on an audio track while riding its source faders | `mixer_bus_recording_captures_the_submix_and_a_live_source_fader_ride` |
 | DX-856 | Open Bounce Mix from a routing selector with its source already selected | `routing_selectors_bounce_their_assigned_buses` |
 | DX-857 | Deliver a single summed mono bounce from a multichannel source | `mono_bounce_sums_both_stereo_channels_into_one_file` |
 | DX-860 | Default a bounce location to a named folder relative to the saved session | `saved_default_bounce_folder_follows_the_project_after_a_move` · `bounce_dialog_recalls_a_default_subfolder_from_the_moved_session` |
