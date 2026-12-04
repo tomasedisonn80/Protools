@@ -264,7 +264,10 @@ mod tests {
         }
         let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
             .with_size(egui::vec2(1400.0, 1000.0))
             .build_ui_state(|ui, app| super::super::content(app, ui), app);
         let mut mix = soundcraft_mix::MixEngine::new(48_000.0, 256);

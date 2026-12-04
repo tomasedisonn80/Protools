@@ -331,6 +331,20 @@ pub fn bypassed_manual_delays(edit: &EditState) -> impl Iterator<Item = TrackId>
 
 const INACTIVE_OUTPUT_PREFIX: &str = "mix.output.inactive.";
 pub const INACTIVE_INPUT_PREFIX: &str = "mix.input.inactive.";
+pub const SURROUND_LFE_ONLY_PREFIX: &str = "mix.surround.lfe_only.";
+
+pub fn surround_lfe_only_flag(track: TrackId) -> String {
+    format!("{SURROUND_LFE_ONLY_PREFIX}{track}")
+}
+
+/// Tracks that add an LFE feed while retaining the original stereo-to-layout pan.
+pub fn surround_lfe_only_tracks(edit: &EditState) -> impl Iterator<Item = TrackId> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags
+        .range::<str, _>((Included(SURROUND_LFE_ONLY_PREFIX), Unbounded))
+        .map_while(|key| key.strip_prefix(SURROUND_LFE_ONLY_PREFIX))
+        .filter_map(|id| id.parse().ok().map(TrackId))
+}
 
 pub fn inactive_input_flag(track: TrackId) -> String {
     format!("{INACTIVE_INPUT_PREFIX}{track}")

@@ -103,6 +103,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 key.starts_with(soundcraft_model::AUTOMATION_WRITE_SAFE_PREFIX)
                     || key.starts_with(soundcraft_model::clip_gain::BYPASS_PREFIX)
                     || key.starts_with(soundcraft_model::INACTIVE_INPUT_PREFIX)
+                    || key.starts_with(soundcraft_model::SURROUND_LFE_ONLY_PREFIX)
             }).cloned());
             let source_timestamps: Vec<_> = s.edit.values.iter().filter(|(key, _)| key.starts_with(soundcraft_model::source_timestamp::USER_TIMESTAMP_PREFIX)).map(|(key, value)| (key.clone(), *value)).collect();
             let pan_depth = soundcraft_model::stereo_pan_depth(&s.edit);

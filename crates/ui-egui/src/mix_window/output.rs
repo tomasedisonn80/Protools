@@ -222,6 +222,7 @@ mod tests {
     fn floating_surround_position_changes_the_target_pcm_and_mixer_strip() {
         let _palette = crate::theme::lock_test_palette();
         let (mut h, target, other) = surround_fixture();
+        type_surround_level(&mut h, "Center contribution for Surround fixture, Output window", "100");
         let original_other = kick_mixer(&h, other);
         let before = surround_frame(h.state());
         let panner = h.get_by_label("Surround position for Surround fixture, Output window").rect();
@@ -248,6 +249,7 @@ mod tests {
     fn surround_center_control_switches_to_phantom_center_and_survives_reopen() {
         let _palette = crate::theme::lock_test_palette();
         let (mut h, target, _) = surround_fixture();
+        type_surround_level(&mut h, "Center contribution for Surround fixture, Output window", "100");
         let before = surround_frame(h.state());
         type_surround_level(&mut h, "Center contribution for Surround fixture, Output window", "0");
         let after = surround_frame(h.state());

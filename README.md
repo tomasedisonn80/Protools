@@ -273,17 +273,15 @@ and layering checks and the WebAssembly build.
 
 Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
 The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence and
-acceptance check. Linux regression evidence covers **371 workflows**, including
-technical media filters, Spot to saved timestamps, external media collection, and independent
-early-reflection and late-tail reverb controls.
-**629 inventory entries remain open.** [Linux verification](docs/codex-dex/verification.md)
+acceptance check. Linux regression evidence covers **405 workflows**, including MIDI Thru and first-note
+recording controls, a separate volume trim pass, convolution reverb, active-playlist session copies,
+and picture import to a chosen track. **595 inventory entries remain open.**
+[Linux verification](docs/codex-dex/verification.md)
 
-The native Linux desktop and CLI passed a smoke test at `7580b179` that opened and edited a generated session,
-reopened its 11 tracks and rendered a two-second 48 kHz WAV. A separate desktop test resized the
-session overview while keeping the horizontal timeline scale fixed. The latest desktop recording
-test captured two independent input channels to separate configured folders and reopened both takes.
-A native mixer playtest changed the pre-fader mode of Send B independently and verified Undo.
-The repaired Linux UI passed 565 unit tests and 416 integration tests.
+The native Linux desktop and CLI at `0865dc41` passed a playtest that opened and edited a generated
+session, reopened its 11 tracks, and exported 48 kHz WAV and MP3. The follow-up `ce38d663` passed
+focused desktop and audio checks for shared input assignments, surround positioning, center contribution
+and LFE level. The full desktop regression run continues.
 
 ### Codex-Dex downloads
 
@@ -299,7 +297,7 @@ CLI bundles were independently verified as x86_64 and ARM64, respectively. The m
 signing and are unnotarized. GitHub reported a capacity limit for native Apple Silicon runners.
 [Windows x86 workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Intel macOS workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Apple Silicon packaging workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320028) · [Native Apple Silicon runner attempt](https://github.com/tomasedisonn80/Protools/actions/runs/47219129160)
 
-Packaging for the latest verified source uses commit `12af9656`.
+An earlier packaging run used commit `12af9656`.
 [Windows and native macOS jobs](https://github.com/tomasedisonn80/Protools/actions/runs/47227615131) · [Apple Silicon cross-build job](https://github.com/tomasedisonn80/Protools/actions/runs/47227615124)
 
 ## Status and roadmap
