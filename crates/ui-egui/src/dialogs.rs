@@ -208,6 +208,7 @@ pub enum Dialog {
         path: String,
         format: EncodeFormat,
         sample_rate: Option<u32>,
+        precision: ClipExportPrecision,
     },
     RenameTrack {
         id: TrackId,
@@ -1239,12 +1240,19 @@ fn bounce_file_row(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, for
     });
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClipExportPrecision {
+    depth: BitDepthSetting,
+    dither: bool,
+}
+
 fn export_clips_form(
     app: &mut SoundApp,
     ui: &mut egui::Ui,
     path: &mut String,
     format: &mut EncodeFormat,
     rate: &mut Option<u32>,
+    precision: &mut ClipExportPrecision,
     enter: bool,
 ) -> Option<Value> {
     ui.horizontal(|ui| {
@@ -1261,13 +1269,39 @@ fn export_clips_form(
     });
     encode_format_form(ui, format);
     let valid_rate = output_rate_form(ui, app.engine.session().sample_rate, *format, rate);
+    let pcm = !format.is_lossy();
+    let effective = pcm.then(|| clip_precision_form(ui, *format, precision));
     buttons_enabled(ui, "Export", enter, valid_rate && !path.trim().is_empty()).then(|| {
         let mut params = json!({"dir": path, "format": format.extension()});
         if let Some(rate) = *rate {
             params["sample_rate"] = json!(rate);
         }
+        if let Some((depth, dither)) = effective {
+            params["bit_depth"] = json!(session_depth_arg(depth));
+            params["dither"] = json!(dither);
+        }
         params
     })
+}
+
+fn clip_precision_form(ui: &mut egui::Ui, format: EncodeFormat, precision: &mut ClipExportPrecision) -> (BitDepthSetting, bool) {
+    let float = matches!(format, EncodeFormat::Wav | EncodeFormat::Aiff);
+    let mut depth = if !float && precision.depth == BitDepthSetting::Float32 { BitDepthSetting::Int24 } else { precision.depth };
+    egui::ComboBox::from_label(crate::localization::text("Bit depth")).selected_text(crate::localization::text(session_depth_label(depth))).show_ui(
+        ui,
+        |ui| {
+            for choice in [BitDepthSetting::Int16, BitDepthSetting::Int24, BitDepthSetting::Float32] {
+                if (float || choice != BitDepthSetting::Float32)
+                    && ui.selectable_value(&mut depth, choice, crate::localization::text(session_depth_label(choice))).clicked()
+                {
+                    precision.depth = choice;
+                }
+            }
+        },
+    );
+    let integer = depth != BitDepthSetting::Float32;
+    ui.add_enabled_ui(integer, |ui| crate::widgets::checkbox(ui, &mut precision.dither, crate::localization::text("Dither (TPDF)")));
+    (depth, integer && precision.dither)
 }
 
 fn encode_format_form(ui: &mut egui::Ui, format: &mut EncodeFormat) {
@@ -1890,8 +1924,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 dialog @ Dialog::BounceMovie { .. } => {
                     action = movie_bounce_form(app, ui, dialog, enter);
                 }
-                Dialog::ExportClips { path, format, sample_rate } => {
-                    action = export_clips_form(app, ui, path, format, sample_rate, enter).map(|params| ("file.export_clips".into(), params));
+                Dialog::ExportClips { path, format, sample_rate, precision } => {
+                    action =
+                        export_clips_form(app, ui, path, format, sample_rate, precision, enter).map(|params| ("file.export_clips".into(), params));
                 }
                 Dialog::RenameTrack { id, name } => {
                     name_field(ui, name);

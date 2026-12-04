@@ -24,7 +24,7 @@ impl CommitPrecision {
         }
     }
 
-    pub(super) fn bit_depth(self) -> BitDepth {
+    pub(crate) fn bit_depth(self) -> BitDepth {
         match self {
             Self::Int16 => BitDepth::Int16,
             Self::Int24 => BitDepth::Int24,

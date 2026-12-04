@@ -39,6 +39,8 @@ The desktop Open Session dialog can open a safe-named copy in a new recovery fol
 
 ## Audio
 
+**Export Clips as Files** can write 16-bit or 24-bit integer WAV, AIFF and FLAC, or 32-bit float WAV and AIFF. The default is 24-bit WAV with dither off. Enable **Dither (TPDF)** for integer outputs when reducing precision.
+
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
 | WAV / BWF (PCM 16/24/32, float 32), `bext` | native | ✅ | ✅ | Native reader/writer, TPDF dither option; Float32 retains finite headroom (#791); also 8-bit and float 64 read. An empty data chunk followed by metadata reads as no audio; an unfinalised recording's audio is still read (#466). WAV bounces (mix and stems) carry a `bext` TimeReference: the session's timecode start plus the bounce start (#1296). |

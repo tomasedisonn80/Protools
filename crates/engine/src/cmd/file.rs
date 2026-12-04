@@ -302,7 +302,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             export_session_text
         ),
-        cmd!(noundo "file.export_clips", "Export Clips as Files...", [], Some("Cmd+Shift+K"), "{dir, clips?, format?: wav, sample_rate?: session_rate}", always, |e, p| {
+        cmd!(noundo "file.export_clips", "Export Clips as Files...", [], Some("Cmd+Shift+K"), "{dir, clips?, format?: wav, sample_rate?: session_rate, bit_depth?: 16|24|32f (default 24), dither?: false (integer audio only)}", always, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.export_clips", "`dir` required"))?.to_string();
             let ids = clip_ids_param(e, p);
             if ids.is_empty() {
@@ -320,7 +320,21 @@ pub fn specs() -> Vec<CommandSpec> {
                 Some(value) => value.as_u64().and_then(|hz| u32::try_from(hz).ok()).and_then(|hz| SampleRate::new(hz).ok())
                     .map(SampleRate::hz).ok_or_else(|| bad("file.export_clips", "`sample_rate` must be an integer from 8000 to 768000 Hz"))?,
             };
-            let options = craft_audio::EncodeOptions::new(format);
+            let mut options = craft_audio::EncodeOptions::new(format);
+            if let Some(value) = p.get("bit_depth") {
+                let depth = value.as_str().and_then(crate::io::CommitPrecision::parse)
+                    .or_else(|| value.as_u64().and_then(|bits| match bits {
+                        16 => Some(crate::io::CommitPrecision::Int16),
+                        24 => Some(crate::io::CommitPrecision::Int24),
+                        _ => None,
+                    }))
+                    .ok_or_else(|| bad("file.export_clips", "`bit_depth` must be 16, 24 or 32f"))?;
+                options = options.with_bit_depth(depth.bit_depth());
+            }
+            let dither = p.get("dither").map_or(Ok(false), |value| {
+                value.as_bool().ok_or_else(|| bad("file.export_clips", "`dither` must be a boolean"))
+            })?;
+            options.dither = dither && !format.is_lossy() && options.bit_depth != craft_audio::BitDepth::Float32;
             for (t, c) in ids.iter().filter_map(|id| e.session().find_clip(*id)) {
                 let channels = e.session().track(t).map_or(1, |track| track.channels().max(1));
                 let limit = crate::io::render_limit(channels);

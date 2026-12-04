@@ -254,6 +254,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Beats and Subdivisions" => "显示拍点及细分",
         "Big Counter" => "大计数器",
         "Bit Depth" => "位深",
+        "Bit depth" => "位深",
         "Blocks" => "块",
         "Bounce" => "导出",
         "Bounce Mix" => "导出混音",

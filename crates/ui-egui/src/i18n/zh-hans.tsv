@@ -617,6 +617,7 @@
 	Autosave failed: {error}	自动保存失败：{error}
 	Bars per system	每行小节数
 	Bit Depth	位深
+	Bit depth	位深
 	Bounces the edit selection, or the whole session when nothing is selected.	导出编辑选区；未选择时导出整个会话。
 	Browse…	浏览…
 	Buffer size	缓冲区大小
