@@ -466,6 +466,20 @@ fn preset_menu(
     info: &soundcraft_dsp::PluginInfo,
     ins: &soundcraft_model::Insert,
 ) {
+    if ui.button(crate::localization::text("Copy Plug-in Settings")).clicked() {
+        if let Err(error) = app.run("mix.insert_settings_copy", json!({"track": tid, "slot": slot})) {
+            app.ui.status = error;
+        }
+        ui.close();
+    }
+    let compatible = app.engine.clipboard.plugin_settings.as_ref().is_some_and(|settings| settings.plugin == ins.plugin);
+    if ui.add_enabled(compatible, egui::Button::new(crate::localization::text("Paste Plug-in Settings"))).clicked() {
+        if let Err(error) = app.run("mix.insert_settings_paste", json!({"track": tid, "slot": slot})) {
+            app.ui.status = error;
+        }
+        ui.close();
+    }
+    ui.separator();
     if ui.button(crate::localization::text("<factory default>")).clicked() {
         let defaults: serde_json::Map<String, serde_json::Value> = info.params.iter().map(|p| (p.id.to_string(), json!(p.default))).collect();
         let _ = app.run("mix.insert_params", json!({"track": tid.0, "slot": slot, "params": defaults, "preset": "<factory default>"}));
@@ -545,6 +559,74 @@ mod tests {
         kittest::{NodeT, Queryable},
     };
     use soundcraft_model::{ChannelFormat, TrackKind, sidechain};
+
+    #[test]
+    fn copied_plugin_settings_replay_on_another_instance_without_changing_its_curve_or_route() {
+        use soundcraft_model::{AutoParam, Clip, Route, SourceAudio, SourceId};
+        use soundcraft_time::Range;
+        use std::sync::Arc;
+
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = soundcraft_model::Session::default();
+        let src = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+        let dst = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Destination"));
+        let bus = session.add_bus("Destination tap", ChannelFormat::Mono);
+        let frames = 16_000;
+        let audio_id = SourceId(37);
+        let sample_rate = session.sample_rate.hz();
+        let tone = (0..frames).map(|i| 0.2 * (std::f32::consts::TAU * 1000.0 * i as f32 / sample_rate as f32).sin()).collect();
+        session.pool.insert(audio_id, Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate, channels: vec![tone] })));
+        let clip = Clip::audio(session.new_clip_id(), "Generated tone", audio_id, 0, 0, frames);
+        let track = session.track_mut(dst).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.output = Route::Bus(bus);
+
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
+        app.run("mix.insert", json!({"track": src, "slot": 0, "plugin": "eq_1band", "preset": "Captured setting", "params": {"output_gain": -8.0}}))
+            .unwrap();
+        app.run("mix.insert", json!({"track": dst, "slot": 1, "plugin": "eq_1band", "params": {"output_gain": -20.0}})).unwrap();
+        app.run("mix.insert_state", json!({"track": src, "slot": 0, "state": "AQID"})).unwrap();
+        let parameter = AutoParam::Plugin { slot: 1, param: "q".into() };
+        let lane = app.engine.session_mut().track_mut(dst).unwrap().lane_mut(&parameter);
+        lane.set_point(0, 1.0);
+        lane.set_point(4000, 4.0);
+        let original_lane = lane.clone();
+        let render = |app: &SoundApp| soundcraft_mix::render_bus(app.engine.session(), bus, Range::new(0, frames), 128);
+        let dry = render(&app);
+        app.ui.plugin_windows = vec![(src, 0)];
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1500.0, 850.0))
+            .build_ui_state(|ui, app: &mut SoundApp| plugin_windows(app, ui.ctx()), app);
+        h.run_steps(4);
+        h.get_by_label("Presets v").click();
+        h.run_steps(2);
+        h.get_by_label("Copy Plug-in Settings").click();
+        h.run_steps(2);
+        h.state_mut().run("mix.insert_param", json!({"track": src, "slot": 0, "param": "output_gain", "value": -14.0})).unwrap();
+
+        h.state_mut().ui.plugin_windows = vec![(dst, 1)];
+        h.run_steps(4);
+        h.get_by_label("Presets v").click();
+        h.run_steps(2);
+        h.get_by_label("Paste Plug-in Settings").click();
+        h.run_steps(4);
+        let session = h.state().engine.session();
+        let target = session.track(dst).unwrap();
+        let settings = target.mixer.inserts[1].as_ref().unwrap();
+        assert_eq!(settings.params["output_gain"], -8.0);
+        assert_eq!(settings.preset, "Captured setting");
+        assert_eq!(settings.state_bytes(), Some(vec![1, 2, 3]));
+        assert_eq!(session.track(src).unwrap().mixer.inserts[0].as_ref().unwrap().params["output_gain"], -14.0);
+        assert_eq!(target.mixer.output, Route::Bus(bus));
+        assert_eq!(target.lane(&parameter), Some(&original_lane));
+        let processed = render(h.state());
+        let energy = |samples: &[f32]| samples.iter().skip(10_000).map(|x| x * x).sum::<f32>();
+        let ratio = (energy(&processed[0]) / energy(&dry[0])).sqrt();
+        assert!((ratio - soundcraft_dsp::db_to_gain(12.0)).abs() < 0.02, "{ratio}");
+        assert!(h.state_mut().engine.undo());
+        assert_eq!(render(h.state()), dry);
+    }
 
     #[test]
     fn impulse_response_editor_announces_loaded_and_missing_media() {

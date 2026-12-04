@@ -1980,6 +1980,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Modify Group" => "Modificar grupo",
         "Move Clips" => "Mover clipes",
         "Copy Insert" => "Copiar inserção",
+        "Copy Plug-in Settings" => "Copiar configurações do plug-in",
+        "Paste Plug-in Settings" => "Colar configurações do plug-in",
         "Move Insert" => "Mover insert",
         "Editor Target" => "Destino do editor",
         "Editor Target for {}, slot {}" => "Destino do editor de {}, slot {}",

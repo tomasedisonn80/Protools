@@ -51,6 +51,9 @@ impl SoundApp {
             // Third-party plugins keep state the session can't see: store it first.
             self.capture_plugin_states();
         }
+        if matches!(id, "mix.insert_settings_copy" | "mix.insert_settings_paste") {
+            self.capture_plugin_states();
+        }
         if id == "mix.insert" {
             self.apply_insert_defaults(&mut params);
         }

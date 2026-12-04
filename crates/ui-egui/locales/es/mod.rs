@@ -1338,6 +1338,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Move Edit Selection To Marker Lane Above" => "Mover la selección al carril de marcadores superior",
         "Move Edit Selection To Marker Lane Below" => "Mover la selección al carril de marcadores inferior",
         "Copy Insert" => "Copiar inserción",
+        "Copy Plug-in Settings" => "Copiar ajustes del plug-in",
+        "Paste Plug-in Settings" => "Pegar ajustes del plug-in",
         "Move Insert" => "Mover inserto",
         "Editor Target" => "Destino del editor",
         "Editor Target for {}, slot {}" => "Destino del editor de {}, ranura {}",
