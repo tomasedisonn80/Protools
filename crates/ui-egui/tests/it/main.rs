@@ -34,6 +34,7 @@ mod elastic_analysis;
 mod elastic_copy;
 mod elastic_track_default;
 mod external_midi_monitor;
+mod field_recorder_criteria;
 mod focused_dialog_buttons;
 mod folder_overview;
 mod formant_shift;

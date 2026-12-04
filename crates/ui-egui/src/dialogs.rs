@@ -2089,7 +2089,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
                 }
                 Dialog::FieldRecorderMatch(matches) => {
-                    action = matches.show(ui, enter).map(|params| ("clip.replace_field_recorder_channel".into(), params));
+                    action = matches.show(ui, app.engine.session(), enter).map(|params| ("clip.replace_field_recorder_channel".into(), params));
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
                 }
 

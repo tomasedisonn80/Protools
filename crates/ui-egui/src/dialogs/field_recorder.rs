@@ -3,12 +3,14 @@
 use crate::localization::text;
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
-use soundcraft_engine::io::{FieldRecorderChannel, FieldRecorderMatches, field_recorder_matches};
-use soundcraft_model::ClipId;
+use soundcraft_engine::io::{FieldRecorderChannel, FieldRecorderCriteria, FieldRecorderMatches, field_recorder_matches_with};
+use soundcraft_model::{ClipId, Session};
 
 #[derive(Debug, Clone)]
 pub struct FieldRecorderMatch {
     guide: String,
+    clip: ClipId,
+    criteria: FieldRecorderCriteria,
     matches: Result<FieldRecorderMatches, String>,
     recording: usize,
     channel: Option<u16>,
@@ -18,14 +20,27 @@ impl FieldRecorderMatch {
     pub(super) fn new(engine: &Engine, clip: ClipId) -> Self {
         let session = engine.session();
         let guide = session.find_clip(clip).map(|(_, clip)| clip.name.clone()).unwrap_or_default();
-        let matches = field_recorder_matches(session, clip).map_err(|error| error.to_string());
+        let criteria = FieldRecorderCriteria::default();
+        let matches = field_recorder_matches_with(session, clip, criteria).map_err(|error| error.to_string());
         let channel = matches.as_ref().ok().and_then(|matches| matches.recordings.first()).and_then(|recording| only_channel(&recording.channels));
-        Self { guide, matches, recording: 0, channel }
+        Self { guide, clip, criteria, matches, recording: 0, channel }
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, enter: bool) -> Option<Value> {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, session: &Session, enter: bool) -> Option<Value> {
         ui.set_min_width(340.0);
         ui.heading(&self.guide);
+        let previous = self.criteria;
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.criteria.scene, text("Match Scene"));
+            ui.checkbox(&mut self.criteria.take, text("Match Take"));
+            ui.checkbox(&mut self.criteria.roll, text("Match Roll"));
+        });
+        if self.criteria != previous {
+            self.matches = field_recorder_matches_with(session, self.clip, self.criteria).map_err(|error| error.to_string());
+            self.recording = 0;
+            self.channel =
+                self.matches.as_ref().ok().and_then(|matches| matches.recordings.first()).and_then(|recording| only_channel(&recording.channels));
+        }
         let matches = match &self.matches {
             Ok(matches) => matches,
             Err(error) => {
@@ -34,8 +49,11 @@ impl FieldRecorderMatch {
             }
         };
         ui.label(crate::localized_format!("Scene {scene} • Take {take}", scene = matches.scene, take = matches.take));
+        if let Some(roll) = &matches.roll {
+            ui.label(crate::localized_format!("Roll {roll}", roll = roll));
+        }
         if matches.recordings.is_empty() {
-            ui.label(text("No imported recording with the same scene and take covers this edit."));
+            ui.label(text("No imported recording meets the selected criteria and covers this edit."));
             return None;
         }
         let previous = self.recording;
@@ -65,7 +83,13 @@ impl FieldRecorderMatch {
         ui.label(crate::localized_format!("Source offset: {offset} samples", offset = recording.source_offset));
         let can_replace = self.channel.is_some();
         let replace = ui.add_enabled(can_replace, egui::Button::new(text("Replace Guide Clip"))).clicked() || (can_replace && enter);
-        replace.then(|| json!({"clip": matches.clip, "source": recording.source, "channel": self.channel}))
+        replace.then(|| {
+            let mut params = json!({"clip": matches.clip, "source": recording.source, "channel": self.channel});
+            if self.criteria != FieldRecorderCriteria::default() {
+                params["criteria"] = json!(self.criteria);
+            }
+            params
+        })
     }
 }
 
@@ -98,15 +122,24 @@ mod tests {
             clip: ClipId(9),
             scene: "37B".into(),
             take: "04".into(),
+            roll: None,
             recordings: vec![
                 FieldRecorderRecording { source: SourceId(37), name: "First production".into(), source_offset: 81, channels: channels.clone() },
                 FieldRecorderRecording { source: SourceId(38), name: "Second production".into(), source_offset: 77, channels },
             ],
         };
-        let form = FieldRecorderMatch { guide: "Guide edit".into(), matches: Ok(matches), recording: 0, channel: None };
+        let form = FieldRecorderMatch {
+            guide: "Guide edit".into(),
+            clip: matches.clip,
+            criteria: FieldRecorderCriteria::default(),
+            matches: Ok(matches),
+            recording: 0,
+            channel: None,
+        };
+        let session = Session::default();
         let mut harness = Harness::builder().with_size(egui::vec2(700.0, 400.0)).build_ui_state(
-            |ui, state: &mut (FieldRecorderMatch, Option<Value>)| {
-                if let Some(params) = state.0.show(ui, false) {
+            move |ui, state: &mut (FieldRecorderMatch, Option<Value>)| {
+                if let Some(params) = state.0.show(ui, &session, false) {
                     state.1 = Some(params);
                 }
             },

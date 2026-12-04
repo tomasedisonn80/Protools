@@ -113,7 +113,7 @@ mod tests {
         GuideChoice {
             clip,
             name: format!("Guide {take}"),
-            matches: Ok(FieldRecorderMatches { clip, scene: "37B".into(), take: take.into(), recordings }),
+            matches: Ok(FieldRecorderMatches { clip, scene: "37B".into(), take: take.into(), roll: None, recordings }),
             source,
         }
     }
