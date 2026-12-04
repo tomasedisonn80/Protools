@@ -1,6 +1,13 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Recording is unavailable during a deck rehearsal" => "A gravação está indisponível durante o ensaio com o deck",
+        "{name} · Sample Offline" => "{name} · Amostra offline",
+        "Mapped to channel {channel}" => "Mapeado para o canal {channel}",
+        "Deck and local transport aligning to {position}" => "Deck e transporte local alinhando em {position}",
+        "Deck acknowledged playback at {position}" => "O deck confirmou a reprodução em {position}",
+        "Deck armed channels {channels}" => "Canais {channels} do deck armados",
+        "Deck disarmed channels {channels}" => "Canais {channels} do deck desarmados",
         "Lock Picture Edits" => "Bloquear edições de imagem",
         "Sample End" => "Fim da amostra",
         "Pad Mute Mask" => "Máscara de mudo dos pads",
