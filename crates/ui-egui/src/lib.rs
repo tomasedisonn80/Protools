@@ -17,6 +17,9 @@ pub mod aaf_import;
 pub mod appearance;
 pub mod bounce;
 pub mod channel_titles;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../clap-host/tests/common/mod.rs"]
+pub(crate) mod clap_test_fixture;
 pub mod control;
 pub mod credits;
 pub mod dialogs;
@@ -31,6 +34,7 @@ pub mod menus;
 pub mod mix_window;
 pub mod os_window;
 pub mod palette;
+
 pub mod panels;
 pub mod preferences;
 mod regular_windows;
@@ -547,6 +551,7 @@ pub struct SoundApp {
     routed_recorder: Option<soundcraft_playback::record::Recorder>,
     record_start: Samples,
     waiting_for_midi_note: bool,
+    deck_rehearsal: bool,
     /// Punch range to trim the take to (pre/post-roll recordings).
     punch: Option<Range>,
     recorder_failed: bool,
@@ -663,6 +668,8 @@ pub struct SoundApp {
     wants_keyboard: bool,
     /// Where a dropped audio file loads into a track's sampler (last frame's rects).
     pub sample_drop_targets: Vec<(egui::Rect, TrackId)>,
+    /// Hosted instrument drop areas retained until the edit view has handled a clip gesture.
+    pub(crate) clip_sample_drop_targets: Vec<(egui::Rect, egui::LayerId, TrackId)>,
     /// Files dropped on the window, captured at the start of the UI pass before the font gate.
     pending_drops: Vec<(egui::DroppedFileHandle, Option<egui::Pos2>)>,
     /// Dropped files the side panels did not claim, for the native/browser shell to open or import.

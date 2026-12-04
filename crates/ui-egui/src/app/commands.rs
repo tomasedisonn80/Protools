@@ -213,9 +213,18 @@ impl SoundApp {
         // An explicit open counts even when it reopens the current path.
         self.recent_seen = None;
         self.note_recent_session();
-        if let Ok(plugins) = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(result["missing_plugins"].clone())
-            && !plugins.is_empty()
-        {
+        let plugins = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(result["missing_plugins"].clone()).unwrap_or_default();
+        if let Some(path) = result["recovery"]["path"].as_str() {
+            let rows = result["recovery"]["audio"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    Some((entry["original"].as_str()?.to_owned(), entry["copy"].as_str()?.to_owned(), entry["collision"].as_bool().unwrap_or(false)))
+                })
+                .collect();
+            self.dialogs.set(crate::dialogs::Dialog::RecoveredMedia { path: path.to_owned(), rows, missing_plugins: plugins });
+        } else if !plugins.is_empty() {
             self.dialogs.open_missing_plugins(&self.engine, plugins);
         }
     }

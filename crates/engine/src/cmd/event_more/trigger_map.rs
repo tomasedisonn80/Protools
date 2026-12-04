@@ -1,9 +1,11 @@
 use super::{Engine, Result, bad, range_param};
-use crate::cmd::event::conductor_map;
+use crate::cmd::{clip_ids_param, event::conductor_map};
 use serde_json::{Value, json};
 use soundcraft_model::{BeatAnchor, BeatAnchors, BeatUnit, Session, SessionPosition, TempoNotation};
 use soundcraft_time::{BarBeat, MAX_POSITION, Range, TICKS_PER_QUARTER, TempoEvent};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod timing;
 
 const COMMAND: &str = "event.tempo_map_from_triggers";
 
@@ -26,8 +28,15 @@ pub(super) fn apply(engine: &mut Engine, params: &Value) -> Result<Value> {
     if points.iter().any(|(&tick, &sample)| map.tick_to_samples(tick, session.sample_rate) != sample) {
         return Err(bad(COMMAND, "the tempo intervals cannot reach each approved sample exactly"));
     }
+    let preserve_samples = match params.get("preserve_samples") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad(COMMAND, "preserve_samples must be a boolean"))?,
+    };
+    let preserved: BTreeSet<_> = if preserve_samples { clip_ids_param(engine, params).into_iter().collect() } else { BTreeSet::new() };
     let old_units: Vec<_> = session.tempo.tempos().iter().filter(|event| (start..end).contains(&event.tick)).map(|event| event.tick).collect();
+    let affected = Range::new(session.tempo.tick_to_samples(start, session.sample_rate), session.tempo.tick_to_samples(end, session.sample_rate));
     let session = engine.session_mut();
+    let (fixed, rounding) = timing::project(session, &map, affected, &preserved);
     session.tempo = map;
     for tick in old_units {
         session.set_tempo_unit(tick, BeatUnit::QUARTER);
@@ -35,7 +44,7 @@ pub(super) fn apply(engine: &mut Engine, params: &Value) -> Result<Value> {
     for anchor in &anchors {
         session.store_beat_anchor(*anchor);
     }
-    Ok(json!({"anchors": anchors.len(), "start_tick": start, "end_tick": end}))
+    Ok(json!({"anchors": anchors.len(), "start_tick": start, "end_tick": end, "preserved_clips": fixed, "midi_rounding_samples": rounding}))
 }
 
 fn parse_trigger(session: &Session, range: Range, entry: &Value) -> Result<BeatAnchor> {

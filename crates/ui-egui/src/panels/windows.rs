@@ -16,6 +16,7 @@ mod deck;
 mod disk_usage;
 mod layout_transfer;
 mod loudness;
+mod machine_output;
 mod transcript;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
@@ -1623,6 +1624,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         ui.separator();
         ui.strong(crate::localization::text("MIDI Machine Control"));
         midi_machine_control(app, ui);
+        machine_output::show(app, ui);
         ui.separator();
         midi_surface(app, ui);
         ui.separator();

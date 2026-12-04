@@ -4568,3 +4568,64 @@ fn volume_composite_view_exposes_three_read_only_levels() {
     h.run_steps(2);
     assert_eq!(h.state().engine.session().track(track).unwrap().automation, original);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dropping_a_trimmed_gain_adjusted_clip_feeds_an_actual_clap_sample_input() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::{ChannelFormat, Route, SourceAudio, SourceId};
+
+    let _palette = crate::theme::lock_test_palette();
+    crate::clap_test_fixture::fixture_dir();
+    let mut s = Session::default();
+    s.edit.tool = Tool::Grabber;
+    s.edit.edit_mode = EditMode::Slip;
+    s.edit.delay_compensation = false;
+    s.edit.zoom.samples_per_px = 28.0;
+    let source_track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Edited Clip"));
+    let target = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Sample Device"));
+    let source = SourceId(79);
+    let mut samples = vec![0.8; 12_000];
+    samples[2_000..8_000].fill(0.5);
+    s.pool.insert(source, Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![samples] })));
+    let mut clip = Clip::audio(s.new_clip_id(), "Generated edited clip", source, 2_000, 1500, 6000);
+    clip.gain_db = -6.0;
+    let from = s.track_mut(source_track).unwrap();
+    from.mixer.output = Route::None;
+    from.playlist_mut().unwrap().clips.push(clip.clone());
+    let note = Note { pitch: 60, velocity: 127, release_velocity: 0, channel: 0, start: 0, length: soundcraft_time::TICKS_PER_QUARTER };
+    let midi = Clip::midi(s.new_clip_id(), "Generated note", 0, 24_000, Sequence { notes: vec![note], ..Default::default() });
+    s.track_mut(target).unwrap().playlist_mut().unwrap().clips.push(midi);
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("mix.instrument", &json!({"track": target, "plugin": "clap:org.soundcraft.test.sample-input"})).unwrap();
+    let render = |s: &Session| soundcraft_mix::render_range(s, Range::new(0, 8000), 128);
+    assert!(render(engine.session()).iter().flatten().all(|sample| *sample == 0.0));
+
+    let mut h = harness_with(engine);
+    h.state_mut().ui.plugin_windows.push((target, soundcraft_mix::INSTRUMENT_SLOT));
+    h.run_steps(5);
+    let tl = timeline(&h);
+    let track = h.state().engine.session().track(source_track).unwrap();
+    let lane = lane_rect(track, row(&h, 0), tl);
+    let start = pos2(x_of(h.state().engine.session(), tl, clip.start + 3000), lane.min.y + lane.height() * 0.75);
+    let drop = h.state().clip_sample_drop_targets.iter().find(|(_, _, track)| *track == target).unwrap().0.center();
+    start_drag(&mut h, start);
+    h.hover_at(drop);
+    h.step();
+    h.drop_at(drop);
+    h.step();
+    h.run_steps(3);
+    let s = h.state().engine.session();
+    assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
+    let installed = s.track(target).unwrap().instrument.as_ref().unwrap().sample.unwrap_or_else(|| panic!("{}", h.state().ui.status));
+    assert_eq!(s.pool.get(installed).unwrap().buffer.frames(), 6000);
+    let audio = render(s);
+    let expected = 0.5 * soundcraft_dsp::db_to_gain(-6.0);
+    assert!((audio[0][2000] - expected).abs() < 1e-5);
+    assert!((audio[1][5990] - expected).abs() < 1e-5);
+    assert!(audio[0][6_100..].iter().all(|sample| sample.abs() < 1e-6));
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    let s = h.state().engine.session();
+    assert!(render(s).iter().flatten().all(|sample| *sample == 0.0));
+    assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
+}

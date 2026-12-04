@@ -15,8 +15,14 @@ use std::sync::Arc;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), location?: existing parent folder, create_click_track?: false}", always, new_session),
-        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path}", always, |e, p| {
+        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, recover_to?: new folder for safe media copies and rename report}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
+            if let Some(folder) = p.get("recover_to") {
+                let folder = folder.as_str().ok_or_else(|| bad("session.open", "`recover_to` must be a new folder path"))?;
+                let recovery = crate::io::recovery_names::open(e, Path::new(&path), Path::new(folder))?;
+                let missing_plugins = crate::io::missing_plugins(e.session());
+                return Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": [], "missing_plugins": missing_plugins, "recovery": recovery}));
+            }
             let missing = crate::io::open_session(e, &path)?;
             let missing_plugins = crate::io::missing_plugins(e.session());
             Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing, "missing_plugins": missing_plugins}))
@@ -155,7 +161,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), align_end?: bool (default follows Options), convert_to_bwf?: false (write a Broadcast Wave copy on save)} — supports single-track PCM MXF as decoded audio",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), align_end?: bool (default follows Options), convert_to_bwf?: false (write a Broadcast Wave copy on save), convert_bit_depth?: false (use session PCM precision), dither?: true (when reducing precision)} — supports single-track PCM MXF as decoded audio",
             always,
             import_audio
         ),
@@ -296,7 +302,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             export_session_text
         ),
-        cmd!(noundo "file.export_clips", "Export Clips as Files...", [], Some("Cmd+Shift+K"), "{dir, clips?, format?: wav, sample_rate?: session_rate}", always, |e, p| {
+        cmd!(noundo "file.export_clips", "Export Clips as Files...", [], Some("Cmd+Shift+K"), "{dir, clips?, format?: wav, sample_rate?: session_rate, bit_depth?: 16|24|32f (default 24), dither?: false (integer audio only)}", always, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.export_clips", "`dir` required"))?.to_string();
             let ids = clip_ids_param(e, p);
             if ids.is_empty() {
@@ -314,7 +320,21 @@ pub fn specs() -> Vec<CommandSpec> {
                 Some(value) => value.as_u64().and_then(|hz| u32::try_from(hz).ok()).and_then(|hz| SampleRate::new(hz).ok())
                     .map(SampleRate::hz).ok_or_else(|| bad("file.export_clips", "`sample_rate` must be an integer from 8000 to 768000 Hz"))?,
             };
-            let options = craft_audio::EncodeOptions::new(format);
+            let mut options = craft_audio::EncodeOptions::new(format);
+            if let Some(value) = p.get("bit_depth") {
+                let depth = value.as_str().and_then(crate::io::CommitPrecision::parse)
+                    .or_else(|| value.as_u64().and_then(|bits| match bits {
+                        16 => Some(crate::io::CommitPrecision::Int16),
+                        24 => Some(crate::io::CommitPrecision::Int24),
+                        _ => None,
+                    }))
+                    .ok_or_else(|| bad("file.export_clips", "`bit_depth` must be 16, 24 or 32f"))?;
+                options = options.with_bit_depth(depth.bit_depth());
+            }
+            let dither = p.get("dither").map_or(Ok(false), |value| {
+                value.as_bool().ok_or_else(|| bad("file.export_clips", "`dither` must be a boolean"))
+            })?;
+            options.dither = dither && !format.is_lossy() && options.bit_depth != craft_audio::BitDepth::Float32;
             for (t, c) in ids.iter().filter_map(|id| e.session().find_clip(*id)) {
                 let channels = e.session().track(t).map_or(1, |track| track.channels().max(1));
                 let limit = crate::io::render_limit(channels);
@@ -419,15 +439,29 @@ pub fn specs() -> Vec<CommandSpec> {
             };
             Ok(json!({"path": path, "clips": n}))
         }),
-        cmd!("file.import_clip_groups", "Clip Groups...", ["File", "Import"], None, "{path, track?: first target track, at?}", always, |e, p| {
-            let id = "file.import_clip_groups";
-            let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?.to_string();
-            let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
-            let first = tracks_param(e, id, p)?.first().copied();
-            let placed = crate::clip_group_file::import(e, &path, first, at)?;
-            e.session_mut().edit.selected_clips.clone_from(&placed);
-            Ok(json!({"clips": placed.iter().map(|c| c.0).collect::<Vec<_>>()}))
-        }),
+        cmd!(
+            "file.import_clip_groups",
+            "Clip Groups...",
+            ["File", "Import"],
+            None,
+            "{path, track?: first target track, at?, clip_list_only?: false}",
+            always,
+            |e, p| {
+                let id = "file.import_clip_groups";
+                let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` required"))?.to_string();
+                let clip_list_only = p
+                    .get("clip_list_only")
+                    .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(id, "`clip_list_only` must be a boolean")))?;
+                if clip_list_only {
+                    return crate::clip_group_file::import_reusable(e, &path);
+                }
+                let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
+                let first = tracks_param(e, id, p)?.first().copied();
+                let placed = crate::clip_group_file::import(e, &path, first, at)?;
+                e.session_mut().edit.selected_clips.clone_from(&placed);
+                Ok(json!({"clips": placed.iter().map(|c| c.0).collect::<Vec<_>>()}))
+            }
+        ),
         cmd!(query "file.get_info", "Get Info...", ["File"], None, "{}", always, |e, _| Ok(crate::inspect::session(e, false))),
         cmd!(
             "session.set_metadata",
@@ -680,6 +714,18 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
         .transpose()?
         .unwrap_or(false);
+    let depth_conversion = match p.get("convert_bit_depth") {
+        Some(Value::Bool(true)) => {
+            let dither =
+                p.get("dither").map_or(Ok(true), |value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`dither` must be a boolean")))?;
+            Some((e.session().bit_depth, dither))
+        }
+        Some(Value::Bool(false)) | None => None,
+        Some(_) => return Err(bad("file.import_audio", "`convert_bit_depth` must be a boolean")),
+    };
+    if preserve_native && depth_conversion.is_some() {
+        return Err(bad("file.import_audio", "Choose session bit depth conversion or preserving the original file"));
+    }
     if preserve_native && convert_to_bwf {
         return Err(bad("file.import_audio", "Choose Broadcast Wave conversion or preserving the original file"));
     }
@@ -698,9 +744,17 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         // Audio the app decoded on a worker thread (`Engine::offer_import`) is only placed here;
         // the path is checked the same way either way.
         crate::file_access::check_read(std::path::Path::new(path)).map_err(crate::EngineError::Io)?;
-        let decoded = match e.take_import(std::path::Path::new(path)).filter(|d| d.preserves_native() == preserve_native && d.quality == quality) {
+        let decoded = match e.take_import(std::path::Path::new(path)).filter(|decoded| {
+            decoded.preserves_native() == preserve_native && decoded.quality == quality && decoded.depth_conversion == depth_conversion
+        }) {
             Some(decoded) => decoded,
-            None => crate::io::decode_import_with_quality(path, rate, preserve_native, quality)?,
+            None => {
+                let mut decoded = crate::io::decode_import_with_quality(path, rate, preserve_native, quality)?;
+                if let Some((depth, dither)) = depth_conversion {
+                    decoded.convert_depth(depth, dither);
+                }
+                decoded
+            }
         };
         if adopt_loop_tempo && let Some(timing) = decoded.loop_timing {
             let _ = e.session_mut().tempo.set_tempo(0, timing.bpm);

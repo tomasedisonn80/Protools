@@ -70,7 +70,7 @@ impl RangeRender {
 
     fn for_strip(s: &Session, track: TrackId, range: Range) -> Option<Self> {
         let t = s.track(track)?;
-        let nch = super::strip_channels(t, main_channels(s));
+        let nch = super::insert_processing_width(t, main_channels(s), usize::MAX);
         let mut render = Self::new(s, None, range, 1024);
         render.strip = Some(track);
         render.tmp.resize_with(nch, || vec![0.0; render.eng.max_block()]);
@@ -514,7 +514,10 @@ fn track_render_session(s: &Session, track: TrackId, isolate: Option<Range>) -> 
 
 fn fold_committed_mono(s: &Session, track: TrackId, mut out: Vec<Vec<f32>>) -> Vec<Vec<f32>> {
     // Undo the centre pan law on a mono track.
-    if s.track(track).is_some_and(|t| t.channels() == 1) && !out.is_empty() {
+    let mono_output = s.track(track).is_some_and(|track| {
+        track.channels() == 1 && (track.kind != super::TrackKind::Audio || super::insert_processing_width(track, main_channels(s), usize::MAX) == 1)
+    });
+    if mono_output && !out.is_empty() {
         out.truncate(1);
         for sample in &mut out[0] {
             *sample *= std::f32::consts::SQRT_2;

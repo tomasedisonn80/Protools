@@ -79,6 +79,7 @@ struct ClipRows {
     options: ClipListOptions,
     rows: std::sync::Arc<Vec<ClipRow>>,
     captures: std::sync::Arc<Vec<soundcraft_model::Clip>>,
+    groups: std::sync::Arc<Vec<(u64, String)>>,
 }
 
 fn clip_rows(s: &soundcraft_model::Session, needle: &str, options: ClipListOptions) -> Vec<ClipRow> {
@@ -167,8 +168,8 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
     let revision = app.engine.revision;
     let cached =
         ui.ctx().memory(|m| m.data.get_temp::<ClipRows>(rkey)).filter(|c| c.revision == revision && c.filter == needle && c.options == options);
-    let (rows, captures) = match cached {
-        Some(c) => (c.rows, c.captures),
+    let (rows, captures, groups) = match cached {
+        Some(c) => (c.rows, c.captures, c.groups),
         None => {
             let rows = std::sync::Arc::new(clip_rows(app.engine.session(), &needle, options));
             let mut captures: Vec<_> = soundcraft_engine::captured_clips::list(app.engine.session())
@@ -180,15 +181,33 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
                 captures.sort_by_key(|clip| clip.id);
             }
             let captures = std::sync::Arc::new(captures);
+            let mut groups: Vec<_> = soundcraft_engine::clip_group_file::reusable_groups(app.engine.session())
+                .filter(|(_, name)| options.category != ClipCategory::Files && name.to_lowercase().contains(&needle))
+                .collect();
+            if options.sort == ClipSort::Name {
+                groups.sort_by_cached_key(|(_, name)| name.to_lowercase());
+            } else {
+                groups.sort_by_key(|(id, _)| *id);
+            }
+            let groups = std::sync::Arc::new(groups);
             ui.ctx().memory_mut(|m| {
-                m.data.insert_temp(rkey, ClipRows { revision, filter: needle, options, rows: rows.clone(), captures: captures.clone() })
+                m.data.insert_temp(
+                    rkey,
+                    ClipRows { revision, filter: needle, options, rows: rows.clone(), captures: captures.clone(), groups: groups.clone() },
+                )
             });
-            (rows, captures)
+            (rows, captures, groups)
         }
     };
     let row_h = 17.0;
     let clips_area = with_pending_offset(egui::ScrollArea::vertical().id_salt("clips_scroll"), ui, "clips_scroll");
-    clips_area.auto_shrink([false, false]).show_rows(ui, row_h, rows.len() + captures.len(), |ui, shown| {
+    clips_area.auto_shrink([false, false]).show_rows(ui, row_h, rows.len() + captures.len() + groups.len(), |ui, shown| {
+        if let Some(visible) = groups.get(shown.start..shown.end.min(groups.len())) {
+            for (id, name) in visible {
+                reusable_group_row(app, ui, *id, name, row_h);
+            }
+        }
+        let shown = shown.start.saturating_sub(groups.len())..shown.end.saturating_sub(groups.len());
         if let Some(visible) = captures.get(shown.start..shown.end.min(captures.len())) {
             for clip in visible {
                 captured_row(app, ui, clip, row_h);
@@ -272,6 +291,31 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
             }
         }
     });
+}
+
+fn reusable_group_row(app: &mut SoundApp, ui: &mut Ui, id: u64, name: &str, height: f32) {
+    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), crate::localized_format!("Clip group {name}", name = name)));
+    response.context_menu(|ui| {
+        if ui.button(crate::localization::text("Place on New Tracks")).clicked() {
+            let _ = app.run("clip.place_reusable_group", json!({"group": id}));
+            ui.close();
+        }
+        if let Some(track) = app.engine.session().edit.selected_tracks.first().copied()
+            && ui.button(crate::localization::text("Place on Selected Track")).clicked()
+        {
+            let _ = app.run("clip.place_reusable_group", json!({"group": id, "track": track}));
+            ui.close();
+        }
+        if ui.button(crate::localization::text("Remove Reusable Clip Group")).clicked() {
+            let _ = app.run("clip.remove_reusable_group", json!({"group": id}));
+            ui.close();
+        }
+    });
+    let theme = Tokens::current();
+    ui.painter().rect_filled(Rect::from_min_size(pos2(row.min.x + 6.0, row.min.y + 4.0), vec2(9.0, 9.0)), 1.0, theme.accent);
+    ui.painter().with_clip_rect(row).text(pos2(row.min.x + 22.0, row.center().y), Align2::LEFT_CENTER, name, bold(11.0), theme.text);
 }
 
 fn captured_row(app: &mut SoundApp, ui: &mut Ui, clip: &soundcraft_model::Clip, height: f32) {

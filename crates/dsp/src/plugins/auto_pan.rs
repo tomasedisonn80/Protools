@@ -2,7 +2,7 @@
 
 use std::f32::consts::{FRAC_PI_4, PI, SQRT_2, TAU};
 
-use crate::params::{Params, choice, lin, log, param_plumbing, toggle};
+use crate::params::{Params, choice, lin, log, toggle};
 use crate::util::{Smoother, frames_in, ms_to_samples, sane_channels, sane_sr, time_coef};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Transport, Unit, db_to_gain, gain_to_db};
 
@@ -45,6 +45,16 @@ pub static AUTOPAN_INFO: PluginInfo = PluginInfo {
     params: &AUTOPAN_PARAMS,
     is_instrument: false,
     audiosuite: true,
+};
+
+pub static STEREO_FROM_MONO_INFO: PluginInfo = PluginInfo {
+    id: "auto_pan_stereo_from_mono",
+    name: "Mono to Stereo Auto Pan",
+    short_name: "Stereo Pan",
+    category: Category::Modulation,
+    params: &AUTOPAN_PARAMS,
+    is_instrument: false,
+    audiosuite: false,
 };
 
 /// The LFO shape at `t` in 0..=1 of a cycle, from -1 (the start of the path) to 1 (its end).
@@ -124,6 +134,7 @@ fn write_frame(io: &mut [Vec<f32>], n: usize, ch: usize, left: f32, right: f32, 
 /// passes unchanged; a signal that is the same on both channels pans across the field at a
 /// constant level.
 pub struct AutoPan {
+    info: &'static PluginInfo,
     p: Params,
     sr: f32,
     ch: usize,
@@ -159,8 +170,17 @@ impl Default for AutoPan {
 
 impl AutoPan {
     pub fn new() -> Self {
+        Self::with_info(&AUTOPAN_INFO)
+    }
+
+    pub(crate) fn stereo_from_mono() -> Self {
+        Self::with_info(&STEREO_FROM_MONO_INFO)
+    }
+
+    fn with_info(info: &'static PluginInfo) -> Self {
         let mut a = Self {
-            p: Params::new(&AUTOPAN_PARAMS),
+            info,
+            p: Params::new(info.params),
             sr: 48_000.0,
             ch: 0,
             transport: Transport::default(),
@@ -313,7 +333,21 @@ impl AutoPan {
 }
 
 impl Plugin for AutoPan {
-    param_plumbing!(AUTOPAN_INFO);
+    fn info(&self) -> &'static PluginInfo {
+        self.info
+    }
+
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        if self.p.set(id, value).is_none() {
+            return false;
+        }
+        self.update();
+        true
+    }
+
+    fn param(&self, id: &str) -> Option<f32> {
+        self.p.get(id)
+    }
 
     fn prepare(&mut self, sample_rate: f32, _max_block: usize, channels: usize) {
         self.sr = sane_sr(sample_rate);

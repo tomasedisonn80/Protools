@@ -1,5 +1,4 @@
-//! The Sampler in its instrument window: a sample strip (the waveform with its start and loop
-//! markers, which drag), Load Sample and Clear, and audio files dropped onto the window or onto
+//! The Sampler in its instrument window: a sample strip with draggable playback and loop markers, Load Sample and Clear, and audio files dropped onto the window or onto
 //! an instrument track. Markers and every other control go through `mix.instrument_param`, so
 //! they undo and script like any edit.
 
@@ -12,8 +11,8 @@ use soundcraft_model::{Insert, TrackId};
 /// The built-in Sampler's plugin id.
 pub const SAMPLER: &str = "sampler";
 
-/// Markers on the sample strip: the parameter each one sets, and whether it needs a loop.
-const MARKERS: [(&str, bool); 3] = [("start", false), ("loop_start", true), ("loop_end", true)];
+/// Draggable sample strip markers, using the same parameters as the instrument controls.
+const MARKERS: [(&str, &str); 4] = [("start", "S"), ("end", "F"), ("loop_start", "L"), ("loop_end", "E")];
 
 /// Whether a file name looks like audio the sampler can load.
 pub fn is_audio_name(name: impl AsRef<std::path::Path>) -> bool {
@@ -205,17 +204,17 @@ pub fn sample_strip(app: &mut SoundApp, ui: &mut Ui, tid: TrackId, ins: &Insert)
             p.line_segment([pos2(x, mid - hi.clamp(-1.0, 1.0) * half), pos2(x, mid - lo.clamp(-1.0, 1.0) * half)], Stroke::new(1.0, wave));
         }
     }
-    // Markers: S (sample start), L and E (loop start and end, when looping).
+    let one_shot = param(ins, "play_mode") >= 0.5;
     let shown: Vec<(&str, f32, Color32, &str)> = MARKERS
         .iter()
-        .filter(|(_, needs_loop)| !needs_loop || looping)
-        .map(|(id, _)| {
-            let (col, tag) = match *id {
-                "start" => (t.playhead, "S"),
-                "loop_start" => (t.accent, "L"),
-                _ => (t.accent, "E"),
-            };
-            (*id, param(ins, id), col, tag)
+        .filter(|(id, _)| match *id {
+            "start" => true,
+            "end" => one_shot,
+            _ => looping,
+        })
+        .map(|(id, tag)| {
+            let col = if matches!(*id, "start" | "end") { t.playhead } else { t.accent };
+            (*id, param(ins, id), col, *tag)
         })
         .collect();
     for (_, pct, col, tag) in &shown {

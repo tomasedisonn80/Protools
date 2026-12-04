@@ -1414,6 +1414,221 @@ fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
 }
 
 #[test]
+fn workspace_auto_preview_follows_keyboard_and_pointer_results_and_leaves_the_project_playing() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_playback::Player;
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Auto-Preview").unwrap();
+    let library = fixture.join("Library");
+    let catalogs = fixture.join("Catalogs");
+    std::fs::create_dir(&library).unwrap();
+    std::fs::create_dir(&catalogs).unwrap();
+    let bed = fixture.join("Project Bed.wav");
+    let catalog = catalogs.join("Cues.json");
+    let gone = library.join("Cue Gone.wav");
+    let offline = library.join("Saved Offline.wav");
+    let originals = [("Cue A.wav", 0.25), ("Cue B.wav", -0.25), ("Cue C.wav", 0.5)].map(|(name, signal)| {
+        let path = library.join(name);
+        write_workspace_audio(&path, vec![signal; 12_000]);
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    write_workspace_audio(&bed, vec![0.125; 96_000]);
+    write_workspace_audio(&gone, vec![-0.5; 12_000]);
+    write_workspace_audio(&offline, vec![0.375; 12_000]);
+    let scope = AutomationRoots::new(&[&fixture], &[&catalogs]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_audio", &json!({"path": bed})).unwrap();
+        engine.execute("workspace.catalog_create", &json!({"path": catalog, "name": "Cues"})).unwrap();
+        let files = [&originals[0].0, &originals[2].0, &offline];
+        engine.execute("workspace.catalog_edit", &json!({"path": catalog, "edit": {"operation": "add", "files": files}})).unwrap();
+        std::fs::remove_file(&offline).unwrap();
+
+        let project = engine.session_arc();
+        let (player, mut render) = Player::callback_fixture(project.clone());
+        let picked = catalog.clone();
+        let services = Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Services::default() };
+        let mut app = SoundApp::new(engine, Some(player), services);
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.state_mut().run("transport.play", json!({"from": 0})).unwrap();
+        h.run_steps(3);
+        let mut output = || {
+            let mut pcm = [0.0; 512];
+            render(&mut pcm);
+            [pcm[256], pcm[257]]
+        };
+        let baseline = output();
+        assert!(baseline[0] > 0.0 && baseline[1] > 0.0);
+        let toggle = |h: &mut Harness<'_, SoundApp>, expected| {
+            h.get_by_label("Preview Options").click_accesskit();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::CheckBox, "Auto Preview").click_accesskit();
+            h.run_steps(2);
+            assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Auto Preview").accesskit_node().toggled(), Some(expected));
+            h.get_by_label("Preview Options").click_accesskit();
+            h.run_steps(3);
+        };
+        toggle(&mut h, egui::accesskit::Toggled::True);
+        h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Cue".into()));
+        wait_for_workspace(&mut h, |h| h.query_by_label("Cue Gone.wav").is_some());
+
+        let wait = |h: &mut Harness<'_, SoundApp>, name: &str| {
+            wait_for_workspace(h, |h| h.query_by_label(&format!("Previewing {name}")).is_some());
+        };
+        let check = |signal: f32, rendered: [f32; 2]| {
+            for channel in 0..2 {
+                assert!(
+                    (rendered[channel] - baseline[channel] - signal * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.002,
+                    "preview {signal} and project {baseline:?} should be audible together, got {rendered:?}"
+                );
+            }
+        };
+        h.get_by_label("Cue A.wav").click();
+        wait(&mut h, "Cue A.wav");
+        check(0.25, output());
+        h.get_by_label("Cue A.wav").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowDown);
+        wait(&mut h, "Cue B.wav");
+        check(-0.25, output());
+        h.key_press(egui::Key::ArrowDown);
+        wait(&mut h, "Cue C.wav");
+        check(0.5, output());
+
+        std::fs::remove_file(&gone).unwrap();
+        h.get_by_label("Cue Gone.wav").click_accesskit();
+        h.run_steps(3);
+        wait_for_workspace(&mut h, |h| h.get_by_role_and_label(Role::Button, "Stop Preview").accesskit_node().is_disabled());
+        assert_eq!(output(), baseline);
+
+        h.get_by_label("Catalog").click();
+        h.run_steps(3);
+        h.get_by_label("Open Catalog…").click();
+        h.run_steps(3);
+        h.get_by_label("Cue C.wav").click_accesskit();
+        wait(&mut h, "Cue C.wav");
+        check(0.5, output());
+        h.get_by_label("Saved Offline.wav · Offline").click_accesskit();
+        h.run_steps(3);
+        h.get_by_label("This file is offline and cannot be previewed.");
+        assert!(h.get_by_label("Play Preview").accesskit_node().is_disabled());
+        assert_eq!(output(), baseline);
+
+        h.get_by_label("Cue C.wav").click_accesskit();
+        wait(&mut h, "Cue C.wav");
+        toggle(&mut h, egui::accesskit::Toggled::False);
+        h.get_by_label("Cue A.wav").click_accesskit();
+        h.run_steps(3);
+        assert!(h.get_by_role_and_label(Role::Button, "Stop Preview").accesskit_node().is_disabled());
+        assert_eq!(output(), baseline);
+        h.get_by_role_and_label(Role::Button, "Play Preview").click_accesskit();
+        wait(&mut h, "Cue A.wav");
+        check(0.25, output());
+        assert!(h.state().engine.transport.playing);
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    for (path, original) in originals {
+        assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn workspace_loop_preview_repeats_exact_passes_then_normal_preview_ends_after_one() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_playback::Player;
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Preview-Loop").unwrap();
+    let library = fixture.join("Library");
+    std::fs::create_dir(&library).unwrap();
+    let cue = library.join("One Second.wav");
+    let bed = fixture.join("Project Bed.wav");
+    let mut left = vec![0.375; 44_100];
+    left[22_050..].fill(-0.25);
+    let audio = craft_audio::AudioBuffer { sample_rate: 44_100, channels: vec![left, vec![0.125; 44_100]] };
+    let original = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+    std::fs::write(&cue, &original).unwrap();
+    write_workspace_audio(&bed, vec![0.125; 48_000 * 6]);
+    let scope = AutomationRoots::new(&[&fixture], &[]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_audio", &json!({"path": bed})).unwrap();
+        let project = engine.session_arc();
+        let (player, mut render) = Player::callback_fixture(project.clone());
+        let mut app = SoundApp::new(engine, Some(player), Services::default());
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.state_mut().run("transport.play", json!({"from": 0})).unwrap();
+        h.run_steps(3);
+        let mut output = |frames: usize| {
+            let mut pcm = vec![0.0; frames * 2];
+            for block in pcm.chunks_mut(386) {
+                render(block);
+            }
+            pcm
+        };
+        let warm = output(512);
+        let baseline = [warm[512], warm[513]];
+        assert!(baseline[0] > 0.0 && baseline[1] > 0.0);
+
+        h.get_by_label("🔊 One Second.wav").click_accesskit();
+        wait_for_workspace(&mut h, |h| h.query_by_role_and_label(Role::Slider, "Waveform preview").is_some());
+        let toggle_loop = |h: &mut Harness<'_, SoundApp>, expected| {
+            h.get_by_label("Preview Options").click_accesskit();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::CheckBox, "Loop Preview").click_accesskit();
+            h.run_steps(2);
+            assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Loop Preview").accesskit_node().toggled(), Some(expected));
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+            assert!(h.state().engine.transport.playing);
+        };
+        let play = |h: &mut Harness<'_, SoundApp>| {
+            h.get_by_role_and_label(Role::Button, "Play Preview").click_accesskit();
+            wait_for_workspace(h, |h| h.query_by_label("Previewing One Second.wav").is_some());
+        };
+        toggle_loop(&mut h, egui::accesskit::Toggled::True);
+        play(&mut h);
+        let pass = 48_000 * 2;
+        let repeated = output(3 * 48_000 + 128);
+        assert!(repeated[0..pass] == repeated[pass..pass * 2], "the second pass must repeat the first at the exact sample");
+        assert!(repeated[0..pass] == repeated[pass * 2..pass * 3], "the third pass must repeat the first at the exact sample");
+        assert!(repeated[0..256] == repeated[pass * 3..], "loop playback must continue after three passes");
+        assert!(
+            repeated[256] > baseline[0] + 0.3 && repeated[pass - 256] < baseline[0] - 0.2,
+            "expected both cue sections mixed with the project bed {baseline:?}, got {} and {} with transport playing {}",
+            repeated[256],
+            repeated[pass - 256],
+            h.state().engine.transport.playing
+        );
+        assert!(h.state().player.as_ref().unwrap().file_preview_active());
+
+        h.get_by_role_and_label(Role::Button, "Stop Preview").click_accesskit();
+        h.run_steps(3);
+        assert!(output(128).chunks_exact(2).all(|frame| frame == baseline));
+        toggle_loop(&mut h, egui::accesskit::Toggled::False);
+        play(&mut h);
+        let one_shot = output(48_000 + 128);
+        assert!(one_shot[..pass] == repeated[..pass], "a normal preview must play the same first pass over the running project");
+        assert!(one_shot[pass..].chunks_exact(2).all(|frame| frame == baseline));
+        assert!(!h.state().player.as_ref().unwrap().file_preview_active());
+        h.run_steps(3);
+        assert!(h.state().engine.transport.playing);
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    assert_eq!(std::fs::read(cue).unwrap(), original);
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_preview_gain_and_channel_meters_leave_the_playing_project_mix_unchanged() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
     use soundcraft_playback::{MeterSnapshot, Player};

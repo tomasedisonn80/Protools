@@ -48,6 +48,7 @@ impl SoundApp {
             routed_recorder: None,
             record_start: 0,
             waiting_for_midi_note: false,
+            deck_rehearsal: false,
             punch: None,
             recorder_failed: false,
             midi_inputs: None,
@@ -113,6 +114,7 @@ impl SoundApp {
             pointer_down: false,
             wants_keyboard: false,
             sample_drop_targets: Vec::new(),
+            clip_sample_drop_targets: Vec::new(),
             pending_drops: Vec::new(),
             host_drops: Vec::new(),
             sample_reads: Vec::new(),
@@ -286,6 +288,12 @@ impl SoundApp {
         self.receive_midi_surface();
         self.receive_midi_timecode();
         self.handle_transport(dt);
+        if self.engine.deck_transport_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(10));
+        }
+        if self.engine.deck_remote_connected() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(25));
+        }
         if self.engine.revision != self.last_rev {
             self.last_rev = self.engine.revision;
             if let Some(p) = &self.player {
@@ -448,6 +456,7 @@ impl SoundApp {
         {
             self.ui.status = crate::localization::text("Tiling requires separate Edit and Mix windows.").into();
         }
+        self.clip_sample_drop_targets.clear();
         panels::floating(self, &ctx);
         windows::show(self, &ctx);
         preferences::show(self, &ctx);

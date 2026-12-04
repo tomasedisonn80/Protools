@@ -8,6 +8,8 @@ use soundcraft_model::{Session, TransportStep};
 use soundcraft_time::{BarBeat, MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, Timecode};
 use std::path::Path;
 
+mod deck_arm;
+
 const PLAYBACK_START: &str = "transport.dynamic_start";
 
 pub fn dynamic_playback_range(session: &Session) -> Range {
@@ -36,8 +38,23 @@ fn dynamic_start(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"at": dynamic_playback_start(e.session()), "independent": e.session().edit.values.contains_key(PLAYBACK_START)}))
 }
 
+fn send_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
+    const COMMAND: &str = "transport.mmc_send";
+    let play = match p["action"].as_str() {
+        Some("play") => true,
+        Some("stop") => false,
+        _ => return Err(bad(COMMAND, "action must be play or stop")),
+    };
+    let (destination, device) = super::setup_more::midi_machine_control_output(e.session());
+    let destination = destination.ok_or_else(|| bad(COMMAND, "choose a MIDI Machine Control output first"))?;
+    e.transport_requests.push(TransportRequest::MidiMachineControl { destination: destination.clone(), device, play });
+    Ok(json!({"destination": destination,"device_id":device,"action":p["action"],"queued":true}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(noundo "transport.mmc_send", "Send MIDI Machine Control", [], None,
+            "{action: play|stop} — send to the configured MIDI output and device ID", always, send_machine_control),
         cmd!(noundo "transport.play", "Play", [], Some("Space"), "{from?: position}", always, |e, p| {
             if let Some(at) = position_param(e, "transport.play", p, "from")? {
                 e.transport_requests.push(TransportRequest::PlayFrom(at.max(0)));
@@ -72,8 +89,13 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "transport.deck_locate", "Cue External Deck", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion", always, deck_locate),
         cmd!(noundo "transport.deck_preroll", "Cue Deck Before Edit", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion and applies local and deck preroll", always, deck_preroll),
+        cmd!(noundo "transport.deck_play", "Synchronize Deck Playback", [], None, "{device: absolute serial device path, leader: cursor|deck, at?: cursor position}", always, deck_play),
+        cmd!(noundo "transport.deck_rehearse", "Rehearse External Layback", [], None, "{device: absolute serial device path, channels: [1..64], start?: position, end?: position} — defaults to the selected edit range", always, deck_rehearse),
         cmd!(noundo "transport.deck_status", "External Deck Status", [], None, "{}", always, |e, _| Ok(json!(e.deck_status()))),
         cmd!(noundo "setup.deck_servo_preroll", "Deck Servo Preroll", [], None, "{device: absolute serial device path, frames?: nonnegative integer} — get or set the deck's extra preroll", always, deck_servo_preroll),
+        cmd!(noundo "setup.deck_transport_role", "Deck Transport Role", [], None, "{role?: local|remote, device?: absolute serial device path} — remote requires a device", always, deck_transport_role),
+        cmd!(noundo "setup.deck_channel_profile", "Deck Channel Profile", [], None, "{name, track, channel: 1..64|null} sets a mapping; {select: name|null} selects a profile; {} lists profiles", always, deck_arm::configure),
+        cmd!(noundo "transport.deck_arm", "Arm Mapped Deck Channels", [], None, "{device: absolute serial device path, tracks?: [id|name], value: bool} — arm or disarm only mapped deck channels", always, deck_arm::arm),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
     ]
 }
@@ -185,6 +207,61 @@ fn deck_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
     Ok(json!({"state":"pending", "requested":requested, "edit_at":edit_at, "local_preroll_samples":local, "deck_preroll_frames":servo}))
 }
 
+fn deck_play(e: &mut Engine, params: &Value) -> Result<Value> {
+    use crate::deck::{DeckClock, Leader};
+    const ID: &str = "transport.deck_play";
+    let device = deck_device(ID, params)?;
+    require_stopped_deck_host(e, ID)?;
+    let s = e.session();
+    let clock = DeckClock::from(s);
+    let (leader, target) = match params.get("leader").and_then(Value::as_str) {
+        Some("cursor") => {
+            let at = position_param(e, ID, params, "at")?.unwrap_or(s.edit.selection.start);
+            let target = clock.label_at(at).ok_or_else(|| bad(ID, "cursor timecode must lie within one day"))?;
+            (Leader::Cursor, Some(target))
+        }
+        Some("deck") if params.get("at").is_none() => (Leader::Deck, None),
+        _ => return Err(bad(ID, "choose cursor with an optional position, or deck with its own position")),
+    };
+    e.deck.start(device.to_owned(), leader, target, clock, None)?;
+    Ok(json!({"state":"synchronizing", "leader":leader}))
+}
+
+fn deck_rehearse(e: &mut Engine, params: &Value) -> Result<Value> {
+    use crate::deck::{DeckClock, Leader, Rehearsal};
+    const ID: &str = "transport.deck_rehearse";
+    let device = deck_device(ID, params)?;
+    require_stopped_deck_host(e, ID)?;
+    let channels = rehearsal_channels(params).ok_or_else(|| bad(ID, "select at least one deck channel from 1 to 64"))?;
+    let s = e.session();
+    let clock = DeckClock::from(s);
+    let start = position_param(e, ID, params, "start")?.unwrap_or(s.edit.selection.start);
+    let end = position_param(e, ID, params, "end")?.unwrap_or(s.edit.selection.end);
+    let error = || bad(ID, "choose a rehearsal range containing at least one full frame within the local timeline");
+    let (start, start_at) = clock.rehearsal_boundary(start, true).ok_or_else(error)?;
+    let (end, end_at) = clock.rehearsal_boundary(end, false).filter(|(_, at)| *at > start_at).ok_or_else(error)?;
+    let plan = Rehearsal { end: end.clone(), end_at, channels };
+    let channel_numbers = plan.channel_numbers();
+    e.deck.start(device.to_owned(), Leader::Cursor, Some(start.clone()), clock, Some(plan))?;
+    Ok(json!({"state":"synchronizing","start":start,"end":end,"channels":channel_numbers}))
+}
+
+fn rehearsal_channels(params: &Value) -> Option<u64> {
+    let channels = params.get("channels")?.as_array()?;
+    let mask = channels.iter().try_fold(0, |mask, channel| {
+        let channel = channel.as_u64().filter(|channel| (1..=64).contains(channel))?;
+        Some(mask | (1u64 << (channel - 1)))
+    })?;
+    (mask != 0).then_some(mask)
+}
+
+fn require_stopped_deck_host(e: &Engine, id: &str) -> Result<()> {
+    if e.transport.playing || e.transport.recording || e.online_midi_clock_configured() {
+        return Err(bad(id, "stop the local transport and turn off online MIDI Timecode before starting deck playback"));
+    }
+    Ok(())
+}
+
 fn deck_servo_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
     const ID: &str = "setup.deck_servo_preroll";
     let device = deck_device(ID, params)?;
@@ -193,6 +270,20 @@ fn deck_servo_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
         e.deck.set_servo_preroll(device, frames);
     }
     Ok(json!({"frames":e.deck_servo_preroll(device)}))
+}
+
+fn deck_transport_role(e: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "setup.deck_transport_role";
+    match params.get("role").map(Value::as_str) {
+        None => {}
+        Some(Some("local")) => e.use_local_deck_transport(),
+        Some(Some("remote")) => {
+            require_stopped_deck_host(e, ID)?;
+            e.deck.follow_remote(deck_device(ID, params)?.to_owned())?;
+        }
+        _ => return Err(bad(ID, "choose a local or remote deck transport role")),
+    }
+    Ok(json!(e.deck_remote_status()))
 }
 
 fn deck_device<'a>(id: &str, params: &'a Value) -> Result<&'a Path> {

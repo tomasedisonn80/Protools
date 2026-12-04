@@ -159,13 +159,14 @@ impl SoundApp {
         // A pass interrupted by Preview, Suspend, or record policy may bypass the usual writer exit.
         self.coalesce_completed_trim();
         let stop_at = self.engine.transport.position;
+        let rehearsing = std::mem::take(&mut self.deck_rehearsal);
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
         let (follow_insertion, after_playback) = {
             let s = self.engine.session();
             (s.edit.insertion_follows_playback, s.edit.scrolling == "after_playback")
         };
-        if follow_insertion {
+        if follow_insertion && !rehearsing {
             let pos = self.engine.transport.position;
             self.engine.session_mut().edit.selection = Range::point(pos);
         }
@@ -1281,7 +1282,7 @@ impl SoundApp {
     }
 
     pub(crate) fn automation_recording_allowed(&self) -> bool {
-        self.ui.enable_automation_in_record || !self.engine.transport.recording
+        !self.deck_rehearsal && (self.ui.enable_automation_in_record || !self.engine.transport.recording)
     }
 
     pub(crate) fn live_automation_writes_allowed(&self) -> bool {
@@ -2082,6 +2083,21 @@ impl SoundApp {
         self.ui.status = crate::localization::text("MIDI Timecode synchronized").into();
     }
 
+    fn send_midi_machine_control(&mut self, destination: &str, device: u8, play: bool) {
+        let Some(packet) = soundcraft_playback::MachineControlPacket::addressed(device, play) else { return };
+        #[cfg(test)]
+        let sent = self.services.mmc_output_fixture.as_ref().map_or_else(|| packet.send(destination), |send| send(destination, packet.bytes()));
+        #[cfg(not(test))]
+        let sent = packet.send(destination);
+        self.ui.status = match sent {
+            Ok(()) => {
+                let message = if play { "Sent Play to {port}" } else { "Sent Stop to {port}" };
+                crate::localization::format_named(message, &[("port", crate::localization::Arg::new(&destination))])
+            }
+            Err(error) => crate::localized_format!("MIDI Machine Control output: {error}", error = error),
+        };
+    }
+
     /// Apply engine transport requests to the player and recorder. A reset also clears
     /// per-document capture, edit-gesture and meter state.
     fn apply_transport_requests(&mut self) {
@@ -2111,6 +2127,7 @@ impl SoundApp {
                 TransportRequest::ResetSession => {
                     self.video.reset_presentation();
                     self.waiting_for_midi_note = false;
+                    self.deck_rehearsal = false;
                     if let Some(p) = &self.player {
                         p.stop();
                         p.reset_loudness();
@@ -2160,13 +2177,19 @@ impl SoundApp {
                         self.start_play(at, end, looped);
                     }
                 }
-                TransportRequest::Stop | TransportRequest::Pause => self.stop_play(),
+                TransportRequest::Stop | TransportRequest::Pause => {
+                    self.engine.cancel_deck_transport();
+                    self.stop_play();
+                }
                 TransportRequest::TogglePlay => {
                     if self.is_playing() || self.waiting_for_midi_note {
                         self.stop_play();
                     } else {
                         self.play_with_record_lock();
                     }
+                }
+                TransportRequest::Record if self.deck_rehearsal => {
+                    self.ui.status = crate::localization::text("Recording is unavailable during a deck rehearsal").into();
                 }
                 TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::Locate(at) => {
@@ -2187,6 +2210,13 @@ impl SoundApp {
                     }
                     self.engine.transport.position = at;
                 }
+                TransportRequest::DeckPlay { from, end } => {
+                    if !self.is_playing() && !self.engine.transport.recording && !self.waiting_for_midi_note {
+                        self.deck_rehearsal = end.is_some();
+                        self.start_play(from, end, None);
+                    }
+                }
+                TransportRequest::RemoteDeck(action) => self.follow_deck_transport(action),
                 TransportRequest::PlaySelection => {
                     let sel = self.engine.session().edit.selection;
                     self.start_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
@@ -2213,14 +2243,33 @@ impl SoundApp {
                         player.stop_offline_preview();
                     }
                 }
+                TransportRequest::MidiMachineControl { destination, device, play } => self.send_midi_machine_control(&destination, device, play),
                 TransportRequest::AllNotesOff => {}
             }
         }
     }
 
     /// Apply requests, read back the position and refresh meters.
+    fn follow_deck_transport(&mut self, action: soundcraft_engine::deck::RemoteAction) {
+        use soundcraft_engine::deck::{RemoteAction, RemoteStatus};
+        if !matches!(self.engine.deck_remote_status(), RemoteStatus::Following)
+            || self.engine.transport.recording
+            || self.waiting_for_midi_note
+            || self.deck_rehearsal
+            || self.online_timecode_source().is_some()
+        {
+            return;
+        }
+        match action {
+            RemoteAction::Play if !self.is_playing() => self.play_from_selection(),
+            RemoteAction::Stop if self.is_playing() => self.stop_play(),
+            _ => {}
+        }
+    }
+
     pub(crate) fn handle_transport(&mut self, dt: f32) {
         self.apply_transport_requests();
+        self.engine.advance_deck_transport(!self.waiting_for_midi_note && !self.quit_requested);
         if self.waiting_for_midi_note && self.player.as_ref().is_some_and(|p| !p.waiting_for_midi_note()) {
             self.waiting_for_midi_note = false;
             self.mark_play_started(self.record_start);
@@ -2275,6 +2324,9 @@ impl SoundApp {
             }
             self.engine.transport.position = *pos;
             if let Some(end) = end.filter(|&end| *pos >= end) {
+                if self.deck_rehearsal {
+                    self.engine.transport.position = end;
+                }
                 self.video.finish_presentation_span(end);
                 self.stop_play();
             }
@@ -2291,6 +2343,46 @@ impl SoundApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_deck_transport_actions_are_ignored_in_local_mode() {
+        use soundcraft_engine::deck::RemoteAction;
+        let mut app = SoundApp::new(crate::Engine::default(), None, crate::Services::default());
+        app.engine.transport_requests.push(TransportRequest::RemoteDeck(RemoteAction::Play));
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+        app.engine.transport_requests.push(TransportRequest::RemoteDeck(RemoteAction::Stop));
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert!(!app.engine.transport.recording);
+    }
+
+    #[test]
+    fn a_bounded_deck_rehearsal_preserves_the_edit_and_blocks_recording() {
+        let mut e = crate::Engine::default();
+        let selection = Range::new(48_000, 53_760);
+        e.session_mut().edit.selection = selection;
+        e.session_mut().edit.insertion_follows_playback = true;
+        let mut app = SoundApp::new(e, None, crate::Services::default());
+        app.engine.transport_requests.push(TransportRequest::DeckPlay { from: selection.start, end: Some(selection.end) });
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert!(!app.live_automation_writes_allowed());
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(!app.engine.transport.recording);
+        assert!(app.ui.status.contains("rehearsal"));
+
+        app.handle_transport(1.0);
+        assert!(!app.is_playing());
+        assert!(!app.engine.transport.recording);
+        assert_eq!(app.engine.transport.position, selection.end);
+        assert_eq!(app.engine.session().edit.selection, selection);
+        assert!(app.live_automation_writes_allowed());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn finish_fixture_midi_recording(

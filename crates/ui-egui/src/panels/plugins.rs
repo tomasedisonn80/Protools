@@ -1,7 +1,12 @@
 use super::{Color32, Sense, SoundApp, Stroke, Tokens, Ui, json, mono, pos2, vec2};
 use std::io::Write as _;
 
+mod drum_pads;
+
 mod editor_target;
+mod plugin_aux;
+pub(crate) use plugin_aux::menu as plugin_aux_menu;
+pub(crate) mod hosted_sample;
 #[cfg(test)]
 mod preset_compare_test;
 mod multi_mono;
@@ -65,6 +70,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                             app.toggle_preset_audition(tid, slot);
                         }
                     }
+                    plugin_aux_menu(app, ui, tid, (!instrument).then_some(slot), &ins.plugin);
                     if soundcraft_mix::is_third_party(&ins.plugin) {
                         let open = app.player.as_ref().is_some_and(|p| p.editor_open(tid, slot));
                         let available = app.player.as_ref().is_some_and(|p| p.has_editor(tid, slot));
@@ -109,6 +115,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 if instrument && soundcraft_mix::is_third_party(&ins.plugin) {
+                    hosted_sample::show(app, ui, tid, &ins.plugin);
                     // A hosted instrument keeps its sounds and settings in its own editor.
                     ui.label(
                         egui::RichText::new(crate::localization::text("Load and edit sounds in the plugin's own editor."))
@@ -118,6 +125,10 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 if instrument && ins.plugin == crate::sampler_window::SAMPLER {
                     crate::sampler_window::sample_strip(app, ui, tid, &ins);
+                }
+                if instrument && ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID {
+                    drum_pads::show(app, ui, tid, &ins);
+                    super::drum_samples::draw(app, ui, tid, &ins);
                     ui.add_space(4.0);
                 }
                 if info.id == "eq_7band" || info.id == "eq_1band" {
@@ -129,7 +140,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                     let show_automation = !instrument && localize_params;
                     let columns = if show_automation { 5 } else { 3 };
                     egui::Grid::new(("pg", tid.0, slot)).num_columns(columns).show(ui, |ui| {
-                        for p in info.params {
+                        for p in info.params.iter().filter(|param| !drum_pads::uses_pad_controls(&ins.plugin, param.id)) {
                             let v = ins.params.get(p.id).copied().unwrap_or(p.default);
                             let label_text = if localize_params { crate::localization::text(p.name) } else { p.name };
                             let label = ui.label(label_text);

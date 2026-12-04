@@ -127,8 +127,10 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
     commit_track_with_options(e, t, CommitOptions::default())
 }
 
-fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable: bool, bake: bool) -> ChannelFormat {
-    let native = if editable && track.kind == TrackKind::Instrument && track.channels() == 1 { ChannelFormat::Stereo } else { track.format };
+fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable: bool, bake: bool, through: Option<usize>) -> ChannelFormat {
+    let width = soundcraft_mix::insert_processing_width(track, soundcraft_mix::main_channels(s), through.unwrap_or(usize::MAX));
+    let widened = (editable && track.kind == TrackKind::Instrument) || (width == 2 && (track.kind == TrackKind::Audio || editable));
+    let native = if track.channels() == 1 && widened { ChannelFormat::Stereo } else { track.format };
     if !bake {
         return native;
     }
@@ -155,7 +157,7 @@ pub(crate) fn commit_track_with_options(
         return Ok(None);
     }
     let editable = through.is_some() || mix_automation == CommitAutomation::Editable;
-    let fmt = commit_channel_format(s, tr, editable, mix_automation == CommitAutomation::Bake);
+    let fmt = commit_channel_format(s, tr, editable, mix_automation == CommitAutomation::Bake, through);
     if fmt.channels() > soundcraft_mix::MAX_CHANNELS {
         return Err(EngineError::BadParams(
             "track.commit".into(),

@@ -36,6 +36,7 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
     if occupied {
         let current = app.engine.session().track(id).and_then(|track| track.mixer.inserts.get(slot)).and_then(Option::as_ref);
         if let Some(insert) = current {
+            let plugin = insert.plugin.clone();
             let info = plugin_info(&insert.plugin);
             if !insert.preset.is_empty() {
                 ui.horizontal(|ui| {
@@ -46,6 +47,7 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
             if let Some(info) = info {
                 crate::panels::recall_insert_preset_menu(app, ui, id, slot, info);
             }
+            crate::panels::plugin_aux_menu(app, ui, id, Some(slot), &plugin);
         }
         if let Some(active) =
             app.engine.session().track(id).and_then(|track| track.mixer.inserts.get(slot)).and_then(Option::as_ref).map(|insert| insert.active)
@@ -116,6 +118,12 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
             ui.close();
         }
+        if soundcraft_clap_host::supports_sample_input(info.id) && ui.button(crate::localization::text("Sample Input…")).clicked() {
+            if !app.ui.plugin_windows.contains(&(id, slot)) {
+                app.ui.plugin_windows.push((id, slot));
+            }
+            ui.close();
+        }
         if let Some(p) = &app.player
             && p.has_editor(id, slot)
         {
@@ -133,8 +141,9 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         }
         ui.separator();
     }
-    if current.is_some() {
+    if let Some(instrument) = &current {
         midi_transposer_menu(app, ui, id);
+        crate::panels::plugin_aux_menu(app, ui, id, None, &instrument.plugin);
         ui.separator();
     }
     let mut picked = favorites_menu(app, ui, true);

@@ -33,7 +33,13 @@ AAF composition event slots can supply point and range markers independently of 
 
 The AAF export dialog can align edits to picture frames. It rounds each exported boundary to the nearest frame at the session timecode rate, choosing the later frame at a tie. Adjacent edits share a boundary and retain their source in-points. Frame alignment requires enough audio after each in-point and leaves the source session's sample positions intact.
 
+Native `.scgrp` files can be imported into the Clip List as reusable groups. Open the group's context menu to place it at the Edit cursor on new tracks or starting with a selected track. The saved group retains its relative timing, trims and fades, and every placement creates its own group of timeline clips.
+
+The desktop Open Session dialog can open a safe-named copy in a new recovery folder. Recoverable audio files are copied into that project with portable names, and disambiguated names are listed alongside the original file paths. Recovery requires all referenced media to be readable.
+
 ## Audio
+
+**Export Clips as Files** can write 16-bit or 24-bit integer WAV, AIFF and FLAC, or 32-bit float WAV and AIFF. The default is 24-bit WAV with dither off. Enable **Dither (TPDF)** for integer outputs when reducing precision.
 
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
@@ -55,6 +61,12 @@ The AAF export dialog can align edits to picture frames. It rounds each exported
 | Peak overviews | `.wfm` cache | ✅ (own, in memory) | — | `craft_audio::peaks`; not cached on disk |
 
 **Convert Imported WAV Files to Broadcast Wave** in Processing preferences writes managed copies of ordinary PCM WAV imports with a version 1 `bext` chunk at save. The copy uses the session's normal managed WAV precision and sample rate. For an input without a broadcast time reference, the converted file records zero.
+
+Desktop Import Audio can convert managed media to the session bit depth. At the same
+sample rate, widening integer PCM preserves its sample values. Reducing precision
+to integer PCM applies TPDF dither once before placement. The saved managed audio
+uses that selected depth and keeps the supported Broadcast Wave metadata fields.
+The preserve-original choice continues to copy intact compatible files byte for byte.
 
 ## MIDI and notation
 

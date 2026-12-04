@@ -35,14 +35,13 @@ impl ScrubOutput {
 
     pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
         let Ok(mut queue) = self.0.try_lock() else { return };
-        mix_frames(&mut queue, out, channels, |sample| sample);
+        mix_frames(out, channels, || queue.pop_front());
     }
 }
 
-pub(crate) fn mix_frames(queue: &mut VecDeque<[f32; 2]>, out: &mut [f32], channels: usize, mut sample: impl FnMut([f32; 2]) -> [f32; 2]) {
+pub(crate) fn mix_frames(out: &mut [f32], channels: usize, mut next: impl FnMut() -> Option<[f32; 2]>) {
     for frame in out.chunks_exact_mut(channels.max(1)) {
-        let Some(input) = queue.pop_front() else { break };
-        let [left, right] = sample(input);
+        let Some([left, right]) = next() else { break };
         if let [mono] = frame {
             *mono = super::callback::out_sample(*mono + 0.5 * left + 0.5 * right);
         } else if let [l, r, ..] = frame {
@@ -100,11 +99,20 @@ impl OfflineAudition {
     }
 }
 
+pub(crate) fn file_preview_loop_frames(audio: &craft_audio::AudioBuffer, rate: u32) -> Option<Vec<[f32; 2]>> {
+    let device_frames = preview_frame_count(audio.frames(), audio.sample_rate, rate);
+    (device_frames <= MAX_AUDITION_FRAMES as u128).then(|| file_preview_frames(audio, rate))
+}
+
+fn preview_frame_count(frames: usize, source_rate: u32, device_rate: u32) -> u128 {
+    (frames as u128 * u128::from(device_rate.max(1))).div_ceil(u128::from(source_rate.max(1)))
+}
+
 pub(crate) fn file_preview_frames(audio: &craft_audio::AudioBuffer, rate: u32) -> Vec<[f32; 2]> {
     let Some(left) = audio.channels.first() else { return Vec::new() };
     let right = audio.channels.get(1).unwrap_or(left);
     let step = f64::from(audio.sample_rate.max(1)) / f64::from(rate.max(1));
-    let count = ((left.len().min(right.len()) as f64 / step).ceil() as usize).min(MAX_AUDITION_FRAMES);
+    let count = preview_frame_count(left.len().min(right.len()), audio.sample_rate, rate).min(MAX_AUDITION_FRAMES as u128) as usize;
     let gain = if audio.num_channels() == 1 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
     let mut frames = Vec::with_capacity(count);
     for frame in 0..count {

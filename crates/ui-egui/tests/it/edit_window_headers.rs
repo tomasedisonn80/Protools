@@ -852,3 +852,160 @@ fn clip_effect_order_control_changes_the_measured_signal() {
     assert_eq!(soundcraft_mix::ClipEffectOrder::of(s, id), soundcraft_mix::ClipEffectOrder::from_ids(["dynamics", "eq", "output_gain"]).unwrap());
     assert!(measure(s) > eq_first * 1.5);
 }
+
+fn elastic_harness(
+    samples: Vec<f32>,
+    target: i64,
+    algorithm: Option<&str>,
+) -> (Harness<'static, SoundApp>, TrackId, soundcraft_model::ClipId, soundcraft_model::SourceId) {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Generated stretch input"));
+    session.track_mut(track).unwrap().elastic = algorithm.map(str::to_owned);
+    let length = samples.len() as i64;
+    let pcm = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated Warp PCM", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Stretch input", source, 0, 4000, length);
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    session.edit.selected_clips = vec![id];
+    session.edit.selection = Range::point(target);
+    let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    let h = Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    (h, track, id, source)
+}
+
+fn open_elastic_properties(h: &mut Harness<'_, SoundApp>) {
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "clip.elastic_properties", "Clip > Elastic Properties");
+    h.run_steps(4);
+}
+
+fn open_warp_controls(h: &mut Harness<'_, SoundApp>) {
+    use egui::accesskit::Role;
+    open_elastic_properties(h);
+    if h.query_by_role_and_label(Role::TextInput, "Anchor source offsets (samples)").is_none() {
+        h.get_by_label("Warp Anchors").click();
+        h.run_steps(6);
+    }
+}
+
+fn type_elastic_field(h: &mut Harness<'_, SoundApp>, label: &str, input: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.step();
+    h.event(Event::Text(input.into()));
+    h.run_steps(2);
+}
+
+#[test]
+fn elastic_properties_moves_an_exterior_transient() {
+    use soundcraft_time::Range;
+
+    let mut samples = vec![0.0; 4000];
+    samples[600] = 0.4;
+    samples[2900] = 0.5;
+    samples[3560] = 0.8;
+    let (mut h, track, id, source) = elastic_harness(samples, 7890, None);
+    open_warp_controls(&mut h);
+    type_elastic_field(&mut h, "Anchor source offsets (samples)", "600, 2900");
+    h.get_by_label("Save Anchors").click();
+    h.run_steps(6);
+
+    open_warp_controls(&mut h);
+    h.get_by_label("2900 → 6900");
+    type_elastic_field(&mut h, "Transient source offset (samples)", "3560");
+    h.get_by_label("Move Exterior Transient").click();
+    h.run_steps(6);
+
+    let session = h.state().engine.session();
+    let active = session.find_clip(id).unwrap().1;
+    assert_eq!(active.range(), Range::new(4000, 8550));
+    let pcm = soundcraft_mix::render_clips(session, track, Range::new(4000, 8550));
+    assert_eq!(pcm[0][600], 0.4);
+    assert_eq!(pcm[0][2900], 0.5);
+    assert_eq!(pcm[0][3560], 0.0);
+    assert_eq!(pcm[0][3890], 0.8);
+
+    open_warp_controls(&mut h);
+    h.get_by_label("Reset Warp Timing").click();
+    h.run_steps(6);
+    let session = h.state().engine.session();
+    let active = session.find_clip(id).unwrap().1;
+    assert_eq!(active.source(), Some(source));
+    assert_eq!(active.range(), Range::new(4000, 8000));
+    let pcm = soundcraft_mix::render_clips(session, track, Range::new(4000, 8550));
+    assert_eq!(pcm[0][3560], 0.8);
+    assert_eq!(pcm[0][3890], 0.0);
+    open_warp_controls(&mut h);
+    h.get_by_label("600 → 4600");
+    h.get_by_label("2900 → 6900");
+}
+
+#[test]
+fn elastic_properties_identifies_the_unsupported_segment_and_allows_correction() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use soundcraft_time::Range;
+
+    let mut samples = vec![0.0; 4000];
+    samples[600] = 0.4;
+    samples[2900] = 0.5;
+    samples[3996] = 0.8;
+    let (mut h, track, id, _) = elastic_harness(samples, 7010, Some("polyphonic"));
+    h.state_mut().engine.execute("clip.warp_anchors", &json!({"clip": id, "anchors": [600, 2900]})).unwrap();
+    open_warp_controls(&mut h);
+    type_elastic_field(&mut h, "Transient source offset (samples)", "3996");
+    let warning = "Timeline samples 7010–7010 (source 3996–4000) need 0.000×. Polyphonic supports 0.1–10×. Change the target sample.";
+    h.get_by_label(warning);
+    let apply = |h: &Harness<'_, SoundApp>| h.get_by_role_and_label(Role::Button, "Move Exterior Transient").accesskit_node().is_disabled();
+    assert!(apply(&h));
+
+    type_elastic_field(&mut h, "Target timeline sample", "7037");
+    assert!(h.query_by_label(warning).is_none());
+    assert!(!apply(&h));
+    h.get_by_role_and_label(Role::Button, "Move Exterior Transient").click();
+    h.run_steps(6);
+    let session = h.state().engine.session();
+    let clip = session.find_clip(id).unwrap().1;
+    assert_eq!(clip.range(), Range::new(4000, 7038));
+    let pcm = soundcraft_mix::render_clips(session, track, clip.range());
+    assert_eq!(pcm[0][600], 0.4);
+    assert_eq!(pcm[0][2900], 0.5);
+    assert_eq!(pcm[0][3037], 0.8);
+}
+
+#[test]
+fn elastic_properties_applies_input_attenuation_without_moving_the_clip_or_track_gain() {
+    use egui::accesskit::Role;
+
+    let samples = (0..6400).map(|frame| (frame as f32 * 0.125).sin() * 1.2).collect();
+    let (mut h, track, id, _) = elastic_harness(samples, 4000, Some("polyphonic"));
+    h.state_mut().engine.session_mut().find_clip_mut(id).unwrap().gain_env = vec![(0, -2.0), (4800, 0.5)];
+    h.state_mut().engine.session_mut().track_mut(track).unwrap().mixer.volume_db = -7.0;
+    h.state_mut().engine.execute("clip.elastic_properties", &json!({"clip": id, "ratio": 1.25})).unwrap();
+    let before = h.state().engine.session_arc();
+    let original = before.find_clip(id).unwrap().1;
+    assert!(soundcraft_engine::edit::clip_has_elastic_render_over(&before, original));
+    open_elastic_properties(&mut h);
+    h.get_by_role_and_label(Role::SpinButton, "Elastic input attenuation (dB)").set_value_accesskit(-8.0);
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Apply Elastic Input").click();
+    h.run_steps(6);
+    let s = h.state().engine.session();
+    let processed = s.find_clip(id).unwrap().1;
+    assert_eq!(processed.range(), original.range());
+    assert_eq!(processed.gain_env, original.gain_env);
+    assert_eq!(s.track(track).unwrap().mixer.volume_db, -7.0);
+    assert!(!soundcraft_engine::edit::clip_has_elastic_render_over(s, processed));
+    let peak = s.pool.get(processed.source().unwrap()).unwrap().buffer.channels[0].iter().fold(0.0_f32, |p, sample| p.max(sample.abs()));
+    assert!((0.25..0.8).contains(&peak), "attenuated stretch has peak {peak}");
+}

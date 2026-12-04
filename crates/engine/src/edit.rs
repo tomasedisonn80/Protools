@@ -26,7 +26,10 @@ pub(crate) fn elastic_key(id: ClipId, field: &str) -> String {
 /// Whether an audio clip has non-neutral varispeed or a rendered elastic warp.
 pub fn clip_has_elastic_processing(s: &Session, clip: &Clip) -> bool {
     let active = |ratio: f64| ratio.is_finite() && ratio > 0.0 && ratio != 1.0;
-    clip.is_audio() && (active(clip.stretch) || s.edit.values.get(&elastic_key(clip.id, "ratio")).copied().is_some_and(active))
+    clip.is_audio()
+        && (active(clip.stretch)
+            || s.edit.values.get(&elastic_key(clip.id, "ratio")).copied().is_some_and(active)
+            || crate::cmd::clip_warp::has_rendered_warp(s, clip.id))
 }
 
 pub(crate) fn clip_needs_elastic_resolution(s: &Session, clip: &Clip) -> bool {
@@ -40,7 +43,7 @@ pub fn track_needs_elastic_resolution(s: &Session, track: &Track) -> bool {
 
 /// Whether the current span of a rendered elastic clip exceeds full scale on any channel.
 pub fn clip_has_elastic_render_over(s: &Session, clip: &Clip) -> bool {
-    if !s.edit.values.contains_key(&elastic_key(clip.id, "ratio")) {
+    if !s.edit.values.contains_key(&elastic_key(clip.id, "ratio")) && !crate::cmd::clip_warp::has_rendered_warp(s, clip.id) {
         return false;
     }
     let ClipContent::Audio { source, offset } = clip.content else { return false };

@@ -1,5 +1,5 @@
 use super::{BusId, Route, Session, Track, TrackId, TrackKind};
-use soundcraft_model::{INSERT_SLOTS, sidechain};
+use soundcraft_model::{INSERT_SLOTS, plugin_aux, sidechain};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ pub(crate) struct RouteSettings {
     outputs: HashSet<TrackId>,
     surround_lfe_only: HashSet<TrackId>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
+    plugin_aux: HashMap<TrackId, Vec<BusId>>,
 }
 
 impl RouteSettings {
@@ -24,6 +25,16 @@ impl RouteSettings {
         self.outputs.extend(soundcraft_model::inactive_outputs(&s.edit));
         self.surround_lfe_only.clear();
         self.surround_lfe_only.extend(soundcraft_model::surround_lfe_only_tracks(&s.edit));
+        self.plugin_aux.clear();
+        for route in plugin_aux::routes(&s.edit) {
+            if s.track(route.track).is_some_and(|track| {
+                let insert = route.slot.map_or(track.instrument.as_ref(), |slot| track.mixer.inserts.get(slot).and_then(Option::as_ref));
+                insert.is_some_and(|insert| insert.active && insert.plugin == route.plugin)
+            }) && s.bus(route.bus).is_some()
+            {
+                self.plugin_aux.entry(route.track).or_default().push(route.bus);
+            }
+        }
         self.keys.clear();
         for (track, slot, bus) in sidechain::insert_keys(&s.edit) {
             if s.track(track).is_some_and(|t| {
@@ -81,7 +92,7 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         }
         t.mixer.output.hash(&mut h);
         for i in &t.mixer.inserts {
-            i.as_ref().map(|x| x.plugin.as_str()).hash(&mut h);
+            i.as_ref().map(|x| (x.plugin.as_str(), x.active)).hash(&mut h);
             i.as_ref().and_then(|insert| super::instances::insert_media(s, insert)).map(|audio| Arc::as_ptr(audio) as usize).hash(&mut h);
         }
         for snd in t.mixer.sends.iter().flatten() {
@@ -92,6 +103,11 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         sample.hash(&mut h);
         // Which decoded audio it is, so new audio under the same id (another session) re-syncs.
         sample.and_then(|id| s.pool.get(id)).map(|a| Arc::as_ptr(a) as usize).hash(&mut h);
+        if let Some(instrument) = t.instrument.as_ref().filter(|i| i.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID) {
+            for (layer, source) in soundcraft_model::drum_samples::drum_samples(instrument) {
+                (layer, source, s.pool.get(source).map(Arc::as_ptr)).hash(&mut h);
+            }
+        }
     }
     for b in &s.busses {
         b.id.hash(&mut h);
@@ -136,6 +152,9 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     for cache in soundcraft_model::freeze::caches(&s.edit) {
         cache.hash(&mut h);
         s.pool.get(cache.1.source).map(|audio| Arc::as_ptr(audio) as usize).hash(&mut h);
+    }
+    for route in plugin_aux::routes(&s.edit) {
+        route.hash(&mut h);
     }
     for key in sidechain::insert_keys(&s.edit) {
         key.hash(&mut h);
@@ -240,7 +259,7 @@ fn acyclic_aux_depths(s: &Session, auxes: &[usize], inactive: &RouteSettings) ->
     (processed == auxes.len()).then_some(depths)
 }
 
-fn aux_output_busses<'a>(t: &'a Track, inactive: &RouteSettings) -> impl Iterator<Item = BusId> + 'a {
+fn aux_output_busses<'a>(t: &'a Track, inactive: &'a RouteSettings) -> impl Iterator<Item = BusId> + 'a {
     let mask = inactive.sends(t.id);
     (!inactive.output(t.id))
         .then_some(&t.mixer.output)
@@ -253,6 +272,7 @@ fn aux_output_busses<'a>(t: &'a Track, inactive: &RouteSettings) -> impl Iterato
                 .filter_map(move |(slot, send)| send.as_ref().filter(|_| !mask.get(slot).copied().unwrap_or_default()).map(|send| &send.target)),
         )
         .filter_map(|route| if let Route::Bus(bus) = route { Some(*bus) } else { None })
+        .chain(inactive.plugin_aux.get(&t.id).into_iter().flatten().copied())
 }
 
 /// Hop cap for the bounded depth used when the aux graph has a cycle.

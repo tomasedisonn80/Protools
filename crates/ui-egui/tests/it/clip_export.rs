@@ -102,3 +102,65 @@ fn the_clip_export_dialog_converts_to_44100_without_changing_duration_pitch_or_s
     assert_eq!(h.state().engine.session().find_clip(id).unwrap().1.length, i64::from(frames));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn clip_export_selects_pcm_precision_and_dithers_only_integer_reductions() {
+    let root = scratch("precision");
+    let source_offset = 111;
+    let frames = 4_096;
+    let mut signal = vec![-0.75; source_offset];
+    signal.extend((0..frames).map(|frame| match frame {
+        0 => 0.375,
+        1..2048 => 2.5 / 32768.0,
+        _ => -2.5 / 8388608.0,
+    }));
+    signal.push(0.75);
+    for (label, dither, depth) in [
+        ("16-bit", false, craft_audio::SampleFormat::Int16),
+        ("16-bit", true, craft_audio::SampleFormat::Int16),
+        ("24-bit", false, craft_audio::SampleFormat::Int24),
+        ("24-bit", true, craft_audio::SampleFormat::Int24),
+        ("32-bit float", false, craft_audio::SampleFormat::Float32),
+    ] {
+        let dir = root.join(format!("{label}-{dither}"));
+        std::fs::create_dir(&dir).unwrap();
+        let mut engine = Engine::default();
+        let session = engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let audio = AudioBuffer { sample_rate: 48_000, channels: vec![signal.clone()] };
+        let source = soundcraft_engine::io::add_source(session, "Precision", audio, None, FileFormat::Wav);
+        let id = session.new_clip_id();
+        soundcraft_engine::edit::place_clip(session, track, Clip::audio(id, "Precision", source, source_offset as i64, 909, frames as i64));
+        engine.execute("edit.select", &json!({"clips": [id]})).unwrap();
+        let original = engine.session_arc();
+        let mut h = browse_export_folder(engine, dir.clone());
+        if dither || depth == craft_audio::SampleFormat::Float32 {
+            h.get_by_label("Dither (TPDF)").click();
+            h.run();
+        }
+        if depth != craft_audio::SampleFormat::Int24 {
+            h.get_by_label("Bit depth").click();
+            h.run();
+            h.get_by_label(label).click();
+            h.run();
+        }
+        h.get_by_label("Export").click();
+        h.run();
+        let bytes = std::fs::read(dir.join("Precision.wav")).unwrap_or_else(|err| panic!("{err}: {}", h.state().ui.status));
+        let (info, audio) = craft_audio::decode(&bytes, None).unwrap();
+        assert_eq!((info.sample_rate, info.frames, info.channels, info.sample_format), (48_000, frames as u64, 1, depth));
+        let output = &audio.channels[0];
+        assert!((output[0] - 0.375).abs() < 1.0 / 32768.0);
+        let plateau = match depth {
+            craft_audio::SampleFormat::Int16 => &output[1..2048],
+            craft_audio::SampleFormat::Int24 => &output[2048..],
+            _ => {
+                assert_eq!(output.as_slice(), &signal[source_offset..source_offset + frames]);
+                &[]
+            }
+        };
+        assert_eq!(plateau.windows(2).any(|pair| pair[0] != pair[1]), dither);
+        assert!(std::sync::Arc::ptr_eq(&original, &h.state().engine.session_arc()));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

@@ -23,6 +23,7 @@ pub(crate) mod field_recorder;
 pub(crate) mod freeze;
 mod import;
 pub(crate) mod import_bwf;
+pub(crate) mod import_depth;
 mod midi;
 mod midi_take;
 mod missing_plugins;
@@ -31,6 +32,7 @@ pub(crate) mod mxf_export;
 mod mxf_import;
 pub(crate) mod native_source;
 mod pcm_depth;
+pub(crate) mod recovery_names;
 mod sd2_import;
 pub(crate) use pcm_depth::CommitPrecision;
 mod picture_copy;
@@ -97,9 +99,9 @@ pub use workspace::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceCatalog,
     WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator,
     WorkspaceSearchFilters, WorkspaceTextMatch, can_preview_split_stereo, create_workspace_catalog, decode_workspace_preview,
-    decode_workspace_split_preview, edit_workspace_catalog, inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media,
-    open_workspace_catalog, place_catalog_placeholder, refresh_workspace_index, search_track_presets, search_workspace, search_workspace_audio,
-    search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
+    decode_workspace_preview_loop, decode_workspace_split_preview, edit_workspace_catalog, inspect_cached_workspace_waveform,
+    inspect_workspace_audio, is_workspace_media, open_workspace_catalog, place_catalog_placeholder, refresh_workspace_index, search_track_presets,
+    search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
 };
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 
@@ -1398,6 +1400,7 @@ struct SaveOptions {
     preserve_compatible: bool,
     preserve_folders: bool,
     rebuilt_audio: std::collections::BTreeSet<SourceId>,
+    recovery_stems: std::collections::BTreeMap<SourceId, String>,
     keep_backups: Option<usize>,
     audio: Option<EncodeOptions>,
 }
@@ -1408,6 +1411,7 @@ struct PendingAudio {
     format: craft_audio::EncodeFormat,
     compatible_source: Option<PathBuf>,
     bwf_time: Option<u64>,
+    import_bwf: Option<craft_audio::BwfInfo>,
     precision: Option<CommitPrecision>,
     folder: PathBuf,
     sources: Vec<usize>,
@@ -1499,6 +1503,7 @@ fn divergent_source_paths(session: &Session) -> Vec<bool> {
 fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, pictures: bool) {
     native_source::clear(session);
     CommitPrecision::clear(session);
+    import_depth::clear(session);
     session.bit_depth = match encoding.bit_depth {
         craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
         craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
@@ -1560,6 +1565,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     let from = s.folder.clone();
     let precision: HashMap<_, _> = s.sources.iter().filter_map(|src| CommitPrecision::get(&s, src.id).map(|depth| (src.id, depth))).collect();
+    let import_depths: HashMap<_, _> =
+        s.sources.iter().filter_map(|src| import_depth::get(session, src.id).map(|storage| (src.id, storage))).collect();
     let same_dir = from.as_deref().is_some_and(|f| same_path(f, &dir));
     let shared_paths = divergent_source_paths(&s);
     // Files for audio in this save: sources playing the same audio share one. The files still to
@@ -1573,6 +1580,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let retain_links = !convert && !options.complete_audio && !options.preserve_compatible;
     for (i, src) in s.sources.iter_mut().enumerate() {
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
+        let recovery_stem = options.recovery_stems.get(&src.id).map(String::as_str);
+        let stem = || recovery_stem.map_or_else(|| copy_stem(&src.name, options.preserve_folders), str::to_owned);
         let external = native.contains_key(&src.id) && native_source::is_external_link(session, src.id);
         if retain_links && external {
             stored_path(&src.path, &p).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
@@ -1589,7 +1598,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             }
             let extension =
                 native_source::extension(src.format).ok_or_else(|| EngineError::Io(format!("{}: unsupported native file format", src.name)))?;
-            let stem = copy_stem(&src.name, options.preserve_folders);
+            let stem = stem();
             src.path = source_folders::audio_path(folder, &format!("{stem}_9999.{extension}"));
             src.unsaved = false;
             pending_native.push((i, file, stem, extension, digest, folder.to_owned()));
@@ -1599,7 +1608,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let format = source_encode_format(src, encoding.format, convert);
             let reuse = same_dir && !options.complete_audio && !src.unsaved;
-            let destination = SplitDestination { audio_dir: &audio_dir, folder, reuse, format, portable: options.preserve_folders };
+            let destination = SplitDestination { audio_dir: &audio_dir, folder, reuse, format, stem: stem() };
             let (paths, planned) = plan_split_source(src, &from_doc, destination, s.pool.get(src.id).cloned(), paths)?;
             pending_split.extend(planned);
             split_links.push((src.id, paths));
@@ -1627,8 +1636,15 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
         let bwf_time = (encode_format == EncodeFormat::Wav && import_bwf::marked(session, src.id)).then_some(src.time_reference);
+        let imported = import_depths.get(&src.id);
+        let import_bwf = if encode_format == EncodeFormat::Wav {
+            imported.and_then(|storage| storage.bwf.clone()).map(|bwf| bwf.with_time_reference(src.time_reference))
+        } else {
+            None
+        };
         let compatible_source = if options.preserve_compatible
             && bwf_time.is_none()
+            && imported.is_none()
             && !convert
             && native_source::extension(src.format).is_some()
             && !options.rebuilt_audio.contains(&src.id)
@@ -1638,8 +1654,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         } else {
             None
         };
-        let precision = precision.get(&src.id).copied();
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, folder);
+        let precision = precision.get(&src.id).copied().or_else(|| imported.filter(|_| !convert).map(|storage| storage.depth));
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, import_bwf.as_ref().map(|_| src.id), folder, recovery_stem);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -1654,7 +1670,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             item.sources.push(i);
             continue;
         }
-        let mut stem = copy_stem(&src.name, options.preserve_folders);
+        let mut stem = stem();
         if options.overwrite {
             // One file per source id so autosaves never collide or pile up.
             // (With only an automation write root, `file_found` cannot read an existing file, so each save
@@ -1679,6 +1695,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             format: encode_format,
             compatible_source,
             bwf_time,
+            import_bwf,
             precision,
             folder: folder.to_owned(),
             sources: vec![i],
@@ -1776,6 +1793,9 @@ fn write_interleaved_audio(
         } else {
             let depth = item.precision.map_or(encoding.bit_depth, CommitPrecision::bit_depth);
             let mut opts = encoding.clone().with_format(item.format).with_bit_depth(depth);
+            if let Some(bwf) = item.import_bwf {
+                opts.bwf.get_or_insert(bwf);
+            }
             if let Some(time_reference) = item.bwf_time {
                 opts.bwf.get_or_insert_with(|| import_bwf::metadata(time_reference));
             }
@@ -1833,7 +1853,7 @@ struct SplitDestination<'a> {
     folder: &'a Path,
     reuse: bool,
     format: craft_audio::EncodeFormat,
-    portable: bool,
+    stem: String,
 }
 
 struct SplitWrite {
@@ -1851,7 +1871,7 @@ fn plan_split_source(
     audio: Option<Arc<SourceAudio>>,
     paths: &[String],
 ) -> Result<(Vec<String>, Option<SplitWrite>)> {
-    let SplitDestination { audio_dir, folder, reuse, format, portable } = destination;
+    let SplitDestination { audio_dir, folder, reuse, format, stem } = destination;
     let files = split_source::resolve(paths, document)?;
     if reuse && let Some(retained) = files.iter().map(|file| managed_audio_path(file, audio_dir)).collect::<Option<Vec<_>>>() {
         source.path.clone_from(&retained[0]);
@@ -1867,7 +1887,7 @@ fn plan_split_source(
         return Err(EngineError::Io(format!("{}: split take channel count changed", source.name)));
     }
     let extension = format.extension();
-    let names = split_output_names(&copy_stem(&source.name, portable), extension, channels);
+    let names = split_output_names(&stem, extension, channels);
     let placeholders: Vec<_> = names.iter().map(|name| source_folders::audio_path(folder, &format!("{name}_9999.{extension}"))).collect();
     source.path.clone_from(&placeholders[0]);
     source.unsaved = false;

@@ -14,7 +14,11 @@ pub(crate) fn freeze_track(e: &mut Engine, id: TrackId, through: usize) -> Resul
     if projected.clone().flat_map(|track| track.clips()).filter_map(|clip| clip.source()).any(|source| !s.pool.contains(source)) {
         return Err(invalid("one or more clip sources are missing"));
     }
-    if projected.filter_map(|track| track.instrument.as_ref()?.sample).any(|source| !s.pool.contains(source)) {
+    if projected
+        .filter_map(|track| track.instrument.as_ref())
+        .flat_map(soundcraft_model::drum_samples::instrument_sources)
+        .any(|source| !s.pool.contains(source))
+    {
         return Err(invalid("the instrument sample is missing"));
     }
     let channels = soundcraft_mix::render_track_insert_prefix_with_tail(s, id, &feeds, end, through)
@@ -61,7 +65,12 @@ pub(crate) fn unfreeze_track(s: &mut Session, id: TrackId) {
     freeze::set_cache(s, id, None);
     if let Some(source) = source
         && s.clips_using(source).next().is_none()
-        && !s.tracks.iter().any(|track| track.instrument.as_ref().and_then(|instrument| instrument.sample) == Some(source))
+        && !s
+            .tracks
+            .iter()
+            .filter_map(|track| track.instrument.as_ref())
+            .flat_map(soundcraft_model::drum_samples::instrument_sources)
+            .any(|id| id == source)
         && s.room_tone.is_none_or(|tone| tone.source != source)
         && !s.tracks.iter().any(|track| freeze::cache(s, track).is_some_and(|cache| cache.source == source))
     {
@@ -111,7 +120,12 @@ fn changed_input(
         return Some("clips on its active playlist".into());
     }
     if (original.instrument != updated.instrument)
-        || original.instrument.as_ref().and_then(|instrument| instrument.sample).is_some_and(|source| !same_source(before, after, source))
+        || original
+            .instrument
+            .as_ref()
+            .into_iter()
+            .flat_map(soundcraft_model::drum_samples::instrument_sources)
+            .any(|source| !same_source(before, after, source))
         || (original.kind == TrackKind::Instrument
             && (soundcraft_mix::midi_rtp_quantize(before, id) != soundcraft_mix::midi_rtp_quantize(after, id)
                 || soundcraft_mix::midi_rtp_delay_ms(before, id) != soundcraft_mix::midi_rtp_delay_ms(after, id)))

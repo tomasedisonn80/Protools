@@ -381,11 +381,16 @@ fn conform(e: &mut Engine, p: &Value) -> Result<Value> {
             if origin.is_some() {
                 forget_rendered_warp(s, cid);
             }
-            if let Some(clip) = s.find_clip_mut(cid) {
-                clip.content = base.content;
-                clip.stretch = ratio;
-                clip.length = soundcraft_time::to_samples(len0 * ratio).max(1);
-                clip.clamp_fades();
+            base.length = soundcraft_time::to_samples(len0 * ratio).max(1);
+            base.stretch = ratio;
+            base.clamp_fades();
+            s.edit.values.insert(len_key.clone(), len0);
+            if super::clip_stretch_input::elastic_input_db(s, cid) != 0.0 {
+                if !super::clip_stretch_input::render_varispeed(s, track, base, ratio, id)? {
+                    return Err(bad(id, "original clip audio is unavailable"));
+                }
+            } else {
+                super::clip_warp::replace(s, track, base);
             }
         }
         s.edit.values.insert(len_key, len0);

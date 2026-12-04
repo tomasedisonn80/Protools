@@ -143,15 +143,22 @@ fn max_render(s: &Session) -> Samples {
 /// Render the audio a clip plays, time-stretched (pitch preserved) to `out_len` samples, into a new
 /// source. Returns `Ok(None)` for MIDI clips or missing audio.
 pub fn render_stretched(s: &mut Session, cmd: &str, c: &Clip, out_len: Samples) -> Result<Option<SourceId>> {
-    render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::time_stretch)
+    render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::time_stretch, 1.0)
 }
 
 /// Use the selected track algorithm where the calling command renders a clip offline.
-pub fn render_stretched_on_track(s: &mut Session, t: TrackId, cmd: &str, c: &Clip, out_len: Samples) -> Result<Option<SourceId>> {
-    match s.track(t).and_then(|track| track.elastic.as_deref()) {
-        Some("rhythmic") => render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::stretch_rhythmic),
-        Some("monophonic") => render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::stretch_monophonic),
-        _ => render_stretched(s, cmd, c, out_len),
+pub fn render_stretched_on_track(s: &mut Session, t: TrackId, cmd: &str, c: &Clip, out_len: Samples, input_gain: f32) -> Result<Option<SourceId>> {
+    let algorithm = s.track(t).and_then(|track| track.elastic.as_deref());
+    render_stretched_with(s, cmd, c, out_len, time_stretcher(algorithm), input_gain)
+}
+
+pub(super) type TimeStretcher = fn(&[Vec<f32>], f64, f32) -> Vec<Vec<f32>>;
+
+pub(super) fn time_stretcher(algorithm: Option<&str>) -> TimeStretcher {
+    match algorithm {
+        Some("rhythmic") => soundcraft_dsp::offline::stretch_rhythmic,
+        Some("monophonic") => soundcraft_dsp::offline::stretch_monophonic,
+        _ => soundcraft_dsp::offline::time_stretch,
     }
 }
 
@@ -160,7 +167,8 @@ fn render_stretched_with(
     cmd: &str,
     c: &Clip,
     out_len: Samples,
-    stretch: fn(&[Vec<f32>], f64, f32) -> Vec<Vec<f32>>,
+    stretch: TimeStretcher,
+    input_gain: f32,
 ) -> Result<Option<SourceId>> {
     let ClipContent::Audio { source, offset } = c.content else { return Ok(None) };
     let Some(audio) = s.pool.get(source).cloned() else { return Ok(None) };
@@ -190,7 +198,7 @@ fn render_stretched_with(
         .channels
         .iter()
         .map(|x| {
-            let mut v: Vec<f32> = x.iter().skip(a).take(n).copied().collect();
+            let mut v: Vec<f32> = x.iter().skip(a).take(n).map(|sample| sample * input_gain).collect();
             v.resize(n, 0.0);
             v
         })

@@ -927,7 +927,7 @@ fn fit_tce_clip(s: &mut Session, track: TrackId, id: &str, clip: &Clip, span: Ra
     if ops::locked(clip) {
         return Err(bad(id, "the clip is locked"));
     }
-    let Some(source) = render_stretched_on_track(s, track, id, clip, span.len())? else { return Err(bad(id, "the clip's audio is not loaded")) };
+    let Some(source) = render_stretched_on_track(s, track, id, clip, span.len(), 1.0)? else { return Err(bad(id, "the clip's audio is not loaded")) };
     let scale = |x: Samples| soundcraft_time::to_samples(x as f64 * ratio);
     let mut fitted = clip.clone();
     fitted.content = ClipContent::Audio { source, offset: 0 };

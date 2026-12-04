@@ -1,0 +1,116 @@
+use egui::{Color32, Pos2, Shape, vec2};
+use egui_kittest::{Harness, kittest::Queryable};
+use serde_json::json;
+use soundcraft_engine::Engine;
+use soundcraft_model::{Clip, FileFormat};
+use soundcraft_time::Range;
+use soundcraft_ui_egui::{Services, SoundApp};
+
+fn open_room() -> Harness<'static, SoundApp> {
+    let mut engine = Engine::default();
+    engine.execute("setup.main_format", &json!({"format":"7.1.4"})).unwrap();
+    for (name, x, y, z, amplitude) in [("Low fixture", -0.25, 0.4, 0.2, 0.125), ("High fixture", 0.25, 0.4, 0.75, 0.25)] {
+        engine.execute("track.new", &json!({"name": name, "format":"mono"})).unwrap();
+        let track = engine.session().track_by_name(name).unwrap().id;
+        engine.execute("mix.surround_pan", &json!({"track":track, "x":x, "y":y, "z":z})).unwrap();
+        let session = engine.session_mut();
+        session.edit.set_flag(&format!("object.{}", track.0), true);
+        let source = soundcraft_engine::io::add_source(
+            session,
+            name,
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![amplitude; 1024]] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 1024);
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    }
+    let mut app = SoundApp::new(engine, None, Services::default());
+    app.run("window.renderer", json!({"value":true})).unwrap();
+    let mut harness =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    harness.run_steps(4);
+    harness
+}
+
+fn object_centers(harness: &Harness<'_, SoundApp>) -> Vec<Pos2> {
+    let expected_color = Color32::from_rgb(240, 180, 60);
+    harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|item| match &item.shape {
+            Shape::Circle(circle) if circle.fill == expected_color => Some(circle.center),
+            _ => None,
+        })
+        .collect()
+}
+
+fn mix(harness: &Harness<'_, SoundApp>) -> Vec<Vec<f32>> {
+    soundcraft_mix::render_range(harness.state().engine.session(), Range::new(0, 1024), 128)
+}
+
+#[test]
+fn renderer_projects_the_same_objects_from_top_side_and_tilted_views() {
+    let mut harness = open_room();
+    let original = harness.state().engine.session().tracks.clone();
+    let top = object_centers(&harness);
+    assert_eq!(top.len(), 2);
+    assert!(top[0].x < top[1].x);
+    assert_eq!(top[0].y, top[1].y);
+    harness.get_by_label("Side View").click();
+    harness.run_steps(2);
+    let side = object_centers(&harness);
+    assert_eq!(side.len(), 2);
+    assert_eq!(side[0].x, side[1].x);
+    assert!(side[0].y > side[1].y);
+    harness.get_by_label("Tilted View").click();
+    harness.run_steps(2);
+    let tilted = object_centers(&harness);
+    assert_eq!(tilted.len(), 2);
+    assert!(tilted[0].x < tilted[1].x && tilted[0].y > tilted[1].y);
+    assert!((tilted[0].y - tilted[1].y) < (side[0].y - side[1].y));
+    assert_eq!(harness.state().engine.session().tracks, original);
+}
+
+#[test]
+fn renderer_switches_speaker_grid_and_blank_guides_without_changing_pcm() {
+    let mut harness = open_room();
+    let reference = mix(&harness);
+    assert!(reference.iter().flatten().any(|sample| sample.abs() > 0.01));
+    let markers = |harness: &Harness<'_, SoundApp>| {
+        let shapes = &harness.output().shapes;
+        let speakers = shapes
+            .iter()
+            .filter(|item| matches!(&item.shape, Shape::Circle(circle) if circle.stroke.color == Color32::from_rgb(150, 160, 170)))
+            .count();
+        let grid = shapes
+            .iter()
+            .filter(|item| matches!(&item.shape, Shape::LineSegment { stroke, .. } if stroke.color == Color32::from_rgb(55, 72, 85)))
+            .count();
+        (speakers, grid)
+    };
+    let objects = object_centers(&harness);
+    assert_eq!(markers(&harness), (12, 0));
+    harness.get_by_label("Room Grid").click();
+    harness.run_steps(2);
+    assert_eq!(markers(&harness), (0, 10));
+    assert_eq!(object_centers(&harness), objects);
+    assert_eq!(mix(&harness), reference);
+    harness.get_by_label("Blank Room").click();
+    harness.run_steps(2);
+    assert_eq!(markers(&harness), (0, 0));
+    assert_eq!(object_centers(&harness), objects);
+    assert_eq!(mix(&harness), reference);
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    harness.run_steps(3);
+    harness.state_mut().run("window.renderer", json!({"value":true})).unwrap();
+    harness.run_steps(3);
+    assert_eq!(markers(&harness), (0, 0));
+}

@@ -32,6 +32,7 @@ pub mod beat_clock;
 pub mod devices;
 pub mod midi;
 mod midi_output;
+pub use midi_output::MachineControlPacket;
 pub mod record;
 pub mod timecode_output;
 
@@ -306,7 +307,8 @@ impl Player {
     /// stopped asking for audio while playing.
     pub fn trouble(&self) -> Option<OutputTrouble> {
         #[cfg(not(target_arch = "wasm32"))]
-        let stalled = {
+        // A manually stepped callback fixture has no device driving its heartbeat.
+        let stalled = self._stream.is_some() && {
             let playing = self.shared.playing.load(Ordering::Relaxed) && !self.silent;
             stalled(&mut self.watch.lock().unwrap_or_else(PoisonError::into_inner), self.fault.beats.load(Ordering::Relaxed), playing)
         };
@@ -648,12 +650,26 @@ impl Player {
         scrub::file_preview_frames(audio, device_rate)
     }
 
+    /// Prepare a complete file for looped audition, rejecting input beyond the device-rate preview budget.
+    pub fn prepare_file_preview_loop(audio: &craft_audio::AudioBuffer, device_rate: u32) -> Option<Vec<[f32; 2]>> {
+        scrub::file_preview_loop_frames(audio, device_rate)
+    }
+
     /// Play prepared Workspace audio without moving or starting the project transport.
     pub fn play_file_preview(&self, frames: Vec<[f32; 2]>) -> bool {
+        self.start_file_preview(frames, None)
+    }
+
+    /// Repeat the complete prepared file, beginning the first pass at the waveform cue.
+    pub fn loop_file_preview(&self, frames: Vec<[f32; 2]>, start: usize) -> bool {
+        self.start_file_preview(frames, Some(start))
+    }
+
+    fn start_file_preview(&self, frames: Vec<[f32; 2]>, loop_start: Option<usize>) -> bool {
         if self.silent || frames.is_empty() {
             return false;
         }
-        self.shared.file_preview.replace(frames);
+        self.shared.file_preview.replace(frames, loop_start);
         true
     }
 

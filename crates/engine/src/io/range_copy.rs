@@ -116,10 +116,11 @@ fn keep_media(copy: &mut Session) {
             let loop_original = clip.source().and_then(|source| crate::cmd::loop_fade_original(copy, source));
             [clip.source(), unwarped, crate::cmd::pitch_correction_original(copy, clip), loop_original].into_iter().flatten()
         })
-        .chain(copy.tracks.iter().filter_map(|track| track.instrument.as_ref()?.sample))
+        .chain(copy.tracks.iter().filter_map(|track| track.instrument.as_ref()).flat_map(soundcraft_model::drum_samples::instrument_sources))
         .chain(copy.tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)))
         .chain(soundcraft_model::freeze::caches(&copy.edit).map(|(_, cache)| cache.source))
         .chain(crate::captured_clips::sources(copy))
+        .chain(crate::clip_group_file::reusable_sources(copy))
         .chain(copy.room_tone.iter().map(|tone| tone.source))
         .collect();
     let pictures: HashSet<_> = copy.all_clips().filter_map(|clip| clip.video_source()).collect();

@@ -21,7 +21,10 @@ mod clip;
 mod clip_list;
 mod clip_more;
 mod clip_pitch;
+mod clip_stretch_input;
 mod clip_tempo;
+pub(crate) mod clip_warp;
+mod drum_samples;
 mod edit;
 mod edit_more;
 mod event;
@@ -43,8 +46,8 @@ mod room_tone;
 pub(crate) mod sampler;
 mod setup_more;
 pub use setup_more::{
-    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_surface, midi_surface_parameter,
-    midi_timecode_source,
+    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_machine_control_output,
+    midi_surface, midi_surface_parameter, midi_timecode_source,
 };
 mod strip_silence;
 mod surround;
@@ -67,17 +70,20 @@ pub(crate) use clip::loop_fades::loop_fade_original;
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
 pub(crate) use clip_pitch::pitch_correction_original;
 pub use clip_pitch::selected_pitch_shift;
+pub use clip_stretch_input::{MIN_ELASTIC_INPUT_DB, elastic_input_db};
 pub(crate) use clip_tempo::workspace_source_tempo;
 pub use clip_tempo::{
     ClipSourceBar, ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, declared_clip_meter, declared_clip_tempo, valid_declared_tempo,
 };
+pub use clip_warp::{ExteriorWarpPreview, ExteriorWarpSegment, WarpAnchor, WarpMap, preview_exterior_warp, warp_map};
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub(crate) use event::{project_musical_markers, set_marker_ticks};
 pub use event_more::{BeatTrigger, BeatTriggerCollection, MidiChordTrigger, beat_trigger_collection_names, held_chord_name, input_quantize_options};
 pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
 pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
 pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note_start_delta};
-pub use video::main_video_track;
+pub(crate) use video::locked_picture_edit;
+pub use video::{main_video_track, video_edit_locked};
 pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]
@@ -218,6 +224,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(plugin_state::specs());
         v.extend(instrument::specs());
         v.extend(sampler::specs());
+        v.extend(drum_samples::specs());
         v.extend(video::specs());
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());

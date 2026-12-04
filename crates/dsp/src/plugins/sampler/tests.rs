@@ -411,3 +411,34 @@ fn hostile_samples_and_params_never_panic() {
         }
     }
 }
+
+#[test]
+fn one_shot_end_matches_a_physically_shorter_sample_without_changing_the_loop_markers() {
+    let short = vec![0.3; 2_400];
+    let full = [short.clone(), vec![-0.8; 2_400]].concat();
+    let mut trimmed = sampler(mono(SR, full));
+    let mut physical = sampler(mono(SR, short));
+    for s in [&mut trimmed, &mut physical] {
+        s.set_param("play_mode", 1.0);
+        s.set_param("loop_start", 10.0);
+        s.set_param("loop_end", 90.0);
+    }
+    trimmed.set_param("end", 50.0);
+    // A fractional playback step catches interpolation reads beyond the trim point.
+    for s in [&mut trimmed, &mut physical] {
+        s.note_on(0, 67, 127);
+    }
+    let actual = run(&mut trimmed, 4_800);
+    let reference = run(&mut physical, 4_800);
+    assert_eq!(actual, reference);
+    assert!(peak(&actual[0][200..1_500]) > 0.25);
+    assert_eq!(peak(&actual[0][2_000..]), 0.0);
+    assert_eq!(trimmed.param("loop_start"), Some(10.0));
+    assert_eq!(trimmed.param("loop_end"), Some(90.0));
+
+    trimmed.set_param("loop_mode", 1.0);
+    assert!(trimmed.loop_frames().is_none(), "the loop end is beyond the current one-shot end");
+    trimmed.set_param("end", 100.0);
+    let (start, end) = trimmed.loop_frames().unwrap();
+    assert!((start - 480.0).abs() < 0.001 && (end - 4_320.0).abs() < 0.001);
+}

@@ -155,6 +155,91 @@ fn beat_analysis_shows_the_beat_or_subdivision_trigger_set_on_the_timeline_witho
 }
 
 #[test]
+fn generating_the_approved_tempo_map_can_keep_selected_audio_and_midi_at_their_sample_positions() {
+    use soundcraft_model::{BeatAnchors, ClipContent, ClipId};
+
+    for preserve in [false, true] {
+        let mut app = SoundApp::new(Engine::default(), None, Services::default());
+        let session = app.engine.session_mut();
+        session.tempo.set_tempo(0, 120.0).unwrap();
+        let audio_track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Tick-based audio"));
+        let mut pcm = vec![0.0; 8192];
+        pcm[750] = 0.75;
+        let source = soundcraft_engine::io::add_source(
+            session,
+            "Generated attack",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm] },
+            None,
+            FileFormat::Wav,
+        );
+        let original = Clip::audio(session.new_clip_id(), "Fixed audio timing", source, 400, 24_000, 5000);
+        let track = session.track_mut(audio_track).unwrap();
+        track.ticks_timebase = true;
+        track.playlists[0].clips.push(original.clone());
+        app.run("track.new", json!({"name": "Selected notes", "kind": "midi"})).unwrap();
+        let midi = app.run("midi.new_clip", json!({"track": "Selected notes", "start": 24_000, "end": 66_000})).unwrap()["clip"].as_u64().unwrap();
+        app.run("midi.note_add", json!({"clip": midi, "pitch": 63, "start_ticks": 480, "length_ticks": 240, "velocity": 84})).unwrap();
+        app.run("track.new", json!({"name": "Reference pulses", "kind": "midi", "timebase": "samples"})).unwrap();
+        let reference = app.run("midi.new_clip", json!({"track": "Reference pulses", "start": 0, "end": 120_000})).unwrap()["clip"].clone();
+        for tick in [1440, 3360] {
+            app.run("midi.note_add", json!({"clip": reference, "pitch": 71, "start_ticks": tick, "length_ticks": 110})).unwrap();
+        }
+        app.run("edit.select", json!({"clips": [original.id.0, midi]})).unwrap();
+        app.run("edit.select", json!({"tracks": ["Reference pulses"]})).unwrap();
+        app.engine.session_mut().edit.selection = soundcraft_time::Range::new(0, 120_000);
+        app.run("window.beat_detective", json!({"value": true})).unwrap();
+        let before = app.engine.session_arc();
+
+        let mut h =
+            Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1400.0, 1000.0)).build_ui_state(
+                |ui, app: &mut SoundApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(4);
+        let report = analyze(&mut h);
+        assert_eq!(report["beats"], json!([36_000, 84_000]));
+        h.get_by_role_and_label(Role::CheckBox, "Edit Trigger Assignments").click();
+        h.run_steps(2);
+        for (index, beat) in [(1, 2.0), (2, 4.0)] {
+            h.get_by_role_and_label(Role::SpinButton, &format!("Trigger {index} bar")).set_value_accesskit(1.0);
+            h.get_by_role_and_label(Role::SpinButton, &format!("Trigger {index} beat")).set_value_accesskit(beat);
+            h.get_by_role_and_label(Role::CheckBox, &format!("Approve trigger {index}")).click();
+            h.run_steps(2);
+        }
+        if preserve {
+            h.get_by_role_and_label(Role::CheckBox, "Keep Selected Clips at Sample Positions").click();
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(Role::Button, "Generate Tempo Map").click();
+        h.run_steps(3);
+        h.get_by_label("Tempo map generated from 2 triggers");
+        let after = h.state().engine.session();
+        assert_eq!(after.beat_anchors().iter().map(|anchor| anchor.sample).collect::<Vec<_>>(), [36_000, 84_000]);
+        let audio = after.find_clip(original.id).unwrap().1;
+        assert_eq!((audio.start, audio.length, audio.source_offset()), (if preserve { 24_000 } else { 36_000 }, 5000, 400));
+        let rendered = soundcraft_mix::render_clips(after, audio_track, soundcraft_time::Range::new(0, 48_000));
+        assert_eq!(rendered[0].iter().position(|sample| *sample == 0.75), Some(if preserve { 24_350 } else { 36_350 }));
+        let midi = after.find_clip(ClipId(midi)).unwrap().1;
+        assert_eq!(midi.start, audio.start);
+        let ClipContent::Midi { sequence } = &midi.content else { panic!("MIDI fixture was not retained") };
+        let note = sequence.notes[0];
+        assert_eq!((note.pitch, note.velocity), (63, 84));
+        let base = after.tempo.samples_to_ticks(midi.start, after.sample_rate);
+        let stamp = |tick| after.tempo.tick_to_samples(base + tick, after.sample_rate);
+        assert_eq!((stamp(note.start), stamp(note.end())), if preserve { (36_000, 42_000) } else { (48_000, 54_000) });
+        if preserve {
+            assert_eq!(midi.end(), 66_000);
+        }
+        assert!(std::sync::Arc::ptr_eq(before.pool.get(source).unwrap(), after.pool.get(source).unwrap()));
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(*h.state().engine.session(), *before);
+    }
+}
+
+#[test]
 fn corrected_beat_assignment_maps_the_original_hit_without_moving_the_audio_edit() {
     use soundcraft_model::BeatAnchors;
     use soundcraft_time::{BarBeat, TICKS_PER_QUARTER};
@@ -287,4 +372,75 @@ fn approved_kick_and_snare_triggers_merge_an_overhead_duplicate_and_reopen_witho
     let recovered = reopened.state().engine.session().beat_anchors();
     assert_eq!(recovered.iter().map(|anchor| anchor.sample).collect::<Vec<_>>(), original_hits[..2]);
     assert!(reopened.state().engine.session().markers.is_empty());
+}
+
+#[test]
+fn beat_gap_fill_extends_verified_handles_retains_the_attack_and_reports_an_unavailable_gap() {
+    use soundcraft_model::SessionPosition;
+    use soundcraft_time::Range;
+
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    let session = app.engine.session_mut();
+    let good = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Available handles"));
+    let missing = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Missing media"));
+    let mut pcm = vec![0.25; 5000];
+    pcm[700] = 0.5;
+    pcm[1096] = 0.75;
+    let buffer = |channels| craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![channels] };
+    let source = soundcraft_engine::io::add_source(session, "Generated lead-in", buffer(pcm.clone()), None, FileFormat::Wav);
+    let offline = soundcraft_engine::io::add_source(session, "Offline stub", buffer(vec![0.0; 4000]), None, FileFormat::Wav);
+    session.pool.remove(offline);
+    let left = Clip::audio(session.new_clip_id(), "Outgoing", source, 4000, 1000, 1000);
+    let mut right = Clip::audio(session.new_clip_id(), "Padded attack", source, 1000, 2400, 800);
+    right.sync_point = 96;
+    let unaffected = Clip::audio(session.new_clip_id(), "Beyond the edit", source, 0, 9000, 1000);
+    let unfilled = [
+        Clip::audio(session.new_clip_id(), "Missing outgoing", offline, 1000, 1000, 1000),
+        Clip::audio(session.new_clip_id(), "Missing incoming", offline, 1000, 2600, 1000),
+    ];
+    for clip in [&left, &right, &unaffected] {
+        soundcraft_engine::edit::place_clip(session, good, clip.clone());
+    }
+    for clip in &unfilled {
+        soundcraft_engine::edit::place_clip(session, missing, clip.clone());
+    }
+    app.run("edit.select", json!({"tracks": [good.0, missing.0], "start": 0, "end": 6000})).unwrap();
+    app.run("window.beat_detective", json!({"value": true})).unwrap();
+    let before = app.engine.session_arc();
+    let position = |at| before.format_timeline_position(at, before.edit.main_counter);
+    let failure = format!("Unfilled gap on Missing media from {} to {}. Insufficient source audio.", position(2000), position(2600));
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1400.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+
+    for (milliseconds, crossfade) in [(0.0, 0), (5.0, 240)] {
+        h.get_by_role_and_label(Role::SpinButton, "Pre-transition Crossfade (ms)").set_value_accesskit(milliseconds);
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Fill Beat Gaps").click();
+        h.run_steps(2);
+        h.get_by_label(&failure);
+        h.get_by_label(&format!("Gaps filled 1 · Transitions {}", i32::from(crossfade > 0)));
+        let after = h.state().engine.session();
+        let outgoing = after.find_clip(left.id).unwrap().1;
+        let incoming = after.find_clip(right.id).unwrap().1;
+        assert_eq!((outgoing.end(), incoming.start, incoming.end()), (2000, 2000 - crossfade, 3200));
+        assert_eq!(incoming.source_offset(), 600 - crossfade);
+        assert_eq!(incoming.start + incoming.sync_point, 2496);
+        assert_eq!((outgoing.fade_out.len, incoming.fade_in.len), (crossfade, crossfade));
+        assert_eq!(after.find_clip(unaffected.id).unwrap().1, &unaffected);
+        for clip in &unfilled {
+            assert_eq!(after.find_clip(clip.id).unwrap().1, clip);
+        }
+        let audio = soundcraft_mix::render_clips(after, good, Range::new(0, 4000));
+        assert_eq!((audio[0][2100], audio[0][2496]), (0.5, 0.75));
+        assert_eq!(after.pool.get(source).unwrap().buffer.channels[0], pcm);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(*h.state().engine.session(), *before);
+    }
 }

@@ -192,6 +192,12 @@ pub struct Transport {
     pub bar: i64,
 }
 
+/// Planar buffers for one explicitly routed auxiliary output on a hosted processor.
+pub struct PluginAuxOutput {
+    pub port: u32,
+    pub audio: Vec<Vec<f32>>,
+}
+
 /// A realtime audio processor or instrument.
 ///
 /// Contract: `process` never allocates or panics. It processes `min(frames, io[c].len())` frames
@@ -225,6 +231,10 @@ pub trait Plugin: Send {
     fn param(&self, id: &str) -> Option<f32>;
     /// In-place processing of `channels` planar buffers each `frames` long.
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize);
+    /// Processes the main path and copies any requested auxiliary output into its prepared buffers.
+    fn process_with_aux(&mut self, io: &mut [Vec<f32>], frames: usize, _aux: &mut [PluginAuxOutput]) {
+        self.process(io, frames);
+    }
     /// A separate detector input. A connected key may contain no channels when its bus is unavailable.
     fn process_with_key(&mut self, io: &mut [Vec<f32>], frames: usize, _key: &[Vec<f32>]) {
         self.process(io, frames);
@@ -274,6 +284,8 @@ pub trait Plugin: Send {
     fn set_sample(&mut self, _sample: Option<Arc<dyn SampleSource>>) -> bool {
         false
     }
+    /// Configure one velocity layer on a drum pad on a host graph update, before processing.
+    fn set_pad_sample(&mut self, _note: u8, _minimum_velocity: u8, _sample: PadSample) {}
     /// The plugin's complete internal state as an opaque blob (third-party plugins), as its
     /// [`Plugin::state_reader`] reads it. `None` when the plugin has no state beyond its
     /// parameters (built-ins) or the plugin refused. May allocate: never call it in steady-state
@@ -365,6 +377,13 @@ pub trait SampleSource: Send + Sync {
     fn frames(&self) -> usize {
         (0..self.num_channels()).filter_map(|c| self.channel(c)).map(<[f32]>::len).min().unwrap_or(0)
     }
+}
+
+/// Audio assigned to an individual drum pad. An offline assignment stays silent.
+pub enum PadSample {
+    Unassigned,
+    Missing,
+    Audio(Arc<dyn SampleSource>),
 }
 
 /// A sample held in memory (tests, generated audio).

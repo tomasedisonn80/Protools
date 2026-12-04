@@ -2,7 +2,7 @@
 
 use crate::ffi::{EVENT_CAP, Event, GuiLink, Instance, NotePort, PortBuffers, ProcessInput};
 use clap_sys::ext::note_ports::{CLAP_NOTE_DIALECT_CLAP, CLAP_NOTE_DIALECT_MIDI};
-use soundcraft_dsp::{Plugin, PluginEditor, PluginInfo, Transport};
+use soundcraft_dsp::{Plugin, PluginAuxOutput, PluginEditor, PluginInfo, Transport};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -38,6 +38,7 @@ pub struct ClapPlugin {
     outputs: PortBuffers,
     in_main: Option<usize>,
     out_main: Option<usize>,
+    out_auxiliary: Vec<(u32, usize)>,
     notes: NoteMode,
     /// The note port takes raw MIDI (controllers, pitch bend, program changes).
     midi_in: bool,
@@ -66,6 +67,7 @@ impl ClapPlugin {
             outputs: PortBuffers::new(&[], 0),
             in_main: None,
             out_main: None,
+            out_auxiliary: Vec::new(),
             notes: NoteMode::None,
             midi_in: false,
             held: [false; 128],
@@ -191,7 +193,7 @@ fn is_midi_note_off(status: u8, velocity: u8) -> bool {
     }
 }
 
-fn pick_main(ports: &[crate::ffi::PortInfo]) -> Option<usize> {
+pub(crate) fn pick_main(ports: &[crate::AudioPort]) -> Option<usize> {
     ports.iter().position(|p| p.main && p.channels > 0).or_else(|| ports.iter().position(|p| p.channels > 0))
 }
 
@@ -254,6 +256,7 @@ impl Plugin for ClapPlugin {
                 self.outputs = PortBuffers::new(&[], 0);
                 self.in_main = None;
                 self.out_main = None;
+                self.out_auxiliary.clear();
                 self.max_block = 0;
                 self.latency = 0;
                 return;
@@ -261,6 +264,12 @@ impl Plugin for ClapPlugin {
         };
         self.in_main = pick_main(&ins);
         self.out_main = pick_main(&outs);
+        self.out_auxiliary = outs
+            .iter()
+            .enumerate()
+            .filter(|(index, port)| Some(*index) != self.out_main && port.channels > 0 && port.id != u32::MAX)
+            .map(|(index, port)| (port.id, index))
+            .collect();
         self.inputs = PortBuffers::new(&ins.iter().map(|p| p.channels).collect::<Vec<_>>(), mb);
         self.outputs = PortBuffers::new(&outs.iter().map(|p| p.channels).collect::<Vec<_>>(), mb);
         let port = self.inst.note_port();
@@ -326,6 +335,10 @@ impl Plugin for ClapPlugin {
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
+        self.process_with_aux(io, frames, &mut []);
+    }
+
+    fn process_with_aux(&mut self, io: &mut [Vec<f32>], frames: usize, aux: &mut [PluginAuxOutput]) {
         self.process_failed = false;
         if !self.inst.is_active() || self.max_block == 0 {
             return;
@@ -364,14 +377,22 @@ impl Plugin for ClapPlugin {
             self.queue.drain(..k);
             self.steady = self.steady.saturating_add(i64::try_from(n).unwrap_or(0));
             match (r, self.out_main) {
-                (Ok(_), Some(p)) => {
-                    read_output(&self.outputs, p, io, ch, (start, n));
+                (Ok(_), main) => {
+                    if let Some(p) = main {
+                        read_output(&self.outputs, p, io, ch, (start, n));
+                    }
+                    for target in aux.iter_mut() {
+                        if let Some(&(_, p)) = self.out_auxiliary.iter().find(|&&(id, _)| id == target.port)
+                            && self.outputs.channels(p) == target.audio.len()
+                        {
+                            read_output(&self.outputs, p, &mut target.audio, self.outputs.channels(p), (start, n));
+                        }
+                    }
                 }
                 (Err(e), _) => {
                     self.process_failed = true;
                     log::debug!("{}: {e}", self.info.id);
                 }
-                _ => {}
             }
             start += n;
         }
@@ -406,6 +427,20 @@ impl Plugin for ClapPlugin {
 
     fn set_transport(&mut self, transport: &Transport) {
         self.transport = Some(*transport);
+    }
+
+    fn set_sample(&mut self, sample: Option<Arc<dyn soundcraft_dsp::SampleSource>>) -> bool {
+        if !self.inst.supports_sample_input() {
+            return false;
+        }
+        // The host creates a fresh instance on its control thread when the media key changes,
+        // so no real-time process owns it here. The extension is called inactive.
+        self.inst.deactivate();
+        let accepted = self.inst.set_sample(sample.as_deref());
+        if let Some((rate, block, channels)) = self.prepared {
+            self.prepare(rate, block, channels);
+        }
+        accepted
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {

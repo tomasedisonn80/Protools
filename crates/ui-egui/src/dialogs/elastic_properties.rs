@@ -1,10 +1,11 @@
 use crate::SoundApp;
-use crate::localization::text;
+use crate::localization::{error_text, text};
 use egui::{Context, Ui};
 use serde_json::json;
 use soundcraft_engine::Engine;
 use soundcraft_engine::cmd::{
-    ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, clip_ids_param, declared_clip_meter, declared_clip_tempo, elastic_ratio, valid_declared_tempo,
+    ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, MIN_ELASTIC_INPUT_DB, WarpMap, clip_ids_param, declared_clip_meter, declared_clip_tempo,
+    elastic_input_db, elastic_ratio, preview_exterior_warp, valid_declared_tempo, warp_map,
 };
 use soundcraft_model::ClipId;
 use std::sync::{Arc, OnceLock};
@@ -25,12 +26,110 @@ pub struct ElasticProperties {
     name: String,
     initial_ratio: f64,
     ratio: f64,
+    initial_input_db: f64,
+    input_db: f64,
     initial_source_bpm: Option<f64>,
     source_bpm: String,
     initial_meter: Option<ClipSourceMeter>,
     meter: ClipSourceMeter,
     meter_declared: bool,
     analysis: Analysis,
+    warp: Option<WarpControls>,
+}
+
+#[derive(Debug, Clone)]
+struct WarpControls {
+    map: WarpMap,
+    anchors: String,
+    source: String,
+    target: String,
+}
+
+impl WarpControls {
+    fn new(map: WarpMap, target: i64) -> Self {
+        let anchors = map.anchors.iter().map(|anchor| anchor.source.to_string()).collect::<Vec<_>>().join(", ");
+        Self { map, anchors, source: String::new(), target: target.to_string() }
+    }
+
+    fn show(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId, input_db: f64) -> Option<DialogCommand> {
+        if let Some(action) = self.anchor_controls(ui, clip) {
+            return Some(action);
+        }
+        if !self.map.anchors.is_empty()
+            && let Some(action) = self.exterior_controls(app, ui, clip, input_db)
+        {
+            return Some(action);
+        }
+        ui.add_enabled(self.map.timing_edited, egui::Button::new(text("Reset Warp Timing")))
+            .clicked()
+            .then(|| ("clip.reset_warp".into(), json!({"clip": clip})))
+    }
+
+    fn anchor_controls(&mut self, ui: &mut Ui, clip: ClipId) -> Option<DialogCommand> {
+        let label = text("Anchor source offsets (samples)");
+        ui.label(label);
+        ui.add_enabled(!self.map.exterior_rendered, egui::TextEdit::singleline(&mut self.anchors)).accessible_name(label);
+        let points = self.anchors.split(',').map(|point| point.trim().parse::<i64>()).collect::<Result<Vec<_>, _>>().ok();
+        let edited = points.as_ref().is_some_and(|values| !values.iter().copied().eq(self.map.anchors.iter().map(|pin| pin.source)));
+        if ui.add_enabled(edited && !self.map.exterior_rendered, egui::Button::new(text("Save Anchors"))).clicked() {
+            return Some(("clip.warp_anchors".into(), json!({"clip": clip, "anchors": points})));
+        }
+        None
+    }
+
+    fn exterior_controls(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId, input_db: f64) -> Option<DialogCommand> {
+        ui.label(text("Pinned source offset → timeline sample"));
+        egui::ScrollArea::vertical().id_salt("warp_anchor_positions").max_height(66.0).show(ui, |ui| {
+            for pin in &self.map.anchors {
+                ui.label(format!("{} → {}", pin.source, pin.target));
+            }
+        });
+        for (label, value) in [("Transient source offset (samples)", &mut self.source), ("Target timeline sample", &mut self.target)] {
+            let label = text(label);
+            ui.label(label);
+            ui.text_edit_singleline(value).accessible_name(label);
+        }
+        let positions = self.checked_exterior(app, ui, clip);
+        if ui.add_enabled(positions.is_some(), egui::Button::new(text("Move Exterior Transient"))).clicked()
+            && let Some((source, target)) = positions
+        {
+            return Some(("clip.warp_exterior".into(), json!({"clip": clip, "source": source, "target": target, "input_db": input_db})));
+        }
+        None
+    }
+
+    fn checked_exterior(&self, app: &SoundApp, ui: &mut Ui, clip: ClipId) -> Option<(i64, i64)> {
+        let (source, target) = self.source.trim().parse::<i64>().ok().zip(self.target.trim().parse::<i64>().ok())?;
+        let session = app.engine.session();
+        let (track, clip) = session.find_clip(clip)?;
+        let preview = match preview_exterior_warp(session, track, clip, source, target) {
+            Ok(preview) => preview,
+            Err(error) => {
+                ui.colored_label(ui.visuals().warn_fg_color, error_text(&error.to_string()));
+                return None;
+            }
+        };
+        let mut supported = true;
+        for segment in preview.segments.iter().filter(|segment| !segment.supported) {
+            let warning = crate::localized_format!(
+                "Timeline samples {start}–{end} (source {source_start}–{source_end}) need {ratio:.3}×. {processor} supports {minimum}–{maximum}×. Change the target sample.",
+                start = segment.start,
+                end = segment.end,
+                source_start = segment.source_start,
+                source_end = segment.source_end,
+                ratio = segment.ratio,
+                processor = text(preview.processor),
+                minimum = preview.minimum,
+                maximum = preview.maximum,
+            );
+            ui.colored_label(ui.visuals().warn_fg_color, warning);
+            supported = false;
+        }
+        if !preview.fits_timeline {
+            ui.colored_label(ui.visuals().warn_fg_color, text("The warped clip must fit on the timeline."));
+        }
+        (supported && preview.fits_timeline).then_some((source, target))
+    }
 }
 
 impl ElasticProperties {
@@ -41,22 +140,27 @@ impl ElasticProperties {
         let first = *clips.first()?;
         let (_, clip) = s.find_clip(first)?;
         let ratio = elastic_ratio(s, first)?;
+        let input_db = elastic_input_db(s, first);
         let initial_source_bpm = declared_clip_tempo(s, first);
         let source_bpm = initial_source_bpm.map(|bpm| bpm.to_string()).unwrap_or_default();
         let initial_meter = declared_clip_meter(s, first);
         let meter = initial_meter.unwrap_or(ClipSourceMeter { numerator: 4, denominator: 4 });
+        let warp = if clips.len() == 1 { warp_map(s, clip).ok().map(|warp| WarpControls::new(warp, s.edit.selection.start)) } else { None };
         Some(Self {
             clips,
             first,
             name: clip.name.clone(),
             initial_ratio: ratio,
             ratio,
+            initial_input_db: input_db,
+            input_db,
             initial_source_bpm,
             source_bpm,
             initial_meter,
             meter,
             meter_declared: initial_meter.is_some(),
             analysis: Analysis::Ready,
+            warp,
         })
     }
 
@@ -71,14 +175,48 @@ impl ElasticProperties {
             return Some(action);
         }
 
+        self.input_control(ui);
+        if let Some(warp) = &mut self.warp
+            && let Some(action) = ui.collapsing(text("Warp Anchors"), |ui| warp.show(app, ui, self.first, self.input_db)).body_returned.flatten()
+        {
+            return Some(action);
+        }
+
+        self.stretch_controls(ui, enter)
+    }
+
+    fn input_control(&mut self, ui: &mut Ui) {
+        let label = text("Elastic input attenuation (dB)");
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.add(egui::DragValue::new(&mut self.input_db).range(MIN_ELASTIC_INPUT_DB..=0.0).speed(0.25).max_decimals(2)).accessible_name(label);
+        });
+        if self.warp.as_ref().is_some_and(|warp| warp.map.exterior_rendered) && self.input_db != self.initial_input_db {
+            ui.label(text("Elastic input applies to the next exterior edit."));
+        }
+    }
+
+    fn stretch_controls(&mut self, ui: &mut Ui, enter: bool) -> Option<DialogCommand> {
         let label = text("Stretch ratio");
         ui.horizontal(|ui| {
             ui.label(label);
             ui.add(egui::DragValue::new(&mut self.ratio).range(0.05..=20.0).speed(0.01).fixed_decimals(2)).accessible_name(label);
         });
-        let changed = self.ratio != self.initial_ratio || self.clips.len() > 1;
-        buttons_enabled(ui, "Apply Stretch", enter, changed)
-            .then(|| ("clip.elastic_properties".into(), json!({"clips": self.clips, "ratio": self.ratio})))
+        let input_changed = self.input_db != self.initial_input_db;
+        let ratio_changed =
+            self.warp.as_ref().is_none_or(|warp| !warp.map.exterior_rendered) && (self.ratio != self.initial_ratio || self.clips.len() > 1);
+        let button = if input_changed && !ratio_changed { "Apply Elastic Input" } else { "Apply Stretch" };
+        if buttons_enabled(ui, button, enter, input_changed || ratio_changed) {
+            let mut params = json!({"clips": self.clips});
+            if ratio_changed {
+                params["ratio"] = json!(self.ratio);
+            }
+            if input_changed {
+                params["input_db"] = json!(self.input_db);
+            }
+            return Some(("clip.elastic_properties".into(), params));
+        }
+        None
     }
 
     fn source_meter_controls(&mut self, ui: &mut Ui) -> Option<DialogCommand> {

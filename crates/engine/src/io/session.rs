@@ -180,7 +180,7 @@ fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec
     Ok(missing)
 }
 
-fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String>)> {
+pub(super) fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String>)> {
     let text = read_session_text(path)?;
     let session = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
     Ok(load_session_media(session, path, links))

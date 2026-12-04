@@ -1,4 +1,4 @@
-use super::strip::strip_channels;
+use super::strip::StripWidths;
 use super::{Plugin, Session, SourceAudio, Track, TrackId, main_channels};
 use soundcraft_dsp::plugins::convolution::{self, ConvolutionReverb};
 use soundcraft_model::{Insert, freeze::FreezeCache};
@@ -37,10 +37,10 @@ pub struct PreparedInstance {
     pub plugin: Box<dyn Plugin>,
 }
 
-pub(crate) fn frozen_input<'a>(s: &'a Session, track: &Track, channels: usize) -> Option<(FreezeCache, &'a Arc<SourceAudio>)> {
+pub(crate) fn frozen_input<'a>(s: &'a Session, track: &Track, widths: &StripWidths) -> Option<(FreezeCache, &'a Arc<SourceAudio>)> {
     let cache = soundcraft_model::freeze::cache(s, track)?;
     let source = s.pool.get(cache.source)?;
-    (source.buffer.channels.len() == channels && source.buffer.sample_rate == s.sample_rate.hz()).then_some((cache, source))
+    (source.buffer.channels.len() == widths.through(cache.through) && source.buffer.sample_rate == s.sample_rate.hz()).then_some((cache, source))
 }
 
 /// Every plugin slot that requires off-thread preparation, with the channel count
@@ -49,22 +49,22 @@ pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
     let main_ch = main_channels(s);
     let mut out = Vec::new();
     for t in &s.tracks {
-        let ch = strip_channels(t, main_ch);
-        let frozen = frozen_input(s, t, ch);
+        let widths = StripWidths::new(t, main_ch);
+        let frozen = frozen_input(s, t, &widths);
         for (i, ins) in t.mixer.inserts.iter().enumerate() {
             if let Some(ins) = ins
                 && ins.active
                 && !frozen.is_some_and(|(cache, _)| cache.covers(i))
                 && prepare_off_thread(&ins.plugin)
             {
-                out.push(InstanceSpec { track: t.id, slot: i, id: ins.plugin.clone(), ch, state: ins.state_bytes() });
+                out.push(InstanceSpec { track: t.id, slot: i, id: ins.plugin.clone(), ch: widths.through(i), state: ins.state_bytes() });
             }
         }
         if frozen.is_none()
             && let Some(ins) = &t.instrument
             && is_third_party(&ins.plugin)
         {
-            out.push(InstanceSpec { track: t.id, slot: INSTRUMENT_SLOT, id: ins.plugin.clone(), ch: ch.max(2), state: ins.state_bytes() });
+            out.push(InstanceSpec { track: t.id, slot: INSTRUMENT_SLOT, id: ins.plugin.clone(), ch: widths.input.max(2), state: ins.state_bytes() });
         }
     }
     out
@@ -114,33 +114,45 @@ pub(crate) fn prepare_off_thread(id: &str) -> bool {
 }
 
 pub(crate) fn insert_media<'s>(s: &'s Session, insert: &Insert) -> Option<&'s Arc<SourceAudio>> {
-    if insert.plugin != convolution::ID {
+    if insert.plugin != convolution::ID && soundcraft_clap_host::parse_id(&insert.plugin).is_none() {
         return None;
     }
     s.pool.get(insert.sample?)
 }
 
 impl InstanceSpec {
-    fn response<'s>(&self, s: &'s Session) -> Option<&'s Arc<SourceAudio>> {
-        if self.id != convolution::ID {
-            return None;
-        }
-        let insert = s.track(self.track)?.mixer.inserts.get(self.slot)?.as_ref()?;
+    fn media<'s>(&self, s: &'s Session) -> Option<&'s Arc<SourceAudio>> {
+        let track = s.track(self.track)?;
+        let insert = if self.slot == INSTRUMENT_SLOT { track.instrument.as_ref() } else { track.mixer.inserts.get(self.slot)?.as_ref() }?;
         insert_media(s, insert)
     }
 
     /// Identity of the decoded media. A relink or new session can replace audio under the same source id.
     pub fn media_key(&self, s: &Session) -> Option<usize> {
-        self.response(s).map(|audio| Arc::as_ptr(audio) as usize)
+        self.media(s).map(|audio| Arc::as_ptr(audio) as usize)
     }
 
     /// Prepares the instance with its decoded session media, using the control thread.
     pub fn create(&self, s: &Session, sample_rate: f32, max_block: usize) -> Option<NewInstance> {
         if self.id == convolution::ID {
-            return Some(create_convolution(self.response(s), sample_rate, max_block, self.ch, false));
+            return Some(create_convolution(self.media(s), sample_rate, max_block, self.ch, false));
         }
-        create_instance(&self.id, self.state.as_deref(), sample_rate, max_block, self.ch)
+        let mut instance = create_instance(&self.id, self.state.as_deref(), sample_rate, max_block, self.ch)?;
+        if self.slot == INSTRUMENT_SLOT {
+            prepare_sample(&mut instance, self.media(s))?;
+        }
+        Some(instance)
     }
+}
+
+pub(crate) fn prepare_sample(instance: &mut NewInstance, audio: Option<&Arc<SourceAudio>>) -> Option<()> {
+    if let Some(audio) = audio {
+        let sample = Arc::new(super::midi::PoolSample(Arc::clone(audio))) as Arc<dyn soundcraft_dsp::SampleSource>;
+        if !instance.plugin.set_sample(Some(sample)) {
+            return None;
+        }
+    }
+    Some(())
 }
 
 pub(crate) fn create_convolution(audio: Option<&Arc<SourceAudio>>, rate: f32, block: usize, ch: usize, offline: bool) -> NewInstance {

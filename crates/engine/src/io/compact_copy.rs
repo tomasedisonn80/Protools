@@ -87,10 +87,12 @@ fn source_uses(session: &Session, handles: Samples) -> (BTreeSet<SourceId>, Sour
     let mut protected: BTreeSet<_> = session
         .tracks
         .iter()
-        .filter_map(|track| track.instrument.as_ref()?.sample)
+        .filter_map(|track| track.instrument.as_ref())
+        .flat_map(soundcraft_model::drum_samples::instrument_sources)
         .chain(session.tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)))
         .chain(soundcraft_model::freeze::caches(&session.edit).map(|(_, cache)| cache.source))
         .chain(crate::captured_clips::sources(session))
+        .chain(crate::clip_group_file::reusable_sources(session))
         .chain(session.room_tone.iter().map(|tone| tone.source))
         .chain(session.sources.iter().filter(|source| field_recorder::metadata_record(session, source.id).is_some()).map(|source| source.id))
         .collect();

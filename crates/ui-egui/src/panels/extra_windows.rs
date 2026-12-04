@@ -3,9 +3,11 @@
 
 use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
-use egui::{Align2, Color32, Sense, Stroke, pos2, vec2};
+use egui::{Sense, vec2};
 use serde_json::{Value, json};
-use soundcraft_model::{Speaker, TrackKind};
+use soundcraft_model::TrackKind;
+
+mod renderer_scene;
 
 /// How often an auto-updating configuration is refreshed (seconds).
 const AUTO_UPDATE_SECS: f64 = 2.0;
@@ -13,6 +15,7 @@ const AUTO_UPDATE_SECS: f64 = 2.0;
 #[derive(Debug, Clone)]
 pub struct ExtraState {
     pub show_renderer: bool,
+    renderer_view: renderer_scene::View,
     pub show_ui_customization: bool,
     pub auto_update_config: bool,
     pub ui_scale: f32,
@@ -25,6 +28,7 @@ impl Default for ExtraState {
     fn default() -> Self {
         Self {
             show_renderer: false,
+            renderer_view: renderer_scene::View::default(),
             show_ui_customization: false,
             auto_update_config: false,
             ui_scale: 1.0,
@@ -122,30 +126,10 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .resizable(true)
         .show(ctx, |ui| {
             ui.label(egui::RichText::new(crate::localized_format!("Main output: {}", fmt.label())).font(regular(11.0)).color(t.text));
-            let side = ui.available_width().min(360.0);
-            let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-            let p = ui.painter_at(r);
-            p.rect_filled(r, 6.0, Color32::from_rgb(16, 19, 23));
-            let c = r.center();
-            let rad = side * 0.40;
-            p.circle_stroke(c, rad, Stroke::new(1.0, Color32::from_rgb(60, 68, 78)));
-            p.circle_stroke(c, rad * 0.55, Stroke::new(1.0, Color32::from_rgb(44, 50, 58)));
-            p.text(pos2(c.x, r.min.y + 8.0), Align2::CENTER_TOP, crate::localization::text("front"), regular(9.0), t.text_dim);
-            for (i, sp) in fmt.speakers().iter().enumerate() {
-                let level = peaks.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                let ring = if sp.is_height() { rad * 0.55 } else { rad };
-                let a = sp.azimuth().to_radians();
-                let pos = if *sp == Speaker::Lfe { pos2(c.x, c.y + rad * 0.2) } else { pos2(c.x + ring * a.sin(), c.y - ring * a.cos()) };
-                let glow = Color32::from_rgb(40 + (level * 60.0) as u8, 90 + (level * 140.0) as u8, 70 + (level * 40.0) as u8);
-                p.circle_filled(pos, 9.0 + level * 6.0, glow);
-                p.circle_stroke(pos, 9.0, Stroke::new(1.0, Color32::from_rgb(150, 160, 170)));
-                p.text(pos, Align2::CENTER_CENTER, format!("{sp:?}"), bold(8.0), Color32::WHITE);
-            }
-            for (name, x, y, z) in &objects {
-                let pos = pos2(c.x + x.clamp(-1.0, 1.0) * rad, c.y - y.clamp(-1.0, 1.0) * rad);
-                p.circle_filled(pos, 5.0 + z.clamp(0.0, 1.0) * 3.0, Color32::from_rgb(240, 180, 60));
-                p.text(pos2(pos.x + 8.0, pos.y), Align2::LEFT_CENTER, name, regular(9.0), Color32::from_rgb(240, 200, 120));
-            }
+            app.extra.renderer_view.controls(ui);
+            let side = ui.available_width().clamp(60.0, 360.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+            app.extra.renderer_view.paint(&ui.painter_at(rect), rect, fmt, &peaks, &objects);
             ui.add_space(4.0);
             if objects.is_empty() {
                 ui.label(

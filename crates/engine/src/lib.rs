@@ -103,7 +103,19 @@ pub enum TransportRequest {
     TogglePlay,
     Record,
     Locate(Samples),
+    /// Start only after the external deck has acknowledged following local alignment.
+    DeckPlay {
+        from: Samples,
+        end: Option<Samples>,
+    },
+    RemoteDeck(deck::RemoteAction),
     PlaySelection,
+    /// Send an addressed transport command to a MIDI output without moving the local transport.
+    MidiMachineControl {
+        destination: String,
+        device: u8,
+        play: bool,
+    },
     Pause,
     HalfSpeed,
     Scrub(Samples),
@@ -343,6 +355,48 @@ impl Engine {
         self.deck.servo_preroll(device)
     }
 
+    /// Advance a pending play handshake using the transport's last applied position.
+    pub fn advance_deck_transport(&mut self, available: bool) -> bool {
+        use deck::Advance;
+        let clock = deck::DeckClock::from(self.session());
+        let available = available && !self.online_midi_clock_configured();
+        self.deck.forward_remote(available && !self.transport.recording, &mut self.transport_requests);
+        match self.deck.drive(clock, self.transport, available) {
+            Some(Advance::Locate { at, .. }) => {
+                self.session_mut().edit.playhead = at;
+                self.transport_requests.push(TransportRequest::Locate(at));
+            }
+            Some(Advance::Play { at, end, .. }) => self.transport_requests.push(TransportRequest::DeckPlay { from: at, end }),
+            _ => {}
+        }
+        self.deck.starting() || !self.transport_requests.is_empty()
+    }
+
+    pub fn cancel_deck_transport(&mut self) {
+        self.deck.cancel_playback();
+    }
+
+    pub fn deck_transport_pending(&self) -> bool {
+        self.deck.starting() || self.transport_requests.iter().any(|request| matches!(request, TransportRequest::DeckPlay { .. }))
+    }
+
+    pub fn deck_remote_status(&self) -> deck::RemoteStatus {
+        self.deck.remote_status()
+    }
+
+    pub fn deck_remote_connected(&self) -> bool {
+        self.deck.remote_connected()
+    }
+
+    pub fn use_local_deck_transport(&mut self) {
+        self.deck.follow_local();
+        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_)));
+    }
+
+    fn online_midi_clock_configured(&self) -> bool {
+        self.session().edit.flag("options.transport_online") && cmd::midi_timecode_source(self.session()).is_some()
+    }
+
     pub fn session_arc(&self) -> Arc<Session> {
         Arc::clone(&self.doc)
     }
@@ -372,6 +426,8 @@ impl Engine {
     /// Replace the whole document (open / new); clears history. A session saved before "no
     /// input" existed is upgraded ([`no_input::upgrade_legacy_inputs`]).
     pub fn replace_session(&mut self, mut s: Session) {
+        self.cancel_deck_transport();
+        self.use_local_deck_transport();
         no_input::upgrade_legacy_inputs(&mut s);
         self.transport = TransportStatus { position: s.edit.selection.start.max(0), ..TransportStatus::default() };
         self.transport_requests.clear();
@@ -588,7 +644,7 @@ impl Engine {
                 return Err(EngineError::Internal(id.to_string(), panic_message(&*p)));
             }
         };
-        let mut freeze_rejected = false;
+        let mut protected_edit_rejected = false;
         let result = result.and_then(|value| {
             let s = &self.doc;
             if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close")
@@ -601,14 +657,14 @@ impl Engine {
             }
             if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close" | "session.save" | "session.save_as")
                 && !Arc::ptr_eq(&before, s)
-                && let Some(reason) = io::freeze::invalidated(&before, s)
+                && let Some(reason) = io::freeze::invalidated(&before, s).or_else(|| cmd::locked_picture_edit(&before, s))
             {
-                freeze_rejected = true;
+                protected_edit_rejected = true;
                 return Err(cmd::bad(id, reason));
             }
             Ok(value)
         });
-        if !freeze_rejected && !Arc::ptr_eq(&before, &self.doc) {
+        if !protected_edit_rejected && !Arc::ptr_eq(&before, &self.doc) {
             // Only a change to the document ends a gesture, so Stop doesn't split the pass it ends.
             self.merge_key = None;
         }
@@ -633,7 +689,7 @@ impl Engine {
                     self.revision = self.revision.wrapping_add(1);
                     self.dirty = dirty;
                 }
-                if freeze_rejected {
+                if protected_edit_rejected {
                     (self.clipboard, self.messages, self.transport_requests, self.last_selection, self.automation_capture) = side_effects;
                 }
                 Err(e)

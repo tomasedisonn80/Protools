@@ -126,3 +126,69 @@ fn numbered_track_rename_previews_the_session_order_and_applies_once() {
     assert_eq!(app.engine.session().track(ids[0]).unwrap().name, "Voice");
     assert_eq!(app.engine.session().track(ids[1]).unwrap().name, "Double");
 }
+
+#[test]
+fn a_video_track_lock_blocks_picture_edits_but_keeps_parallel_audio_editable_after_reopen() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, SourceId, TrackKind, VideoSource};
+    let mut engine = Engine::default();
+    let session = engine.session_mut();
+    let video = session.add_track(TrackKind::Video, ChannelFormat::Mono, Some("Picture"));
+    let audio = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+    let video_source = SourceId(session.alloc());
+    session.videos.push(VideoSource {
+        id: video_source,
+        name: "Fixture picture".into(),
+        path: "/not-present/picture-lock-fixture.mov".into(),
+        width: 64,
+        height: 48,
+        frame_rate: 24.0,
+        duration: 2.0,
+        codec: "h264".into(),
+        offline: None,
+    });
+    let first_picture = session.new_clip_id();
+    let second_picture = session.new_clip_id();
+    let playlist = session.track_mut(video).unwrap().playlist_mut().unwrap();
+    playlist.clips.push(Clip::video(first_picture, "Scene A", video_source, 0, 1_200, 4_800));
+    playlist.clips.push(Clip::video(second_picture, "Scene B", video_source, 12_000, 10_000, 4_800));
+    let audio_source = soundcraft_engine::io::add_source(
+        session,
+        "Dialogue source",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_800]] },
+        None,
+        FileFormat::Wav,
+    );
+    let dialogue = session.new_clip_id();
+    session.track_mut(audio).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(dialogue, "Line", audio_source, 0, 1_200, 4_800));
+    let old_pictures = session.track(video).unwrap().clips().to_vec();
+
+    let menu = |h: &mut Harness<'_, SoundApp>| {
+        let row = h.state().edit_layout.rows.iter().find(|(id, _)| *id == video.0).unwrap().1;
+        right_click(h, pos2(row[0] + 60.0, row[1] + 10.0));
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Lock Picture Edits").click();
+        h.run_steps(3);
+    };
+    let mut original = harness(engine);
+    menu(&mut original);
+    assert!(soundcraft_engine::cmd::video_edit_locked(original.state().engine.session(), video));
+    let history = original.state().engine.undo_history();
+    let blocked = original.state_mut().run("video.offset", json!({"track": video.0, "at": 3_200})).unwrap_err();
+    assert!(blocked.contains("Picture edits are locked on Picture"), "{blocked}");
+    assert!(original.state_mut().run("edit.move_clips", json!({"clips":[first_picture.0], "by": 1_000})).is_err());
+    assert_eq!(original.state().engine.undo_history(), history);
+    original.state_mut().run("edit.move_clips", json!({"clips":[dialogue.0], "by": 2_000})).unwrap();
+    assert_eq!(original.state().engine.session().find_clip(dialogue).unwrap().1.start, 3_200);
+    assert_eq!(original.state().engine.session().track(video).unwrap().clips(), old_pictures);
+
+    let (bytes, _) = soundcraft_engine::io::session_bundle(original.state().engine.session()).unwrap();
+    let mut recovered = Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut recovered, "Locked Picture.scraftz", &bytes).unwrap();
+    assert!(soundcraft_engine::cmd::video_edit_locked(recovered.session(), video));
+    assert!(recovered.execute("video.offset", &json!({"track":video.0,"at":3_200})).is_err());
+    let mut h = harness(recovered);
+    menu(&mut h);
+    assert!(!soundcraft_engine::cmd::video_edit_locked(h.state().engine.session(), video));
+    h.state_mut().run("video.offset", json!({"track":video.0,"at":3_200})).unwrap();
+    assert_eq!(h.state().engine.session().track(video).unwrap().clips().iter().map(|clip| clip.start).collect::<Vec<_>>(), [3_200, 12_000]);
+    assert_eq!(h.state().engine.session().find_clip(dialogue).unwrap().1.start, 3_200);
+}
