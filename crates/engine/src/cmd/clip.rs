@@ -47,40 +47,17 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"rating": r}))
         }),
-        cmd!("clip.group", "Group", ["Clip"], Some("Cmd+Alt+G"), "{clips?}", has_selection, |e, p| {
-            let ids = clip_ids_param(e, p);
-            if ids.len() < 2 {
-                return Err(bad("clip.group", "select two or more clips"));
-            }
-            let s = e.session_mut();
-            let g = s.alloc();
-            for id in &ids {
-                if let Some(c) = s.find_clip_mut(*id) {
-                    c.group = Some(g)
-                }
-            }
-            Ok(json!({"group": g}))
-        }),
-        cmd!("clip.ungroup", "Ungroup", ["Clip"], Some("Cmd+Alt+U"), "{clips?}", has_selection, |e, p| {
-            let ids = clip_ids_param(e, p);
-            let s = e.session_mut();
-            for id in &ids {
-                if let Some(c) = s.find_clip_mut(*id) {
-                    c.group = None
-                }
-            }
-            Ok(json!({}))
-        }),
-        cmd!("clip.ungroup_all", "Ungroup All", ["Clip"], None, "{}", always, |e, _| {
-            for t in &mut e.session_mut().tracks {
-                for pl in &mut t.playlists {
-                    for c in &mut pl.clips {
-                        c.group = None
-                    }
-                }
-            }
-            Ok(json!({}))
-        }),
+        cmd!(
+            "clip.group",
+            "Group",
+            ["Clip"],
+            Some("Cmd+Alt+G"),
+            "{clips?, tracks?, start?, end?} — group whole clips or the material and silence in an edit range",
+            has_selection,
+            super::clip_groups::make
+        ),
+        cmd!("clip.ungroup", "Ungroup", ["Clip"], Some("Cmd+Alt+U"), "{clips?}", has_selection, super::clip_groups::ungroup),
+        cmd!("clip.ungroup_all", "Ungroup All", ["Clip"], None, "{}", always, super::clip_groups::ungroup_all),
         cmd!(
             "clip.loop",
             "Loop...",

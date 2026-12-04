@@ -300,7 +300,8 @@ fn grab_clip(app: &mut SoundApp, s: &Session, clip: &Clip, track: TrackId, grab_
         return Some(Gesture::RenderMidiClip { clip: clip.id, offset: grab_at - clip.start, landing: None });
     }
     let ids = if s.edit.selected_clips.contains(&clip.id) { s.edit.selected_clips.as_slice() } else { std::slice::from_ref(&clip.id) };
-    match soundcraft_engine::cmd::loop_move_clips(s, ids) {
+    let members = soundcraft_engine::cmd::clip_group_members(s, ids);
+    match soundcraft_engine::cmd::loop_move_clips(s, &members) {
         Ok(clips) => Some(Gesture::MoveClips { clips, grab_at, delta: 0, from_track: track, to_track: track, midi_drop: None }),
         Err(error) => {
             app.engine.message(error.to_string());

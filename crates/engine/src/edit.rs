@@ -840,6 +840,11 @@ fn join_gain_env(l: &mut Clip, r: &Clip) {
 /// Move clips by `delta`, overwriting what they land on; `dest` sends whole tracks of them
 /// elsewhere (see [`destinations`]). Same-track moves clamped to zero leave all material intact.
 pub fn move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)]) -> usize {
+    move_clips_in_spans(s, ids, delta, dest, &[])
+}
+
+/// Move selected clips along with the silent portions of any range-based clip groups.
+pub(crate) fn move_clips_in_spans(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(TrackId, TrackId)], spans: &[(TrackId, Range)]) -> usize {
     let ids: HashSet<ClipId> = ids.iter().copied().collect();
     // Limit the shift before removing any clips, so a stationary edit cannot overwrite overlaps.
     let limit = s.tracks.iter().flat_map(|t| t.clips()).filter(|c| ids.contains(&c.id) && !locked(c)).map(|c| c.start.saturating_neg()).max();
@@ -860,6 +865,9 @@ pub fn move_clips(s: &mut Session, ids: &[ClipId], delta: Samples, dest: &[(Trac
                 }
             });
         }
+    }
+    for &(track, r) in spans {
+        clear_range(s, lands(dest, track), Range::new(r.start.saturating_add(delta), r.end.saturating_add(delta)), false);
     }
     let n = moving.len();
     let placed = moving.into_iter().map(|(tid, mut c)| {
