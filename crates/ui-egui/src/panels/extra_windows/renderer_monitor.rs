@@ -131,8 +131,9 @@ mod tests {
         h.run_steps(2);
         h.get_by_label("Monitor Trim and Downmix").click();
         h.run_steps(4);
-        assert!(h.query_by_label("ITU Stereo").is_some());
+        h.get_by_role_and_label(egui::Role::ComboBox, "Stereo Downmix");
         assert!(h.query_by_label("Front Left and Right").is_some());
+        assert!(h.query_by_label("1.0 dB").is_some());
         assert_eq!(Profile::read(&h.state().engine.session().edit), session);
         assert_eq!(h.state().ui.renderer_monitor_default, defaults);
         h.get_by_label("Use New Session Defaults").click();
