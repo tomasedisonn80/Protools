@@ -96,7 +96,7 @@ use midi::sync_sample;
 pub use midi::{
     MIDI_CLIP_RTP_PREFIX, MIDI_GLOBAL_PLAYBACK_OFFSET_KEY, MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS,
     MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, global_midi_playback_offset, midi_clip_rtp, midi_note_chase_enabled,
-    midi_rtp_delay_ms, midi_rtp_quantize,
+    midi_patch_changes, midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use midi_transposer::{MIDI_TRANSPOSER_BYPASS_PREFIX, MIDI_TRANSPOSER_PREFIX, MidiTransposer, midi_transposer};
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};

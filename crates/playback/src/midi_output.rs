@@ -1,4 +1,4 @@
-//! Bounded, timestamped transport messages from the audio callback to a selected MIDI output.
+//! Bounded, timestamped MIDI messages from the audio callback to a selected MIDI output.
 use soundcraft_time::Samples;
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
@@ -13,6 +13,11 @@ pub(crate) struct Message {
 impl Message {
     pub(crate) fn single(byte: u8) -> Self {
         Self { bytes: [byte, 0, 0, 0, 0, 0, 0, 0, 0, 0], len: 1 }
+    }
+
+    pub(crate) fn channel([status, data1, data2]: [u8; 3]) -> Self {
+        let len = if status & 0xF0 == 0xC0 { 2 } else { 3 };
+        Self { bytes: [status, data1, data2, 0, 0, 0, 0, 0, 0, 0], len }
     }
 
     pub(crate) fn quarter(data: u8) -> Self {
@@ -46,6 +51,7 @@ pub(crate) struct Packet {
     pub(crate) message: Message,
     pub(crate) due: u64,
     pub(crate) generation: u64,
+    schedule: u64,
 }
 
 #[derive(Default)]
@@ -56,6 +62,7 @@ struct Slot {
     at: AtomicI64,
     due: AtomicU64,
     generation: AtomicU64,
+    schedule: AtomicU64,
 }
 
 pub(crate) struct Output {
@@ -64,6 +71,7 @@ pub(crate) struct Output {
     read: AtomicUsize,
     /// Low bit enables output. The other bits distinguish old and new destinations.
     selected: AtomicU64,
+    schedule: AtomicU64,
     pub(crate) offset: AtomicI64,
     #[cfg(not(target_arch = "wasm32"))]
     epoch: std::time::Instant,
@@ -76,6 +84,7 @@ impl Default for Output {
             written: AtomicUsize::new(0),
             read: AtomicUsize::new(0),
             selected: AtomicU64::new(0),
+            schedule: AtomicU64::new(0),
             offset: AtomicI64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             epoch: std::time::Instant::now(),
@@ -107,6 +116,14 @@ impl Output {
         0
     }
 
+    pub(crate) fn cancel_schedule(&self) {
+        self.schedule.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn scheduled(&self, packet: &Packet) -> bool {
+        packet.schedule == self.schedule.load(Ordering::Acquire)
+    }
+
     pub(crate) fn next(&self) -> Option<Packet> {
         let read = self.read.load(Ordering::Relaxed);
         if read == self.written.load(Ordering::Acquire) {
@@ -119,25 +136,36 @@ impl Output {
             message: Message::unpack(slot.lo.load(Ordering::Relaxed), slot.hi.load(Ordering::Relaxed)),
             due: slot.due.load(Ordering::Relaxed),
             generation: slot.generation.load(Ordering::Relaxed),
+            schedule: slot.schedule.load(Ordering::Relaxed),
         };
         self.read.store(read.wrapping_add(1), Ordering::Release);
         Some(packet)
     }
 
-    pub(crate) fn send(&self, generation: u64, message: Message, _at: Samples, due: u64) {
+    pub(crate) fn send(&self, generation: u64, message: Message, at: Samples, due: u64) {
+        self.send_batch(generation, &[message], at, due);
+    }
+
+    /// Publish a complete batch together so a full queue cannot split bank and program changes.
+    pub(crate) fn send_batch(&self, generation: u64, messages: &[Message], _at: Samples, due: u64) {
         let written = self.written.load(Ordering::Relaxed);
-        if written.wrapping_sub(self.read.load(Ordering::Acquire)) >= CAPACITY {
+        let used = written.wrapping_sub(self.read.load(Ordering::Acquire));
+        if messages.len() > CAPACITY.saturating_sub(used) {
             return;
         }
-        let slot = &self.slots[written % CAPACITY];
-        let (lo, hi) = message.pack();
-        slot.lo.store(lo, Ordering::Relaxed);
-        slot.hi.store(hi, Ordering::Relaxed);
-        #[cfg(test)]
-        slot.at.store(_at, Ordering::Relaxed);
-        slot.due.store(due, Ordering::Relaxed);
-        slot.generation.store(generation, Ordering::Relaxed);
-        self.written.store(written.wrapping_add(1), Ordering::Release);
+        let schedule = self.schedule.load(Ordering::Relaxed);
+        for (offset, message) in messages.iter().enumerate() {
+            let slot = &self.slots[written.wrapping_add(offset) % CAPACITY];
+            let (lo, hi) = message.pack();
+            slot.lo.store(lo, Ordering::Relaxed);
+            slot.hi.store(hi, Ordering::Relaxed);
+            #[cfg(test)]
+            slot.at.store(_at, Ordering::Relaxed);
+            slot.due.store(due, Ordering::Relaxed);
+            slot.generation.store(generation, Ordering::Relaxed);
+            slot.schedule.store(schedule, Ordering::Relaxed);
+        }
+        self.written.store(written.wrapping_add(messages.len()), Ordering::Release);
     }
 }
 
@@ -215,11 +243,11 @@ mod native {
 
     impl Connection {
         pub(super) fn open(destination: &str, output: Arc<Output>, generation: u64, stop: Option<u8>) -> Result<Self, String> {
-            let mut connection = connect(destination, "transport sync")?;
+            let mut connection = connect(destination, "scheduled MIDI output")?;
             let shutdown = Arc::new(AtomicBool::new(false));
             let done = Arc::clone(&shutdown);
             let thread = thread::Builder::new()
-                .name("soundcraft-midi-clock".into())
+                .name("soundcraft-midi-output".into())
                 .spawn(move || {
                     run(&output, generation, &done, stop, |bytes| connection.send(bytes).is_ok());
                 })
@@ -236,7 +264,7 @@ mod native {
                 thread::sleep(Duration::from_millis(1));
                 continue;
             };
-            if packet.generation != generation {
+            if packet.generation != generation || !output.scheduled(&packet) {
                 continue;
             }
             let wait = packet.due.saturating_sub(output.now());

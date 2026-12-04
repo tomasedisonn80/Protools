@@ -32,6 +32,7 @@ pub mod beat_clock;
 pub mod devices;
 pub mod midi;
 mod midi_output;
+mod program_output;
 pub use midi_output::MachineControlPacket;
 pub mod record;
 pub mod timecode_output;
@@ -148,7 +149,7 @@ pub type EditorEdit = (TrackId, usize, String, f32);
 
 enum Cmd {
     /// A new snapshot plus the third-party instances it needs (created on the UI thread).
-    Session(Arc<Session>, Vec<PreparedInstance>),
+    Session(Arc<Session>, Vec<PreparedInstance>, program_output::Timeline),
     /// Where the callback sends the snapshots it replaces (freeing one takes thousands of frees).
     OldSessions(SyncSender<Arc<Session>>),
     ScrubOutput(Arc<scrub::ScrubOutput>),
@@ -170,6 +171,13 @@ enum Cmd {
     Locate(Samples),
     /// Tracks the latest session no longer has (worked out on the UI thread): their meters go.
     Forget(Vec<TrackId>),
+}
+
+#[cfg(test)]
+impl Cmd {
+    fn fixture_session(session: Arc<Session>, instances: Vec<PreparedInstance>) -> Self {
+        Self::Session(session, instances, program_output::Timeline::default())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -514,7 +522,7 @@ impl Player {
     /// Sends a new session snapshot to the audio thread, with freshly created (state-restored,
     /// prepared) instances of plugins that require off-thread setup. Call on the UI thread.
     pub fn update_session(&self, s: Arc<Session>) {
-        let (instances, gone) = {
+        let (instances, gone, programs) = {
             let mut side = self.side();
             let (enabled, destination, offset) = beat_clock::settings(&s);
             let destination = destination.filter(|_| enabled);
@@ -525,9 +533,10 @@ impl Player {
             if let Err(error) = side.timecode_output.set(&self.shared.timecode_output, output, 0, None) {
                 log::warn!("MIDI Timecode output: {error}");
             }
-            (side.prepare(&s), side.gone_tracks(&s))
+            let programs = side.program_output.prepare(&s);
+            (side.prepare(&s), side.gone_tracks(&s), programs)
         };
-        let _ = self.tx.send(Cmd::Session(s, instances));
+        let _ = self.tx.send(Cmd::Session(s, instances, programs));
         if !gone.is_empty() {
             let _ = self.tx.send(Cmd::Forget(gone));
         }
@@ -616,6 +625,24 @@ impl Player {
     /// Report a failure to open the selected MIDI Timecode output.
     pub fn midi_timecode_output_error(&self) -> Option<String> {
         self.side().timecode_output.error.clone()
+    }
+
+    /// A failure to open the track's selected MIDI program destination, if any.
+    pub fn midi_program_output_error(&self, destination: &str) -> Option<String> {
+        self.side().program_output.error(destination)
+    }
+
+    /// Register a manually drained destination on the normal callback path in desktop tests.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn program_receiver_fixture(&self, destination: &str) -> impl FnMut() -> Vec<Vec<u8>> + use<> {
+        let output = self.side().program_output.fixture(destination);
+        move || {
+            std::iter::from_fn(|| output.next())
+                .filter(|packet| output.selected() == Some(packet.generation) && output.scheduled(packet))
+                .map(|packet| packet.message.bytes().to_vec())
+                .collect()
+        }
     }
 
     /// Start playback at `from`, stopping at `end`, or looping `looped`.

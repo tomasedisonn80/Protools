@@ -81,6 +81,7 @@ impl AutomationWriteType {
 
 pub mod metronome;
 mod midi_input;
+mod midi_program;
 pub mod object_presentation;
 pub mod playlist_lane;
 pub mod plugin_aux;
@@ -106,6 +107,7 @@ pub use beat_anchors::{BeatAnchor, BeatAnchors};
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 
 pub use midi_input::{MidiInput, midi_thru_enabled, set_midi_thru_enabled};
+pub use midi_program::{MidiProgramOutput, midi_program_output, set_midi_program_output};
 pub use timeline_axis::{MUSICAL_TIMELINE, TimelineAxis, TimelineScale};
 pub use transport_step::TransportStep;
 pub use waveform::{TRACK_WAVEFORM_SCALE_PREFIX, reset_track_waveform_scales, set_track_waveform_scale, track_waveform_scale};

@@ -336,6 +336,16 @@
 	MIDI Device Definition	MIDI 设备定义
 	MIDI Bank	MIDI 音色库
 	MIDI Program	MIDI 程序
+	MIDI Program Output...	MIDI 程序输出...
+	MIDI Program Output	MIDI 程序输出
+	MIDI Output Port	MIDI 输出端口
+	Available MIDI Outputs	可用 MIDI 输出
+	MIDI Output Channel	MIDI 输出通道
+	Bank Select MSB	音色库选择 MSB
+	Bank Select LSB	音色库选择 LSB
+	Default MIDI Program	默认 MIDI 程序
+	Disable Program Output	禁用程序输出
+	Could not open MIDI output: {}	无法打开 MIDI 输出：{}
 	Import a MIDI device definition from Setup to choose named patches.	从设置中导入 MIDI 设备定义以按名称选择音色。
 	MIDI Thru	MIDI 直通
 	Monitor MIDI on Selected Instrument	在所选乐器轨道上监听 MIDI

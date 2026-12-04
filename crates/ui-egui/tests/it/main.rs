@@ -51,6 +51,7 @@ mod midi_inputs;
 mod midi_clipboard;
 mod midi_panel;
 mod midi_patch_names;
+mod midi_program_output;
 mod midi_quantize;
 mod midi_studio;
 mod midi_studio_transfer;

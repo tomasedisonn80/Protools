@@ -54,6 +54,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             always,
             import
         ),
+        cmd!(
+            "track.midi_program_output",
+            "MIDI Program Output...",
+            ["Track"],
+            None,
+            "{track?, output?: {destination, channel:1..16, bank:[msb,lsb], program}|null}",
+            always,
+            output
+        ),
         cmd!(query "setup.midi_patch_definitions", "MIDI Patch Definitions", [], None, "{}", always, |e, _| {
             Ok(json!({ "definitions": midi_patch_definitions(e.session()) }))
         }),
@@ -127,11 +136,17 @@ pub fn midi_patch_track(engine: &Engine) -> Option<TrackId> {
         .find(|&track| engine.session().track(track).is_some_and(|track| track.kind.is_midi()))
 }
 
-fn track(engine: &mut Engine, params: &Value) -> Result<Value> {
-    let id = track_param(engine, TRACK, params, "track")?.or_else(|| midi_patch_track(engine)).ok_or_else(|| bad(TRACK, "choose a MIDI track"))?;
+fn midi_track(engine: &Engine, command: &str, params: &Value) -> Result<TrackId> {
+    let id =
+        track_param(engine, command, params, "track")?.or_else(|| midi_patch_track(engine)).ok_or_else(|| bad(command, "choose a MIDI track"))?;
     if !engine.session().track(id).is_some_and(|track| track.kind.is_midi()) {
-        return Err(bad(TRACK, "choose a MIDI or instrument track"));
+        return Err(bad(command, "choose a MIDI or instrument track"));
     }
+    Ok(id)
+}
+
+fn track(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let id = midi_track(engine, TRACK, params)?;
     let Some(value) = params.get("patch") else {
         return Ok(json!({ "patch": midi_patch_selection(engine.session(), id) }));
     };
@@ -154,4 +169,22 @@ fn track(engine: &mut Engine, params: &Value) -> Result<Value> {
 fn has_patch(definition: &Definition, selection: &Selection) -> bool {
     definition.id == selection.definition
         && definition.banks.iter().any(|bank| bank.address == selection.bank && bank.patches.iter().any(|patch| patch.program == selection.program))
+}
+
+const OUTPUT: &str = "track.midi_program_output";
+
+fn output(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let id = midi_track(engine, OUTPUT, params)?;
+    let Some(value) = params.get("output") else {
+        return Ok(json!({ "output": soundcraft_model::midi_program_output(engine.session(), id) }));
+    };
+    if engine.transport.recording {
+        return Err(bad(OUTPUT, "stop recording before changing MIDI program output"));
+    }
+    let output: Option<soundcraft_model::MidiProgramOutput> =
+        serde_json::from_value(value.clone()).map_err(|error| bad(OUTPUT, error.to_string()))?;
+    if !soundcraft_model::set_midi_program_output(engine.session_mut(), id, output.as_ref()) {
+        return Err(bad(OUTPUT, "choose a MIDI destination, channel 1–16 and bank and program values from 0 to 127"));
+    }
+    Ok(json!({ "output": output }))
 }

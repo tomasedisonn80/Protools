@@ -39,6 +39,7 @@ mod import_presets;
 mod marker_numbering;
 mod midi_studio;
 mod midi_patch;
+mod midi_program;
 mod missing_audio;
 mod recording_recovery;
 mod session_credits;
@@ -110,6 +111,7 @@ pub enum KeyPitchEdit {
 pub enum Dialog {
     NewTracks(new_tracks::NewTracks),
     MidiPatch(midi_patch::MidiPatchPicker),
+    MidiProgram(midi_program::MidiProgramForm),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
@@ -623,6 +625,7 @@ impl Dialogs {
         self.open.as_ref().map(|d| match d {
             Dialog::NewTracks(_) => "new_tracks",
             Dialog::MidiPatch(_) => "midi_patch_names",
+            Dialog::MidiProgram(_) => "midi_program_output",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::DeleteFolderTracks(_) => "delete_folder_tracks",
             Dialog::NewSession { .. } => "new_session",
@@ -941,6 +944,10 @@ impl Dialogs {
                 return true;
             }
             "track.import_presets" => Dialog::ImportPresets(import_presets::ImportPresets::default()),
+            "track.midi_program_output" => {
+                let Some(track) = soundcraft_engine::cmd::midi_patch_track(e) else { return false };
+                Dialog::MidiProgram(midi_program::MidiProgramForm::new(e.session(), track))
+            }
             "track.midi_patch_names" => {
                 let Some(track) = soundcraft_engine::cmd::midi_patch_track(e) else { return false };
                 Dialog::MidiPatch(midi_patch::MidiPatchPicker::new(e.session(), track))
@@ -1900,6 +1907,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SharedGroupLinks(_) => "Shared Group Link Settings",
         Dialog::Session { .. } => "Session Setup",
         Dialog::MidiPatch(_) => "MIDI Patch Names",
+        Dialog::MidiProgram(_) => "MIDI Program Output",
         Dialog::Loop { .. } => "Clip Looping",
         Dialog::ScoreSetup { .. } => "Score Setup",
         Dialog::SaveChanges { then } if then.0 == "session.revert" => "Revert to Saved",
@@ -1928,6 +1936,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     action = new_tracks_form(app, ui, tracks, enter);
                 }
                 Dialog::MidiPatch(picker) => (keep, action) = picker.form(app, ui, enter),
+                Dialog::MidiProgram(program) => (keep, action) = program.form(app, ui, enter),
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
                 }

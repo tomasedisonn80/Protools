@@ -135,6 +135,13 @@ Patch lists can appear inside a bank or be referenced by name. Imported
 definitions are stored in the session. Open **Track › MIDI Patch Names** on a MIDI
 or Instrument track to select a device, bank and program by name.
 
+**Track › MIDI Program Output** sends the default Bank Select MSB (CC 0),
+Bank Select LSB (CC 32) and Program Change on each playback start. It accepts an
+explicit hardware port and a channel from 1 to 16. Later Bank Select and Program
+Change events in clips use that same port and channel. The dialog can start
+with the address picked by name. Program output can be disabled independently
+of the saved patch name.
+
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
 | Standard MIDI File (type 0/1) | import/export | ✅ | 🟡 | Exported MIDI omits imported controllers and ignores the tracks filter (#87, #98; PR #125) |

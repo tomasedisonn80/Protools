@@ -215,6 +215,8 @@ pub(crate) struct AudioState {
     scrub: Option<Arc<super::scrub::ScrubOutput>>,
     note_audition: NoteAudition,
     midi: Option<Arc<midi::MidiFeed>>,
+    programs: crate::program_output::Timeline,
+    initial_programs: bool,
     /// A stopped record pass whose first accepted note will start playback.
     waiting_for_midi_note: Option<WaitingForMidi>,
     /// The head of the MIDI queue popped just as the first-note wait request was sent.
@@ -328,6 +330,8 @@ impl AudioState {
             scrub: None,
             note_audition: NoteAudition::default(),
             midi: None,
+            programs: Default::default(),
+            initial_programs: false,
             waiting_for_midi_note: None,
             midi_before_wait: None,
             midi_pending: Vec::with_capacity(MIDI_EVENTS),
@@ -407,8 +411,9 @@ impl AudioState {
                         self.midi_ended = Some(self.midi_ended.map_or(pass, |p| p.max(pass)));
                     }
                 }
-                Cmd::Session(s, instances) => {
+                Cmd::Session(s, instances, programs) => {
                     changed = true;
+                    self.programs = programs;
                     self.loudness.configure(s.sample_rate.as_f64() as f32, s.main_format());
                     if self.audition.as_ref().is_some_and(|audition| !audition.survives(&self.session, &s)) {
                         self.audition = None;
@@ -452,6 +457,7 @@ impl AudioState {
                     }
                 }
                 Cmd::Stop => {
+                    self.programs.cancel();
                     reset_position_or_processing = true;
                     self.cancel_midi_wait();
                     self.midi_stopped = (self.playing && self.recording).then(|| self.midi.as_ref().map_or(i64::MAX, |f| f.clock()));
@@ -464,6 +470,7 @@ impl AudioState {
                 }
                 Cmd::Audition(target) => self.audition = target.map(|(source, channel)| Audition::new(source, channel)),
                 Cmd::Locate(at) => {
+                    self.programs.cancel();
                     self.timecode_output = Default::default();
                     reset_position_or_processing = true;
                     self.midi_stopped = None;
@@ -503,6 +510,8 @@ impl AudioState {
     }
 
     fn start_play(&mut self, span: PlaySpan) {
+        self.programs.cancel();
+        self.initial_programs = true;
         self.timecode_output = Default::default();
         self.pos = span.from;
         self.end = span.end;
@@ -788,7 +797,7 @@ impl AudioState {
     }
 
     /// Render the next block at the session rate into `pending`.
-    fn render_next(&mut self, quantum: usize, sync: [Option<Timing>; 2], micros_per_sample: f64) {
+    fn render_next(&mut self, quantum: usize, sync: [Option<Timing>; 2], delay: u64, micros_per_sample: f64) {
         let mut n = quantum.clamp(1, BLOCK);
         if let Some(l) = self.looped
             && self.pos >= l.end
@@ -840,6 +849,10 @@ impl AudioState {
             }
             self.pending_len = BLOCK;
             return;
+        }
+        if self.playing {
+            let initial = std::mem::take(&mut self.initial_programs);
+            self.programs.schedule(self.pos, n, initial, self.clock_playback_delay.saturating_add(delay), micros_per_sample);
         }
         if let Some(ring) = &self.input {
             let ch = ring.channels.load(Ordering::Relaxed).max(1);
@@ -1021,14 +1034,14 @@ impl AudioState {
                 if !self.playing && !monitoring {
                     break;
                 }
+                let delay = (index as f64 * 1_000_000.0 / self.device_rate) as u64;
                 let sync = [clock, timecode].map(|timing| {
                     timing.map(|mut timing| {
-                        let delay = (index as f64 * 1_000_000.0 / self.device_rate) as u64;
                         timing.due = timing.due.saturating_add(delay);
                         timing
                     })
                 });
-                self.render_next(quantum, sync, 1_000_000.0 / (self.device_rate * step));
+                self.render_next(quantum, sync, delay, 1_000_000.0 / (self.device_rate * step));
                 if self.pending_len == 0 {
                     break;
                 }
@@ -1284,6 +1297,7 @@ pub(crate) struct Side {
     tracks: HashSet<TrackId>,
     pub(crate) beat_clock: crate::midi_output::Device,
     pub(crate) timecode_output: crate::midi_output::Device,
+    pub(crate) program_output: crate::program_output::Connections,
 }
 
 impl Side {
@@ -1299,6 +1313,7 @@ impl Side {
             tracks: HashSet::new(),
             beat_clock: Default::default(),
             timecode_output: Default::default(),
+            program_output: Default::default(),
         }
     }
 
