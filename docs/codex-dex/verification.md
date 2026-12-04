@@ -1,12 +1,12 @@
 # Codex-Dex Linux verification
 
-Candidate `debceed2` has Linux regression evidence for **662** of the [1,000 inventoried workflows](parity.md).
-**338** inventory entries remain open.
+Candidate `7eb51d20` has Linux regression evidence for **670** of the [1,000 inventoried workflows](parity.md).
+**330** inventory entries remain open.
 
-All 20 selected Linux tests passed in the latest checkpoint. Eleven new workflows cover renderer
-connections, rate compatibility and remote input declarations, fixed picture dimensions, overlapping
-groups, Latch resume, drum step probability and pitch, AAF dissolve import, and packed BWF stems.
-The scoped file-access guard passed.
+All 17 selected Linux tests passed in the latest checkpoint. Eight new workflows cover renderer
+object motion capture from a live TCP peer, shared object audio with one metadata controller,
+picture pull and Display P3 preview, drum step pan and MIDI pattern export, saved Workspace catalogs,
+and media tasks that defer during playback. The scoped file-access guard passed.
 
 The full native Linux desktop and CLI build at `33333272` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -81,13 +81,17 @@ simulated devices.
 | DX-092 | Route a source as an individually addressable audio object | `two_addressed_objects_render_separate_dry_pcm_and_reopen_on_the_same_inputs` · `renderer_object_output_selector_routes_two_tracks_to_distinct_inputs` |
 | DX-101 | Recall favorite media folders | `workspace_favorite_folders_survive_restart_and_an_unavailable_favorite` |
 | DX-102 | Build a media catalog combining files from multiple roots | `workspace_catalog_round_trips_references_from_two_roots_and_removes_only_the_entry` |
+| DX-103 | Save a media search result as a catalog | `workspace_saves_search_results_as_a_named_catalog_and_reopens_the_original_membership` |
 | DX-104 | Filter media by technical properties | `workspace_combines_audio_properties_and_reports_unknown_metadata_separately` · `the_workspace_combines_stereo_and_sample_rate_and_labels_unavailable_metadata` |
 | DX-107 | Inspect a waveform in the browser before opening the asset | `workspace_draws_different_waveforms_and_reloads_a_replaced_file` |
 | DX-109 | Search selected roots for missing session audio | `missing_audio_search_finds_nested_candidates_only_in_chosen_roots_and_reports_unresolved` |
 | DX-110 | Resolve an ambiguous relink with explicit candidate selection | `audio_relink_requires_a_selected_approval_and_reopens_with_the_verified_audio` |
 | DX-111 | Copy an external media source into the open session and switch its link | `collecting_a_shared_external_source_preserves_playback_after_save_and_reopen` |
 | DX-112 | Inspect and cancel a pending media task from one window | `task_manager_shows_real_media_copy_progress_and_cancels_without_publishing_partial_output` |
+| DX-113 | Defer background media work while playback is active | `task_manager_defers_a_running_copy_and_pending_media_during_session_playback_then_resumes_on_stop` |
+| DX-119 | Apply a video pull factor independently of audio | `picture_pull_uses_exact_clock_ratios_at_the_trimmed_source_anchor` · `picture_pull_shifts_the_decoded_frame_without_moving_the_audio_cue` |
 | DX-120 | Spot to a saved user timestamp instead of the source time | `spot_uses_a_reopened_user_time_stamp_without_changing_the_original_stamp` |
+| DX-124 | Configure the picture viewer for a specified display color space | `video_viewer_encodes_a_generated_color_chart_in_srgb_and_display_p3` |
 | DX-125 | Display selected tracks together as aligned staves | `two_selected_score_parts_share_bar_positions_and_hide_without_muting` |
 | DX-126 | Choose a written clef per track | `score_exports_independent_written_clefs_after_reopening` · `score_paints_each_parts_chosen_clef_without_transposing_notes` |
 | DX-127 | Display a transposing part in its written key | `export_writes_a_b_flat_parts_transposition_without_changing_playback_notes` · `score_writes_a_b_flat_part_in_c_and_enters_the_sounding_pitch` |
@@ -267,6 +271,8 @@ simulated devices.
 | DX-382 | Play a drum pattern row in a specified direction | `drum_lane_direction_changes_sparse_step_order_without_repeating_endpoints` |
 | DX-383 | Set the probability of individual sequencer steps | `drum_step_probability_respects_zero_certainty_and_a_repeatable_pattern_seed` |
 | DX-384 | Change pitch for one drum sequencer step without retuning the pad | `sequencer_step_pitch_transposes_only_that_hit_and_keeps_the_assigned_pad` |
+| DX-385 | Pan individual hits from one programmed drum pad | `sequencer_step_pan_places_individual_hits_left_center_and_right` |
+| DX-386 | Export a programmed instrument pattern as MIDI | `export_pattern_midi_keeps_rows_velocities_timing_and_selected_length` |
 | DX-395 | Balance early reflections independently of the reverb tail | `early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently` |
 | DX-399 | Read momentary, short-term and integrated loudness while mixing | `live_main_output_tracks_loudness_windows_across_a_level_change_and_reset` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
 | DX-400 | Inspect a rolling graph of loudness and true peak | `loudness_history_retains_only_its_latest_minute_in_sample_order` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
@@ -553,6 +559,8 @@ simulated devices.
 | DX-822 | Restrict an object's presentation to a selected speaker zone | `an_object_stays_in_the_selected_front_speaker_zone_after_moving_to_the_rear` · `output_controls_expand_the_object_marker_without_moving_its_center` · `changing_a_playing_objects_zone_updates_the_existing_mixer_on_the_next_block` |
 | DX-823 | Set object extent independently of its position | `object_extent_spreads_signal_without_moving_the_center_and_survives_reopen` · `output_controls_expand_the_object_marker_without_moving_its_center` |
 | DX-824 | Calculate and commit editable height automation from existing horizontal pan curves | `committing_automatic_height_matches_multichannel_pcm_and_exposes_an_editable_lane` · `output_window_commits_automatic_height_to_the_editable_height_lane` |
+| DX-826 | Give several audio tracks a shared object with one metadata controller | `shared_object_audio_sums_while_metadata_follows_exactly_one_controller` · `renderer_can_share_an_object_and_promote_its_other_metadata_controller` |
+| DX-827 | Record received object position updates into track automation | `renderer_positions_record_only_the_addressed_object_and_replay_from_ordinary_automation` · `recording_enabled_in_the_renderer_captures_timed_poses_from_the_tcp_peer` |
 | DX-828 | Connect an external spatial renderer and report its connection state | `renderer_reports_a_real_link_loss_then_reconnects_with_routing_intact` |
 | DX-829 | Validate session sample and timecode rates against the configured renderer | `renderer_reports_audio_rate_and_drop_frame_mismatches_and_accepts_a_compatible_session` |
 | DX-830 | Import available bed and object input assignments from a connected renderer | `renderer_import_keeps_named_formats_and_reports_conflicts_without_reassigning_a_bus` · `renderer_window_imports_remote_bed_and_objects_and_shows_the_unrelated_name_conflict` |
