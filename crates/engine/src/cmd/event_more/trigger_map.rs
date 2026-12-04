@@ -1,7 +1,7 @@
 use super::{Engine, Result, bad, range_param};
 use crate::cmd::event::conductor_map;
 use serde_json::{Value, json};
-use soundcraft_model::{BeatAnchor, BeatAnchors, BeatUnit, Session, TempoNotation};
+use soundcraft_model::{BeatAnchor, BeatAnchors, BeatUnit, Session, SessionPosition, TempoNotation};
 use soundcraft_time::{BarBeat, MAX_POSITION, Range, TICKS_PER_QUARTER, TempoEvent};
 use std::collections::BTreeMap;
 

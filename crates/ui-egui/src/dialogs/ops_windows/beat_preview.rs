@@ -1,7 +1,7 @@
 use crate::{SoundApp, localization};
 use serde_json::{Value, json};
 use soundcraft_engine::cmd::{BeatTrigger, BeatTriggerCollection};
-use soundcraft_model::{Session, TrackId};
+use soundcraft_model::{Session, SessionPosition, TrackId};
 use soundcraft_time::{MAX_POSITION, Range, Samples};
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
