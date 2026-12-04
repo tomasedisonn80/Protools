@@ -104,7 +104,7 @@ pub(crate) fn open_send_window(app: &mut SoundApp, track: TrackId, slot: usize) 
     }
 }
 
-pub(super) fn send_window_id(document: u64, track: TrackId, slot: usize) -> egui::Id {
+pub(crate) fn send_window_id(document: u64, track: TrackId, slot: usize) -> egui::Id {
     egui::Id::unique(("send_window", document, track, slot))
 }
 

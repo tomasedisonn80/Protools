@@ -18,13 +18,13 @@ mod routing;
 mod sends;
 mod slots;
 
-pub(crate) use output::toggle_output_window;
+pub(crate) use output::{output_window_id, toggle_output_window};
 pub use plugin_menu::{instrument_menu, plugin_info, plugin_menu};
 pub(crate) use routing::{input_name, output_name, route_popup};
 #[cfg(test)]
 use sends::dragged_send_db;
 pub(crate) use sends::{Readout, editable_readout, parse_db, parse_pan};
-pub(crate) use sends::{open_send_window, send_slot};
+pub(crate) use sends::{open_send_window, send_slot, send_window_id};
 pub(crate) use slots::{insert_slot, instrument_slot};
 
 /// Draw floating mixer route controls and dismiss only the frontmost routing window on Escape.

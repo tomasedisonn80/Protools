@@ -7,12 +7,16 @@ pub(super) const SPEED_RAMP_CHOICES: [(&str, &str, f32, &[(f32, &str)]); 3] = [
     ("fades", "Fades", 1.0, &[(1.0, "On"), (0.0, "Off")]),
 ];
 
+pub(crate) fn audiosuite_window_id() -> egui::Id {
+    egui::Id::unique("offline_process_window")
+}
+
 /// Process-parameter window for the chosen AudioSuite process, with its controls and Render action.
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
     let mut open = true;
     let title = soundcraft_dsp::plugin_info(&process).map_or_else(|| process.replace('_', " "), |p| p.name.to_string());
-    egui::Window::new(format!("AudioSuite · {title}")).open(&mut open).default_width(360.0).show(ctx, |ui| {
+    egui::Window::new(format!("AudioSuite · {title}")).id(audiosuite_window_id()).open(&mut open).default_width(360.0).show(ctx, |ui| {
         let key = egui::Id::unique(("as_params", process.clone()));
         let mut params: std::collections::BTreeMap<String, f32> = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_default();
         if let Some(info) = soundcraft_dsp::plugin_info(&process) {

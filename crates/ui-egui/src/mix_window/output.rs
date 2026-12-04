@@ -19,7 +19,7 @@ pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
     }
 }
 
-pub(super) fn output_window_id(document: u64, track: TrackId) -> egui::Id {
+pub(crate) fn output_window_id(document: u64, track: TrackId) -> egui::Id {
     egui::Id::unique(("output_window", document, track))
 }
 
@@ -548,5 +548,37 @@ mod tests {
             assert!(h.state().ui.output_windows.is_empty(), "{command} closes it");
             assert!(h.query_by_label("Kick output level").is_none(), "{command}: the window is gone");
         }
+    }
+
+    #[test]
+    fn closing_the_foreground_output_tool_preserves_its_sibling_and_settings() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, kick) = edit_window_with_io();
+        let snare = h.state().engine.session().track_by_name("Snare").unwrap().id;
+        h.state_mut().run("track.height", json!({"tracks": [snare], "height": "medium"})).unwrap();
+        h.run_steps(2);
+        for label in ["Output window for Kick", "Output window for Snare"] {
+            h.get_by_label(label).click();
+            h.run_steps(3);
+        }
+        assert_eq!(h.state().ui.output_windows, [kick, snare]);
+        let snare_fader = h.get_by_label("Snare output level").rect();
+        drag(&mut h, snare_fader.center(), -36.0);
+        let snare_settings = kick_mixer(&h, snare);
+        let solo = h.get_by_label("Kick output solo").rect().center();
+        h.hover_at(solo);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: solo, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        assert_eq!(h.state().ui.output_windows, [kick, snare]);
+        h.state_mut().run("window.close", json!({})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.output_windows, [snare]);
+        assert_eq!(h.state().ui.window, MainWindow::Edit);
+        assert_eq!(kick_mixer(&h, snare), snare_settings);
+        assert!(h.query_by_label("Kick output level").is_none());
+        h.get_by_label("Snare output level");
     }
 }

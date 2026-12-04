@@ -20,7 +20,7 @@ pub use clips::clip_list;
 pub(crate) use history::undo_history;
 pub(crate) use memory::memory_locations;
 use plugins::plugin_windows;
-pub(crate) use plugins::recall_insert_preset_menu;
+pub(crate) use plugins::{plugin_window_id, recall_insert_preset_menu};
 pub use tracks::tracks_and_groups;
 use transport::{big_counter, transport_window};
 
