@@ -137,13 +137,17 @@ impl SoundApp {
         if restore_playlist {
             self.refresh_playback_monitor();
         }
-        if self.engine.transport.recording {
+        let was_recording = self.engine.transport.recording;
+        if was_recording {
             self.finish_recording();
         }
         self.sim = None;
         self.play_loop = None;
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
+        if was_recording {
+            self.engine.apply_record_locks_after_stop(self.ui.release_input_on_disarm);
+        }
         self.clear_latch_primes();
         if write_final_point {
             self.write_automation();
@@ -189,6 +193,33 @@ impl SoundApp {
             return true;
         }
         self.start_recording(Some(RecordingFallback { tracks, directory }))
+    }
+
+    fn play_with_record_lock(&mut self) {
+        if self.engine.transport.record_ready
+            && (soundcraft_engine::io::records_audio(&self.engine) || soundcraft_engine::io::records_midi(&self.engine))
+        {
+            self.start_recording(None);
+        } else {
+            self.play_from_selection();
+        }
+    }
+
+    fn toggle_recording(&mut self) {
+        let playing = self.is_playing();
+        if self.engine.transport.recording {
+            if playing {
+                // Punching out places the take while playback keeps running.
+                self.finish_recording();
+            } else {
+                self.stop_play();
+                self.engine.transport.record_ready = false;
+            }
+        } else if self.engine.transport.record_ready && !playing {
+            self.engine.transport.record_ready = false;
+        } else {
+            self.start_recording(None);
+        }
     }
 
     fn start_recording(&mut self, fallback: Option<RecordingFallback<'_>>) -> bool {
@@ -268,6 +299,7 @@ impl SoundApp {
             p.set_recording(true);
         }
         let already_playing = self.is_playing();
+        self.engine.transport.record_ready = false;
         self.engine.transport.recording = true;
         if self.engine.cancel_playlist_range_preview() && already_playing {
             self.refresh_playback_monitor();
@@ -2066,8 +2098,8 @@ impl SoundApp {
                     self.main_meter = MeterDisplay::default();
                 }
                 TransportRequest::Play => {
-                    if !self.is_playing() {
-                        self.play_from_selection();
+                    if !self.is_playing() && !self.waiting_for_midi_note {
+                        self.play_with_record_lock();
                     }
                 }
                 TransportRequest::PlayFrom(at) => {
@@ -2094,23 +2126,10 @@ impl SoundApp {
                     if self.is_playing() || self.waiting_for_midi_note {
                         self.stop_play();
                     } else {
-                        self.play_from_selection();
+                        self.play_with_record_lock();
                     }
                 }
-                TransportRequest::Record => {
-                    if self.engine.transport.recording {
-                        // Punching out ends the take; while playing, the transport keeps
-                        // running, like QuickPunch. `finish_recording` places the take
-                        // without touching playback.
-                        if self.is_playing() {
-                            self.finish_recording();
-                        } else {
-                            self.stop_play();
-                        }
-                    } else {
-                        self.start_recording(None);
-                    }
-                }
+                TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::Locate(at) => {
                     self.video.break_presentation_span();
                     let playing = self.is_playing();

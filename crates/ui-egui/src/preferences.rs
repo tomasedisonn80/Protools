@@ -6,7 +6,7 @@ use crate::SoundApp;
 use crate::theme::{ThemeMode, Tokens};
 use egui::{Key, Modifiers, RichText, Stroke, vec2};
 use serde_json::json;
-use soundcraft_engine::io::MidiMergeRelease;
+use soundcraft_engine::{cmd::RecordLocks, io::MidiMergeRelease};
 use soundcraft_model::TransportStep;
 
 const HIDDEN_TRACK_NUMBERS_LABEL: &str = "Track Position Numbers Stay with Hidden Tracks";
@@ -350,6 +350,7 @@ struct PreferencesDraft {
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
     release_input_on_disarm: bool,
+    record_locks: RecordLocks,
     after_write: AfterWrite,
     trim_coalesce: TrimCoalesce,
     include_sends_in_trim: bool,
@@ -397,6 +398,7 @@ struct PreferencesDraft {
     follow_zoom_selection_edited: bool,
     edit_length_edited: bool,
     release_input_edited: bool,
+    record_locks_edited: bool,
     after_write_edited: bool,
     trim_coalesce_edited: bool,
     include_sends_in_trim_edited: bool,
@@ -447,6 +449,7 @@ impl PreferencesDraft {
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
             release_input_on_disarm: app.ui.release_input_on_disarm,
+            record_locks: RecordLocks::of(&app.engine.session().edit),
             after_write: app.ui.after_write,
             trim_coalesce: app.ui.trim_coalesce,
             include_sends_in_trim: app.ui.include_sends_in_trim,
@@ -494,6 +497,7 @@ impl PreferencesDraft {
             follow_zoom_selection_edited: false,
             edit_length_edited: false,
             release_input_edited: false,
+            record_locks_edited: false,
             after_write_edited: false,
             trim_coalesce_edited: false,
             include_sends_in_trim_edited: false,
@@ -589,7 +593,7 @@ impl PreferencesDraft {
             self.sends_default = app.ui.sends_default;
         }
         self.sync_unedited_edit_view(&app.ui);
-        self.sync_unedited_playback(&app.ui);
+        self.sync_unedited_playback(app);
         if !self.checkpoints_edited {
             self.checkpoints = app.ui.historical_checkpoints;
         }
@@ -619,7 +623,8 @@ impl PreferencesDraft {
         }
     }
 
-    fn sync_unedited_playback(&mut self, live: &crate::UiState) {
+    fn sync_unedited_playback(&mut self, app: &SoundApp) {
+        let live = &app.ui;
         if !self.delay_time_mode_edited {
             self.delay_time_mode = live.delay_time_mode;
         }
@@ -631,6 +636,9 @@ impl PreferencesDraft {
         }
         if !self.console_monitor_indicators_edited {
             self.console_monitor_indicators = live.console_monitor_indicators;
+        }
+        if !self.record_locks_edited {
+            self.record_locks = RecordLocks::of(&app.engine.session().edit);
         }
         if !self.release_input_edited {
             self.release_input_on_disarm = live.release_input_on_disarm;
@@ -701,6 +709,7 @@ impl PreferencesDraft {
         self.noise_burst_protection_edited |= self.noise_burst_protection != before.noise_burst_protection;
         self.mute_armed_while_stopped_edited |= self.mute_armed_while_stopped != before.mute_armed_while_stopped;
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
+        self.record_locks_edited |= self.record_locks != before.record_locks;
         self.release_input_edited |= self.release_input_on_disarm != before.release_input_on_disarm;
         self.after_write_edited |= self.after_write != before.after_write;
         self.trim_coalesce_edited |= self.trim_coalesce != before.trim_coalesce;
@@ -779,6 +788,8 @@ enum Control {
     FollowZoomSelection,
     EditLength,
     ReleaseInputOnDisarm,
+    AudioTrackRecordLock,
+    TransportRecordLock,
     AfterWrite,
     TrimCoalesce,
     IncludeSendsInTrim,
@@ -841,6 +852,8 @@ impl Control {
             Self::SeparateZoomGrid => "Separate Grid Settings when Zoomed In",
             Self::FollowZoomSelection => "Zoom Toggle Follows Edit Selection",
             Self::EditLength => "Edit Window Default Length",
+            Self::AudioTrackRecordLock => "Audio Track Record Lock",
+            Self::TransportRecordLock => "Transport Record Lock",
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
             Self::AfterWrite => "After Write Pass, Switch To",
             Self::TrimCoalesce => "Coalesce Trim Automation",
@@ -1000,8 +1013,8 @@ const OPERATION: &[Section] = &[
             Control::Choice("Record Enable Buttons", "Latch Audio Tracks"),
             Control::EnableAutomationInRecord,
             Control::Check("Link Record and Play Faders"),
-            Control::Check("Audio Track Record Lock"),
-            Control::Check("Transport Record Lock"),
+            Control::AudioTrackRecordLock,
+            Control::TransportRecordLock,
             Control::ReleaseInputOnDisarm,
             Control::MuteArmedWhileStopped,
             Control::Check("Enable DSP Mode for Record-Armed or Input-Monitored Tracks"),
@@ -1578,6 +1591,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             if draft.global_midi_playback_offset_edited {
                 let _ = app.run("setup.midi_playback_offset", json!({"samples": draft.global_midi_playback_offset}));
             }
+            if draft.record_locks_edited {
+                let _ = app
+                    .run("options.record_locks", json!({"audio_tracks": draft.record_locks.audio_tracks, "transport": draft.record_locks.transport}));
+            }
             if draft.midi_merge_release_edited {
                 let _ = app.run("options.midi_merge_release", json!({"mode": draft.midi_merge_release.id()}));
             }
@@ -1861,6 +1878,12 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 let caption = ui.label(label("Edit Window Default Length"));
                 ui.add(egui::DragValue::new(&mut draft.edit_length_seconds).range(1..=86_400).suffix(" s")).labelled_by(caption.id);
             });
+        }
+        Control::AudioTrackRecordLock => {
+            ui.checkbox(&mut draft.record_locks.audio_tracks, label(control.label()));
+        }
+        Control::TransportRecordLock => {
+            ui.checkbox(&mut draft.record_locks.transport, label(control.label()));
         }
         Control::ReleaseInputOnDisarm => {
             ui.checkbox(&mut draft.release_input_on_disarm, label(control.label()));

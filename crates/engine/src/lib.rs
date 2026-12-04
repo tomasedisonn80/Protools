@@ -126,6 +126,7 @@ pub struct OfflinePreview {
 pub struct TransportStatus {
     pub playing: bool,
     pub recording: bool,
+    pub record_ready: bool,
     pub position: Samples,
 }
 

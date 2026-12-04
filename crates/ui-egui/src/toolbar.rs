@@ -736,6 +736,7 @@ fn transport(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     let playing = app.is_playing();
     let recording = app.engine.transport.recording;
+    let record_ready = app.engine.transport.record_ready;
     let looped = app.engine.session().edit.loop_playback;
     group(ui, 176.0, 64.0, |ui, g| {
         ui.vertical(|ui| {
@@ -760,6 +761,12 @@ fn transport(app: &mut SoundApp, ui: &mut Ui) {
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 28.0), Sense::click());
                 key(ui.painter(), r, &resp, if recording { Color32::from_rgb(110, 30, 30) } else { key_fill(&resp) });
                 icons::draw(ui.painter(), r.shrink(5.0), "record", t.rec);
+                if record_ready {
+                    ui.painter().rect_stroke(r.shrink(2.0), 2.0, Stroke::new(1.0, t.rec), StrokeKind::Inside);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, true, crate::localization::text("Transport Ready to Record"))
+                    });
+                }
                 // macOS gives Cmd+Space to Spotlight unless the user frees it, so name F12 first.
                 let resp = resp.function_tip(crate::localization::text("Record (F12 or Cmd+Space)"));
                 if let Some(why) = app.record_hint() {

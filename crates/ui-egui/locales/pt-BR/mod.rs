@@ -2559,6 +2559,8 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "At Timecode Lock" => "Ao travar no timecode",
         "Audio During Fast Forward and Rewind" => "Áudio durante avanço e retrocesso rápidos",
         "Audio Engine Errors Stop All Linked Systems" => "Erros do motor de áudio param todos os sistemas vinculados",
+        "Record Locks" => "Bloqueios de gravação",
+        "Transport Ready to Record" => "Transporte pronto para gravar",
         "Audio Track Record Lock" => "Bloqueio de gravação das pistas de áudio",
         "Auto Accept Adjust Bounds" => "Aceitar automaticamente o ajuste de limites",
         "Auto-Adjust Pinned Area for Tracks" => "Ajustar automaticamente a área fixada das pistas",

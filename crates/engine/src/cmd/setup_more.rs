@@ -5,7 +5,7 @@ use super::{CommandSpec, always, bad, command_specs, i64_or, str_param, track_pa
 use super::more_util::{set_text, store_value, text, toggle_flag, values_with_prefix};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{BusId, ChannelFormat, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
+use soundcraft_model::{BusId, ChannelFormat, EditState, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
 use soundcraft_time::Timecode;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,6 +26,60 @@ macro_rules! option {
 }
 
 const MIDI_FILTER_KINDS: [&str; 8] = ["notes", "pitch_bend", "mono_aftertouch", "poly_aftertouch", "program", "cc", "sysex", "realtime"];
+
+const AUDIO_TRACK_LOCK_DISABLED: &str = "options.audio_track_record_lock_disabled";
+const TRANSPORT_RECORD_LOCK: &str = "options.transport_record_lock";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordLocks {
+    pub audio_tracks: bool,
+    pub transport: bool,
+}
+
+impl RecordLocks {
+    pub fn of(edit: &EditState) -> Self {
+        Self { audio_tracks: !edit.flag(AUDIO_TRACK_LOCK_DISABLED), transport: edit.flag(TRANSPORT_RECORD_LOCK) }
+    }
+}
+
+impl Engine {
+    /// Reconcile the runtime arming states after a take has stopped.
+    pub fn apply_record_locks_after_stop(&mut self, release_input_on_disarm: bool) {
+        let locks = RecordLocks::of(&self.session().edit);
+        self.transport.record_ready = locks.transport;
+        let armed_audio = |track: &Track| track.kind == TrackKind::Audio && track.mixer.record_arm;
+        if !locks.audio_tracks && self.session().tracks.iter().any(armed_audio) {
+            for track in self.runtime_session_mut().tracks.iter_mut().filter(|track| armed_audio(track)) {
+                track.mixer.record_arm = false;
+                if release_input_on_disarm {
+                    track.mixer.input_monitor = false;
+                }
+            }
+        }
+    }
+}
+
+fn record_locks(e: &mut Engine, p: &Value) -> Result<Value> {
+    let current = RecordLocks::of(&e.session().edit);
+    let option = |key, default| {
+        p.get(key).map_or(Ok(default), |value: &Value| value.as_bool().ok_or_else(|| bad("options.record_locks", format!("{key} must be a boolean"))))
+    };
+    let next = RecordLocks { audio_tracks: option("audio_tracks", current.audio_tracks)?, transport: option("transport", current.transport)? };
+    if next != current {
+        let flags = &mut e.session_mut().edit.flags;
+        for (key, value) in [(AUDIO_TRACK_LOCK_DISABLED, !next.audio_tracks), (TRANSPORT_RECORD_LOCK, next.transport)] {
+            if value {
+                flags.insert(key.into());
+            } else {
+                flags.remove(key);
+            }
+        }
+        if !next.transport {
+            e.transport.record_ready = false;
+        }
+    }
+    Ok(json!({"audio_tracks": next.audio_tracks, "transport": next.transport}))
+}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -50,6 +104,8 @@ pub fn specs() -> Vec<CommandSpec> {
         option!("options.keyboard_lock", "Edit/Tool Mode Keyboard Lock", "options.edit_tool_mode_keyboard_lock"),
         option!("options.calibration_mode", "Calibration Mode", "options.calibration_mode"),
         option!("options.midi_live_mode", "MIDI Live Mode", "options.midi_live_mode"),
+        cmd!(noundo "options.record_locks", "Record Locks", [], None,
+            "{audio_tracks?: bool, transport?: bool} — get or set whether track and transport arming persist after Stop", always, record_locks),
         option!("options.low_latency_monitoring", "Low Latency Monitoring", "options.low_latency_monitoring"),
         cmd!(
             "options.prepare_dpe_tracks",

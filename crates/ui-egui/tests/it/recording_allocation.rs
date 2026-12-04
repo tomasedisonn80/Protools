@@ -192,3 +192,88 @@ fn mixer_bus_recording_captures_the_submix_and_a_live_source_fader_ride() {
     assert_eq!(reopened.session().pool.get(source).unwrap().buffer.channels, audio.channels);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn stop_preserves_each_record_lock_independently_for_the_next_native_play() {
+    use egui::accesskit::Role;
+    use soundcraft_model::TrackId;
+    use soundcraft_playback::{Player, midi::MidiInputs};
+    use std::time::Duration;
+
+    for (audio_tracks, transport) in [(false, false), (true, false), (false, true), (true, true)] {
+        let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Record-Locks").unwrap();
+        let mut app = SoundApp::new(Engine::default(), None, Services::default());
+        app.advance_test_clock(Duration::ZERO);
+        app.run("session.new", json!({"name": "Record Locks Fixture", "location": root})).unwrap();
+        let track = TrackId(app.run("track.new", json!({"name": "Audio Fixture", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+        app.run("track.input", json!({"track": track.0, "input": "In 1"})).unwrap();
+        app.run("mix.record_arm", json!({"track": track.0, "value": true})).unwrap();
+        let (recorder, input) = Recorder::callback_fixture(48_000, 2);
+        let input = Rc::new(RefCell::new(input));
+        let heartbeat = Rc::clone(&input);
+        let mut h = Harness::builder()
+            .with_context_setup(soundcraft_ui_egui::framework::install_headless)
+            .with_size(egui::vec2(1440.0, 1000.0))
+            .build_ui_state(
+                move |ui, app: &mut SoundApp| {
+                    heartbeat.borrow_mut()(&[]);
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.state_mut().run("setup.preferences", json!({"value": true})).unwrap();
+        h.run_steps(3);
+        h.get_by_label("Operation").click();
+        h.run_steps(3);
+        if !audio_tracks {
+            h.get_by_role_and_label(Role::CheckBox, "Audio Track Record Lock").click_accesskit();
+        }
+        if transport {
+            h.get_by_role_and_label(Role::CheckBox, "Transport Record Lock").click_accesskit();
+        }
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(h.state_mut().run("options.record_locks", json!({})).unwrap(), json!({"audio_tracks": audio_tracks, "transport": transport}));
+        let (player, mut callback) = Player::callback_fixture(h.state().engine.session_arc());
+        let inputs = MidiInputs::with_port_names(Vec::new(), Vec::new());
+        player.set_midi(std::sync::Arc::clone(inputs.feed()));
+        h.state_mut().player = Some(player);
+        h.state_mut().midi_inputs = Some(inputs);
+        h.state_mut().recorder = Some(recorder);
+        h.state_mut().run("window.transport", json!({"value": true})).unwrap();
+
+        h.state_mut().run("transport.record", json!({})).unwrap();
+        h.run_steps(2);
+        assert!(h.state().engine.transport.recording, "{}", h.state().ui.status);
+        let generated = [0.5, -0.25].repeat(512);
+        input.borrow_mut()(&generated);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+        h.state_mut().run("transport.stop", json!({})).unwrap();
+        h.run_steps(3);
+        callback(&mut output);
+        let state = h.state().engine.transport;
+        assert!(!state.playing && !state.recording);
+        assert_eq!(state.record_ready, transport);
+        let audio = h.state().engine.session().track(track).unwrap();
+        assert_eq!(audio.mixer.record_arm, audio_tracks);
+        assert_eq!(audio.clips()[0].length, 512);
+        assert_eq!(h.query_by_role_and_label(Role::Status, "Transport Ready to Record").is_some(), transport);
+
+        h.state_mut().run("transport.play", json!({})).unwrap();
+        h.run_steps(2);
+        callback(&mut output);
+        assert!(h.state().engine.transport.playing, "{}", h.state().ui.status);
+        assert_eq!(h.state().engine.transport.recording, audio_tracks && transport);
+        if h.state().engine.transport.recording {
+            input.borrow_mut()(&generated);
+        }
+        h.state_mut().run("transport.stop", json!({})).unwrap();
+        h.run_steps(2);
+        drop(h);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

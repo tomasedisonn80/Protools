@@ -62,6 +62,12 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
             {
                 let _ = app.run("options.midi_wait_for_note", json!({"value": wait_for_note}));
             }
+            if app.engine.transport.record_ready {
+                let text = crate::localization::text("Transport Ready to Record");
+                let status = ui.label(text);
+                status.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, text));
+                ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            }
             let s = app.engine.session();
             let fmt = |x: i64| s.format_timeline_position(x, s.edit.main_counter);
             if flags.contains("view.transport.counters") || expanded || flags.is_empty() {
