@@ -2196,6 +2196,10 @@ automation	trim	微调
 	Keep Volume, Pan and Mute Editable	保留可编辑的音量、声像和静音
 	Render Volume, Pan and Mute	渲染音量、声像和静音
 	Commit Routing	提交路由设置
+	Commit File Precision	提交文件精度
+	16-bit Integer	16 位整数
+	24-bit Integer	24 位整数
+	32-bit Float	32 位浮点
 	Copy Sends	复制发送
 	Copy Group Membership	复制组成员关系
 	Donor configuration	来源工程配置

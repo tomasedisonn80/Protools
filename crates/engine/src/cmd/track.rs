@@ -192,7 +192,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake, copy_sends?: bool, copy_groups?: bool}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake, copy_sends?: bool, copy_groups?: bool, bit_depth?: 16|24|32f}",
             has_selection,
             commit
         ),
@@ -1515,7 +1515,7 @@ fn freeze_all(e: &mut Engine, params: &Value) -> Result<Value> {
 }
 
 fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
-    use crate::io::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction};
+    use crate::io::{CommitAutomation, CommitLayout, CommitOptions, CommitPrecision, CommitSourceAction};
     let flag = |key: &str| match p.get(key) {
         Some(value) => value.as_bool().ok_or_else(|| bad("track.commit", format!("`{key}` must be a boolean"))),
         None => Ok(false),
@@ -1577,7 +1577,14 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let copy_sends = p.get("copy_sends").map(|_| flag("copy_sends")).transpose()?;
     let copy_groups = flag("copy_groups")?;
-    let options = CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups };
+    let precision = p
+        .get("bit_depth")
+        .map(|value| {
+            let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+            CommitPrecision::parse(&text).ok_or_else(|| bad("track.commit", "`bit_depth` must be 16, 24, or 32f"))
+        })
+        .transpose()?;
+    let options = CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups, precision };
     for track in tracks {
         if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
             out.push(id);

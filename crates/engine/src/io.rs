@@ -27,6 +27,7 @@ mod missing_plugins;
 mod movie_delivery;
 pub(crate) mod native_source;
 mod pcm_depth;
+pub(crate) use pcm_depth::CommitPrecision;
 mod picture_copy;
 mod range_copy;
 mod record;
@@ -1350,6 +1351,7 @@ struct PendingAudio {
     audio: Arc<SourceAudio>,
     format: craft_audio::EncodeFormat,
     compatible_source: Option<PathBuf>,
+    precision: Option<CommitPrecision>,
     folder: PathBuf,
     sources: Vec<usize>,
 }
@@ -1439,6 +1441,7 @@ fn divergent_source_paths(session: &Session) -> Vec<bool> {
 
 fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, pictures: bool) {
     native_source::clear(session);
+    CommitPrecision::clear(session);
     session.bit_depth = match encoding.bit_depth {
         craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
         craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
@@ -1494,6 +1497,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         configure_converted_session(&mut s, &encoding, options.pictures);
     }
     let from = s.folder.clone();
+    let precision: HashMap<_, _> = s.sources.iter().filter_map(|src| CommitPrecision::get(&s, src.id).map(|depth| (src.id, depth))).collect();
     let same_dir = from.as_deref().is_some_and(|f| same_path(f, &dir));
     let shared_paths = divergent_source_paths(&s);
     // Files for audio in this save: sources playing the same audio share one. The files still to
@@ -1572,7 +1576,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         } else {
             None
         };
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), folder);
+        let precision = precision.get(&src.id).copied();
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), precision, folder);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -1611,6 +1616,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             audio: Arc::clone(audio),
             format: encode_format,
             compatible_source,
+            precision,
             folder: folder.to_owned(),
             sources: vec![i],
         });
@@ -1620,9 +1626,12 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     // Reserve the exact metadata field length before the document-size check. Byte-preserving
     // copies fill in the original width once the bytes are read for writing.
-    for index in pending.iter().flat_map(|item| item.sources.iter().copied()) {
-        let source = s.sources[index].id;
-        pcm_depth::set(&mut s, source, pcm_depth::for_encoding(encoding.bit_depth));
+    for item in &pending {
+        let depth = item.precision.map_or(encoding.bit_depth, CommitPrecision::bit_depth);
+        for &index in &item.sources {
+            let source = s.sources[index].id;
+            pcm_depth::set(&mut s, source, pcm_depth::for_encoding(depth));
+        }
     }
     let picture_links = picture_copy::copy_pictures(&mut s, &dir, options.pictures, options.exclusive, &mut media)?;
     s.folder = Some(dir.clone());
@@ -1702,7 +1711,8 @@ fn write_interleaved_audio(
         let bytes = if let Some(bytes) = compatible {
             bytes
         } else {
-            let opts = encoding.clone().with_format(item.format);
+            let depth = item.precision.map_or(encoding.bit_depth, CommitPrecision::bit_depth);
+            let opts = encoding.clone().with_format(item.format).with_bit_depth(depth);
             craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
         };
         let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;

@@ -416,6 +416,7 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                     if c.path == "Track > Commit..." {
                                         commit_automation_menu(app, ui, None);
                                         commit_routing_menu(app, ui, None);
+                                        commit_precision_menu(app, ui, None);
                                         let multiple = app.engine.session().edit.selected_tracks.len() > 1;
                                         if ui.add_enabled(multiple, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked()
                                         {
@@ -779,6 +780,21 @@ pub(crate) fn commit_routing_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks:
             }
             let _ = app.run("track.commit", params);
             ui.close();
+        }
+    });
+}
+
+pub(crate) fn commit_precision_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
+    ui.menu_button(crate::localization::text("Commit File Precision"), |ui| {
+        for (label, depth) in [("16-bit Integer", "16"), ("24-bit Integer", "24"), ("32-bit Float", "32f")] {
+            if ui.button(crate::localization::text(label)).clicked() {
+                let mut params = json!({"bit_depth": depth});
+                if let Some(tracks) = tracks {
+                    params["tracks"] = json!(tracks);
+                }
+                let _ = app.run("track.commit", params);
+                ui.close();
+            }
         }
     });
 }
