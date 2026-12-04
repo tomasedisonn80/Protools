@@ -1,6 +1,7 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Suspend Groups" => "Suspender grupos",
         "Import Volume Automation" => "Importar automatización de volumen",
         "New tracks, editable clips, and optional timeline markers and volume automation." => "Nuevas pistas, clips editables y marcadores de línea de tiempo y automatización de volumen opcionales.",
         "AAC (M4A)" => "AAC (M4A)",
@@ -2173,7 +2174,6 @@ macro_rules! error_templates {
     ($($source:literal => $translation:literal,)*) => {
         fn error_translation(source: &str) -> Option<&'static str> {
             match source {
-        "Suspend Groups" => "Suspender grupos",
                 $($source => Some($translation),)*
                 _ => None,
             }
