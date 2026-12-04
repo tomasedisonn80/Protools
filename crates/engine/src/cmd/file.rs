@@ -379,7 +379,11 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "file.export_clip_groups", "Export Clip Groups...", [], None, "{path, clips?, reference_media?: false} — writes a .scgrp with audio copies or references to existing media", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("file.export_clip_groups", "`path` required"))?.to_string();
             let ids = clip_ids_param(e, p);
-            let n = crate::clip_group_file::export(e, &ids, &path, bool_or(p, "reference_media", false))?;
+            let n = if bool_or(p, "reference_media", false) {
+                crate::clip_group_file::export_with_media_mode(e, &ids, &path, true)?
+            } else {
+                crate::clip_group_file::export(e, &ids, &path)?
+            };
             Ok(json!({"path": path, "clips": n}))
         }),
         cmd!("file.import_clip_groups", "Clip Groups...", ["File", "Import"], None, "{path, track?: first target track, at?}", always, |e, p| {

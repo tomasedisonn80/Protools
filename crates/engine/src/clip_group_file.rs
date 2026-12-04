@@ -31,7 +31,11 @@ struct GroupFile {
 }
 
 /// Write the clips `ids` (grouped by track) to `path`. Returns the number of clips written.
-pub fn export(e: &Engine, ids: &[ClipId], path: &str, reference_media: bool) -> Result<usize> {
+pub fn export(e: &Engine, ids: &[ClipId], path: &str) -> Result<usize> {
+    export_with_media_mode(e, ids, path, false)
+}
+
+pub(crate) fn export_with_media_mode(e: &Engine, ids: &[ClipId], path: &str, reference_media: bool) -> Result<usize> {
     let p = with_extension(path);
     // First, so a refused group file leaves nothing behind and is refused whatever else is wrong.
     crate::file_access::check_write(&p).map_err(EngineError::Io)?;
