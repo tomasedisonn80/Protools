@@ -7,6 +7,7 @@ use soundcraft_playback::Player;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod catalog;
 mod directory;
 mod favorites;
 mod files;
@@ -31,6 +32,7 @@ struct Browser {
     location: String,
     search: WorkspaceSearch,
     preview: WorkspacePreview,
+    catalog: catalog::CatalogPane,
     reveal: Option<WorkspaceReveal>,
     favorite_notice: Option<String>,
     focus_location: bool,
@@ -215,16 +217,37 @@ fn show_window(ctx: &egui::Context, id: u64, open: &mut bool, browser: &mut Brow
 
 fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -> FrameAction {
     let mut action = FrameAction { create: choose_folder(browser, host, ui), ..FrameAction::default() };
-    if !cfg!(target_arch = "wasm32")
-        && !browser.search.presets
-        && let Some(folder) = browser.preview.files.folder_creation.show(ui, &browser.location, |ui| {
-            host.asset_favorites.filter_control(ui, Path::new(&browser.location));
-            host.asset_favorites.asset_control(ui, browser.preview.selected.as_deref());
-        })
-    {
-        browser.location = folder;
-        browser.favorite_notice = None;
-        ui.ctx().request_repaint();
+    if !cfg!(target_arch = "wasm32") && !browser.search.presets {
+        let files = &mut browser.preview.files;
+        let catalog = &mut browser.catalog;
+        let location = Path::new(&browser.location);
+        if catalog.showing {
+            catalog.menu(ui, host.services, location, files.paths());
+        } else {
+            let (form, selected) = files.folder_and_selection();
+            if let Some(folder) = form.show(ui, &browser.location, |ui| {
+                host.asset_favorites.filter_control(ui, location);
+                host.asset_favorites.asset_control(ui, browser.preview.selected.as_deref());
+                catalog.menu(ui, host.services, location, selected);
+            }) {
+                browser.location = folder;
+                browser.favorite_notice = None;
+                ui.ctx().request_repaint();
+            }
+        }
+        catalog.status(ui);
+        if catalog.showing {
+            browser.preview.folder_changed("media-catalog", host.player);
+            let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
+            action.preview = browser.preview.controls(ui, host.player) || audition;
+            if let Some(selection) = catalog.show(ui) {
+                browser.preview.select(&selection.path);
+                if selection.open {
+                    action.open = Some(Open::Media(selection.path));
+                }
+            }
+            return action;
+        }
     }
     ui.separator();
     let mut files_changed = false;

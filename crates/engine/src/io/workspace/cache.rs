@@ -35,7 +35,7 @@ impl WorkspaceFileVersion {
         Ok(Self::from_metadata(&info))
     }
 
-    fn from_metadata(info: &Metadata) -> Self {
+    pub(super) fn from_metadata(info: &Metadata) -> Self {
         Self {
             bytes: info.len(),
             modified: info.modified().ok(),

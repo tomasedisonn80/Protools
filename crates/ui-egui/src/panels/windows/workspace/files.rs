@@ -65,6 +65,14 @@ pub(super) struct WorkspaceFiles {
 }
 
 impl WorkspaceFiles {
+    pub(super) fn paths(&self) -> &BTreeSet<PathBuf> {
+        &self.selected
+    }
+
+    pub(super) fn folder_and_selection(&mut self) -> (&mut super::folder_creation::FolderCreation, &BTreeSet<PathBuf>) {
+        (&mut self.folder_creation, &self.selected)
+    }
+
     pub(super) fn clear_selection(&mut self) {
         self.selected.clear();
     }
