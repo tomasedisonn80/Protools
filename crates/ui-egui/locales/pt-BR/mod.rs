@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Side Contribution" => "Contribuição lateral",
         "Waiting for stable MIDI Timecode ({stable}/{required} frames)" => "Aguardando código de tempo MIDI estável ({stable}/{required} quadros)",
         "Remove library folder {path}" => "Remover a pasta {path} da biblioteca",
         "{name} · {rating}" => "{name} · {rating}",

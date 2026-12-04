@@ -1905,6 +1905,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Shuffle mode ({fkey}); {cmd}-click locks it out" => "推移模式（{fkey}）；{cmd} 单击可将其锁定",
         "Sibelius" => "Sibelius",
         "Sibelius..." => "Sibelius...",
+        "Side Contribution" => "侧方扬声器占比",
         "Side View" => "侧视",
         "Sign In" => "登录",
         "Signal Generator" => "信号发生器",

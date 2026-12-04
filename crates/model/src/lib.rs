@@ -85,6 +85,7 @@ pub mod playlist_lane;
 pub mod plugin_aux;
 pub mod recording;
 pub mod route_color;
+pub mod side_contribution;
 pub mod sidechain;
 pub mod source_timestamp;
 pub mod spatial_cluster;

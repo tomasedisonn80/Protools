@@ -2534,3 +2534,4 @@ automation	trim	微调
 	Remove Lane for Pad {note}	移除鼓垫 {note} 的节奏行
 	Step {step} for Pad {note}	鼓垫 {note} 的第 {step} 步
 	Edit Drum Step Pattern	编辑鼓组步进节奏
+	Side Contribution	侧方扬声器占比

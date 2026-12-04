@@ -216,3 +216,27 @@ fn output_controls_expand_the_object_marker_without_moving_its_center() {
     assert_eq!(markers[0].0, original[0]);
     assert!(markers[0].1 > 25.0);
 }
+
+#[test]
+fn the_output_side_contribution_control_moves_signal_into_neighboring_speakers() {
+    use egui::accesskit::Role;
+    use soundcraft_model::Speaker;
+    let mut harness = open_room();
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    let track = harness.state().engine.session().track_by_name("Low fixture").unwrap().id;
+    let mute = harness.state().engine.session().track_by_name("High fixture").unwrap().id;
+    harness.state_mut().run("mix.mute", json!({"track":mute,"value":true})).unwrap();
+    harness.state_mut().run("mix.surround_pan", json!({"track":track,"x":-1.0,"y":0.0,"z":0.0})).unwrap();
+    harness.state_mut().ui.output_windows.push(track);
+    harness.run_steps(5);
+    let index = |speaker| harness.state().engine.session().main_format().speakers().iter().position(|item| *item == speaker).unwrap();
+    let (side, front, back) = (index(Speaker::Lss), index(Speaker::L), index(Speaker::Lrs));
+    let before = mix(&harness);
+    assert!(before[side][200] > 0.1);
+    harness.get_by_role_and_label(Role::Slider, "Side Contribution").set_value_accesskit(0.0);
+    harness.run_steps(3);
+    let after = mix(&harness);
+    assert_eq!(after[side][200], 0.0);
+    assert!(after[front][200] > 0.035 && after[back][200] > 0.035);
+    assert_eq!(harness.state().engine.session().track(track).unwrap().mixer.surround.unwrap().x, -1.0);
+}

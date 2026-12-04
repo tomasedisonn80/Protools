@@ -1,9 +1,12 @@
 use super::{BusId, Route, Session, Track, TrackId, TrackKind};
 use soundcraft_model::object_presentation::{self, ObjectPresentation};
-use soundcraft_model::surround_height::{self, HeightMode};
 use soundcraft_model::{
     INSERT_SLOTS, plugin_aux, sidechain,
     spatial_cluster::{self, SpatialCluster},
+};
+use soundcraft_model::{
+    side_contribution,
+    surround_height::{self, HeightMode},
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -16,6 +19,7 @@ pub(crate) struct RouteSettings {
     surround_lfe_only: HashSet<TrackId>,
     spatial_clusters: HashMap<TrackId, SpatialCluster>,
     height_modes: HashMap<TrackId, HeightMode>,
+    side_contributions: HashMap<TrackId, f32>,
     object_presentations: HashMap<TrackId, ObjectPresentation>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
     plugin_aux: HashMap<TrackId, Vec<BusId>>,
@@ -43,6 +47,8 @@ impl RouteSettings {
                 self.plugin_aux.entry(route.track).or_default().push(route.bus);
             }
         }
+        self.side_contributions.clear();
+        self.side_contributions.extend(side_contribution::overrides(&s.edit));
         self.height_modes.clear();
         self.height_modes.extend(surround_height::active_modes(&s.edit));
         self.spatial_clusters.clear();
@@ -91,6 +97,10 @@ impl RouteSettings {
 
     pub(crate) fn object_presentation(&self, track: TrackId) -> Option<ObjectPresentation> {
         self.object_presentations.get(&track).copied()
+    }
+
+    pub(crate) fn side_contribution(&self, track: TrackId) -> Option<f32> {
+        self.side_contributions.get(&track).copied().filter(|percent| *percent < 100.0)
     }
 
     pub(crate) fn height_mode(&self, track: TrackId) -> HeightMode {

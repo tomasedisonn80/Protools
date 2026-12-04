@@ -992,6 +992,7 @@ impl MixEngine {
         let src_fmt = strip_format(t, strip.buf.len());
         let inactive_sends = self.route_settings.sends(t.id);
         let lfe_only = self.route_settings.surround_lfe_only(t.id);
+        let side = self.route_settings.side_contribution(t.id);
         let track_surround = t.mixer.surround.map(|mut pan| {
             pan.z = self.route_settings.height_mode(t.id).elevation(pan);
             pan
@@ -1027,7 +1028,10 @@ impl MixEngine {
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
             let stereo = if src.len() == 1 { [snd.pan, 0.0] } else { [-1.0, 1.0] };
             let surround = snd.surround.as_ref().or(if snd.follow_main_pan && !lfe_only { track_surround.as_ref() } else { None });
-            let m = build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None, object: None }, law);
+            let mut m = build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround, spatial: None, object: None }, law);
+            if let Some(side) = side.filter(|_| snd.follow_main_pan && snd.surround.is_none() && surround.is_some()) {
+                pan::side_mix(&mut m, dst.fmt, side, None);
+            }
             if let Some(mute) = mute {
                 send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
             } else {
@@ -1087,6 +1091,9 @@ impl MixEngine {
             let destinations = dst.len();
             let matrix = |panner: &PanSpec<'_>| {
                 let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);
+                if let Some(side) = side.filter(|_| panner.surround.is_some() || panner.spatial.is_some()) {
+                    pan::side_mix(&mut matrix, dst_fmt, side, panner.object.map(|object| object.zone));
+                }
                 if lfe_only
                     && object.is_none()
                     && let Some(pan) = t.mixer.surround

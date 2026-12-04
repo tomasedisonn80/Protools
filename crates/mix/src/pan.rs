@@ -339,6 +339,40 @@ fn layout_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
     m
 }
 
+/// Replace the selected share of each discrete side speaker with a power-matched phantom image.
+pub(crate) fn side_mix(matrix: &mut Matrix, format: ChannelFormat, percent: f32, zone: Option<SpeakerZone>) {
+    let speakers = format.speakers();
+    let discrete = percent * 0.01;
+    for side in [Speaker::Lss, Speaker::Rss] {
+        let Some(index) = speakers.iter().position(|speaker| *speaker == side) else { continue };
+        let angle = side.azimuth();
+        let mut layout = [SpeakerPos::default(); MAX_CHANNELS];
+        let count = layout_of(format, &mut layout);
+        for (channel, speaker) in layout.iter_mut().zip(speakers) {
+            channel.lfe |= matches!(speaker, Speaker::Lss | Speaker::Rss)
+                || speaker.is_height()
+                || speaker.azimuth().signum() != angle.signum()
+                || zone.is_some_and(|zone| !zone.allows(*speaker));
+        }
+        let mut phantom = [0.0; MAX_CHANNELS];
+        soundcraft_dsp::pan::direction_gains(&layout[..count], angle, 0.0, &mut phantom);
+        if phantom.iter().all(|gain| *gain == 0.0) {
+            continue;
+        }
+        for row in matrix.iter_mut() {
+            let gain = row[index];
+            if gain == 0.0 {
+                continue;
+            }
+            row[index] = gain * discrete.sqrt();
+            let power = gain * gain * (1.0 - discrete);
+            for (destination, phantom) in row.iter_mut().zip(phantom).filter(|(_, phantom)| *phantom != 0.0) {
+                *destination = (destination.mul_add(*destination, power * phantom * phantom)).sqrt();
+            }
+        }
+    }
+}
+
 /// Smoothly interpolate gain matrices on a fixed timeline grid so host block size and seeks agree.
 pub(crate) fn apply_orbit(
     source: &[Vec<f32>],

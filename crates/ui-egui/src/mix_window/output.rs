@@ -81,6 +81,18 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                     if format.has_height() {
                         height::show(app, ui, &track);
                     }
+                    if soundcraft_model::side_contribution::supported(format) {
+                        let mut percent = soundcraft_model::side_contribution::read(&app.engine.session().edit, track.id);
+                        let control = egui::Slider::new(&mut percent, 0.0..=100.0).text(crate::localization::text("Side Contribution")).suffix(" %");
+                        let response = ui.add(control);
+                        if response.changed() {
+                            let _ =
+                                app.engine.execute_merged("mix.surround_pan", &json!({"track":id,"side":percent}), &format!("surround-side:{id}"));
+                        }
+                        if response.drag_stopped() || response.lost_focus() {
+                            app.engine.end_merge();
+                        }
+                    }
                 } else if !track.mixer.pan.is_empty() && track.kind != TrackKind::Vca {
                     ui.horizontal(|ui| {
                         let n = track.mixer.pan.len().min(2);
