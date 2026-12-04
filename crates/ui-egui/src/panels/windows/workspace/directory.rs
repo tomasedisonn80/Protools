@@ -1,3 +1,4 @@
+use super::files::{FileDrag, drop_file, file_row};
 use crate::localization::{error_text, text};
 use soundcraft_engine::file_access::{self, AutomationRoots};
 use soundcraft_engine::io::is_workspace_media;
@@ -132,6 +133,11 @@ impl Listing {
     }
 }
 
+pub(super) enum Action {
+    Select(Entry, bool),
+    Transfer(FileDrag, PathBuf),
+}
+
 /// Show a bounded page of sorted directory entries. Scanning can count the entire folder
 /// without retaining it, and the current page is reused until the directory changes.
 pub(super) fn show(
@@ -141,7 +147,7 @@ pub(super) fn show(
     scroll_to_reveal: bool,
     reload: bool,
     selected: impl Fn(&Path) -> bool,
-) -> Option<(Entry, bool)> {
+) -> Option<Action> {
     let location = Location::new(dir, reveal);
     let cache_id = ui.scope_id().with("workspace-directory-listing");
     let cached =
@@ -212,7 +218,18 @@ pub(super) fn show(
             } else {
                 "🔊"
             };
-            let row = ui.push_id(path, |ui| ui.selectable_label(selected(path), format!("{icon} {name}"))).inner;
+            let row = ui
+                .push_id(path, |ui| {
+                    let label = format!("{icon} {name}");
+                    if entry.is_dir() { ui.selectable_label(selected(path), label) } else { file_row(ui, selected(path), label, path) }
+                })
+                .inner;
+            if entry.is_dir()
+                && let Some(file) = drop_file(ui, &row)
+            {
+                action = Some(Action::Transfer(file, path.to_owned()));
+                break;
+            }
             if scroll_to_reveal && reveal == Some(path) {
                 row.scroll_to_me(Some(egui::Align::Center));
             } else if row.gained_focus() {
@@ -220,7 +237,7 @@ pub(super) fn show(
             }
             let open = super::row_opened(ui, &row);
             if row.clicked() || open {
-                action = Some((entry.clone(), open));
+                action = Some(Action::Select(entry.clone(), open));
             }
         }
     });

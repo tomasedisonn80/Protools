@@ -219,6 +219,134 @@ fn workspace_duplicates_two_selected_files_with_unique_names_and_leaves_original
     std::fs::remove_dir_all(root).unwrap();
 }
 
+fn drag_workspace_file(h: &mut Harness<'_, SoundApp>, source: &str, target: &str, mods: egui::Modifiers) {
+    let start = h.get_by_label(source).rect().center();
+    let button = egui::PointerButton::Primary;
+    h.event(egui::Event::ModifiersChanged(mods));
+    h.event(egui::Event::PointerMoved(start));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: start, button, pressed: true, modifiers: mods });
+    h.step();
+    h.event(egui::Event::PointerMoved(start + egui::vec2(14.0, 0.0)));
+    h.step();
+    let end = h.get_by_label(target).rect().center();
+    h.event(egui::Event::PointerMoved(end));
+    h.step();
+    h.event(egui::Event::PointerButton { pos: end, button, pressed: false, modifiers: mods });
+    h.step();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+}
+
+#[test]
+fn workspace_drop_moves_on_one_volume_copies_with_modifier_and_prompts_for_conflicts() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Transfer").unwrap();
+    let library = library.canonicalize().unwrap();
+    let target = library.join("Delivery");
+    let blocked = library.join("Outside");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::create_dir(&blocked).unwrap();
+    let moving = library.join("Move.wav");
+    let copying = library.join("Copy.wav");
+    let colliding = library.join("Conflict.wav");
+    let conflicting_target = target.join("Conflict.wav");
+    for (path, level) in [(&moving, 0.125), (&copying, 0.25), (&colliding, 0.375), (&conflicting_target, -0.5)] {
+        write_workspace_audio(path, vec![level; 96]);
+    }
+    let [moved, copied, incoming, existing] = [&moving, &copying, &colliding, &conflicting_target].map(|path| std::fs::read(path).unwrap());
+
+    let scope = AutomationRoots::new(&[&library], &[&target]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        assert!(engine.execute("workspace.transfer_file", &json!({"path": moving, "folder": blocked, "copy": true})).is_err());
+        assert!(engine.execute("workspace.transfer_file", &json!({"path": moving, "folder": target})).is_err());
+    });
+    assert!(!blocked.join("Move.wav").exists());
+    assert!(moving.exists());
+
+    let scope = AutomationRoots::new(&[&library], &[&library]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = browse_workspace(&library);
+        let project = h.state().engine.session_arc();
+        let move_status = format!("Moved to {}", target.join("Move.wav").display());
+        drag_workspace_file(&mut h, "🔊 Move.wav", "📁 Delivery", egui::Modifiers::NONE);
+        wait_for_workspace(&mut h, |h| h.query_by_label(&move_status).is_some());
+        assert!(!moving.exists());
+        assert_eq!(std::fs::read(target.join("Move.wav")).unwrap(), moved);
+        assert!(h.query_by_label("🔊 Move.wav").is_none());
+
+        let copy_modifier = if h.ctx.os() == egui::os::OperatingSystem::Mac { egui::Modifiers::ALT } else { egui::Modifiers::CTRL };
+        let copy_status = format!("Copied to {}", target.join("Copy.wav").display());
+        drag_workspace_file(&mut h, "🔊 Copy.wav", "📁 Delivery", copy_modifier);
+        wait_for_workspace(&mut h, |h| h.query_by_label(&copy_status).is_some());
+        assert_eq!(std::fs::read(&copying).unwrap(), copied);
+        assert_eq!(std::fs::read(target.join("Copy.wav")).unwrap(), copied);
+
+        let conflict = format!("A file already exists at {}.", conflicting_target.display());
+        drag_workspace_file(&mut h, "🔊 Conflict.wav", "📁 Delivery", egui::Modifiers::NONE);
+        wait_for_workspace(&mut h, |h| h.query_by_label(&conflict).is_some());
+        assert_eq!(std::fs::read(&colliding).unwrap(), incoming);
+        assert_eq!(std::fs::read(&conflicting_target).unwrap(), existing);
+        h.get_by_role_and_label(Role::Button, "Cancel").click();
+        h.run_steps(3);
+        assert!(h.query_by_label(&conflict).is_none());
+        assert!(!target.join("Conflict copy.wav").exists());
+
+        drag_workspace_file(&mut h, "🔊 Conflict.wav", "📁 Delivery", egui::Modifiers::NONE);
+        wait_for_workspace(&mut h, |h| h.query_by_label(&conflict).is_some());
+        h.get_by_role_and_label(Role::Button, "Keep Both").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        let preserved = target.join("Conflict copy.wav");
+        let keep_status = format!("Moved to {}", preserved.display());
+        wait_for_workspace(&mut h, |h| h.query_by_label(&keep_status).is_some());
+        assert!(!colliding.exists());
+        assert_eq!(std::fs::read(&conflicting_target).unwrap(), existing);
+        assert_eq!(std::fs::read(preserved).unwrap(), incoming);
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_drop_through_folder_picker_copies_to_another_volume_without_source_write_access() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use std::os::unix::fs::MetadataExt;
+
+    let Some(mount) = std::env::var_os("SOUNDCRAFT_WORKSPACE_CROSS_VOLUME_TEST_DIR") else {
+        eprintln!("Set SOUNDCRAFT_WORKSPACE_CROSS_VOLUME_TEST_DIR to a writable directory on a different filesystem to exercise this drop.");
+        return;
+    };
+    let home = std::env::temp_dir();
+    let mount = std::path::PathBuf::from(mount).canonicalize().unwrap();
+    assert_ne!(std::fs::metadata(&home).unwrap().dev(), std::fs::metadata(&mount).unwrap().dev());
+    let source = soundcraft_engine::autosave::create_unique_folder(&home, "SoundCraft-Workspace-Transfer-Source").unwrap();
+    let target = soundcraft_engine::autosave::create_unique_folder(&mount, "SoundCraft-Workspace-Transfer-Target").unwrap();
+    let path = source.join("Cross Volume.wav");
+    write_workspace_audio(&path, vec![0.125; 96]);
+    let original = std::fs::read(&path).unwrap();
+    let pick = target.clone();
+    let services = Services { pick_folder: Some(Box::new(move |_| Some(pick.clone()))), ..Services::default() };
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+    app.ui.workspace_dir = source.to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+    let scope = AutomationRoots::new(&[&source, &target], &[&target]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        let saved = target.join("Cross Volume.wav");
+        let status = format!("Copied to {}", saved.display());
+        drag_workspace_file(&mut h, "🔊 Cross Volume.wav", "Transfer to Folder…", egui::Modifiers::NONE);
+        wait_for_workspace(&mut h, |h| h.query_by_label(&status).is_some());
+        assert_eq!(std::fs::read(saved).unwrap(), original);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+    });
+    std::fs::remove_dir_all(source).unwrap();
+    std::fs::remove_dir_all(target).unwrap();
+}
+
 #[test]
 fn workspace_combines_filename_terms_using_any_or_all_within_the_selected_folder() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};

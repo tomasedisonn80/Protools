@@ -188,7 +188,16 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Make copies in the same folder. Ctrl-click or Command-click selects several files." => {
             "Cria cópias na mesma pasta. Clique com Ctrl ou Command para selecionar vários arquivos."
         }
-        "Copying Workspace files…" => "Copiando arquivos do espaço de trabalho…",
+        "Transfer to Folder…" => "Transferir para a pasta…",
+        "Move on the same volume or copy to another volume. Hold Ctrl or Option to copy." => {
+            "Mova no mesmo volume ou copie para outro volume. Mantenha Ctrl ou Option pressionado para copiar."
+        }
+        "Working on Workspace files…" => "Processando arquivos do espaço de trabalho…",
+        "Moved to {path}" => "Movido para {path}",
+        "Copied to {path}" => "Copiado para {path}",
+        "The file is already in that folder." => "O arquivo já está nessa pasta.",
+        "A file already exists at {path}." => "Já existe um arquivo em {path}.",
+        "Keep Both" => "Manter ambos",
         "{count} duplicated" => "{count} duplicados",
         "Workspace file operation stopped unexpectedly." => "A operação com arquivos do espaço de trabalho foi interrompida inesperadamente.",
         "Rebuild Media Index" => "Reconstruir índice de mídia",

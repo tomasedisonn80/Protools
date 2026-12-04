@@ -37,6 +37,15 @@ pub fn specs() -> Vec<CommandSpec> {
             let copies = crate::io::duplicate_workspace_files(&paths)?;
             Ok(json!({"paths": copies}))
         }),
+        cmd!(noundo "workspace.transfer_file", "Transfer Workspace File", [], None, "{path, folder, copy?: bool, keep_both?: bool} — move within a volume or copy across volumes", always, |_, p| {
+            let id = "workspace.transfer_file";
+            let path_param = |key| str_param(p, key).filter(|value| !value.is_empty()).map(std::path::Path::new)
+                .ok_or_else(|| bad(id, format!("`{key}` required")));
+            let boolean = |key| p.get(key).map(|value| value.as_bool().ok_or_else(|| bad(id, format!("`{key}` must be true or false"))))
+                .transpose().map(|value| value.unwrap_or(false));
+            let outcome = crate::io::transfer_workspace_file(path_param("path")?, path_param("folder")?, boolean("copy")?, boolean("keep_both")?)?;
+            serde_json::to_value(outcome).map_err(|error| crate::EngineError::Io(error.to_string()))
+        }),
         cmd!(query "workspace.inspect_audio", "Inspect Workspace Audio", [], None, "{path, analyze_tempo?: bool} — bounded waveform preview, source duration and optional tempo in BPM", always, |_, p| {
             let id = "workspace.inspect_audio";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;

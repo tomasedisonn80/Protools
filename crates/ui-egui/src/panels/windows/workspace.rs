@@ -59,7 +59,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 app.workspace_preview.folder_changed(&dir, app.player.as_ref());
                 app.workspace_preview.inspection_panel(ui, app.services.workspace_waveform_cache.as_deref(), app.player.as_ref());
                 app.workspace_preview.controls(ui, app.player.as_ref());
-                files_changed = app.workspace_preview.files.controls(ui);
+                files_changed = app.workspace_preview.files.controls(ui, Path::new(&dir), &app.services);
                 search_field(app, ui, &dir, files_changed);
                 if app.workspace_search.requested() {
                     let preview = &app.workspace_preview;
@@ -78,13 +78,15 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let scroll_to_reveal = reveal_path.is_some() && reveal.as_ref().is_some_and(|target| target.scroll);
             let preview = &app.workspace_preview;
             let select = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(reveal_path));
-            if let Some((entry, open)) = directory::show(ui, &dir, reveal_path, scroll_to_reveal, files_changed, select) {
-                if !entry.is_dir() {
+            match directory::show(ui, &dir, reveal_path, scroll_to_reveal, files_changed, select) {
+                Some(directory::Action::Transfer(file, folder)) => app.workspace_preview.files.transfer(ui, file, folder),
+                Some(directory::Action::Select(entry, open)) if !entry.is_dir() => {
                     app.workspace_preview.select_file(&entry.path, ui.input(|input| input.modifiers.command) && !open);
                     if open {
                         open_entry(app, &entry.path);
                     }
-                } else if open {
+                }
+                Some(directory::Action::Select(entry, true)) => {
                     let folder = soundcraft_engine::file_access::check_read(&entry.path)
                         .and_then(|()| crate::dialogs::unicode(&entry.path).map_err(|error| error.to_string()));
                     match folder {
@@ -95,6 +97,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         Err(error) => app.ui.status = crate::localization::error_text(&error),
                     }
                 }
+                _ => {}
             }
             if let Some(path) = reveal_path.filter(|_| scroll_to_reveal) {
                 ctx.data_mut(|data| data.insert_temp(reveal_key, WorkspaceReveal { path: path.to_owned(), scroll: false }));
@@ -235,7 +238,12 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: impl Fn
                 ui.label(crate::localized_format!("{} · Metadata unavailable", relative.display())).on_hover_text(path.to_string_lossy());
                 continue;
             }
-            let row = ui.selectable_label(selected(path), relative.to_string_lossy()).on_hover_text(path.to_string_lossy());
+            let row = if search.presets {
+                ui.selectable_label(selected(path), relative.to_string_lossy())
+            } else {
+                ui.push_id(path, |ui| files::file_row(ui, selected(path), relative.to_string_lossy(), path)).inner
+            }
+            .on_hover_text(path.to_string_lossy());
             let activate = row_opened(ui, &row);
             if row.clicked() || activate {
                 open = Some((path.clone(), activate));

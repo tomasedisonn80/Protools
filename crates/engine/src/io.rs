@@ -73,7 +73,7 @@ pub use workspace::{
     decode_workspace_preview, inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index,
     search_track_presets, search_workspace, search_workspace_audio, search_workspace_filtered, search_workspace_indexed,
 };
-pub(crate) use workspace_files::duplicate_workspace_files;
+pub(crate) use workspace_files::{duplicate_workspace_files, transfer_workspace_file};
 
 pub(crate) const TRACK_PRESET_FORMAT: &str = "soundcraft-track-preset";
 

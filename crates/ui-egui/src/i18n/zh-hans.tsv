@@ -1897,7 +1897,14 @@ automation	trim	微调
 	Update Media Index	更新媒体索引
 	Duplicate Files	复制文件
 	Make copies in the same folder. Ctrl-click or Command-click selects several files.	在同一文件夹内创建副本。按住 Ctrl 或 Command 并单击可选择多个文件。
-	Copying Workspace files…	正在复制工作区文件…
+	Transfer to Folder…	传输到文件夹…
+	Move on the same volume or copy to another volume. Hold Ctrl or Option to copy.	在同一卷内移动，或复制到其他卷。按住 Ctrl 或 Option 可复制。
+	Working on Workspace files…	正在处理工作区文件…
+	Moved to {path}	已移动到 {path}
+	Copied to {path}	已复制到 {path}
+	The file is already in that folder.	文件已在该文件夹中。
+	A file already exists at {path}.	{path} 已存在文件。
+	Keep Both	保留两者
 	{count} duplicated	已复制 {count} 项
 	Workspace file operation stopped unexpectedly.	工作区文件操作意外停止。
 	Rebuild Media Index	重建媒体索引
