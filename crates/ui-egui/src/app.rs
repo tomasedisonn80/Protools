@@ -64,6 +64,7 @@ impl SoundApp {
             recorder_failed: false,
             midi_inputs: None,
             notation_companion: None,
+            instrument_midi_learning: None,
             midi_activity: Default::default(),
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
@@ -313,6 +314,7 @@ impl SoundApp {
         // Stop the old playback before sending a replacement session to the audio thread.
         self.receive_midi_machine_control();
         self.receive_midi_surface();
+        self.receive_instrument_midi();
         self.receive_midi_timecode();
         self.receive_linear_timecode();
         if self.midi_chase_clock.is_some() || self.ltc_source.is_some() || self.picture_ltc.is_some() {

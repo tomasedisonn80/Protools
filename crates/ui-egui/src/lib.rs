@@ -720,6 +720,7 @@ pub struct SoundApp {
     /// MIDI device input, opened on the first frame of an app that has an audio engine.
     pub midi_inputs: Option<soundcraft_playback::midi::MidiInputs>,
     notation_companion: Option<std::path::PathBuf>,
+    pub(crate) instrument_midi_learning: Option<(TrackId, &'static str, &'static str)>,
     midi_activity: app::MidiActivity,
     computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).

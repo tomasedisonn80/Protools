@@ -172,7 +172,11 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                             }
                             let v = ins.params.get(p.id).copied().unwrap_or(p.default);
                             let label_text = if localize_params { crate::localization::text(p.name) } else { p.name };
-                            let label = ui.label(label_text);
+                            let label = if instrument && localize_params {
+                                ui.add(egui::Label::new(label_text).sense(Sense::click()))
+                            } else {
+                                ui.label(label_text)
+                            };
                             let mut x = v;
                             let resp = if !p.choices.is_empty() {
                                 let mut idx = x.round().max(0.0) as usize;
@@ -211,6 +215,10 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                             // The grid cell's painted label is not an accesskit name; tie the
                             // combo box or slider to it so screen readers and label queries find it.
                             let resp = resp.labelled_by(label.id);
+                            let learning = instrument && app.instrument_midi_learning == Some((tid, info.id, p.id));
+                            if instrument && localize_params {
+                                instrument_midi_learn_menu(app, &label, tid, info.id, p.id, learning);
+                            }
                             if (x - v).abs() > f32::EPSILON && instrument {
                                 let _ = app.engine.execute_merged(
                                     "mix.instrument_param",
@@ -229,6 +237,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                             } else {
                                 app.player.as_ref().and_then(|pl| pl.editor_value_text(tid, slot, p.id, x)).unwrap_or_else(|| p.format(x))
                             };
+                            let shown = if learning { crate::localization::text("Move a MIDI control").to_owned() } else { shown };
                             ui.label(egui::RichText::new(shown).font(mono(11.0)));
                             if show_automation {
                                 let eligible = soundcraft_dsp::insert_automation_eligible(&ins.plugin, p);
@@ -282,6 +291,41 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
 }
 
 mod surface_layouts;
+
+fn instrument_midi_learn_menu(
+    app: &mut SoundApp,
+    response: &egui::Response,
+    track: soundcraft_model::TrackId,
+    plugin: &'static str,
+    param: &'static str,
+    learning: bool,
+) {
+    let text = crate::localization::text;
+    response.context_menu(|ui| {
+        if learning {
+            if ui.button(text("Cancel MIDI Learn")).clicked() {
+                app.instrument_midi_learning = None;
+                ui.close();
+            }
+        } else if ui.button(text("MIDI Learn")).clicked() {
+            app.begin_instrument_midi_learn(track, plugin, param);
+            ui.close();
+        }
+        let binding_label = soundcraft_engine::cmd::instrument_midi_bindings(app.engine.session())
+            .find(|binding| binding.track == track && binding.parameter.id == param)
+            .map(|binding| format!("{} · {} {} · CC {}", binding.port, text("Channel"), binding.channel, binding.cc));
+        if let Some(label) = binding_label {
+            ui.label(label);
+            if ui.button(text("Clear MIDI Learn")).clicked() {
+                if app.instrument_midi_learning == Some((track, plugin, param)) {
+                    app.instrument_midi_learning = None;
+                }
+                let _ = app.run("mix.instrument_midi_learn", json!({"track": track.0, "param": param, "source": null}));
+                ui.close();
+            }
+        }
+    });
+}
 
 fn impulse_response(app: &mut SoundApp, ui: &mut Ui, track: soundcraft_model::TrackId, slot: usize, insert: &soundcraft_model::Insert) {
     let session = app.engine.session();

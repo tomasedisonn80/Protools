@@ -50,6 +50,7 @@ mod import_bwf;
 mod import_depth;
 mod import_pull_rate;
 mod io_profiles;
+mod instrument_midi_learn;
 mod key_families;
 mod linear_timecode;
 mod linear_timecode_input;

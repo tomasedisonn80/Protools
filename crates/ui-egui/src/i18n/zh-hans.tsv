@@ -3044,3 +3044,7 @@ mix	{} +{}	{} +{}
 	Saved hardware channels are unavailable	已保存的硬件通道不可用
 	Saved channel {}	已保存通道 {}
 	Current channel {}	当前通道 {}
+	MIDI Learn	MIDI 学习
+	Cancel MIDI Learn	取消 MIDI 学习
+	Clear MIDI Learn	清除 MIDI 学习绑定
+	Move a MIDI control	请移动 MIDI 控制器

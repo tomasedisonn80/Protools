@@ -27,9 +27,11 @@ impl SoundApp {
         self.preset_cycle = None;
         self.midi_chase_started = false;
         self.midi_chase_lock_frames = None;
+        self.instrument_midi_learning = None;
         if let Some(inputs) = &self.midi_inputs {
             inputs.feed().timecode(None);
             inputs.feed().take_surface_actions(None);
+            inputs.feed().instrument_controls(false, true);
         }
         self.catalog_audio.reset(self.engine.session());
         self.workspace_windows.stop_previews(self.player.as_ref());

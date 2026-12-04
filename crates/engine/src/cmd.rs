@@ -49,6 +49,7 @@ mod health;
 mod instrument;
 mod io_profiles;
 pub use io_profiles::{OutputAssignment, OutputAssignmentIssue, session_output_map};
+pub use instrument::{has_instrument_midi_bindings, instrument_midi_bindings};
 mod marker_batch;
 mod midi;
 mod midi_patch;

@@ -262,6 +262,63 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn begin_instrument_midi_learn(&mut self, track: soundcraft_model::TrackId, plugin: &'static str, param: &'static str) {
+        self.instrument_midi_learning = Some((track, plugin, param));
+        if let Some(inputs) = &self.midi_inputs {
+            inputs.feed().instrument_controls(true, true);
+        }
+    }
+
+    pub(crate) fn receive_instrument_midi(&mut self) {
+        use soundcraft_engine::cmd::{has_instrument_midi_bindings, instrument_midi_bindings};
+        use soundcraft_model::MidiInput;
+
+        let Some(inputs) = &self.midi_inputs else { return };
+        let session = self.engine.session();
+        let learning = self.instrument_midi_learning.filter(|&(track, plugin, _)| {
+            session.track(track).and_then(|track| track.instrument.as_ref()).is_some_and(|insert| insert.plugin == plugin)
+        });
+        self.instrument_midi_learning = learning;
+        let events = inputs.feed().instrument_controls(learning.is_some() || has_instrument_midi_bindings(session), false);
+        if events.is_empty() {
+            return;
+        }
+        let mut values = std::collections::BTreeMap::new();
+        for event in events {
+            let Some(port) = inputs.feed().ports().name(event.port) else { continue };
+            if !inputs.ports().iter().any(|device| device.open && device.name == port) {
+                continue;
+            }
+            let channel = (event.status & 0x0f) + 1;
+            let session = self.engine.session();
+            let accepts = |track| session.track(track).is_some_and(|track| MidiInput::of(&track.mixer.input).accepts(Some(port), channel - 1));
+            if let Some((track, _, param)) = self.instrument_midi_learning.filter(|target| accepts(target.0)) {
+                let source = json!({"port": port, "channel": channel, "cc": event.data1});
+                if self.engine.execute("mix.instrument_midi_learn", &json!({"track": track.0, "param": param, "source": source})).is_ok() {
+                    self.instrument_midi_learning = None;
+                }
+            }
+            let session = self.engine.session();
+            for binding in instrument_midi_bindings(session) {
+                if binding.port == port
+                    && binding.channel == channel
+                    && binding.cc == event.data1
+                    && session.track(binding.track).is_some_and(|track| MidiInput::of(&track.mixer.input).accepts(Some(port), channel - 1))
+                {
+                    let value = binding.parameter.from_normalized(f32::from(event.data2) / 127.0);
+                    values.insert((binding.track, binding.parameter.id), value);
+                }
+            }
+        }
+        for ((track, param), value) in values {
+            let _ = self.engine.execute_merged(
+                "mix.instrument_param",
+                &json!({"track": track.0, "param": param, "value": value}),
+                &format!("instrument_param:{}:{param}", track.0),
+            );
+        }
+    }
+
     /// Open the MIDI inputs once, hand them to the audio engine, and keep following devices that
     /// are plugged in or removed. Collects what is played while recording.
     pub(crate) fn service_midi(&mut self, now: f64, ctx: &egui::Context) {
