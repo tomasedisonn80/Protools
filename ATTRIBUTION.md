@@ -44,6 +44,7 @@ The Workspace column-view fixture in `crates/ui-egui/src/panels/windows/workspac
 The Workspace tempo audition fixture in `crates/ui-egui/src/panels/windows/workspace/preview.rs` generates original tone bursts, a constant project mix, and declared WAV loop timing (SoundCraft contributors, MIT OR Apache-2.0).
 The Workspace production channel search fixture in `crates/ui-egui/src/panels/windows/workspace/production.rs` generates original Broadcast Wave PCM, scene and take tags, and recorded-channel labels (SoundCraft contributors, MIT OR Apache-2.0).
 The shared-project revision note fixture in `crates/ui-egui/tests/it/shared_project_versions.rs` generates an original PCM dialogue signal (SoundCraft contributors, MIT OR Apache-2.0).
+The shared-project cache preference fixture in `crates/ui-egui/tests/it/shared_project_cache.rs` generates an original short PCM dialogue signal (SoundCraft contributors, MIT OR Apache-2.0).
 The multi-key sorting fixture varies source sample rate and length, with one truncated header.
 The two-catalog comment fixture generates one Broadcast Wave recording and changes its description between reads.
 The catalog tagging, bulk comment, and portable collection fixtures generate original PCM takes from constant samples.

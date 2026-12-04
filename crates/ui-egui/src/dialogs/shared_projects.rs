@@ -12,6 +12,7 @@ pub struct SharedProjects {
     source: String,
     entries: Vec<CacheEntry>,
     status: Option<CacheStatus>,
+    initialize: bool,
 }
 
 impl SharedProjects {
@@ -24,10 +25,20 @@ impl SharedProjects {
             .map(|path| path.to_string_lossy().into_owned())
             .unwrap_or_default();
         let entries = if root.is_empty() { Vec::new() } else { cache_entries(Path::new(&root)).unwrap_or_default() };
-        Self { root, source: String::new(), entries, status }
+        Self { root, source: String::new(), entries, status, initialize: true }
     }
 
     pub(super) fn form(&mut self, app: &mut SoundApp, ui: &mut Ui) -> (bool, Option<(String, Value)>) {
+        if std::mem::take(&mut self.initialize)
+            && let Some(root) = &app.ui.shared_project_cache_root
+        {
+            self.root.clone_from(root);
+            self.entries.clear();
+            match cache_entries(Path::new(root)) {
+                Ok(entries) => self.entries = entries,
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
         if let Some(status) = &self.status {
             ui.label(status_text(&status.entry.name, status.mode, status.entry.synchronized_at));
         }

@@ -831,6 +831,7 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
     snap.workspace_asset_favorites = Default::default();
     snap.workspace_asset_ratings = Default::default();
     snap.workspace_library_roots.clear();
+    snap.shared_project_cache_root = None;
     snap.workspace_transfer_only_roots.clear();
     snap.workspace_column_views = Default::default();
     snap.defer_media_during_playback = false;
@@ -1051,6 +1052,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.workspace_asset_favorites.clone_from(&app.ui.workspace_asset_favorites);
     st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
     st.workspace_library_roots.clone_from(&app.ui.workspace_library_roots);
+    st.shared_project_cache_root.clone_from(&app.ui.shared_project_cache_root);
     st.workspace_transfer_only_roots.clone_from(&app.ui.workspace_transfer_only_roots);
     st.workspace_column_views.clone_from(&app.ui.workspace_column_views);
     st.defer_media_during_playback = app.ui.defer_media_during_playback;

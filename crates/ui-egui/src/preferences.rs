@@ -350,6 +350,8 @@ fn default_track_elastic(app: &SoundApp) -> &'static str {
 struct PreferencesDraft {
     can_save_logs: bool,
     save_logs_requested: bool,
+    can_choose_cache_folder: bool,
+    choose_cache_requested: bool,
     theme: ThemeMode,
     reduce_visual_effects: ReduceVisualEffects,
     tooltips: crate::widgets::TooltipSettings,
@@ -465,6 +467,8 @@ impl PreferencesDraft {
         Self {
             can_save_logs: app.services.save_logs.is_some() && app.services.pick_save.is_some(),
             save_logs_requested: false,
+            can_choose_cache_folder: !cfg!(target_arch = "wasm32") && app.services.pick_folder.is_some(),
+            choose_cache_requested: false,
             theme: app.ui.theme,
             reduce_visual_effects: app.ui.reduce_visual_effects,
             tooltips: app.ui.tooltips,
@@ -842,6 +846,8 @@ pub struct PreferencesState {
     search: String,
     draft: Option<PreferencesDraft>,
     popup_open: bool,
+    cache_folder: Option<String>,
+    cache_error: Option<String>,
 }
 
 pub(crate) const MAX_CONTROLLER_PENCIL_MS: u16 = 1000;
@@ -854,6 +860,8 @@ impl PreferencesState {
         self.draft = None;
         self.search.clear();
         self.popup_open = false;
+        self.cache_folder = None;
+        self.cache_error = None;
     }
 }
 
@@ -917,6 +925,7 @@ enum Control {
     EnableAutomationInRecord,
     ConsoleMonitorIndicators,
     SaveLogs,
+    ProjectCacheLocation,
     MuteArmedWhileStopped,
     NoiseBurstProtection,
     ThinAutomationAfterPass,
@@ -990,6 +999,7 @@ impl Control {
             Self::EnableAutomationInRecord => "Enable Automation in Record",
             Self::ConsoleMonitorIndicators => "Console-Style Input Monitoring Indicators",
             Self::SaveLogs => "Save Logs",
+            Self::ProjectCacheLocation => "Change Project Media Cache Location",
             Self::MuteArmedWhileStopped => "Mute Record-Armed Tracks While Stopped",
             Self::NoiseBurstProtection => "Noise Burst Peak Protection",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
@@ -1169,7 +1179,7 @@ const OPERATION: &[Section] = &[
         title: "User Media and Settings Location",
         controls: &[
             Control::Button("Change Documentation and Settings Location"),
-            Control::Button("Change Project Media Cache Location"),
+            Control::ProjectCacheLocation,
             Control::Button("Change Sound Libraries Location"),
             Control::Check("Show Sound Libraries in Workspace Locations"),
         ],
@@ -1572,6 +1582,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         window = window.default_pos(egui::pos2(x, y));
     }
 
+    let cache_location = app.preferences.cache_folder.as_deref().or(app.ui.shared_project_cache_root.as_deref());
+    let cache_error = app.preferences.cache_error.as_deref();
     let shown = window.show(ctx, |ui| {
         ui.horizontal(|ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
@@ -1600,9 +1612,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 .max_height(body_height)
                 .min_scrolled_height(body_height)
                 .auto_shrink([false, false])
-                .show(ui, |ui| page_body(ui, page, &search, &mut draft));
+                .show(ui, |ui| page_body(ui, page, &search, &mut draft, cache_location, cache_error));
         } else {
-            page_body(ui, page, &search, &mut draft);
+            page_body(ui, page, &search, &mut draft, cache_location, cache_error);
         }
         let used_height = ui.cursor().top() - body_top;
         ui.add_space((body_height - used_height).max(0.0));
@@ -1628,6 +1640,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if std::mem::take(&mut draft.save_logs_requested) {
         let _ = app.run("ui.save_logs", json!({}));
     }
+    if std::mem::take(&mut draft.choose_cache_requested) {
+        choose_shared_project_cache(app);
+    }
     app.preferences.popup_open = ctx.any_popup_open();
 
     if crate::framework::escape_pressed(ctx) && !popup_was_open {
@@ -1638,6 +1653,20 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
 
     if !open && action.is_none() {
         action = Some(Action::Cancel);
+    }
+    if matches!(action, Some(Action::Apply))
+        && let Some(path) = app.preferences.cache_folder.clone()
+    {
+        match validate_shared_project_cache(app, &path) {
+            Ok(valid) => {
+                app.recent_changed |= app.ui.shared_project_cache_root.as_ref() != Some(&valid);
+                app.ui.shared_project_cache_root = Some(valid);
+            }
+            Err(error) => {
+                app.preferences.cache_error = Some(error);
+                action = None;
+            }
+        }
     }
     match action {
         Some(Action::Apply) => {
@@ -1784,8 +1813,34 @@ fn tabs(ui: &mut egui::Ui, page: &mut PreferencesPage, search: &str) {
     });
 }
 
+fn validate_shared_project_cache(app: &mut SoundApp, path: &str) -> Result<String, String> {
+    let result = app.run("shared_project.validate_cache_root", json!({"cache_root": path}))?;
+    result["cache_root"].as_str().map(str::to_owned).ok_or_else(|| crate::localization::text("The cache folder is unavailable.").into())
+}
+
+fn choose_shared_project_cache(app: &mut SoundApp) {
+    let Some(pick) = &app.services.pick_folder else { return };
+    let path = app.preferences.cache_folder.as_deref().or(app.ui.shared_project_cache_root.as_deref()).unwrap_or(".");
+    let Some(chosen) = pick(std::path::Path::new(path)) else { return };
+    let result = crate::dialogs::unicode(&chosen).map_err(|error| error.to_string()).and_then(|path| validate_shared_project_cache(app, path));
+    match result {
+        Ok(path) => {
+            app.preferences.cache_folder = Some(path);
+            app.preferences.cache_error = None;
+        }
+        Err(error) => app.preferences.cache_error = Some(error),
+    }
+}
+
 /// Draws one page using its standard two-column section layout.
-fn page_body(ui: &mut egui::Ui, page: PreferencesPage, search: &str, draft: &mut PreferencesDraft) {
+fn page_body(
+    ui: &mut egui::Ui,
+    page: PreferencesPage,
+    search: &str,
+    draft: &mut PreferencesDraft,
+    cache_location: Option<&str>,
+    cache_error: Option<&str>,
+) {
     if page == PreferencesPage::Mixing {
         mixing_page_body(ui, search, draft);
         return;
@@ -1795,8 +1850,19 @@ fn page_body(ui: &mut egui::Ui, page: PreferencesPage, search: &str, draft: &mut
     ui.columns(2, |columns| {
         for (index, section) in sections.iter().enumerate() {
             let column = index % 2;
-            section_ui(&mut columns[column], page, *section, search, draft);
-            columns[column].add_space(6.0);
+            let ui = &mut columns[column];
+            section_ui(ui, page, *section, search, draft);
+            if section.controls.iter().any(|control| matches!(control, Control::ProjectCacheLocation)) {
+                if let Some(path) = cache_location {
+                    ui.add(egui::Label::new(path).truncate()).on_hover_text(path);
+                }
+                if let Some(error) = cache_error {
+                    let message = crate::localized_format!("Cache location unavailable: {error}", error = crate::localization::error_text(error));
+                    let response = ui.label(message);
+                    ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                }
+            }
+            ui.add_space(6.0);
         }
     });
 }
@@ -2093,6 +2159,10 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::MuteArmedWhileStopped => {
             ui.checkbox(&mut draft.mute_armed_while_stopped, label(control.label()));
         }
+        Control::ProjectCacheLocation => {
+            draft.choose_cache_requested |=
+                ui.add_enabled(draft.can_choose_cache_folder, egui::Button::new(label("Change Project Media Cache Location"))).clicked();
+        }
         Control::SaveLogs => {
             draft.save_logs_requested |= ui.add_enabled(draft.can_save_logs, egui::Button::new(label(control.label()))).clicked();
         }
@@ -2139,16 +2209,17 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::SessionBackupRetention => {
             ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(label(control.label()));
-                    ui.add(egui::DragValue::new(&mut draft.checkpoints.keep_backups).range(1..=soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT));
+                    let label = ui.label(label(control.label()));
+                    ui.add(egui::DragValue::new(&mut draft.checkpoints.keep_backups).range(1..=soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT))
+                        .labelled_by(label.id);
                 });
             });
         }
         Control::CheckpointMinutes => {
             ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(label(control.label()));
-                    ui.add(egui::DragValue::new(&mut draft.checkpoints.minutes).range(1..=CheckpointPreferences::MAX_MINUTES));
+                    let label = ui.label(label(control.label()));
+                    ui.add(egui::DragValue::new(&mut draft.checkpoints.minutes).range(1..=CheckpointPreferences::MAX_MINUTES)).labelled_by(label.id);
                     ui.label(crate::localization::text("Minutes"));
                 });
             });

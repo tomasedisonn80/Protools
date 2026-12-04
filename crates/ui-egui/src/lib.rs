@@ -313,6 +313,9 @@ pub struct UiState {
     pub workspace_asset_ratings: WorkspaceAssetRatings,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub workspace_library_roots: BTreeSet<std::path::PathBuf>,
+    /// Default desktop storage for synchronized shared-project snapshots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_project_cache_root: Option<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub workspace_transfer_only_roots: BTreeSet<std::path::PathBuf>,
     #[serde(skip_serializing_if = "WorkspaceColumnViews::is_empty")]
@@ -461,6 +464,7 @@ impl Default for UiState {
             workspace_asset_favorites: WorkspaceAssetFavorites::default(),
             workspace_asset_ratings: WorkspaceAssetRatings::default(),
             workspace_library_roots: BTreeSet::new(),
+            shared_project_cache_root: None,
             workspace_transfer_only_roots: BTreeSet::new(),
             workspace_column_views: WorkspaceColumnViews::default(),
             configurations: Vec::new(),
