@@ -2,8 +2,8 @@ use super::plugin_menu::MenuSearch;
 use super::routing::{destination_meter, paint_route_color, route_menu_row, route_name};
 use super::slots::{COMPACT_SLOT, Mark, SendSlotFace, empty_slot, level_icon, used_slot};
 use super::{
-    Align2, Rect, Route, Sense, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackId, TrackKind, Ui, db_text, json, pan_knob, pan_text, pos2,
-    regular, text_toggle, vec2,
+    Align2, ChannelFormat, Rect, Route, Sense, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackId, TrackKind, Ui, db_text, json, pan_knob,
+    pan_text, pos2, regular, text_toggle, vec2,
 };
 use crate::widgets::{SelectorLabels, fader, selector_box_named};
 
@@ -193,22 +193,24 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
                         let _ = app.run("mix.send_level", json!({"track": id.0, "slot": slot, "mute": !send.mute}));
                     }
                 });
-                let mut pan = send.pan;
-                let pan_label = crate::localized_format!("Send {} pan for {} (drag; double-click centres)", letter, name);
-                let pan_control = pan_knob(ui, 32.0, &mut pan, &pan_label);
-                if pan_control.dragged() && !app.latch_pointer_released(id) {
-                    app.remember_latched_send_pan(id, slot);
-                    app.gesture = Some(crate::Gesture::SendPan { track: id, slot });
+                if !follow_main_pan_toggle(app, ui, id, slot, &send) {
+                    let mut pan = send.pan;
+                    let pan_label = crate::localized_format!("Send {} pan for {} (drag; double-click centres)", letter, name);
+                    let pan_control = pan_knob(ui, 32.0, &mut pan, &pan_label);
+                    if pan_control.dragged() && !app.latch_pointer_released(id) {
+                        app.remember_latched_send_pan(id, slot);
+                        app.gesture = Some(crate::Gesture::SendPan { track: id, slot });
+                    }
+                    if (pan - send.pan).abs() > f32::EPSILON && !app.latch_pointer_released(id) {
+                        let _ = app.engine.execute_merged(
+                            "mix.send_level",
+                            &json!({"track": id.0, "slot": slot, "pan": pan}),
+                            &format!("send-pan:{}:{slot}", id.0),
+                        );
+                        app.remember_stopped_latch_gesture();
+                    }
+                    ui.label(egui::RichText::new(pan_text(send.pan)).color(t.counter_text).small());
                 }
-                if (pan - send.pan).abs() > f32::EPSILON && !app.latch_pointer_released(id) {
-                    let _ = app.engine.execute_merged(
-                        "mix.send_level",
-                        &json!({"track": id.0, "slot": slot, "pan": pan}),
-                        &format!("send-pan:{}:{slot}", id.0),
-                    );
-                    app.remember_stopped_latch_gesture();
-                }
-                ui.label(egui::RichText::new(pan_text(send.pan)).color(t.counter_text).small());
                 let (fr, fresp) = ui.allocate_exact_size(vec2(56.0, 220.0), Sense::hover());
                 fresp.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Slider, true, crate::localized_format!("Send {} level control for {}", letter, name))
@@ -245,6 +247,20 @@ fn send_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, sl
     open
 }
 
+fn follow_main_pan_toggle(app: &mut SoundApp, ui: &mut Ui, track: TrackId, slot: usize, send: &soundcraft_model::SendSlot) -> bool {
+    let session = app.engine.session();
+    if !matches!(send.target, Route::Bus(bus) if session.bus(bus).is_some_and(|bus| bus.format == ChannelFormat::Stereo))
+        || session.track(track).is_none_or(|track| track.channels() > 2)
+    {
+        return false;
+    }
+    let mut linked = session.edit.flag(&soundcraft_model::stereo_send_pan_link_flag(track, slot));
+    if crate::widgets::checkbox(ui, &mut linked, crate::localization::text("Follow Main Pan")).changed() {
+        let _ = app.run("mix.send_level", json!({"track": track, "slot": slot, "follow_main_pan": linked}));
+    }
+    linked
+}
+
 /// Secondary controls live behind the amount readout, separate from the bus selector like Logic.
 fn send_options_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, send: &soundcraft_model::SendSlot) {
     ui.set_min_width(230.0);
@@ -270,15 +286,18 @@ fn send_options_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, 
             app.move_send_fader(id, slot, -144.0, false);
         }
     });
-    let mut pan = send.pan;
-    let pan_control = ui.add(egui::Slider::new(&mut pan, -1.0..=1.0).text(crate::localization::text("Pan")));
-    if pan_control.dragged() && !app.latch_pointer_released(id) {
-        app.remember_latched_send_pan(id, slot);
-        app.gesture = Some(crate::Gesture::SendPan { track: id, slot });
-    }
-    if pan_control.changed() && !app.latch_pointer_released(id) {
-        let _ = app.engine.execute_merged("mix.send_level", &json!({"track": id.0, "slot": slot, "pan": pan}), &format!("send-pan:{}:{slot}", id.0));
-        app.remember_stopped_latch_gesture();
+    if !follow_main_pan_toggle(app, ui, id, slot, send) {
+        let mut pan = send.pan;
+        let pan_control = ui.add(egui::Slider::new(&mut pan, -1.0..=1.0).text(crate::localization::text("Pan")));
+        if pan_control.dragged() && !app.latch_pointer_released(id) {
+            app.remember_latched_send_pan(id, slot);
+            app.gesture = Some(crate::Gesture::SendPan { track: id, slot });
+        }
+        if pan_control.changed() && !app.latch_pointer_released(id) {
+            let _ =
+                app.engine.execute_merged("mix.send_level", &json!({"track": id.0, "slot": slot, "pan": pan}), &format!("send-pan:{}:{slot}", id.0));
+            app.remember_stopped_latch_gesture();
+        }
     }
     ui.horizontal(|ui| {
         let mut mute = send.mute;
@@ -1181,5 +1200,63 @@ mod assignment_meter_tests {
             h.run_steps(2);
             assert_eq!(read(&h), expected);
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod stereo_follow_pan_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{Clip, FileFormat, Session};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn one_stereo_send_follows_the_main_panner_without_moving_the_other_send() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let [linked, independent] = ["Linked cue", "Independent cue"].map(|name| session.add_bus(name, ChannelFormat::Stereo));
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Voice"));
+        let source = soundcraft_engine::io::add_source(
+            &mut session,
+            "Original cue test tone",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.4; 2048]] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Cue tone", source, 0, 0, 2048);
+        soundcraft_engine::edit::place_clip(&mut session, track, clip);
+        let mut engine = soundcraft_engine::Engine::new(session);
+        engine.execute("edit.select", &json!({"tracks": [track]})).unwrap();
+        for (slot, name, pan) in [(0, "Linked cue", 1.0), (1, "Independent cue", -1.0)] {
+            engine.execute("mix.send", &json!({"track": track, "slot": slot, "bus": name})).unwrap();
+            engine.execute("mix.send_level", &json!({"track": track, "slot": slot, "db": 0.0, "pan": pan})).unwrap();
+        }
+        engine.execute("mix.pan", &json!({"track": track, "pan": -1.0})).unwrap();
+        let mut app = SoundApp::new(engine, None, crate::Services::default());
+        open_send_window(&mut app, track, 0);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1200.0, 800.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .build_ui_state(|ui, app: &mut SoundApp| send_windows(app, ui.ctx()), app);
+        h.run_steps(4);
+        let measure = |session: &Session| {
+            [linked, independent].map(|bus| {
+                let pcm = soundcraft_mix::render_bus(session, bus, Range::new(32, 96), 64);
+                [pcm[0][4], pcm[1][4]]
+            })
+        };
+        assert_eq!(measure(h.state().engine.session()), [[0.0, 0.4], [0.4, 0.0]]);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Follow Main Pan").click();
+        h.run_steps(3);
+        assert_eq!(measure(h.state().engine.session()), [[0.4, 0.0], [0.4, 0.0]]);
+        h.state_mut().run("mix.pan", json!({"track": track, "pan": 1.0})).unwrap();
+        assert_eq!(measure(h.state().engine.session()), [[0.0, 0.4], [0.4, 0.0]]);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Follow Main Pan").click();
+        h.run_steps(3);
+        h.state_mut().run("mix.pan", json!({"track": track, "pan": -1.0})).unwrap();
+        assert_eq!(measure(h.state().engine.session()), [[0.0, 0.4], [0.4, 0.0]]);
     }
 }

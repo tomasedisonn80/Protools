@@ -18,6 +18,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct RouteSettings {
     sends: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
+    stereo_send_pan_links: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
     inputs: HashSet<TrackId>,
     outputs: HashSet<TrackId>,
     additional_outputs: HashMap<TrackId, Vec<Route>>,
@@ -39,6 +40,10 @@ impl RouteSettings {
         self.sends.clear();
         for (track, slot) in soundcraft_model::inactive_send_slots(&s.edit) {
             self.sends.entry(track).or_default()[slot] = true;
+        }
+        self.stereo_send_pan_links.clear();
+        for (track, slot) in soundcraft_model::stereo_send_pan_links(&s.edit) {
+            self.stereo_send_pan_links.entry(track).or_default()[slot] = true;
         }
         self.inputs.clear();
         self.inputs.extend(soundcraft_model::inactive_inputs(&s.edit));
@@ -117,6 +122,10 @@ impl RouteSettings {
 
     pub(crate) fn sends(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
         self.sends.get(&track).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn stereo_send_pan_links(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
+        self.stereo_send_pan_links.get(&track).copied().unwrap_or_default()
     }
 
     pub(crate) fn output(&self, track: TrackId) -> bool {
@@ -214,6 +223,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     }
     for slot in soundcraft_model::inactive_send_slots(&s.edit) {
         slot.hash(&mut h);
+    }
+    "stereo_send_pan_links".hash(&mut h);
+    for link in soundcraft_model::stereo_send_pan_links(&s.edit) {
+        link.hash(&mut h);
     }
     "inactive_inputs".hash(&mut h);
     for track in soundcraft_model::inactive_inputs(&s.edit) {

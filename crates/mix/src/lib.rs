@@ -1084,6 +1084,7 @@ impl MixEngine {
         }
         let src_fmt = strip_format(t, strip.buf.len());
         let inactive_sends = self.route_settings.sends(t.id);
+        let stereo_send_pan_links = self.route_settings.stereo_send_pan_links(t.id);
         let lfe_only = self.route_settings.surround_lfe_only(t.id);
         let side = self.route_settings.side_contribution(t.id);
         let trajectory = self.route_settings.surround_path(t.id);
@@ -1114,6 +1115,30 @@ impl MixEngine {
                 continue;
             }
             dst.age.include(age);
+            if dst.fmt == ChannelFormat::Stereo && src.len() <= 2 && stereo_send_pan_links.get(i).copied().unwrap_or_default() {
+                let mut mute = mute;
+                let mut start = 0;
+                while start < frames {
+                    let (at, end) = pan_segment(t, pos, start, frames, automation_suspended, false);
+                    let stereo = stereo_pan_positions(t, src.len(), at, automation_suspended, edit);
+                    let matrix = build_matrix(
+                        src_fmt,
+                        src.len(),
+                        dst.fmt,
+                        dst.buf.len(),
+                        &PanSpec { stereo, surround: None, spatial: None, object: None, path: None, divergence: None },
+                        law,
+                    );
+                    let span_peak = if let Some(mute) = &mut mute {
+                        send_automation::apply_gated_span(src, start..end, &mut dst.buf, &matrix, gain, clock, mute)
+                    } else {
+                        pan::apply_send_matrix_span(src, start..end, &mut dst.buf, &matrix, gain)
+                    };
+                    *peak = peak.max(span_peak);
+                    start = end;
+                }
+                continue;
+            }
             let pan = (automate_send && src.len() == 1 && dst.fmt == ChannelFormat::Stereo)
                 .then(|| send_automation::Reader::for_send(t, AutoParam::SendPan, i, clock.at(0), edit))
                 .flatten();
@@ -1229,18 +1254,10 @@ fn pan_track_output(
     } else {
         track_surround
     };
-    let widened_mono = t.kind == TrackKind::Audio && t.channels() == 1 && src.len() == 2;
     let mut start = 0;
     while start < frames {
         let (at, end) = pan_segment(t, pos, start, frames, automation_suspended, automate_surround);
-        let pan = pan_at(t, 0, at, automation_suspended, edit);
-        let stereo = if widened_mono {
-            // Preserve the stereo effect at the mono panner's center and move both sides
-            // toward the chosen side as the mono panner goes off center.
-            [(2.0 * pan - 1.0).max(-1.0), (2.0 * pan + 1.0).min(1.0)]
-        } else {
-            [pan, pan_at(t, 1, at, automation_suspended, edit)]
-        };
+        let stereo = stereo_pan_positions(t, src.len(), at, automation_suspended, edit);
         let position = output_pan.map(|base| {
             if automate_surround {
                 let mut pan = surround_lanes.at(at, base);
@@ -1277,6 +1294,16 @@ fn pan_track_output(
             apply_matrix_span(src, start..end, dst, &matrix(&spec), 1.0);
         }
         start = end;
+    }
+}
+
+fn stereo_pan_positions(t: &Track, channels: usize, at: Samples, suspended: bool, edit: &soundcraft_model::EditState) -> [f32; 2] {
+    let pan = pan_at(t, 0, at, suspended, edit);
+    if t.kind == TrackKind::Audio && t.channels() == 1 && channels == 2 {
+        // A stereo effect on a mono track keeps both sides at center and moves them together toward an edge.
+        [(2.0 * pan - 1.0).max(-1.0), (2.0 * pan + 1.0).min(1.0)]
+    } else {
+        [pan, pan_at(t, 1, at, suspended, edit)]
     }
 }
 

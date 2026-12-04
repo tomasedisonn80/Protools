@@ -489,7 +489,12 @@ pub(crate) fn apply_matrix(src: &[Vec<f32>], frames: usize, dst: &mut [Vec<f32>]
 
 /// Apply the matrix and return this source's peak contribution before the destination sum.
 pub(super) fn apply_send_matrix(src: &[Vec<f32>], frames: usize, dst: &mut [Vec<f32>], m: &Matrix, gain: f32) -> f32 {
-    apply_matrix_span_impl::<true>(src, 0..frames, dst, m, gain)
+    apply_send_matrix_span(src, 0..frames, dst, m, gain)
+}
+
+/// Apply and meter a single span of a send's panning envelope.
+pub(super) fn apply_send_matrix_span(src: &[Vec<f32>], span: std::ops::Range<usize>, dst: &mut [Vec<f32>], m: &Matrix, gain: f32) -> f32 {
+    apply_matrix_span_impl::<true>(src, span, dst, m, gain)
 }
 
 /// [`apply_matrix`] over the frames in `span` only.

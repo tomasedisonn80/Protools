@@ -904,6 +904,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Folder path" => "文件夹路径",
         "Folder relative to the session" => "相对于会话的文件夹",
         "Follow Grid" => "跟随网格",
+        "Follow Main Pan" => "跟随主声像",
         "Follow Main Time Scale" => "跟随主时间标尺",
         "Follow Score Setup ({grid})" => "遵循乐谱设置（{grid}）",
         "Follow Shared Group Links" => "使用共享编组联动设置",

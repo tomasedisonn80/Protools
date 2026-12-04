@@ -336,6 +336,45 @@ fn sends_feed_aux_via_bus() {
 }
 
 #[test]
+fn linked_send_meter_reads_each_panned_span_and_its_own_mute_gate() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let bus = s.add_bus("Shared cue", ChannelFormat::Stereo);
+    let source = SourceId(900);
+    let buffer = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.3; 128], vec![0.2; 128]] };
+    s.pool.insert(source, Arc::new(SourceAudio::new(buffer)));
+    let clip = Clip::audio(s.new_clip_id(), "Two tones", source, 0, 0, 128);
+    let owner = s.track_mut(track).unwrap();
+    owner.playlist_mut().unwrap().clips.push(clip);
+    owner.mixer.pan = vec![-1.0, 1.0];
+    let right = owner.lane_mut(&AutoParam::Pan(1));
+    right.set_point(0, -1.0);
+    right.set_point(64, 1.0);
+    for slot in 0..2 {
+        let mut send = soundcraft_model::SendSlot::new(Route::Bus(bus));
+        send.level_db = 0.0;
+        owner.mixer.sends[slot] = Some(send);
+    }
+    s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(track, 0), true);
+    let measure = |s: &Session| {
+        let mut mix = MixEngine::new(48_000.0, 128);
+        let mut main = vec![vec![0.0; 128]; 2];
+        mix.render(s, 0, 128, &mut main);
+        let bus = mix.bus_audio(bus).unwrap();
+        (mix.meters[&track].send_peaks, [[bus[0][16], bus[1][16]], [bus[0][80], bus[1][80]]])
+    };
+    let (peaks, pcm) = measure(&s);
+    assert_eq!(peaks[..2], [0.5, 0.3]);
+    assert_eq!(pcm, [[0.8, 0.2], [0.6, 0.4]]);
+    let mute = s.track_mut(track).unwrap().lane_mut(&AutoParam::SendMute(0));
+    mute.set_point(0, 1.0);
+    mute.set_point(64, 0.0);
+    let (peaks, pcm) = measure(&s);
+    assert_eq!(peaks[..2], [0.3, 0.3]);
+    assert_eq!(pcm, [[0.3, 0.2], [0.6, 0.4]]);
+}
+
+#[test]
 fn send_level_automation_is_capped_at_the_fader_top() {
     // #884: a send lane point past +12 dB (pushed without `set_point`'s clamp) reads as +12.
     let (mut s, t) = session_with_dc(0.5, 4800);

@@ -1263,6 +1263,7 @@ edit	Switch Track Region Focus	切换轨道区域焦点
 edit	Show both track regions to switch focus.	显示两个轨道区域后即可切换焦点。
 edit	Resize pinned track area	调整固定轨道区域大小
 edit	Auto-Adjust Pinned Area for Tracks	自动调整固定轨道区域
+mix	Follow Main Pan	跟随主声像
 mix	Send {} assignment meter for {}	发送 {} 分配电平（{}）
 mix	Show Send Assignment Level Meter	显示发送分配电平表
 	Pin Track	固定轨道

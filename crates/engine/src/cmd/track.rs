@@ -927,6 +927,9 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
                 if send.is_some() && s.edit.flag(&soundcraft_model::inactive_send_flag(t, slot)) {
                     s.edit.set_flag(&soundcraft_model::inactive_send_flag(track.id, slot), true);
                 }
+                if send.is_some() && s.edit.flag(&soundcraft_model::stereo_send_pan_link_flag(t, slot)) {
+                    s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(track.id, slot), true);
+                }
             }
             let id = track.id;
             out.push(id);
@@ -1308,9 +1311,10 @@ fn reroute_deleted_bus(s: &mut Session, bus: soundcraft_model::BusId, replacemen
         if track.mixer.output == Route::Bus(bus) {
             track.mixer.output = replacement.clone();
         }
-        for send in &mut track.mixer.sends {
+        for (slot, send) in track.mixer.sends.iter_mut().enumerate() {
             if send.as_ref().is_some_and(|send| send.target == Route::Bus(bus)) {
                 *send = None;
+                s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(track.id, slot), false);
             }
         }
     }
@@ -1376,6 +1380,7 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
         s.edit.set_track_unpitched(track, false);
         for slot in 0..soundcraft_model::SEND_SLOTS {
             s.edit.set_flag(&soundcraft_model::inactive_send_flag(track, slot), false);
+            s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(track, slot), false);
         }
     }
     s.edit.selected_tracks.retain(|t| !tracks.contains(t));

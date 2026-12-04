@@ -383,9 +383,18 @@ pub fn specs() -> Vec<CommandSpec> {
                 *s = None
             }
             session.edit.set_flag(&soundcraft_model::inactive_send_flag(t, slot), false);
+            session.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(t, slot), false);
             Ok(json!({}))
         }),
-        cmd!("mix.send_level", "Send Level", [], None, "{track?, slot, db?, pan?, mute?, pre_fader?}", has_selection, send_level),
+        cmd!(
+            "mix.send_level",
+            "Send Level",
+            [],
+            None,
+            "{track?, slot, db?, pan?, mute?, pre_fader?, follow_main_pan?: bool for stereo sends}",
+            has_selection,
+            send_level
+        ),
         cmd!(
             "mix.copy_current_to_sends",
             "Copy Current Mix to Sends",
@@ -1569,6 +1578,8 @@ fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
 
     let source_flag = inactive_send_flag(from, slot);
     let inactive = s.edit.flag(&source_flag);
+    let source_link = soundcraft_model::stereo_send_pan_link_flag(from, slot);
+    let linked = s.edit.flag(&source_link);
     let send = send.clone();
     let lanes: Vec<_> = source
         .automation
@@ -1591,12 +1602,14 @@ fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
         source.mixer.sends[slot] = None;
         source.automation.retain(|lane| send_automation_slot(&lane.param) != Some(slot));
         s.edit.set_flag(&source_flag, false);
+        s.edit.set_flag(&source_link, false);
     }
     let destination = s.track_mut(to).ok_or_else(|| bad(id, "no destination track"))?;
     destination.mixer.sends[to_slot] = Some(send);
     destination.automation.retain(|lane| send_automation_slot(&lane.param) != Some(to_slot));
     destination.automation.extend(lanes);
     s.edit.set_flag(&inactive_send_flag(to, to_slot), inactive);
+    s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(to, to_slot), linked);
     Ok(json!({"track": to, "slot": to_slot}))
 }
 
@@ -1618,6 +1631,11 @@ fn send_active(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {
     let (t, slot) = track_slot(e, p, "mix.send_level", SEND_SLOTS)?;
+    let linked = p
+        .get("follow_main_pan")
+        .map(|value| value.as_bool().ok_or_else(|| bad("mix.send_level", "`follow_main_pan` must be a boolean")))
+        .transpose()?;
+    let link_flag = soundcraft_model::stereo_send_pan_link_flag(t, slot);
     let s = e.session_mut();
     let sl = s
         .track_mut(t)
@@ -1639,6 +1657,9 @@ fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {
         sl.pre_fader = m;
     }
     let send = sl.clone();
+    if let Some(linked) = linked {
+        s.edit.set_flag(&link_flag, linked);
+    }
     if let Some(delta) = delta.filter(|delta| delta.is_finite() && *delta != 0.0) {
         set_grouped(s, t, soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES[slot], |track| {
             if track.id != t
@@ -1648,7 +1669,7 @@ fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {
             }
         });
     }
-    Ok(json!({"send": send}))
+    Ok(json!({"send": send, "stereo_follow_main_pan": s.edit.flag(&link_flag)}))
 }
 
 fn lane_param(p: &Value, cmd: &str) -> Result<AutoParam> {

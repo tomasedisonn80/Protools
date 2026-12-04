@@ -907,9 +907,10 @@ fn unroute_bus(s: &mut Session, bid: BusId) {
         if t.mixer.output == Route::Bus(bid) {
             t.mixer.output = Route::None;
         }
-        for slot in &mut t.mixer.sends {
+        for (index, slot) in t.mixer.sends.iter_mut().enumerate() {
             if slot.as_ref().is_some_and(|x| x.target == Route::Bus(bid)) {
                 *slot = None;
+                s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(t.id, index), false);
             }
         }
     }

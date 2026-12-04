@@ -460,6 +460,25 @@ pub fn inactive_send_slots(edit: &EditState) -> impl Iterator<Item = (TrackId, u
     )
 }
 
+const STEREO_SEND_LINK_PREFIX: &str = "mix.send.stereo_pan_link.";
+
+pub fn stereo_send_pan_link_flag(track: TrackId, slot: usize) -> String {
+    format!("{STEREO_SEND_LINK_PREFIX}{}.{slot}", track.0)
+}
+
+/// Explicit stereo links are separate from the existing surround-send pan inheritance so
+/// projects saved before this control retain their stereo send positioning.
+pub fn stereo_send_pan_links(edit: &EditState) -> impl Iterator<Item = (TrackId, usize)> + '_ {
+    use std::ops::Bound::{Included, Unbounded};
+    edit.flags.range::<str, _>((Included(STEREO_SEND_LINK_PREFIX), Unbounded)).map_while(|flag| flag.strip_prefix(STEREO_SEND_LINK_PREFIX)).filter_map(
+        |flag| {
+            let (track, slot) = flag.split_once('.')?;
+            let slot: usize = slot.parse().ok()?;
+            (slot < SEND_SLOTS).then_some((TrackId(track.parse().ok()?), slot))
+        },
+    )
+}
+
 /// An Aux return can receive a direct send through its matching input bus, or through a new
 /// bus when the input is unassigned. Inputs from hardware and other paths are left as assigned.
 pub fn send_aux_destination_available(session: &Session, source: TrackId, target: &Track) -> bool {
