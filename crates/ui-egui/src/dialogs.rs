@@ -4258,7 +4258,7 @@ mod tests {
         use soundcraft_midi::{PPQ, Smf, write_smf};
 
         let markers = std::env::temp_dir().join(format!("sc-midi-markers-{}.mid", std::process::id()));
-        let smf = Smf { markers: vec![(0, "Pickup".into()), (3 * PPQ, "Chorus".into())], ..Default::default() };
+        let smf = Smf { markers: vec![(0, "Pickup".into()), (3 * i64::from(PPQ), "Chorus".into())], ..Default::default() };
         std::fs::write(&markers, write_smf(&smf).unwrap()).unwrap();
         let picked = markers.clone();
         let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
