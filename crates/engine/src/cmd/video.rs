@@ -2,7 +2,7 @@
 //!
 //! Movies are imported with `file.import_video`; the session only references them
 //! (`Session::videos`). Decoding happens in the UI (`soundcraft-video`), never in the engine.
-use super::{CommandSpec, always, bad, position_param, track_param};
+use super::{CommandSpec, always, bad, clip_id, clip_ids_param, position_param, track_param};
 use soundcraft_time::MAX_POSITION;
 
 use crate::{Engine, Result, cmd};
@@ -41,6 +41,15 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             offset
         ),
+        cmd!(
+            "video.extract_audio",
+            "Extract Movie Audio at Clip",
+            [],
+            None,
+            "{clip?: video clip ID (defaults to one selected video clip), track?: destination audio track ID or name (default: new track)}",
+            always,
+            extract_audio
+        ),
         cmd!(query "video.list", "Movies", [], None, "{} — lists session movies with media details, clip counts, `file_found`, and any recorded `offline` reason. \
              The top-level `online` flag reports the Video Track Online setting.", always, |e, _| {
             let s = e.session();
@@ -57,6 +66,49 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"videos": rows, "online": !s.edit.flag(OFFLINE_FLAG), "main_track": main_video_track(s)}))
         }),
     ]
+}
+
+fn extract_audio(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "video.extract_audio";
+    let destination = track_param(e, CMD, p, "track")?;
+    let s = e.session();
+    let id = if p.get("clip").is_some() {
+        clip_id(p, CMD)?
+    } else {
+        let mut selected = clip_ids_param(e, p).into_iter().filter(|id| s.find_clip(*id).is_some_and(|(_, c)| c.is_video()));
+        match (selected.next(), selected.next()) {
+            (Some(id), None) => id,
+            _ => return Err(bad(CMD, "select one video clip")),
+        }
+    };
+    let (_, clip) = s.find_clip(id).ok_or_else(|| bad(CMD, "no such video clip"))?;
+    let ClipContent::Video { source, offset } = clip.content else { return Err(bad(CMD, "select a video clip")) };
+    let movie = s.video(source).ok_or_else(|| bad(CMD, "the video clip has no movie source"))?;
+    if let Some(why) = &movie.offline {
+        return Err(bad(CMD, format!("movie is offline: {why}")));
+    }
+    if let Some(track) = destination.and_then(|id| s.track(id)) {
+        if track.kind != TrackKind::Audio {
+            return Err(bad(CMD, "movie audio goes on an audio track"));
+        }
+        if track.clips().iter().any(|c| c.range().overlaps(&clip.range())) {
+            return Err(bad(CMD, "the destination track already has a clip at this position"));
+        }
+    }
+    let path = movie.path.clone();
+    let name = format!("{} Audio", clip.name);
+    let (at, length) = (clip.start, clip.length);
+    let audio = crate::io::movie_audio_for_clip(&path, s.sample_rate, offset, length)?;
+    let s = e.session_mut();
+    let channels = audio.num_channels();
+    let source = crate::io::add_source(s, &format!("{name}.wav"), audio, None, soundcraft_model::FileFormat::Wav);
+    let track = destination.unwrap_or_else(|| {
+        let track = s.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::for_channels(usize::from(channels)), Some(&name));
+        crate::no_input::assign_first_input(s, track)
+    });
+    let clip = s.new_clip_id();
+    crate::edit::place_clip(s, track, soundcraft_model::Clip::audio(clip, name, source, offset, at, length));
+    Ok(json!({"track": track, "clip": clip, "source": source, "source_offset": offset, "start": at, "length": length, "channels": channels}))
 }
 
 fn select_main_track(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -260,5 +312,45 @@ mod tests {
         e.execute("edit.undo", &json!({})).unwrap();
         assert!(e.session().videos.is_empty());
         assert!(e.session().track(second).unwrap().clips().is_empty());
+    }
+
+    #[test]
+    fn extracted_movie_audio_uses_the_current_picture_offset_range_and_requested_track() {
+        let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-extracted-movie").unwrap();
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let fixture = Fixture(dir);
+        let path = fixture.0.join("Speech Scene.mov");
+        let bytes = soundcraft_video::synth::mjpeg_pcm_mov(8).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        let mut e = Engine::default();
+        let import = e.execute("file.import_video", &json!({"path": path, "import_audio":false})).unwrap();
+        let id = soundcraft_model::ClipId(import["video"]["clip"].as_u64().unwrap());
+        e.execute("edit.trim_clip", &json!({"clip":id,"start":6_137,"end":14_201})).unwrap();
+        e.execute("edit.move_clips", &json!({"clip":id,"to":37_022})).unwrap();
+        let picture = e.session().find_clip(id).unwrap().1.clone();
+        let route = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let extraction = e.execute("video.extract_audio", &json!({"clip":id,"track":"Dialogue"})).unwrap();
+        assert_eq!(extraction["track"], route.0);
+        let audio = &e.session().track(route).unwrap().clips()[0];
+        let ClipContent::Audio { source, offset, .. } = audio.content else { panic!("expected an extracted audio clip") };
+        assert_eq!(audio.range(), picture.range());
+        assert_eq!(offset, extraction["source_offset"].as_i64().unwrap());
+        assert_eq!(offset, 6_137);
+        let (_, pcm) = craft_audio::decode(&bytes, Some("mov")).unwrap();
+        let expected = soundcraft_dsp::offline::resample(&pcm.channels, pcm.sample_rate, e.session().sample_rate.hz());
+        let excerpt = offset as usize..(offset + audio.length) as usize;
+        let actual = &e.session().pool.get(source).unwrap().buffer.channels[0][excerpt.clone()];
+        assert_eq!(actual, &expected[0][excerpt]);
+        assert_ne!(actual, &expected[0][..audio.length as usize]);
+        assert!(e.execute("video.extract_audio", &json!({"clip":id,"track":route})).is_err());
+        assert_eq!(e.session().sources.len(), 1);
+        assert_eq!(e.session().find_clip(id).unwrap().1, &picture);
+        e.execute("edit.undo", &json!({})).unwrap();
+        assert!(e.session().track(route).unwrap().clips().is_empty());
     }
 }

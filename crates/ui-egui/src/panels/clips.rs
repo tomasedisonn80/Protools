@@ -255,6 +255,12 @@ pub fn clip_list(app: &mut SoundApp, ui: &mut Ui) {
 fn clip_name_items(app: &mut SoundApp, ui: &mut Ui, id: ClipId, selected: bool) {
     let target_clips = |app: &SoundApp| if selected { selected_clips(app).to_vec() } else { vec![id] };
     let audio = app.engine.session().find_clip(id).is_some_and(|(_, clip)| clip.is_audio());
+    if app.engine.session().find_clip(id).is_some_and(|(_, clip)| clip.is_video())
+        && ui.button(crate::localization::text("Extract Movie Audio at Clip")).clicked()
+    {
+        let _ = app.run("video.extract_audio", json!({"clip": id}));
+        ui.close();
+    }
     if audio && ui.button(crate::localization::text("Batch Rename…")).clicked() {
         let clips = target_clips(app);
         app.dialogs.open_batch_rename(&app.engine, clips);
@@ -381,6 +387,34 @@ mod tests {
         h.get_by_label(label).click_secondary();
         // The popup gets its final layout and accessibility nodes on subsequent frames.
         h.run_steps(3);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn extracting_from_the_video_clip_menu_creates_audio_at_the_trimmed_edit() {
+        let folder = TestFolder::new("sc-clip-list-movie-audio");
+        let path = folder.0.join("Location.mov");
+        std::fs::write(&path, soundcraft_video::synth::mjpeg_pcm_mov(8).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        let imported = engine.execute("file.import_video", &json!({"path": path,"import_audio": false})).unwrap();
+        let picture = ClipId(imported["video"]["clip"].as_u64().unwrap());
+        engine.execute("edit.trim_clip", &json!({"clip":picture,"start":6_137,"end":14_200})).unwrap();
+        engine.execute("edit.move_clips", &json!({"clip":picture,"to":37_022})).unwrap();
+        let expected = engine.session().find_clip(picture).unwrap().1.clone();
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(install_clip_list_test_context)
+            .with_size(vec2(800.0, 600.0))
+            .build_ui_state(|ui, app| clip_list(app, ui), app);
+        h.run_steps(3);
+        open_clip_context_menu(&mut h, "Clip Location");
+        h.get_by_label("Extract Movie Audio at Clip").click();
+        h.run_steps(3);
+        let s = h.state().engine.session();
+        let track = s.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap();
+        let audio = &track.clips()[0];
+        assert_eq!(audio.range(), expected.range());
+        assert_eq!(s.find_clip(picture).unwrap().1, &expected);
     }
 
     fn install_clip_list_test_context(ctx: &egui::Context) {

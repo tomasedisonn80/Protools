@@ -480,6 +480,52 @@ pub fn import_video_bytes(e: &mut Engine, path: &str, bytes: Vec<u8>, at: Sample
     import_video_with_options(e, path, bytes, at, None, true)
 }
 
+/// Decode movie audio in picture time. Keep its source origin so a trimmed picture clip can
+/// point into the extracted source at the same offset. Pad gaps if part of its interval has audio.
+pub(crate) fn movie_audio_for_clip(path: &str, rate: soundcraft_time::SampleRate, offset: Samples, length: Samples) -> Result<AudioBuffer> {
+    use soundcraft_video::isobmff::{TrackKind, open};
+    let fail = |why: &str| EngineError::Io(format!("{path}: {why}"));
+    let bytes = read_file(path)?;
+    let movie = open(&bytes).map_err(|err| fail(&err.to_string()))?;
+    let track = movie.tracks.iter().find(|track| track.kind == TrackKind::Audio).ok_or_else(|| fail("the movie has no audio track"))?;
+    const NORMAL_RATE: i32 = 1 << 16;
+    let onset_seconds = match track.edits.as_slice() {
+        [] => track.presentation_pts(0).unwrap_or(0) as f64 / f64::from(track.timescale.max(1)),
+        [media] if media.media_time >= 0 && media.media_rate == NORMAL_RATE => 0.0,
+        [gap, media] if gap.media_time < 0 && media.media_time >= 0 && media.media_rate == NORMAL_RATE => {
+            gap.segment_duration as f64 / f64::from(movie.timescale.max(1))
+        }
+        _ => return Err(fail("the movie uses an unsupported audio edit list")),
+    };
+    let (_, audio) = craft_audio::decode(&bytes, Path::new(path).extension().and_then(OsStr::to_str)).map_err(|err| fail(&err.to_string()))?;
+    let mut audio = at_rate(audio, rate.hz(), MAX_IMPORT_SAMPLES).map_err(|err| fail(&err.message("the movie audio is too large to extract")))?;
+    let onset = rate.samples(onset_seconds);
+    let end = offset.saturating_add(length);
+    let frames = audio.frames();
+    let audio_end = onset.saturating_add(i64::try_from(frames).unwrap_or(i64::MAX));
+    if frames == 0 || offset < 0 || length <= 0 || end <= onset || offset >= audio_end {
+        return Err(fail("the selected picture interval contains no movie audio"));
+    }
+    let required = usize::try_from(end.max(audio_end)).map_err(|_| fail("the movie audio is too large to extract"))?;
+    if required.saturating_mul(audio.channels.len()) > MAX_IMPORT_SAMPLES {
+        return Err(fail("the movie audio is too large to extract"));
+    }
+    for channel in &mut audio.channels {
+        channel.truncate(frames);
+        if onset > 0 {
+            let start = onset as usize;
+            channel.resize(required, 0.0);
+            channel.copy_within(..frames, start);
+            channel[..start].fill(0.0);
+        } else if onset < 0 {
+            let skip = usize::try_from(onset.unsigned_abs()).unwrap_or(usize::MAX).min(channel.len());
+            channel.drain(..skip);
+        }
+        channel.resize(required, 0.0);
+    }
+    Ok(audio)
+}
+
 /// Import picture at a caller-selected destination and include movie audio if requested.
 pub(crate) fn import_video_with_options(
     e: &mut Engine,

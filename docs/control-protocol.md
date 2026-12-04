@@ -92,6 +92,8 @@ soundcraft-cli app --port $P file.import_video '{"path":"/media/picture.mov","tr
 
 The `track` parameter accepts a track ID or name. An explicit destination must have room at the chosen position. Omit `track` for automatic placement. Movie audio is imported by default.
 
+To extract audio later, use **Extract Movie Audio at Clip** in the picture clip's context menu or the Clip List. The new audio clip starts at the picture's current timeline position and uses its current source offset and duration. `video.extract_audio` accepts a `clip` ID and an optional destination audio `track`. The destination must have room for the extracted clip.
+
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
 `{"steps": n}`. Use `--system-theme light|dark|none` to supply the initial OS appearance, and

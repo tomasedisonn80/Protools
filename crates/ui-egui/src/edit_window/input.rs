@@ -639,6 +639,12 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
     // A clip of the edit selection acts on the whole selection (the commands default to it); any other clip acts alone.
     let in_selection = clip_in_selection(app.engine.session(), c);
     let target = if in_selection { json!({}) } else { json!({"clips": [c.0]}) };
+    if app.engine.session().find_clip(c).is_some_and(|(_, clip)| clip.is_video())
+        && ui.button(crate::localization::text("Extract Movie Audio at Clip")).clicked()
+    {
+        let _ = app.run("video.extract_audio", json!({"clip": c}));
+        ui.close();
+    }
     for (label, cmd) in [
         ("Mute/Unmute", "edit.mute_clips"),
         ("Edit Lock/Unlock", "clip.edit_lock"),
