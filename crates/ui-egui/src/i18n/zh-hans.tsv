@@ -2268,3 +2268,6 @@ automation	trim	微调
 	Align Imported Audio Tail to Edit Cursor	将导入音频的末尾对齐到编辑光标
 	Playback Start (Samples)	播放起点（采样点）
 	Use Timeline Start	使用时间线起点
+	Import Audio CD Track	导入音频 CD 音轨
+	Audio CD Track...	音频 CD 音轨...
+	CD track number	CD 音轨编号

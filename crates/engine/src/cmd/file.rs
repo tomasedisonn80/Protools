@@ -160,6 +160,26 @@ pub fn specs() -> Vec<CommandSpec> {
             import_audio
         ),
         cmd!(
+            "file.import_cd_track",
+            "Audio CD Track...",
+            ["File", "Import"],
+            None,
+            "{path: CUE sheet for a stereo PCM WAV image, number: 1..99, track?: destination audio track, at?}",
+            always,
+            |e, p| {
+                let id = "file.import_cd_track";
+                let path = str_param(p, "path").ok_or_else(|| bad(id, "`path` is required"))?;
+                let number = p
+                    .get("number")
+                    .and_then(Value::as_u64)
+                    .filter(|number| (1..=99).contains(number))
+                    .ok_or_else(|| bad(id, "choose CD track 1 through 99"))?;
+                let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
+                let track = track_param(e, id, p, "track")?;
+                crate::io::import_cd_track(e, std::path::Path::new(path), number as u8, at, track)
+            }
+        ),
+        cmd!(
             "file.import_midi",
             "MIDI...",
             ["File", "Import"],

@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 mod audio_relink;
 mod bounce_output;
 mod bundle;
+mod cd_image;
 mod collect_source;
 mod compact_copy;
 pub(crate) mod field_recorder;
@@ -51,6 +52,7 @@ pub use bounce_output::{BounceDelivery, BounceFile};
 use bounce_output::{BounceSink, CompanionMp3};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
+pub(crate) use cd_image::import_cd_track;
 pub use collect_source::can_collect_audio_source;
 pub(crate) use collect_source::collect_audio_source;
 pub use field_recorder::{

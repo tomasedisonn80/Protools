@@ -236,6 +236,10 @@ pub enum Dialog {
         path: String,
         key: String,
     },
+    ImportCdTrack {
+        path: String,
+        number: u8,
+    },
     ImportMidi {
         path: String,
         split_channels: bool,
@@ -621,6 +625,7 @@ impl Dialogs {
             Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::TrackBounce { .. } => "track_bounce",
             Dialog::PathPrompt { .. } | Dialog::ImportMidi { .. } | Dialog::ExportAaf { .. } | Dialog::ExportMidi { .. } => "path",
+            Dialog::ImportCdTrack { .. } => "import_cd_track",
             Dialog::ImportVideo { .. } => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
@@ -1268,7 +1273,11 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "file.export_session_text"
             | "file.bounce_movie"
     );
-    let extensions: &[&str] = if cmd == "file.import_omf" { &["omf"] } else { &[] };
+    let extensions: &[&str] = match cmd {
+        "file.import_omf" => &["omf"],
+        "file.import_cd_track" => &["cue"],
+        _ => &[],
+    };
     // Import Audio picks several files at once; every other open dialog takes one.
     let multi = cmd == "file.import_audio" && app.services.pick_open_many.is_some();
     if multi
@@ -1741,6 +1750,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::ExportMidi { title, .. } | Dialog::Number { title, .. } => {
             title.as_str()
         }
+        Dialog::ImportCdTrack { .. } => "Import Audio CD Track",
         Dialog::ImportMidi { .. } => "Import MIDI",
         Dialog::ImportVideo { .. } => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
@@ -1905,6 +1915,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
+                }
+                Dialog::ImportCdTrack { path, number } => {
+                    action = import_cd_track_form(app, ui, path, number, enter);
                 }
                 dialog @ Dialog::ImportMidi { .. } => {
                     action = import_midi_form(app, ui, dialog, enter);
@@ -2291,6 +2304,20 @@ fn relink_audio_form(
     let (command, field) = if substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
     path_prompt_form(app, ui, command, location, field, enter).map(|(cmd, mut params)| {
         params["source"] = json!(source);
+        (cmd, params)
+    })
+}
+
+fn import_cd_track_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, number: &mut u8, enter: bool) -> Option<DialogCommand> {
+    egui::ComboBox::from_label(crate::localization::text("CD track number")).selected_text(format!("{number:02}")).show_ui(ui, |ui| {
+        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+            for value in 1..=99 {
+                ui.selectable_value(number, value, format!("{value:02}"));
+            }
+        });
+    });
+    path_prompt_form(app, ui, "file.import_cd_track", path, "path", enter).map(|(cmd, mut params)| {
+        params["number"] = json!(number);
         (cmd, params)
     })
 }
@@ -3828,6 +3855,61 @@ mod tests {
                 assert!(matches!(codec, CodecConfig::Avc(_)));
             }
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn audio_cd_dialog_extracts_only_the_selected_pcm_sectors_from_a_cue_image() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-cue-track").unwrap();
+        let image = root.join("Original Disc.wav");
+        let cue = root.join("Original Disc.cue");
+        let block = |before, inside, after| [vec![before; 1_176], vec![inside; 588], vec![after; 588]].concat();
+        let audio = craft_audio::AudioBuffer { sample_rate: 44_100, channels: vec![block(-0.125, 0.25, 0.75), block(0.125, -0.5, -0.75)] };
+        let options = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Int16);
+        std::fs::write(&image, craft_audio::encode(&audio, &options).unwrap()).unwrap();
+        std::fs::write(&cue, "FILE \"Original Disc.wav\" WAVE\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 01 00:00:02\n  TRACK 03 AUDIO\n    INDEX 01 00:00:03\n").unwrap();
+
+        let mut engine = Engine::default();
+        engine.session_mut().sample_rate = soundcraft_time::SampleRate::new(44_100).unwrap();
+        engine.execute("edit.select", &json!({"start": 1000})).unwrap();
+        let picked = cue.clone();
+        let services = crate::Services {
+            pick_open: Some(Box::new(move |_, ext| {
+                assert_eq!(ext, ["cue"]);
+                Some(picked.clone())
+            })),
+            ..Default::default()
+        };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_cd_track", "File > Import > Audio CD Track...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "CD track number").click();
+        h.run_steps(2);
+        h.get_by_label("02").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(3);
+
+        let session = h.state().engine.session();
+        assert_eq!(session.tracks.len(), 1, "{:?}", h.state().ui.status);
+        let clip = &session.tracks[0].clips()[0];
+        assert_eq!((clip.name.as_str(), clip.start, clip.length), ("CD Track 02", 1000, 588));
+        let recovered = &session.pool.get(clip.source().unwrap()).unwrap().buffer;
+        assert_eq!((recovered.sample_rate, recovered.num_channels(), recovered.frames()), (44_100, 2, 588));
+        assert!(recovered.channels[0].iter().all(|sample| (sample - 0.25).abs() <= 1.0 / 32_768.0));
+        assert!(recovered.channels[1].iter().all(|sample| (sample + 0.5).abs() <= 1.0 / 32_768.0));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(not(target_arch = "wasm32"))]
