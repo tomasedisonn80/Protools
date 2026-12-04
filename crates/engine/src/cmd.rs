@@ -27,6 +27,7 @@ pub(crate) mod clip_warp;
 mod drum_samples;
 mod edit;
 mod edit_more;
+mod elastic_transfer;
 mod event;
 mod event_more;
 mod field_recorder;

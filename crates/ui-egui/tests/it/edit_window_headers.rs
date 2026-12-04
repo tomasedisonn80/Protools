@@ -1009,3 +1009,70 @@ fn elastic_properties_applies_input_attenuation_without_moving_the_clip_or_track
     let peak = s.pool.get(processed.source().unwrap()).unwrap().buffer.channels[0].iter().fold(0.0_f32, |p, sample| p.max(sample.abs()));
     assert!((0.25..0.8).contains(&peak), "attenuated stretch has peak {peak}");
 }
+
+#[test]
+fn dragging_elastic_audio_between_modes_preserves_the_clip_footprint_and_prints_playback() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+    let mut session = Session::default();
+    session.edit.zoom.samples_per_px = 64.0;
+    let [live, rendered, plain] =
+        ["Varispeed input", "Monophonic target", "Ordinary target"].map(|name| session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name)));
+    session.track_mut(live).unwrap().elastic = Some("varispeed".into());
+    session.track_mut(rendered).unwrap().elastic = Some("monophonic".into());
+    let samples = (0..10_000).map(|frame| (frame as f32 * 0.091).sin() * 0.55).collect();
+    let audio = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Original transfer tone", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Transfer tone", source, 280, 4800, 8000);
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(&mut session, live, clip);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("clip.conform_to_tempo", json!({"clip": id, "source_bpm": 150})).unwrap();
+    app.run("edit.tool", json!({"tool": "grabber"})).unwrap();
+    let live = app.engine.session_arc();
+    let (source_track, initial) = live.find_clip(id).unwrap();
+    let span = initial.range();
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+
+    let drag = |h: &mut Harness<'_, SoundApp>, from: TrackId, to: TrackId| {
+        let row = |track: TrackId| h.state().edit_layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1;
+        let a = row(from);
+        let b = row(to);
+        let layout = &h.state().edit_layout;
+        let zoom = h.state().engine.session().edit.zoom;
+        let x = layout.timeline[0] + (span.start + span.len() / 2 - zoom.scroll) as f32 / zoom.samples_per_px as f32;
+        let y = |r: [f32; 4]| (r[1] + r[3]) / 2.0;
+        let (from, to) = (pos2(x, y(a)), pos2(x, y(b)));
+        h.hover_at(from);
+        h.drag_at(from);
+        h.hover_at(from + (to - from) * 0.75);
+        h.hover_at(to);
+        h.drop_at(to);
+        h.run_steps(4);
+    };
+
+    drag(&mut h, source_track, rendered);
+    let s = h.state().engine.session();
+    let (track, clip) = s.find_clip(id).unwrap();
+    assert_eq!(track, rendered);
+    assert_eq!(clip.range(), span);
+    assert_ne!(clip.source(), Some(source));
+    assert_eq!(clip.stretch, 1.0);
+    let adapted = soundcraft_mix::render_clips(s, rendered, span);
+
+    drag(&mut h, rendered, plain);
+    let s = h.state().engine.session();
+    let (track, clip) = s.find_clip(id).unwrap();
+    assert_eq!(track, plain);
+    assert_eq!(clip.range(), span);
+    assert_eq!(soundcraft_mix::render_clips(s, plain, span), adapted);
+    assert!(!soundcraft_engine::edit::clip_has_elastic_processing(s, clip));
+}

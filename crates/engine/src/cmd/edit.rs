@@ -1701,6 +1701,7 @@ fn move_clips(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let effective_delta = first.map_or(delta, |clip| delta.max(clip.start.saturating_neg()));
     let s = e.session_mut();
+    super::elastic_transfer::prepare(s, &ids, &dest)?;
     let n = if mode == EditMode::Shuffle {
         ops::shuffle_clips(s, &ids, delta, &dest).map_err(|why| bad("edit.move_clips", why))?
     } else if effective_delta == 0 && dest.iter().all(|(from, to)| from == to) {

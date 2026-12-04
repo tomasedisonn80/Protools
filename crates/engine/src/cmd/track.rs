@@ -11,7 +11,7 @@ use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Rou
 use std::collections::{HashMap, HashSet};
 
 mod duplicate_vca;
-mod elastic;
+pub(super) mod elastic;
 mod width;
 
 /// Returns the track command specifications exposed to UI and automation clients.
