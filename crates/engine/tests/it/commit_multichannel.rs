@@ -481,3 +481,53 @@ fn auxiliary_freeze_caches_routed_impulses_and_insert_tails_with_live_mix_alignm
     assert_eq!(mix.reported_path_latency(e.session(), 0), 120);
     assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &attenuated);
 }
+
+#[test]
+fn commit_selection_preserves_its_project_position_and_wet_preceding_context() {
+    let mut s = Session::new("Selected wet impulse fixture", SampleRate::new(8_000).unwrap());
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Selected echoes"));
+    let mut stereo = vec![vec![0.0f32; 64]; 2];
+    stereo[0][8] = 0.7;
+    stereo[1][8] = -0.4;
+    let source = io::add_source(&mut s, "Original impulse", AudioBuffer { sample_rate: 8_000, channels: stereo }, None, FileFormat::Wav);
+    for (at, name) in [(8_000, "Before"), (10_064, "Inside"), (14_000, "After")] {
+        let clip = s.new_clip_id();
+        soundcraft_engine::edit::place_clip(&mut s, track, Clip::audio(clip, name, source, 0, at, 64));
+    }
+    let mut delay = Insert::new("mod_delay");
+    delay.params.extend([("feedback".into(), 0.0), ("mix".into(), 50.0)]);
+    s.track_mut(track).unwrap().mixer.inserts[0] = Some(delay);
+    let selected = Range::new(10_000, 11_000);
+    s.edit.selection = selected;
+    s.edit.selected_tracks = vec![track];
+    let mut e = Engine::new(s);
+    let before = e.session_arc();
+    let full_range = Range::new(0, 16_256);
+    let continuous = soundcraft_mix::render_track_pre_fader(&before, track, full_range);
+    let expected: Vec<_> = continuous.iter().map(|channel| channel[selected.start as usize..selected.end as usize].to_vec()).collect();
+    assert!(continuous[0][8_008] > 0.3 && continuous[0][14_008] > 0.3, "the fixture has content outside the selection");
+    assert!(expected[0][8] > 0.3, "the pre-selection impulse spills into the selection");
+
+    let result = e.execute("track.commit", &json!({"selection": true})).unwrap();
+    let output = TrackId(result["tracks"][0].as_u64().unwrap());
+    let [clip] = e.session().track(output).unwrap().clips() else { panic!("expected one selected region") };
+    assert_eq!(clip.range(), selected);
+    assert_eq!(clip.source_offset(), 0);
+    assert_audio_eq(&committed_audio(&e, output).channels, &expected);
+    let projected = soundcraft_mix::render_clips(e.session(), output, full_range);
+    assert!(projected[0][..selected.start as usize].iter().chain(&projected[0][selected.end as usize..]).all(|sample| *sample == 0.0));
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+
+    let result =
+        e.execute("track.commit", &json!({"track": track, "start": selected.start, "length": selected.len(), "preserve_clips": true})).unwrap();
+    let output = TrackId(result["tracks"][0].as_u64().unwrap());
+    let clips = e.session().track(output).unwrap().clips();
+    assert_eq!(clips.len(), 2, "the leading delay and the chosen source are distinct edits");
+    assert!(clips.iter().all(|clip| clip.start >= selected.start && clip.end() <= selected.end));
+    assert_audio_eq(&committed_audio(&e, output).channels, &expected);
+    let visible = soundcraft_mix::render_clips(e.session(), output, selected);
+    for (sample, expected) in visible.iter().flatten().zip(expected.iter().flatten()) {
+        assert!((sample - expected).abs() <= 0.000_032, "separate clips retain every sample above the tail noise floor");
+    }
+}

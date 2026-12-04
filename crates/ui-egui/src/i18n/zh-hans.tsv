@@ -2098,3 +2098,4 @@ automation	trim	微调
 	End Later	推迟终点
 	Zoom Once	单次缩放
 	Shift-drag to scale time horizontally or waveforms vertically	按住 Shift 水平拖动以缩放时间轴，或垂直拖动以缩放波形
+	Commit Selection	提交所选时间范围

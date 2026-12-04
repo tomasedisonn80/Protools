@@ -184,7 +184,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, preserve_clips?: bool, merge_tails?: bool} (merge_tails keeps separate clips unless an audible tail bridges them)",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool}",
             has_selection,
             commit
         ),
@@ -1459,10 +1459,20 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
         (true, false) => CommitLayout::Separate,
         _ => CommitLayout::Consolidated,
     };
+    let render_selection = flag("selection")? || ["start", "end", "length"].iter().any(|key| p.get(key).is_some());
+    let selection = if render_selection {
+        let range = range_param(e, "track.commit", p)?;
+        if range.is_empty() {
+            return Err(bad("track.commit", "select a non-empty time range to commit"));
+        }
+        Some(range)
+    } else {
+        None
+    };
     let tracks = tracks_required(e, "track.commit", p)?;
     let mut out = Vec::new();
     for t in tracks {
-        if let Some(id) = crate::io::commit_track_with_boundaries(e, t, layout)? {
+        if let Some(id) = crate::io::commit_track_with_boundaries(e, t, layout, selection)? {
             out.push(id);
         }
     }

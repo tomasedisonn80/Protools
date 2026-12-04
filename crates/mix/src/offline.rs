@@ -275,6 +275,30 @@ pub fn render_track_pre_fader(s: &Session, track: TrackId, range: Range) -> Vec<
     fold_committed_mono(s, track, render_range(&solo, range, 1024))
 }
 
+/// Commit a selection after processing its preceding timeline context, keeping only the
+/// selected frames in memory. Effects started before the selection can still ring into it.
+pub fn render_track_selection(s: &Session, track: TrackId, range: Range) -> Option<Vec<Vec<f32>>> {
+    let solo = track_render_session(s, track, None);
+    let begin = range.start.min(0);
+    let start = usize::try_from(range.start.checked_sub(begin)?).ok()?;
+    let end = usize::try_from(range.end.checked_sub(begin)?).ok()?;
+    let channels = source_channels(&solo, None);
+    if start >= end || end > MAX_RENDER_SAMPLES / channels.max(1) {
+        return None;
+    }
+    let mut out: Vec<Vec<f32>> = (0..channels).map(|_| Vec::with_capacity(end - start)).collect();
+    let mut render = RangeRender::new(&solo, None, Range::new(begin, range.end), 1024);
+    let mut rendered = 0_usize;
+    while let Some((block, frames)) = render.next_block(&solo) {
+        let first = start.saturating_sub(rendered).min(frames);
+        for (out, channel) in out.iter_mut().zip(block) {
+            out.extend_from_slice(&channel[first..frames]);
+        }
+        rendered += frames;
+    }
+    Some(fold_committed_mono(s, track, out))
+}
+
 /// Capture a full track render plus the tail allowed by the live instances' reports.
 pub fn render_track_pre_fader_with_tail(s: &Session, track: TrackId, range: Range, minimum_tail: usize) -> Option<Vec<Vec<f32>>> {
     let solo = track_render_session(s, track, None);

@@ -435,6 +435,11 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
         }
     }
+    let selected = !app.engine.session().edit.selection.is_empty();
+    if ui.add_enabled(selected, egui::Button::new(crate::localization::text("Commit Selection"))).clicked() {
+        let _ = app.run("track.commit", json!({"tracks": selection, "selection": true}));
+        ui.close();
+    }
     if ui.button(crate::localization::text("Commit as Separate Clips")).clicked() {
         let _ = app.run("track.commit", json!({"tracks": selection, "preserve_clips": true}));
         ui.close();
