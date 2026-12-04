@@ -1,15 +1,19 @@
 use super::{files::WorkspaceFiles, inspection::Inspector};
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
-use soundcraft_engine::io::{can_preview_split_stereo, decode_workspace_preview, decode_workspace_split_preview};
+use soundcraft_engine::io::{can_preview_split_stereo, decode_workspace_preview, decode_workspace_preview_loop, decode_workspace_split_preview};
 use soundcraft_playback::Player;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-type PreviewFrames = Vec<[f32; 2]>;
-type Completion = Result<Option<PreviewFrames>, String>;
+type Completion = Result<Option<Prepared>, String>;
+
+struct Prepared {
+    frames: Vec<[f32; 2]>,
+    loop_from: Option<usize>,
+}
 
 #[derive(Default)]
 pub(crate) struct WorkspacePreview {
@@ -22,6 +26,7 @@ pub(crate) struct WorkspacePreview {
     error: Option<String>,
     inspection: Inspector,
     selected_channel_only: bool,
+    loop_preview: bool,
     gain_db: f32,
     peaks: [f32; 2],
 }
@@ -32,6 +37,7 @@ struct Request {
     device_rate: u32,
     roots: Option<Arc<AutomationRoots>>,
     split_stereo: bool,
+    looped: bool,
 }
 
 struct Worker {
@@ -103,6 +109,7 @@ impl WorkspacePreview {
             device_rate: player.device_rate,
             roots: file_access::current(),
             split_stereo,
+            looped: self.loop_preview,
         });
     }
 
@@ -144,6 +151,8 @@ impl WorkspacePreview {
 
     fn options(&mut self, ui: &mut egui::Ui, player: Option<&Player>) {
         ui.menu_button(text("Preview Options"), |ui| {
+            ui.checkbox(&mut self.loop_preview, text("Loop Preview"))
+                .on_hover_text(text("Repeat the complete file the next time you play a preview."));
             if self.selected.as_deref().is_some_and(can_preview_split_stereo) {
                 ui.checkbox(&mut self.selected_channel_only, text("Preview Selected Channel Only"));
             }
@@ -201,10 +210,13 @@ impl WorkspacePreview {
             return;
         }
         match result {
-            Ok(Some(frames)) => {
+            Ok(Some(prepared)) => {
                 let played = player.filter(|player| player.device_rate == worker.device_rate).is_some_and(|player| {
                     player.set_file_preview_gain_db(self.gain_db);
-                    player.play_file_preview(frames)
+                    match prepared.loop_from {
+                        Some(start) => player.loop_file_preview(prepared.frames, start),
+                        None => player.play_file_preview(prepared.frames),
+                    }
                 });
                 if played {
                     self.playing = Some(worker.path.clone());
@@ -237,7 +249,7 @@ fn is_audio(path: &Path) -> bool {
 }
 
 fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { path, start_seconds, device_rate, roots, split_stereo } = request;
+    let Request { path, start_seconds, device_rate, roots, split_stereo, looped } = request;
     let file = path.clone();
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
@@ -245,24 +257,21 @@ fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
     std::thread::Builder::new().name("workspace-preview".into()).spawn(move || {
         let decode = || {
             let canceled = || stop.load(Ordering::Relaxed);
-            if split_stereo { decode_workspace_split_preview(&file, canceled) } else { decode_workspace_preview(&file, canceled) }
-                .map_err(|error| error.to_string())
+            if looped {
+                decode_workspace_preview_loop(&file, split_stereo, canceled)
+            } else if split_stereo {
+                decode_workspace_split_preview(&file, canceled)
+            } else {
+                decode_workspace_preview(&file, canceled)
+            }
+            .map_err(|error| error.to_string())
         };
         let decoded = match roots.as_ref() {
             Some(roots) => file_access::confine(Some(roots), decode),
             None => file_access::unconfined(decode),
         };
-        let result = decoded.map(|audio| {
-            audio.filter(|_| !stop.load(Ordering::Relaxed)).map(|mut audio| {
-                let start = (start_seconds * f64::from(audio.sample_rate)).round() as usize;
-                let start = start.min(audio.frames().saturating_sub(1));
-                if start > 0 {
-                    for channel in &mut audio.channels {
-                        drop(channel.drain(..start.min(channel.len())));
-                    }
-                }
-                Player::prepare_file_preview(&audio, device_rate)
-            })
+        let result = decoded.and_then(|audio| {
+            audio.filter(|_| !stop.load(Ordering::Relaxed)).map(|audio| prepare(audio, start_seconds, device_rate, looped)).transpose()
         });
         let _ = send.send(result);
         ctx.request_repaint();
@@ -270,9 +279,27 @@ fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
     Ok(Worker { path, device_rate, canceled, result })
 }
 
+fn prepare(mut audio: craft_audio::AudioBuffer, start_seconds: f64, device_rate: u32, looped: bool) -> Result<Prepared, String> {
+    if looped {
+        let frames = Player::prepare_file_preview_loop(&audio, device_rate).ok_or_else(|| {
+            text("This file is too long for loop preview at this output rate. Turn Loop Preview off to audition its beginning.").to_owned()
+        })?;
+        let start = (start_seconds * f64::from(device_rate)).round() as usize;
+        return Ok(Prepared { frames, loop_from: Some(start) });
+    }
+    let start = (start_seconds * f64::from(audio.sample_rate)).round() as usize;
+    let start = start.min(audio.frames().saturating_sub(1));
+    if start > 0 {
+        for channel in &mut audio.channels {
+            drop(channel.drain(..start.min(channel.len())));
+        }
+    }
+    Ok(Prepared { frames: Player::prepare_file_preview(&audio, device_rate), loop_from: None })
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{Arc, AtomicBool, PathBuf, Player, Worker, WorkspacePreview, channel};
+    use super::{Arc, AtomicBool, PathBuf, Player, Prepared, Worker, WorkspacePreview, channel};
 
     #[test]
     fn a_canceled_workspace_preview_never_reaches_the_device() {
@@ -281,7 +308,7 @@ mod tests {
         let worker = Worker { path: PathBuf::from("Pending.wav"), device_rate: 48_000, canceled: Arc::new(AtomicBool::new(false)), result };
         let mut preview = WorkspacePreview { worker: Some(worker), ..WorkspacePreview::default() };
         preview.stop(Some(&player));
-        send.send(Ok(Some(vec![[0.5, -0.5]; 512]))).unwrap();
+        send.send(Ok(Some(Prepared { frames: vec![[0.5, -0.5]; 512], loop_from: None }))).unwrap();
         preview.poll(Some(&player), &egui::Context::default());
         assert!(!preview.loading());
         assert!(!player.file_preview_active());

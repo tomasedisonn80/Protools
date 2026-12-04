@@ -372,6 +372,15 @@ pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Res
     decode_workspace_audio(path, &canceled).map(|decoded| decoded.map(|(audio, _)| audio))
 }
 
+/// A loop may only repeat a complete file. Normal preview can still audition its bounded prefix.
+pub fn decode_workspace_preview_loop(path: &Path, split_stereo: bool, canceled: impl Fn() -> bool) -> Result<Option<AudioBuffer>> {
+    let Some((audio, source_frames)) = decode_workspace_audio(path, &canceled)? else { return Ok(None) };
+    if source_frames != Some(audio.frames() as u64) {
+        return Err(EngineError::Io("This file is too long for loop preview. Turn Loop Preview off to audition its beginning.".into()));
+    }
+    if split_stereo { Ok(split_preview::add_companion(path, audio, &canceled)) } else { Ok(Some(audio)) }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct WorkspaceAudioInspection {
     pub waveform: Vec<(f32, f32)>,

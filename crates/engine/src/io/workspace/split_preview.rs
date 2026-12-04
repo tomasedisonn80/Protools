@@ -49,9 +49,13 @@ fn mono_pcm(path: &Path) -> Option<AudioInfo> {
 /// Read a compatible companion from the same folder, using the normal bounded audition decoder.
 /// If the companion is absent, incompatible, unreadable, or outside the read scope, audition the selection alone.
 pub fn decode_workspace_split_preview(path: &Path, canceled: impl Fn() -> bool) -> Result<Option<AudioBuffer>> {
-    let Some(mut selected) = decode_workspace_preview(path, &canceled)? else { return Ok(None) };
+    let Some(selected) = decode_workspace_preview(path, &canceled)? else { return Ok(None) };
+    Ok(add_companion(path, selected, &canceled))
+}
+
+pub(super) fn add_companion(path: &Path, mut selected: AudioBuffer, canceled: &impl Fn() -> bool) -> Option<AudioBuffer> {
     if selected.channels.len() != 1 || canceled() {
-        return Ok((!canceled()).then_some(selected));
+        return (!canceled()).then_some(selected);
     }
     let pair = companion(path).and_then(|(chosen, other, left)| {
         let expected = mono_pcm(&chosen)?;
@@ -60,7 +64,7 @@ pub fn decode_workspace_split_preview(path: &Path, canceled: impl Fn() -> bool) 
             .then_some((other, left))
     });
     if let Some((other, left)) = pair
-        && let Ok(Some(mut other)) = decode_workspace_preview(&other, &canceled)
+        && let Ok(Some(mut other)) = decode_workspace_preview(&other, canceled)
         && other.channels.len() == 1
         && other.sample_rate == selected.sample_rate
         && other.frames() == selected.frames()
@@ -71,5 +75,5 @@ pub fn decode_workspace_split_preview(path: &Path, canceled: impl Fn() -> bool) 
             selected.channels.swap(0, 1);
         }
     }
-    Ok((!canceled()).then_some(selected))
+    (!canceled()).then_some(selected)
 }

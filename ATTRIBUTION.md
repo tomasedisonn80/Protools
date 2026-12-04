@@ -28,6 +28,7 @@ For cue audition, the same module generates two pulses with opposite polarity to
 part of the source reached the output.
 Split-stereo preview fixtures encode original constant PCM channels with different levels and sample rates.
 Preview gain tests use original stereo PCM cues and a separate generated project signal.
+The loop preview fixture generates a one-second stereo cue with two distinguishable sections.
 Filename search cases generate small constant-amplitude WAV files with different names and
 locations using the same Rust test module and license.
 The metadata index test uses the same original PCM generation to verify refreshes and

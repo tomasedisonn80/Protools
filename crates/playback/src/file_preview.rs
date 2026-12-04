@@ -1,5 +1,4 @@
 use crate::scrub::mix_frames;
-use std::collections::VecDeque;
 use std::sync::{
     Mutex, PoisonError,
     atomic::{AtomicU32, Ordering},
@@ -7,7 +6,9 @@ use std::sync::{
 
 #[derive(Default)]
 struct Frames {
-    queue: VecDeque<[f32; 2]>,
+    samples: Vec<[f32; 2]>,
+    cursor: usize,
+    looped: bool,
     peaks: Option<[f32; 2]>,
     applied_gain: f32,
 }
@@ -36,9 +37,10 @@ impl FilePreview {
         f32::from_bits(self.target_gain.load(Ordering::Relaxed))
     }
 
-    pub(crate) fn replace(&self, queue: Vec<[f32; 2]>) {
+    pub(crate) fn replace(&self, samples: Vec<[f32; 2]>, loop_start: Option<usize>) {
         let mut frames = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
-        *frames = Frames { queue: queue.into(), peaks: None, applied_gain: self.target_gain() };
+        let cursor = loop_start.unwrap_or(0).min(samples.len().saturating_sub(1));
+        *frames = Frames { samples, cursor, looped: loop_start.is_some(), peaks: None, applied_gain: self.target_gain() };
     }
 
     pub(crate) fn clear(&self) {
@@ -46,7 +48,8 @@ impl FilePreview {
     }
 
     pub(crate) fn active(&self) -> bool {
-        !self.frames.lock().unwrap_or_else(PoisonError::into_inner).queue.is_empty()
+        let frames = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+        frames.cursor < frames.samples.len()
     }
 
     pub(crate) fn take_peaks(&self) -> Option<[f32; 2]> {
@@ -56,18 +59,23 @@ impl FilePreview {
     pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
         let Ok(mut frames) = self.frames.try_lock() else { return };
         let target = self.target_gain();
-        let Frames { queue, peaks, applied_gain } = &mut *frames;
+        let Frames { samples, cursor, looped, peaks, applied_gain } = &mut *frames;
         // Smooth live gain changes over a short ramp to avoid a step in the device signal.
         let from = *applied_gain;
         let mut progress = 0.0_f32;
-        mix_frames(queue, out, channels, |input| {
+        mix_frames(out, channels, || {
+            let input = *samples.get(*cursor)?;
+            *cursor += 1;
+            if *looped && *cursor == samples.len() {
+                *cursor = 0;
+            }
             progress = (progress + 1.0 / 64.0).min(1.0);
             *applied_gain = from + (target - from) * progress;
             let [left, right] = input.map(|sample| sample * *applied_gain);
             let peak = peaks.get_or_insert([0.0; 2]);
             peak[0] = peak[0].max(left.abs());
             peak[1] = peak[1].max(right.abs());
-            [left, right]
+            Some([left, right])
         });
     }
 }
