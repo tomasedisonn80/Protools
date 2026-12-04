@@ -53,6 +53,14 @@ impl DeckClock {
         let at = label.to_samples(self.rate, self.sample_rate).checked_sub(self.origin)?;
         (0..=MAX_POSITION).contains(&at).then_some(at)
     }
+
+    pub(super) fn remote_sample_at(self, position: &str) -> Option<Samples> {
+        let label = Timecode::parse(position).ok()?;
+        if label.negative || label.hours >= 24 || Timecode::from_frames(label.to_frames(self.rate), self.rate).format(self.rate) != position {
+            return None;
+        }
+        self.sample_at(position)
+    }
 }
 
 #[derive(Clone)]

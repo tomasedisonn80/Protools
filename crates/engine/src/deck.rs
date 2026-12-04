@@ -9,12 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 mod arm_profile;
+mod auto_edit;
 mod playback;
 mod remote;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod serial;
 pub use arm_profile::DeckChannelProfiles;
 pub(crate) use arm_profile::SELECTED;
+pub use auto_edit::AutoEditStatus;
 pub use playback::Leader;
 use playback::{ActivePlayback, WorkerEvent};
 pub(crate) use playback::{Advance, DeckClock, Rehearsal};
@@ -224,8 +226,13 @@ impl DeckControl {
         self.follow.status()
     }
 
-    pub(crate) fn forward_remote(&mut self, accept: bool, requests: &mut Vec<crate::TransportRequest>) -> Vec<RemoteArm> {
-        self.follow.advance(accept, requests)
+    pub(crate) fn forward_remote(
+        &mut self,
+        accept: bool,
+        stopped_clock: Option<DeckClock>,
+        requests: &mut Vec<crate::TransportRequest>,
+    ) -> Vec<RemoteArm> {
+        self.follow.advance(accept, stopped_clock, requests)
     }
 
     pub(crate) fn allow_remote_arm(&self) -> bool {
@@ -234,6 +241,22 @@ impl DeckControl {
 
     pub(crate) fn set_allow_remote_arm(&mut self, allow: bool) {
         self.follow.set_allow_arm(allow);
+    }
+
+    pub(crate) fn allow_auto_edit(&self) -> bool {
+        self.follow.allow_auto_edit()
+    }
+
+    pub(crate) fn set_allow_auto_edit(&mut self, allow: bool) {
+        self.follow.set_allow_auto_edit(allow);
+    }
+
+    pub(crate) fn auto_edit_status(&self) -> AutoEditStatus {
+        self.follow.auto_edit_status()
+    }
+
+    pub(crate) fn permits_auto_edit(&self, policy: u64) -> bool {
+        self.follow.permits_auto_edit(policy)
     }
 
     fn poll_retiring(&mut self) {

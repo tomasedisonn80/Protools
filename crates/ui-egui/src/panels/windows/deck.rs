@@ -1,6 +1,6 @@
 use crate::{SoundApp, localization::text};
 use serde_json::json;
-use soundcraft_engine::deck::{DeckStatus, RemoteStatus, SUPPORTED};
+use soundcraft_engine::deck::{AutoEditStatus, DeckStatus, RemoteStatus, SUPPORTED};
 use std::path::Path;
 use std::time::Duration;
 
@@ -92,6 +92,20 @@ fn remote_role_controls(app: &mut SoundApp, ui: &mut egui::Ui, device: &str, pen
         .changed()
     {
         let _ = app.run("setup.deck_remote_arm", json!({"ignore":ignore_arm}));
+    }
+    let mut auto_edit = app.engine.deck_auto_edit_enabled();
+    if ui.add_enabled(follow, egui::Checkbox::new(&mut auto_edit, text("Allow remote Auto Edit"))).changed() {
+        let _ = app.run("setup.deck_auto_edit", json!({"enabled":auto_edit}));
+    }
+    if auto_edit {
+        let notice = match app.engine.deck_auto_edit_status() {
+            AutoEditStatus::Waiting => text("Waiting for remote edit marks"),
+            AutoEditStatus::MarkedIn => text("Remote edit in accepted"),
+            AutoEditStatus::Ready => text("Remote edit range ready"),
+            AutoEditStatus::Invalid => text("Remote edit range rejected"),
+            AutoEditStatus::Queued => text("Remote edit range accepted"),
+        };
+        live_status(ui, notice);
     }
     let status = match app.engine.deck_remote_status() {
         RemoteStatus::Local => return,

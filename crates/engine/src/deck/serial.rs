@@ -1,3 +1,4 @@
+use super::auto_edit::AutoEditMessage;
 use super::{DeckFailure, DeckStatus, Rehearsal, playback::WorkerEvent};
 use super::{
     RemoteAction,
@@ -81,7 +82,7 @@ fn require_online(enabled: &AtomicBool) -> Result<(), DeckFailure> {
     if enabled.load(Ordering::Acquire) { Ok(()) } else { Err(DeckFailure::Offline) }
 }
 
-pub(super) fn listen(path: &Path, listening: &AtomicBool, arm_policy: &AtomicU64, events: &SyncSender<RemoteEvent>) {
+pub(super) fn listen(path: &Path, listening: &AtomicBool, arm_policy: &AtomicU64, edit_policy: &AtomicU64, events: &SyncSender<RemoteEvent>) {
     let exchange = || -> Result<(), DeckFailure> {
         let mut port = Connection::open(path)?;
         if !listening.load(Ordering::Acquire) {
@@ -100,12 +101,21 @@ pub(super) fn listen(path: &Path, listening: &AtomicBool, arm_policy: &AtomicU64
                     "PLAY" => RemoteEvent::Action(RemoteAction::Play),
                     "STOP" => RemoteEvent::Action(RemoteAction::Stop),
                     _ => {
-                        let policy = arm_policy.load(Ordering::Acquire);
-                        if policy & 1 == 0 {
+                        if let Some(request) = RemoteArm::parse(&command) {
+                            let policy = arm_policy.load(Ordering::Acquire);
+                            if policy & 1 == 0 {
+                                continue;
+                            }
+                            RemoteEvent::Arm { policy, request }
+                        } else if let Some(message) = AutoEditMessage::parse(&command) {
+                            let policy = edit_policy.load(Ordering::Acquire);
+                            if policy & 1 == 0 {
+                                continue;
+                            }
+                            RemoteEvent::Edit { policy, message }
+                        } else {
                             continue;
                         }
-                        let Some(request) = RemoteArm::parse(&command) else { continue };
-                        RemoteEvent::Arm { policy, request }
                     }
                 };
                 events.try_send(event).map_err(|_| DeckFailure::Link)?;

@@ -101,6 +101,7 @@ fn finite(x: f32) -> f32 {
 
 struct Shared {
     armed: AtomicBool,
+    remaining: AtomicU64,
     ring: CaptureRing,
     /// Samples lost while the ring was full.
     dropped: AtomicUsize,
@@ -115,7 +116,7 @@ struct Shared {
 impl Shared {
     fn new(ring: CaptureRing) -> Shared {
         let (beats, fault, failed) = (AtomicU64::new(0), AtomicU8::new(0), Mutex::new(None));
-        Shared { armed: AtomicBool::new(false), ring, dropped: AtomicUsize::new(0), beats, fault, failed }
+        Shared { armed: AtomicBool::new(false), remaining: AtomicU64::new(u64::MAX), ring, dropped: AtomicUsize::new(0), beats, fault, failed }
     }
 
     /// Run the input callback's `work`. After a panic in it, the input is broken and does
@@ -130,6 +131,14 @@ impl Shared {
     /// The input callback's work while armed. Samples that don't fit are owed (`owed`) and queued
     /// as silence before the next block, so the take keeps its timing.
     fn capture(&self, data: &[f32], owed: &mut usize) {
+        let remaining = self.remaining.load(Ordering::Relaxed);
+        let data = if remaining != u64::MAX {
+            let length = remaining.min(data.len() as u64);
+            self.remaining.store(remaining - length, Ordering::Relaxed);
+            &data[..length as usize]
+        } else {
+            data
+        };
         *owed -= self.ring.push(*owed, |_| 0.0);
         let kept = if *owed == 0 { self.ring.push(data.len(), |i| data.get(i).copied().map_or(0.0, finite)) } else { 0 };
         *owed = owed.saturating_add(data.len() - kept);
@@ -354,13 +363,25 @@ impl Recorder {
     }
 
     pub fn arm_with_layout(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, files: TakeFiles, split_mono: bool) -> Result<(), String> {
-        self.arm_impl(takes, files, split_mono, true)
+        self.arm_impl(takes, files, split_mono, true, None)
     }
 
     /// The caller has prepared the default folder and verified allocated folders already exist.
     /// If a volume disappeared in the meantime, leave the missing folder untouched.
     pub fn arm_in_existing_folders(&mut self, takes: Vec<(TrackId, Vec<usize>, PathBuf)>, files: TakeFiles, split_mono: bool) -> Result<(), String> {
-        self.arm_impl(takes, files, split_mono, false)
+        self.arm_impl(takes, files, split_mono, false, None)
+    }
+
+    /// Cap a bounded take at an exact number of input frames, independent of UI stop latency.
+    pub fn arm_bounded_in_existing_folders(
+        &mut self,
+        takes: Vec<(TrackId, Vec<usize>, PathBuf)>,
+        files: TakeFiles,
+        split_mono: bool,
+        frames: u64,
+    ) -> Result<(), String> {
+        let limit = frames.checked_mul(self.channels as u64).filter(|&limit| limit < u64::MAX).ok_or("capture length exceeds the recorder limit")?;
+        self.arm_impl(takes, files, split_mono, false, Some(limit))
     }
 
     fn arm_impl(
@@ -369,6 +390,7 @@ impl Recorder {
         files: TakeFiles,
         split_mono: bool,
         create_parent: bool,
+        sample_limit: Option<u64>,
     ) -> Result<(), String> {
         if self.writer.is_some() {
             return Err("already recording".into());
@@ -390,6 +412,7 @@ impl Recorder {
         let ring = &self.shared.ring;
         ring.tail.store(ring.head.load(Ordering::Acquire), Ordering::Release);
         *self.shared.failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.shared.remaining.store(sample_limit.unwrap_or(u64::MAX), Ordering::Relaxed);
         self.shared.armed.store(true, Ordering::Release);
         let (shared, channels) = (Arc::clone(&self.shared), self.channels);
         match std::thread::Builder::new().name("take writer".into()).spawn(move || write_takes(&shared, takes, channels)) {

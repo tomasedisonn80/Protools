@@ -130,6 +130,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.deck_servo_preroll", "Deck Servo Preroll", [], None, "{device: absolute serial device path, frames?: nonnegative integer} — get or set the deck's extra preroll", always, deck_servo_preroll),
         cmd!(noundo "setup.deck_transport_role", "Deck Transport Role", [], None, "{role?: local|remote, device?: absolute serial device path} — remote requires a device", always, deck_transport_role),
         cmd!(noundo "setup.deck_remote_arm", "Ignore Remote Deck Arming", [], None, "{ignore?: bool} — protect local record enables from remote deck ARM requests", always, deck_remote_arm),
+        cmd!(noundo "setup.deck_auto_edit", "Allow Remote Auto Edit", [], None, "{enabled?: bool} — allow bounded remote takes on locally armed tracks", always, deck_auto_edit),
         cmd!(noundo "setup.deck_channel_profile", "Deck Channel Profile", [], None, "{name, track, channel: 1..64|null} sets a mapping; {select: name|null} selects a profile; {} lists profiles", always, deck_arm::configure),
         cmd!(noundo "transport.deck_arm", "Arm Mapped Deck Channels", [], None, "{device: absolute serial device path, tracks?: [id|name], value: bool} — arm or disarm only mapped deck channels", always, deck_arm::arm),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
@@ -333,6 +334,18 @@ fn deck_remote_arm(e: &mut Engine, params: &Value) -> Result<Value> {
         e.deck.set_allow_remote_arm(!ignore);
     }
     Ok(json!({"ignore":e.deck_ignores_remote_arm()}))
+}
+
+fn deck_auto_edit(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(enabled) = p.get("enabled") {
+        let enabled = enabled.as_bool().ok_or_else(|| bad("setup.deck_auto_edit", "enabled must be true or false"))?;
+        if enabled {
+            require_online_serial(e, "setup.deck_auto_edit")?;
+        }
+        e.deck.set_allow_auto_edit(enabled);
+        e.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteAutoEdit { .. }));
+    }
+    Ok(json!({"enabled":e.deck_auto_edit_enabled(),"state":e.deck_auto_edit_status()}))
 }
 
 fn deck_device<'a>(id: &str, params: &'a Value) -> Result<&'a Path> {

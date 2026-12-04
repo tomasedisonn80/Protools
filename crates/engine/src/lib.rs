@@ -109,6 +109,10 @@ pub enum TransportRequest {
         end: Option<Samples>,
     },
     RemoteDeck(deck::RemoteAction),
+    RemoteAutoEdit {
+        range: soundcraft_time::Range,
+        policy: u64,
+    },
     PlaySelection,
     /// Send an addressed transport command to a MIDI output without moving the local transport.
     MidiMachineControl {
@@ -364,7 +368,9 @@ impl Engine {
         }
         let clock = deck::DeckClock::from(self.session());
         let available = available && !self.online_midi_clock_configured();
-        let arms = self.deck.forward_remote(available && !self.transport.recording, &mut self.transport_requests);
+        let accept_remote = available && !self.transport.recording;
+        let stopped_clock = (accept_remote && !self.transport.playing).then_some(clock);
+        let arms = self.deck.forward_remote(accept_remote, stopped_clock, &mut self.transport_requests);
         if !arms.is_empty() {
             self.apply_deck_record_enables(&arms);
         }
@@ -422,12 +428,26 @@ impl Engine {
 
     pub fn use_local_deck_transport(&mut self) {
         self.deck.follow_local();
-        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_)));
+        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_) | TransportRequest::RemoteAutoEdit { .. }));
     }
 
     pub(crate) fn take_serial_deck_offline(&mut self) {
         self.deck.take_offline();
-        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_) | TransportRequest::DeckPlay { .. }));
+        self.transport_requests.retain(|request| {
+            !matches!(request, TransportRequest::RemoteDeck(_) | TransportRequest::DeckPlay { .. } | TransportRequest::RemoteAutoEdit { .. })
+        });
+    }
+
+    pub fn deck_auto_edit_enabled(&self) -> bool {
+        self.deck.allow_auto_edit()
+    }
+
+    pub fn deck_auto_edit_status(&self) -> deck::AutoEditStatus {
+        self.deck.auto_edit_status()
+    }
+
+    pub fn deck_auto_edit_permitted(&self, policy: u64) -> bool {
+        cmd::serial_deck_online(self.session()) && !self.online_midi_clock_configured() && self.deck.permits_auto_edit(policy)
     }
 
     fn online_midi_clock_configured(&self) -> bool {
