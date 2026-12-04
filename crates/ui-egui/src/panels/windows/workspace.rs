@@ -101,12 +101,19 @@ impl WorkspaceWindows {
         self.extra.clear();
     }
 
-    fn start_preview(&mut self, id: u64, player: Option<&Player>, start: PreviewStart) {
+    fn start_preview(
+        &mut self,
+        id: u64,
+        player: Option<&Player>,
+        start: PreviewStart,
+        session: std::sync::Arc<soundcraft_model::Session>,
+        stopped_at: soundcraft_time::Samples,
+    ) {
         self.stop_previews(player);
         if let Some(player) = player.filter(|player| !player.silent) {
             let browser = if id == MAIN { Some(&mut self.main) } else { self.extra.get_mut(&id) };
             if let Some(browser) = browser {
-                browser.preview.play(player, matches!(start, PreviewStart::Automatic));
+                browser.preview.play(player, matches!(start, PreviewStart::Automatic), session, stopped_at);
             }
         }
     }
@@ -204,6 +211,7 @@ fn window_id(id: u64) -> egui::Id {
 }
 
 pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
+    let position = app.position();
     let mut host = Host {
         services: &app.services,
         player: app.player.as_ref(),
@@ -254,7 +262,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             ctx.request_repaint();
         }
         if let Some(start) = action.preview {
-            windows.start_preview(id, app.player.as_ref(), start);
+            windows.start_preview(id, app.player.as_ref(), start, app.engine.session_arc(), position);
             ctx.request_repaint();
         }
         toggle_transport |= action.transport;

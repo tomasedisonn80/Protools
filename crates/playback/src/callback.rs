@@ -914,16 +914,17 @@ impl AudioState {
     /// Fill an interleaved device buffer.
     pub(crate) fn fill(&mut self, out: &mut [f32], channels: usize) {
         self.loudness.sync_reset(self.shared.loudness_reset.load(Ordering::Relaxed));
-        self.fill_session(out, channels);
+        let scheduled = self.shared.file_preview.scheduled_downbeat();
+        let onset = self.fill_session(out, channels, scheduled);
         self.loudness.publish(&self.shared);
         if self.audition.as_mut().is_some_and(|audition| !audition.mix(&self.session, self.device_rate, out, channels)) {
             self.audition = None;
         }
-        self.shared.file_preview.mix_into(out, channels);
+        self.shared.file_preview.mix_into(out, channels, scheduled.zip(onset));
         self.shared.offline_preview.monitor(out, channels);
     }
 
-    fn fill_session(&mut self, out: &mut [f32], channels: usize) {
+    fn fill_session(&mut self, out: &mut [f32], channels: usize, scheduled: Option<Samples>) -> Option<usize> {
         let channels = channels.max(1);
         let callback_frames = out.len() / channels;
         // The speed is read once: the callback renders at the speed it keeps for the ages of
@@ -1021,13 +1022,15 @@ impl AudioState {
                 }
             }
             self.mix_scrub(out, channels);
-            return;
+            return scheduled.map(|_| 0);
         }
         let quantum = ((callback_frames as f64 * step).ceil() as usize).clamp(1, BLOCK);
         if !midi_live {
             self.drop_midi();
         }
         let protect = self.shared.noise_burst_protection.load(Ordering::Relaxed);
+        let mut pending_onset = scheduled;
+        let mut onset = None;
         for (index, frame) in out.chunks_mut(channels).enumerate() {
             while self.read >= self.pending_len as f64 {
                 self.read -= self.pending_len as f64;
@@ -1046,6 +1049,14 @@ impl AudioState {
                     break;
                 }
             }
+            if let Some(sample) = pending_onset {
+                // The project position published to the UI is the end of this rendered block.
+                let playing_at = self.pos.saturating_sub(self.pending_len as i64) as f64 + self.read;
+                if !self.playing || playing_at >= sample as f64 {
+                    onset = Some(index);
+                    pending_onset = None;
+                }
+            }
             let i0 = self.read.floor() as usize;
             let fr = (self.read - i0 as f64) as f32;
             let sounding = self.playing || monitoring;
@@ -1062,6 +1073,7 @@ impl AudioState {
             self.read += step;
         }
         self.mix_scrub(out, channels);
+        onset
     }
 
     fn mix_scrub(&self, out: &mut [f32], channels: usize) {

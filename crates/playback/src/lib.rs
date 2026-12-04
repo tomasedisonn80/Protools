@@ -684,19 +684,24 @@ impl Player {
 
     /// Play prepared Workspace audio without moving or starting the project transport.
     pub fn play_file_preview(&self, frames: Vec<[f32; 2]>) -> bool {
-        self.start_file_preview(frames, None)
+        self.start_file_preview(frames, None, None)
     }
 
     /// Repeat the complete prepared file, beginning the first pass at the waveform cue.
     pub fn loop_file_preview(&self, frames: Vec<[f32; 2]>, start: usize) -> bool {
-        self.start_file_preview(frames, Some(start))
+        self.start_file_preview(frames, Some(start), None)
     }
 
-    fn start_file_preview(&self, frames: Vec<[f32; 2]>, loop_start: Option<usize>) -> bool {
+    /// Start a tempo-matched audition from its downbeat at the specified project sample.
+    pub fn play_file_preview_on_downbeat(&self, frames: Vec<[f32; 2]>, repeat: bool, downbeat: Samples) -> bool {
+        self.start_file_preview(frames, repeat.then_some(0), Some(downbeat.max(0)))
+    }
+
+    fn start_file_preview(&self, frames: Vec<[f32; 2]>, loop_start: Option<usize>, downbeat: Option<Samples>) -> bool {
         if self.silent || frames.is_empty() {
             return false;
         }
-        self.shared.file_preview.replace(frames, loop_start);
+        self.shared.file_preview.replace(frames, loop_start, downbeat);
         true
     }
 
@@ -707,6 +712,10 @@ impl Player {
 
     pub fn file_preview_active(&self) -> bool {
         self.shared.file_preview.active()
+    }
+
+    pub fn file_preview_waiting_for_downbeat(&self) -> bool {
+        self.shared.file_preview.scheduled_downbeat().is_some()
     }
 
     /// Monitor an offline render without changing the project transport.

@@ -4,7 +4,7 @@ use super::{
     AudioFileProperties, ChannelFormat, EngineError, Path, PathBuf, Result, TRACK_PRESET_FORMAT, WorkspaceEntry, open_checked_file,
     open_workspace_preview, workspace_children,
 };
-use craft_audio::{AudioBuffer, DecodeOptions, Decoder};
+use craft_audio::{AudioBuffer, ByteSource, DecodeOptions, Decoder};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::{BufReader, Read};
@@ -414,16 +414,50 @@ fn extension(path: &Path) -> String {
 /// Decode only a bounded prefix for Workspace audition. No session sources or tracks are created.
 /// The callback can cancel between decoder blocks; compressed fallback input is bounded at open.
 pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Result<Option<AudioBuffer>> {
-    decode_workspace_audio(path, &canceled).map(|decoded| decoded.map(|(audio, _)| audio))
+    decode_workspace_audio(path, false, &canceled).map(|decoded| decoded.map(|decoded| decoded.audio))
 }
 
 /// A loop may only repeat a complete file. Normal preview can still audition its bounded prefix.
 pub fn decode_workspace_preview_loop(path: &Path, split_stereo: bool, canceled: impl Fn() -> bool) -> Result<Option<AudioBuffer>> {
-    let Some((audio, source_frames)) = decode_workspace_audio(path, &canceled)? else { return Ok(None) };
-    if source_frames != Some(audio.frames() as u64) {
+    let Some(decoded) = decode_workspace_audio(path, false, &canceled)? else { return Ok(None) };
+    if !decoded.complete() {
         return Err(EngineError::Io("This file is too long for loop preview. Turn Loop Preview off to audition its beginning.".into()));
     }
-    if split_stereo { Ok(split_preview::add_companion(path, audio, &canceled)) } else { Ok(Some(audio)) }
+    if split_stereo { Ok(split_preview::add_companion(path, decoded.audio, &canceled)) } else { Ok(Some(decoded.audio)) }
+}
+
+/// Prepare tagged WAV audio at the selected session tempo. Untagged media uses its original timing.
+pub fn decode_workspace_preview_at_tempo(
+    path: &Path,
+    split_stereo: bool,
+    looped: bool,
+    bpm: f64,
+    canceled: impl Fn() -> bool,
+) -> Result<Option<(AudioBuffer, bool)>> {
+    let Some(decoded) = decode_workspace_audio(path, true, &canceled)? else { return Ok(None) };
+    if (looped || decoded.timing.is_some()) && !decoded.complete() {
+        return Err(EngineError::Io(
+            "This file is too long for tempo-matched or repeated preview. Audition its beginning at the original tempo.".into(),
+        ));
+    }
+    let timing = decoded.timing;
+    let audio = if split_stereo { split_preview::add_companion(path, decoded.audio, &canceled) } else { Some(decoded.audio) };
+    let Some(mut audio) = audio else { return Ok(None) };
+    if let Some(timing) = timing {
+        if !crate::cmd::valid_declared_tempo(bpm) {
+            return Err(EngineError::Io("The session tempo is outside the supported audition range.".into()));
+        }
+        let beats = timing.ticks as f64 / soundcraft_time::TICKS_PER_QUARTER as f64;
+        let target = (beats * f64::from(audio.sample_rate) * 60.0 / bpm).round() as usize;
+        let ratio = target as f64 / audio.frames() as f64;
+        if target > MAX_PREVIEW_FRAMES || !(0.1..=10.0).contains(&ratio) {
+            return Err(EngineError::Io("This loop is outside the supported range for tempo-matched preview.".into()));
+        }
+        if target != audio.frames() && !canceled() {
+            audio.channels = soundcraft_dsp::offline::time_stretch(&audio.channels, ratio, audio.sample_rate as f32);
+        }
+    }
+    Ok((!canceled()).then_some((audio, timing.is_some())))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -448,7 +482,7 @@ impl WorkspaceAudioInspection {
 /// Inspect the original file using the same bounded decoder as audition. Peaks cover the
 /// preview interval. The source length is separate and can be unknown for a longer stream.
 pub fn inspect_workspace_audio(path: &Path, analyze_tempo: bool, canceled: impl Fn() -> bool) -> Result<Option<WorkspaceAudioInspection>> {
-    let Some((audio, source_frames)) = decode_workspace_audio(path, &canceled)? else { return Ok(None) };
+    let Some(DecodedAudio { audio, source_frames, .. }) = decode_workspace_audio(path, false, &canceled)? else { return Ok(None) };
     let preview_frames = audio.frames();
     let columns = preview_frames.min(WAVEFORM_COLUMNS);
     let mut waveform = vec![(0.0_f32, 0.0_f32); columns];
@@ -464,11 +498,64 @@ pub fn inspect_workspace_audio(path: &Path, analyze_tempo: bool, canceled: impl 
     Ok((!canceled()).then_some(WorkspaceAudioInspection { waveform, sample_rate: audio.sample_rate, preview_frames, source_frames, bpm }))
 }
 
-fn decode_workspace_audio(path: &Path, canceled: &impl Fn() -> bool) -> Result<Option<(AudioBuffer, Option<u64>)>> {
+struct DecodedAudio {
+    audio: AudioBuffer,
+    source_frames: Option<u64>,
+    timing: Option<super::import::LoopTiming>,
+}
+
+impl DecodedAudio {
+    fn complete(&self) -> bool {
+        self.source_frames == Some(self.audio.frames() as u64)
+    }
+}
+
+/// Read the loop descriptor from the same bounded file handle used by the decoder.
+fn workspace_loop_timing(file: &impl ByteSource, canceled: &impl Fn() -> bool) -> Option<super::import::LoopTiming> {
+    let mut header = [0; 12];
+    file.read_at(0, &mut header).ok()?;
+    let rf64 = &header[..4] == b"RF64";
+    if (&header[..4] != b"RIFF" && !rf64) || &header[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut position = 12;
+    let end = if rf64 { file.len() } else { (u64::from(u32::from_le_bytes(header[4..8].try_into().ok()?)) + 8).min(file.len()) };
+    let mut data_size = None;
+    for _ in 0..4096 {
+        if canceled() || position + 8 > end {
+            break;
+        }
+        let mut chunk = [0; 8];
+        file.read_at(position, &mut chunk).ok()?;
+        let kind = &chunk[..4];
+        let size = u64::from(u32::from_le_bytes(chunk[4..8].try_into().ok()?));
+        let size = if rf64 && kind == b"data" && size == u64::from(u32::MAX) { data_size? } else { size };
+        let body = position + 8;
+        let tail = body.checked_add(size)?;
+        if tail > end {
+            return None;
+        }
+        if kind == b"acid" && size >= 24 {
+            let mut descriptor = [0; 24];
+            file.read_at(body, &mut descriptor).ok()?;
+            return super::import::wave_loop_descriptor(&descriptor);
+        }
+        if rf64 && kind == b"ds64" && size >= 16 {
+            let mut bytes = [0; 8];
+            file.read_at(body + 8, &mut bytes).ok()?;
+            data_size = Some(u64::from_le_bytes(bytes));
+        }
+        position = tail + (size & 1);
+    }
+    None
+}
+
+fn decode_workspace_audio(path: &Path, inspect_loop: bool, canceled: &impl Fn() -> bool) -> Result<Option<DecodedAudio>> {
     if canceled() {
         return Ok(None);
     }
     let file = open_workspace_preview(path)?;
+    let timing = inspect_loop.then(|| workspace_loop_timing(&file, canceled)).flatten();
     let ext = path.extension().and_then(std::ffi::OsStr::to_str);
     let failed = |error: craft_audio::AudioError| EngineError::Io(format!("{}: {error}", path.display()));
     let mut decoder = Decoder::open(file, ext, &DecodeOptions::default()).map_err(failed)?;
@@ -510,7 +597,7 @@ fn decode_workspace_audio(path: &Path, canceled: &impl Fn() -> bool) -> Result<O
     if audio.frames() == 0 {
         return Err(EngineError::Io(format!("{}: no audio to preview", path.display())));
     }
-    Ok(Some((audio, source_frames)))
+    Ok(Some(DecodedAudio { audio, source_frames, timing }))
 }
 
 #[cfg(test)]
