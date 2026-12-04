@@ -112,7 +112,7 @@ mod tests {
         h.get_by_label("Renderer Return Mix").click_accesskit();
         h.run_steps(3);
         assert_eq!(renderer_monitor::bus(h.state().engine.session()).map(|bus| bus.id), Some(feed));
-        h.get_by_label("Bounce Monitor Feed…").click();
+        h.get_by_role_and_label(egui::Role::Button, "Bounce Monitor Feed…").click_accesskit();
         h.run_steps(3);
         assert!(matches!(h.state().dialogs.open, Some(crate::dialogs::Dialog::Bounce { source: Some(bus), .. }) if bus == feed));
     }
