@@ -2888,3 +2888,5 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 edit	Matching Alternate Takes	匹配的备用演奏
 edit	Replace with Matching Alternate Take	替换为匹配的备用演奏
 edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
+	Pad Output	打击垫输出
+	Main Kit	鼓组主输出
