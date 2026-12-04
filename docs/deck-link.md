@@ -42,19 +42,35 @@ Use `transport.deck_play` with `device` and `leader` set to `cursor` or `deck`.
 The cursor role accepts an optional `at` position. Poll `transport.deck_status`
 to observe the handshake on the running transport host.
 
+## Rehearse a layback
+
+Select an edit range and enter comma-separated **Deck monitor channels** such
+as `1, 3`. Select **Rehearse selected range**. Both transports move to the
+start using the playback handshake. The deck monitors only the chosen inputs
+until the exclusive end of the range and then stops monitoring. The local
+transport plays the same bounded interval. The rehearsal preserves the edit
+range and does not arm channels or record. Unaligned bounds are moved inward
+to full timecode frames.
+
+Use `transport.deck_rehearse` with `device`, `channels` (an array of channel
+numbers from 1 through 64), and optional `start` and `end` positions. Omit the
+bounds to use the edit selection. The command reports the aligned bounds and
+selected channels.
+
 ## Wire protocol
 
 This protocol defines a SoundCraft deck adapter or emulator. A bridge for
 another deck protocol must translate these messages. Use a dedicated serial
 device with raw ASCII, 38,400 baud, 8 data bits, no parity, one stop bit and no
 flow control. Configure both ends for the same timecode rate. Each line ends
-with one line feed and occupies at most 32 bytes including its terminator.
+with one line feed. Replies occupy at most 32 bytes including their terminator.
 
 | Direction | Line | Meaning |
 | --- | --- | --- |
 | Controller → deck | `CUE HH:MM:SS:FF` | Move to the full-frame position within the current timecode day. Use a semicolon before frames at a drop-frame rate. |
 | Controller → deck | `WHERE` | Report the current stopped position using the same acknowledgment and position replies as cue. |
 | Controller → deck | `PLAY` | Start playback from the confirmed stopped frame and reply `ACK` on acceptance or `REJECT`. |
+| Controller → deck | `REHEARSE HH:MM:SS:FF MASK` | Monitor the chosen input channels from the confirmed stopped frame up to the exclusive end label. The 16-digit hexadecimal mask has channel 1 at its least significant bit. Reply `ACK` on acceptance or `REJECT`. The deck stops monitoring at the bound and leaves its recorded medium unchanged. |
 | Deck → controller | `ACK` | The deck accepted the target. |
 | Deck → controller | `POSITION HH:MM:SS:FF` | The actual position after the cue. It may differ from the target. |
 | Deck → controller | `REJECT` | The deck refused the cue or failed to reach a reportable position. This can replace either reply. |

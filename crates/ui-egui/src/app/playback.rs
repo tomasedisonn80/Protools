@@ -159,13 +159,14 @@ impl SoundApp {
         // A pass interrupted by Preview, Suspend, or record policy may bypass the usual writer exit.
         self.coalesce_completed_trim();
         let stop_at = self.engine.transport.position;
+        let rehearsing = std::mem::take(&mut self.deck_rehearsal);
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
         let (follow_insertion, after_playback) = {
             let s = self.engine.session();
             (s.edit.insertion_follows_playback, s.edit.scrolling == "after_playback")
         };
-        if follow_insertion {
+        if follow_insertion && !rehearsing {
             let pos = self.engine.transport.position;
             self.engine.session_mut().edit.selection = Range::point(pos);
         }
@@ -1281,7 +1282,7 @@ impl SoundApp {
     }
 
     pub(crate) fn automation_recording_allowed(&self) -> bool {
-        self.ui.enable_automation_in_record || !self.engine.transport.recording
+        !self.deck_rehearsal && (self.ui.enable_automation_in_record || !self.engine.transport.recording)
     }
 
     pub(crate) fn live_automation_writes_allowed(&self) -> bool {
@@ -2111,6 +2112,7 @@ impl SoundApp {
                 TransportRequest::ResetSession => {
                     self.video.reset_presentation();
                     self.waiting_for_midi_note = false;
+                    self.deck_rehearsal = false;
                     if let Some(p) = &self.player {
                         p.stop();
                         p.reset_loudness();
@@ -2171,6 +2173,9 @@ impl SoundApp {
                         self.play_with_record_lock();
                     }
                 }
+                TransportRequest::Record if self.deck_rehearsal => {
+                    self.ui.status = crate::localization::text("Recording is unavailable during a deck rehearsal").into();
+                }
                 TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::Locate(at) => {
                     self.video.break_presentation_span();
@@ -2190,9 +2195,10 @@ impl SoundApp {
                     }
                     self.engine.transport.position = at;
                 }
-                TransportRequest::DeckPlay(at) => {
+                TransportRequest::DeckPlay { from, end } => {
                     if !self.is_playing() && !self.engine.transport.recording && !self.waiting_for_midi_note {
-                        self.start_play(at, None, None);
+                        self.deck_rehearsal = end.is_some();
+                        self.start_play(from, end, None);
                     }
                 }
                 TransportRequest::PlaySelection => {
@@ -2284,6 +2290,9 @@ impl SoundApp {
             }
             self.engine.transport.position = *pos;
             if let Some(end) = end.filter(|&end| *pos >= end) {
+                if self.deck_rehearsal {
+                    self.engine.transport.position = end;
+                }
                 self.video.finish_presentation_span(end);
                 self.stop_play();
             }
@@ -2300,6 +2309,30 @@ impl SoundApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounded_deck_rehearsal_preserves_the_edit_and_blocks_recording() {
+        let mut e = crate::Engine::default();
+        let selection = Range::new(48_000, 53_760);
+        e.session_mut().edit.selection = selection;
+        e.session_mut().edit.insertion_follows_playback = true;
+        let mut app = SoundApp::new(e, None, crate::Services::default());
+        app.engine.transport_requests.push(TransportRequest::DeckPlay { from: selection.start, end: Some(selection.end) });
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert!(!app.live_automation_writes_allowed());
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(!app.engine.transport.recording);
+        assert!(app.ui.status.contains("rehearsal"));
+
+        app.handle_transport(1.0);
+        assert!(!app.is_playing());
+        assert!(!app.engine.transport.recording);
+        assert_eq!(app.engine.transport.position, selection.end);
+        assert_eq!(app.engine.session().edit.selection, selection);
+        assert!(app.live_automation_writes_allowed());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn finish_fixture_midi_recording(

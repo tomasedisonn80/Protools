@@ -104,7 +104,10 @@ pub enum TransportRequest {
     Record,
     Locate(Samples),
     /// Start only after the external deck has acknowledged following local alignment.
-    DeckPlay(Samples),
+    DeckPlay {
+        from: Samples,
+        end: Option<Samples>,
+    },
     PlaySelection,
     Pause,
     HalfSpeed,
@@ -355,7 +358,7 @@ impl Engine {
                 self.session_mut().edit.playhead = at;
                 self.transport_requests.push(TransportRequest::Locate(at));
             }
-            Some(Advance::Play { at, .. }) => self.transport_requests.push(TransportRequest::DeckPlay(at)),
+            Some(Advance::Play { at, end, .. }) => self.transport_requests.push(TransportRequest::DeckPlay { from: at, end }),
             _ => {}
         }
         self.deck.starting() || !self.transport_requests.is_empty()
@@ -366,7 +369,7 @@ impl Engine {
     }
 
     pub fn deck_transport_pending(&self) -> bool {
-        self.deck.starting() || self.transport_requests.iter().any(|request| matches!(request, TransportRequest::DeckPlay(_)))
+        self.deck.starting() || self.transport_requests.iter().any(|request| matches!(request, TransportRequest::DeckPlay { .. }))
     }
 
     fn online_midi_clock_configured(&self) -> bool {

@@ -149,11 +149,98 @@ fn deck_playback_honors_both_leaders_and_waits_for_both_acknowledgments() {
         assert!(engine.transport_requests.is_empty());
 
         reply.send("ACK\n".into()).unwrap();
-        wait_for_host_request(&mut engine, TransportRequest::DeckPlay(at));
+        wait_for_host_request(&mut engine, TransportRequest::DeckPlay { from: at, end: None });
         assert_eq!(engine.execute("transport.deck_status", &json!({})).unwrap(), json!({"state":"playing","position":position}));
         assert!(!engine.transport.recording);
         drop(emulator.join().unwrap());
     }
+}
+
+#[test]
+fn deck_rehearsal_monitors_only_selected_channels_for_the_bounded_range_without_recording() {
+    let (device, master, _slave) = terminals();
+    let (out, commands) = mpsc::sync_channel(2);
+    let deck = thread::spawn(move || {
+        let mut serial = BufReader::new(master);
+        let mut line = String::new();
+        serial.read_line(&mut line).unwrap();
+        out.send(line).unwrap();
+        serial.get_mut().write_all(b"ACK\nPOSITION 00:00:03:00\n").unwrap();
+        let mut line = String::new();
+        serial.read_line(&mut line).unwrap();
+        let fields: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(&fields[..2], &["REHEARSE", "00:00:03:04"]);
+        let mask = u64::from_str_radix(fields[2], 16).unwrap();
+        out.send(line).unwrap();
+        serial.get_mut().write_all(b"ACK\n").unwrap();
+
+        // The emulated deck's monitor consumes four original input frames. Its
+        // independent recording medium is separate from monitor routing.
+        let medium = vec![vec![21, 22, 23]; 6];
+        let inputs = [[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12], [13, 14, 15]];
+        let monitor: Vec<Vec<_>> = inputs[..4]
+            .iter()
+            .map(|frame| frame.iter().enumerate().filter(|(ch, _)| mask & (1 << ch) != 0).map(|(_, &sample)| sample).collect())
+            .collect();
+        (medium, monitor, serial)
+    });
+    let mut engine = Engine::default();
+    engine.session_mut().frame_rate = FrameRate::Fps25;
+    engine.session_mut().timecode_start = 48_000;
+    let selection = Range::new(96_000, 103_680);
+    engine.session_mut().edit.selection = selection;
+    engine.transport.position = 48_000;
+    assert!(engine.execute("transport.deck_rehearse", &json!({"device":device,"channels":[]})).is_err());
+    let start = engine.execute("transport.deck_rehearse", &json!({"device":device,"channels":[3,1]})).unwrap();
+    assert_eq!(start, json!({"state":"synchronizing","start":"00:00:03:00","end":"00:00:03:04","channels":[1,3]}));
+    assert_eq!(commands.recv_timeout(Duration::from_secs(10)).unwrap(), "CUE 00:00:03:00\n");
+    wait_for_host_request(&mut engine, TransportRequest::Locate(96_000));
+    engine.transport.position = 96_000;
+    engine.advance_deck_transport(true);
+    assert_eq!(commands.recv_timeout(Duration::from_secs(10)).unwrap(), "REHEARSE 00:00:03:04 0000000000000005\n");
+    wait_for_host_request(&mut engine, TransportRequest::DeckPlay { from: 96_000, end: Some(103_680) });
+    assert_eq!(engine.session().edit.selection, selection);
+    assert!(!engine.transport.recording);
+    let (medium, monitor, _serial) = deck.join().unwrap();
+    assert_eq!(medium, vec![vec![21, 22, 23]; 6]);
+    assert_eq!(monitor, vec![vec![1, 3], vec![4, 6], vec![7, 9], vec![10, 12]]);
+}
+
+#[test]
+fn a_cancelled_deck_exchange_retires_before_the_port_can_be_reused() {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let (device, master, _slave) = terminals();
+    let (out, commands) = mpsc::sync_channel(1);
+    let (reply, respond) = mpsc::sync_channel(1);
+    let emulator = thread::spawn(move || {
+        let mut deck = BufReader::new(master);
+        let mut command = String::new();
+        deck.read_line(&mut command).unwrap();
+        out.send(command).unwrap();
+        respond.recv_timeout(Duration::from_secs(10)).unwrap();
+        deck.get_mut().write_all(b"ACK\nPOSITION 00:00:04:00\n").unwrap();
+        deck
+    });
+    let mut engine = Engine::default();
+    engine.session_mut().frame_rate = FrameRate::Fps25;
+    engine.execute("transport.deck_play", &json!({"device":device,"leader":"deck"})).unwrap();
+    assert_eq!(commands.recv_timeout(Duration::from_secs(10)).unwrap(), "WHERE\n");
+    engine.cancel_deck_transport();
+    assert!(engine.execute("transport.deck_locate", &json!({"device":device,"at":96_000})).is_err());
+
+    reply.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while engine.deck_transport_pending() {
+        engine.advance_deck_transport(true);
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(engine.transport_requests.is_empty());
+    let serial = emulator.join().unwrap();
+    assert!(serial.buffer().is_empty());
+    let mut wait = [PollFd::new(serial.get_ref(), PollFlags::IN)];
+    assert_eq!(poll(&mut wait, Some(&Timespec { tv_sec: 0, tv_nsec: 10_000_000 })).unwrap(), 0);
 }
 
 fn wait_for_host_request(engine: &mut Engine, expected: TransportRequest) {

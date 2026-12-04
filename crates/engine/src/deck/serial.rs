@@ -1,4 +1,4 @@
-use super::{DeckFailure, DeckStatus, playback::WorkerEvent};
+use super::{DeckFailure, DeckStatus, Rehearsal, playback::WorkerEvent};
 use crate::io::{SerialDevice, open_deck_serial};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{self, ControlModes, OptionalActions, QueueSelector, Termios};
@@ -20,7 +20,7 @@ pub(super) fn cue(path: &Path, requested: String, rate: FrameRate) -> DeckStatus
     }
 }
 
-pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, events: &SyncSender<WorkerEvent>) {
+pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsal: Option<&Rehearsal>, events: &SyncSender<WorkerEvent>) {
     let mut acknowledged = false;
     let mut exchange = || -> Result<(), DeckFailure> {
         let mut port = Connection::open(path)?;
@@ -34,7 +34,11 @@ pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, events: 
             mpsc::RecvTimeoutError::Timeout => DeckFailure::Timeout,
             mpsc::RecvTimeoutError::Disconnected => DeckFailure::TransportChanged,
         })?;
-        port.send("PLAY\n")?;
+        if let Some(plan) = rehearsal {
+            port.send(&format!("REHEARSE {} {:016X}\n", plan.end, plan.channels))?;
+        } else {
+            port.send("PLAY\n")?;
+        }
         port.acknowledge()
     };
     let event = match exchange() {

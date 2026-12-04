@@ -73,6 +73,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.deck_locate", "Cue External Deck", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion", always, deck_locate),
         cmd!(noundo "transport.deck_preroll", "Cue Deck Before Edit", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion and applies local and deck preroll", always, deck_preroll),
         cmd!(noundo "transport.deck_play", "Synchronize Deck Playback", [], None, "{device: absolute serial device path, leader: cursor|deck, at?: cursor position}", always, deck_play),
+        cmd!(noundo "transport.deck_rehearse", "Rehearse External Layback", [], None, "{device: absolute serial device path, channels: [1..64], start?: position, end?: position} — defaults to the selected edit range", always, deck_rehearse),
         cmd!(noundo "transport.deck_status", "External Deck Status", [], None, "{}", always, |e, _| Ok(json!(e.deck_status()))),
         cmd!(noundo "setup.deck_servo_preroll", "Deck Servo Preroll", [], None, "{device: absolute serial device path, frames?: nonnegative integer} — get or set the deck's extra preroll", always, deck_servo_preroll),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
@@ -190,9 +191,7 @@ fn deck_play(e: &mut Engine, params: &Value) -> Result<Value> {
     use crate::deck::{DeckClock, Leader};
     const ID: &str = "transport.deck_play";
     let device = deck_device(ID, params)?;
-    if e.transport.playing || e.transport.recording || e.online_midi_clock_configured() {
-        return Err(bad(ID, "stop the local transport and turn off online MIDI Timecode before synchronizing deck playback"));
-    }
+    require_stopped_deck_host(e, ID)?;
     let s = e.session();
     let clock = DeckClock::from(s);
     let (leader, target) = match params.get("leader").and_then(Value::as_str) {
@@ -204,8 +203,43 @@ fn deck_play(e: &mut Engine, params: &Value) -> Result<Value> {
         Some("deck") if params.get("at").is_none() => (Leader::Deck, None),
         _ => return Err(bad(ID, "choose cursor with an optional position, or deck with its own position")),
     };
-    e.deck.start(device.to_owned(), leader, target, clock)?;
+    e.deck.start(device.to_owned(), leader, target, clock, None)?;
     Ok(json!({"state":"synchronizing", "leader":leader}))
+}
+
+fn deck_rehearse(e: &mut Engine, params: &Value) -> Result<Value> {
+    use crate::deck::{DeckClock, Leader, Rehearsal};
+    const ID: &str = "transport.deck_rehearse";
+    let device = deck_device(ID, params)?;
+    require_stopped_deck_host(e, ID)?;
+    let channels = rehearsal_channels(params).ok_or_else(|| bad(ID, "select at least one deck channel from 1 to 64"))?;
+    let s = e.session();
+    let clock = DeckClock::from(s);
+    let start = position_param(e, ID, params, "start")?.unwrap_or(s.edit.selection.start);
+    let end = position_param(e, ID, params, "end")?.unwrap_or(s.edit.selection.end);
+    let error = || bad(ID, "choose a rehearsal range containing at least one full frame within the local timeline");
+    let (start, start_at) = clock.rehearsal_boundary(start, true).ok_or_else(error)?;
+    let (end, end_at) = clock.rehearsal_boundary(end, false).filter(|(_, at)| *at > start_at).ok_or_else(error)?;
+    let plan = Rehearsal { end: end.clone(), end_at, channels };
+    let channel_numbers = plan.channel_numbers();
+    e.deck.start(device.to_owned(), Leader::Cursor, Some(start.clone()), clock, Some(plan))?;
+    Ok(json!({"state":"synchronizing","start":start,"end":end,"channels":channel_numbers}))
+}
+
+fn rehearsal_channels(params: &Value) -> Option<u64> {
+    let channels = params.get("channels")?.as_array()?;
+    let mask = channels.iter().try_fold(0, |mask, channel| {
+        let channel = channel.as_u64().filter(|channel| (1..=64).contains(channel))?;
+        Some(mask | (1u64 << (channel - 1)))
+    })?;
+    (mask != 0).then_some(mask)
+}
+
+fn require_stopped_deck_host(e: &Engine, id: &str) -> Result<()> {
+    if e.transport.playing || e.transport.recording || e.online_midi_clock_configured() {
+        return Err(bad(id, "stop the local transport and turn off online MIDI Timecode before starting deck playback"));
+    }
+    Ok(())
 }
 
 fn deck_servo_preroll(e: &mut Engine, params: &Value) -> Result<Value> {

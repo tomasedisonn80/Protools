@@ -9,9 +9,9 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 mod playback;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
 mod serial;
-use playback::ActivePlayback;
 pub use playback::Leader;
-pub(crate) use playback::{Advance, DeckClock};
+use playback::{ActivePlayback, WorkerEvent};
+pub(crate) use playback::{Advance, DeckClock, Rehearsal};
 
 pub const SUPPORTED: bool = cfg!(any(target_os = "linux", target_os = "macos", target_os = "freebsd"));
 
@@ -37,6 +37,11 @@ pub enum DeckStatus {
     },
     Playing {
         position: String,
+    },
+    RehearsalAccepted {
+        position: String,
+        end: String,
+        channels: Vec<u8>,
     },
     Failed {
         requested: String,
@@ -83,6 +88,7 @@ pub(crate) struct DeckControl {
     reply: Option<Receiver<DeckStatus>>,
     servo_preroll: BTreeMap<PathBuf, u32>,
     playback: Option<ActivePlayback>,
+    retiring: Option<Receiver<WorkerEvent>>,
 }
 
 impl DeckControl {
@@ -99,6 +105,7 @@ impl DeckControl {
     }
 
     pub(crate) fn status(&mut self) -> &DeckStatus {
+        self.poll_retiring();
         if let Some(reply) = &self.reply {
             match reply.try_recv() {
                 Ok(status) => {
@@ -117,24 +124,37 @@ impl DeckControl {
         &self.status
     }
 
-    pub(crate) fn start(&mut self, device: PathBuf, leader: Leader, target: Option<String>, clock: DeckClock) -> crate::Result<()> {
+    pub(crate) fn start(
+        &mut self,
+        device: PathBuf,
+        leader: Leader,
+        target: Option<String>,
+        clock: DeckClock,
+        rehearsal: Option<Rehearsal>,
+    ) -> crate::Result<()> {
         self.check_idle()?;
-        self.playback = Some(ActivePlayback::start(device, target, clock)?);
+        self.playback = Some(ActivePlayback::start(device, target, clock, rehearsal)?);
         self.status = DeckStatus::Synchronizing { leader };
         Ok(())
     }
 
     pub(crate) fn drive(&mut self, clock: DeckClock, local: crate::TransportStatus, available: bool) -> Option<Advance> {
+        self.poll_retiring();
         let mut playback = self.playback.take()?;
         let next = playback.advance(clock, local, available);
         match &next {
             Some(Advance::Locate { position, .. }) => self.status = DeckStatus::Aligned { position: position.clone() },
             Some(Advance::Play { position, .. }) => {
-                self.status = DeckStatus::Playing { position: position.clone() };
+                self.status = if let Some(plan) = &playback.rehearsal {
+                    DeckStatus::RehearsalAccepted { position: position.clone(), end: plan.end.clone(), channels: plan.channel_numbers() }
+                } else {
+                    DeckStatus::Playing { position: position.clone() }
+                };
                 return next;
             }
             Some(Advance::Failed(reason)) => {
                 self.status = playback.failure(*reason);
+                self.retiring = Some(playback.into_events());
                 return None;
             }
             None => {}
@@ -146,11 +166,27 @@ impl DeckControl {
     pub(crate) fn cancel_playback(&mut self) {
         if let Some(playback) = self.playback.take() {
             self.status = playback.failure(DeckFailure::TransportChanged);
+            self.retiring = Some(playback.into_events());
         }
     }
 
     pub(crate) fn starting(&self) -> bool {
-        self.playback.is_some()
+        self.playback.is_some() || self.retiring.is_some()
+    }
+
+    fn poll_retiring(&mut self) {
+        if let Some(events) = &self.retiring {
+            loop {
+                match events.try_recv() {
+                    Ok(event) => drop(event), // Drop any unreleased permission to start playback.
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        self.retiring = None;
+                        break;
+                    }
+                }
+            }
+        }
     }
 
     fn check_idle(&mut self) -> crate::Result<()> {
