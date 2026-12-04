@@ -4,6 +4,8 @@ use serde::Serialize;
 use soundcraft_model::Session;
 use soundcraft_time::{FrameRate, MAX_POSITION, SampleRate, Samples, Timecode};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 
 #[derive(Clone, Copy, Serialize)]
@@ -51,6 +53,14 @@ impl DeckClock {
         let at = label.to_samples(self.rate, self.sample_rate).checked_sub(self.origin)?;
         (0..=MAX_POSITION).contains(&at).then_some(at)
     }
+
+    pub(super) fn remote_sample_at(self, position: &str) -> Option<Samples> {
+        let label = Timecode::parse(position).ok()?;
+        if label.negative || label.hours >= 24 || Timecode::from_frames(label.to_frames(self.rate), self.rate).format(self.rate) != position {
+            return None;
+        }
+        self.sample_at(position)
+    }
 }
 
 #[derive(Clone)]
@@ -85,6 +95,7 @@ enum Phase {
 
 pub(super) struct ActivePlayback {
     events: Receiver<WorkerEvent>,
+    enabled: Arc<AtomicBool>,
     target: Option<String>,
     clock: DeckClock,
     acknowledged: bool,
@@ -102,15 +113,17 @@ impl ActivePlayback {
             let (send, events) = std::sync::mpsc::sync_channel(2);
             let request = target.clone();
             let worker_rehearsal = rehearsal.clone();
+            let enabled = Arc::new(AtomicBool::new(true));
+            let worker_enabled = Arc::clone(&enabled);
             std::thread::Builder::new()
                 .name("deck-playback".into())
                 .spawn(move || {
                     file_access::confine(scope.as_ref(), || {
-                        super::serial::start(&device, request.as_deref(), clock.rate, worker_rehearsal.as_ref(), &send);
+                        super::serial::start(&device, request.as_deref(), clock.rate, worker_rehearsal.as_ref(), &worker_enabled, &send);
                     });
                 })
                 .map_err(|err| crate::EngineError::Io(err.to_string()))?;
-            Ok(Self { events, target, clock, acknowledged: false, phase: Phase::Acquire, rehearsal })
+            Ok(Self { events, enabled, target, clock, acknowledged: false, phase: Phase::Acquire, rehearsal })
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "freebsd")))]
         {
@@ -170,6 +183,7 @@ impl ActivePlayback {
     }
 
     pub(super) fn into_events(self) -> Receiver<WorkerEvent> {
+        self.enabled.store(false, Ordering::Release);
         self.events
     }
 }

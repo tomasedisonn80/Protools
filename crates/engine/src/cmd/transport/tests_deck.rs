@@ -81,6 +81,34 @@ fn serial_deck_cue_requires_ack_and_reports_the_returned_position_without_record
 }
 
 #[test]
+fn taking_either_external_machine_offline_leaves_the_other_available() {
+    let mut engine = Engine::default();
+    engine.session_mut().frame_rate = FrameRate::Fps25;
+    let deck = DeckEmulator::replying("ACK\nPOSITION 00:00:01:00\n");
+    engine.execute("setup.midi_machine_control_output", &json!({"destination":"Deck MIDI bus","device_id":19})).unwrap();
+    assert_eq!(engine.execute("setup.external_machine_endpoints", &json!({"serial":false})).unwrap(), json!({"serial":false,"mmc":true}));
+    assert!(engine.execute("transport.deck_locate", &json!({"device":deck.device,"at":48_000})).is_err());
+    assert!(deck.command.recv_timeout(Duration::from_millis(35)).is_err());
+    engine.execute("transport.mmc_send", &json!({"action":"play"})).unwrap();
+    let [TransportRequest::MidiMachineControl { destination, device, play }] = engine.transport_requests.as_slice() else {
+        panic!("the enabled MMC machine must receive Play");
+    };
+    assert_eq!((destination.as_str(), *device, *play), ("Deck MIDI bus", 19, true));
+
+    assert_eq!(engine.execute("setup.external_machine_endpoints", &json!({"serial":true,"mmc":false})).unwrap(), json!({"serial":true,"mmc":false}));
+    assert!(engine.transport_requests.is_empty(), "a newly disabled endpoint discards an undelivered command");
+    assert!(engine.execute("transport.mmc_send", &json!({"action":"stop"})).is_err());
+    engine.execute("transport.deck_locate", &json!({"device":deck.device,"at":48_000})).unwrap();
+    assert_eq!(deck.verify(&mut engine, "CUE 00:00:01:00\n")["position"], "00:00:01:00");
+    assert!(engine.transport_requests.is_empty());
+
+    engine.execute("setup.external_machine_endpoints", &json!({"mmc":true})).unwrap();
+    let resumed = engine.execute("transport.mmc_send", &json!({"action":"stop"})).unwrap();
+    assert_eq!(resumed["destination"], "Deck MIDI bus");
+    assert_eq!(resumed["device_id"], 19);
+}
+
+#[test]
 fn deck_servo_preroll_adds_to_local_preroll_without_moving_edit_boundaries() {
     let mut engine = Engine::default();
     engine.session_mut().frame_rate = FrameRate::Fps25;
@@ -352,6 +380,56 @@ fn deck_channel_profile_arms_only_requested_mapped_channels_and_never_records() 
         assert!(!engine.session().track(track).unwrap().mixer.record_arm);
     }
     drop(emulator.join().unwrap());
+}
+
+#[test]
+fn protected_remote_deck_arm_requests_leave_local_record_enables_available() {
+    use crate::deck::RemoteAction;
+    use soundcraft_model::{ChannelFormat, TrackKind};
+    let (device, master, _slave) = terminals();
+    let mut deck = BufReader::new(master);
+    let mut engine = Engine::default();
+    let a = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Voice"));
+    let b = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Tone"));
+    let c = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Local only"));
+    for (track, channel) in [(a, 2), (b, 9)] {
+        engine.execute("setup.deck_channel_profile", &json!({"name":"Input profile","track":track,"channel":channel})).unwrap();
+    }
+    engine.execute("setup.deck_channel_profile", &json!({"select":"Input profile"})).unwrap();
+    engine.execute("setup.deck_transport_role", &json!({"role":"remote","device":device})).unwrap();
+    assert_eq!(read_wire(&mut deck), "FOLLOW\n");
+    assert_eq!(engine.execute("setup.deck_remote_arm", &json!({})).unwrap(), json!({"ignore":true}));
+    deck.get_mut().write_all(b"ACK\n").unwrap();
+    for track in [b, c] {
+        engine.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
+    }
+    let original = engine.transport;
+    let states = |e: &Engine| [a, b, c].map(|track| e.session().track(track).unwrap().mixer.record_arm);
+    // STOP is an explicit wire barrier. It is drained by the fixture's stopped host.
+    // Every ARM request must produce no independently queued transport action.
+    let mut request = |engine: &mut Engine, command: &[u8]| {
+        deck.get_mut().write_all(command).unwrap();
+        deck.get_mut().write_all(b"STOP\n").unwrap();
+        wait_for_host_request(engine, TransportRequest::RemoteDeck(RemoteAction::Stop));
+        assert_eq!(engine.transport, original);
+    };
+    request(&mut engine, b"ARM 1 8000000000000002\n");
+    assert_eq!(states(&engine), [false, true, true]);
+
+    engine.execute("setup.deck_remote_arm", &json!({"ignore":false})).unwrap();
+    request(&mut engine, b"ARM 1 8000000000000002\n");
+    assert_eq!(states(&engine), [true, true, true]);
+    request(&mut engine, b"ARM 0 0000000000000100\n");
+    assert_eq!(states(&engine), [true, false, true]);
+    engine.execute("mix.record_arm", &json!({"track":a,"value":false})).unwrap();
+    assert_eq!(states(&engine), [false, false, true]);
+
+    engine.execute("setup.deck_remote_arm", &json!({"ignore":true})).unwrap();
+    request(&mut engine, b"ARM 1 0000000000000100\n");
+    assert_eq!(states(&engine), [false, false, true]);
+    assert!(!engine.transport.recording);
+    engine.use_local_deck_transport();
+    assert_eq!(read_wire(&mut deck), "UNFOLLOW\n");
 }
 
 fn read_wire(deck: &mut BufReader<File>) -> String {

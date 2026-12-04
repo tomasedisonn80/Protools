@@ -84,7 +84,7 @@ fn separate_drum_pad_assignments_render_only_their_own_samples_after_reopen() {
     let _ = harness.get_by_label("Mono tone");
     let assignments: Vec<_> = drum_samples(harness.state().engine.session().track(track).unwrap().instrument.as_ref().unwrap()).collect();
     assert_eq!(assignments.iter().map(|(layer, _)| layer.note).collect::<Vec<_>>(), [36, 38]);
-    assert_ne!(assignments[0].1, assignments[1].1);
+    assert_ne!(assignments[0].1.source, assignments[1].1.source);
     let path = root.join("Kit.scraft");
     harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
     std::fs::remove_file(stereo).unwrap();
@@ -148,7 +148,7 @@ fn pad_velocity_layer_switches_on_the_exact_boundary_after_reopen() {
     let velvet = hit(session, 36, 0);
     assert!(velvet.iter().flatten().all(|&sample| sample == 0.0));
     let soft_source = drum_samples(session.track(track).unwrap().instrument.as_ref().unwrap())
-        .find_map(|(layer, id)| (layer.minimum_velocity == 1).then_some(id))
+        .find_map(|(layer, sample)| (layer.minimum_velocity == 1).then_some(sample.source))
         .unwrap();
 
     assert!(reopened.execute("mix.drum_pad_load", &json!({"track": track, "note": 36, "minimum_velocity": 128, "source": soft_source})).is_err());
@@ -157,5 +157,222 @@ fn pad_velocity_layer_switches_on_the_exact_boundary_after_reopen() {
     assert!(amplitude(&hit(reopened.session(), 36, 65)[0], 440.0) > 0.04);
     reopened.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(hit(reopened.session(), 36, 65), hard);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn one_drum_hit_sums_both_sample_slots_with_their_own_gains_after_reopen() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-pad-stack").unwrap();
+    let low = root.join("Low body.wav");
+    let high = root.join("High attack.wav");
+    wav(&low, &[(440.0, 0.6)]);
+    wav(&high, &[(1_270.0, 0.6), (770.0, 0.6)]);
+    let (mut harness, track) = kit([low.clone(), high.clone()]);
+    harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Sample Slot").set_value_accesskit(2.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+    harness.run_steps(2);
+    let _ = harness.get_by_label("High attack");
+    harness.get_by_role_and_label(Role::SpinButton, "Sample Gain (%)").set_value_accesskit(50.0);
+    harness.run_steps(2);
+
+    let path = root.join("Stacked kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    for file in [low, high] {
+        std::fs::remove_file(file).unwrap();
+    }
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track": track, "value": true})).unwrap();
+    let stack = hit(reopened.session(), 36, 110);
+    for (channel, high_frequency) in stack.iter().zip([1_270.0, 770.0]) {
+        let low = amplitude(channel, 440.0);
+        let high = amplitude(channel, high_frequency);
+        assert!(low > 0.08 && high > 0.04);
+        assert!((high / low - 0.5).abs() < 0.03, "slot 2 is half gain");
+    }
+    reopened.execute("mix.drum_pad_clear", &json!({"track": track, "note": 36, "slot": 2})).unwrap();
+    let body = hit(reopened.session(), 36, 110);
+    assert!((amplitude(&body[0], 440.0) - amplitude(&stack[0], 440.0)).abs() < 0.003);
+    assert!(amplitude(&body[0], 1_270.0) < 0.003);
+    reopened.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(hit(reopened.session(), 36, 110), stack);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn round_robin_repeats_slot_order_and_restarts_after_mixer_reset() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-round-robin").unwrap();
+    let files = [root.join("First.wav"), root.join("Second.wav"), root.join("Third.wav")];
+    let frequencies = [440.0, 770.0, 1_270.0];
+    for (file, frequency) in files.iter().zip(frequencies) {
+        wav(file, &[(frequency, 0.7)]);
+    }
+    let (mut harness, track) = kit(files.clone());
+    for slot in 1..=3 {
+        harness.get_by_role_and_label(Role::SpinButton, "Sample Slot").set_value_accesskit(f64::from(slot));
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Button, "Load Pad Sample…").click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Round Robin").click();
+    harness.run_steps(2);
+    let path = root.join("Cycling kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    for path in files {
+        std::fs::remove_file(path).unwrap();
+    }
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    reopened.execute("mix.record_arm", &json!({"track": track, "value": true})).unwrap();
+    let session = reopened.session();
+
+    let mut mix = MixEngine::new(48_000.0, 8_192);
+    mix.monitor_only = true;
+    let mut pcm = vec![vec![0.0; 8_192]; 2];
+    let cycle_hit = |mix: &mut MixEngine, pcm: &mut [Vec<f32>], expected: usize| {
+        mix.midi.extend([
+            LiveMidi { offset: 37, port: 0, status: 0x90, data1: 36, data2: 110 },
+            LiveMidi { offset: 512, port: 0, status: 0x80, data1: 36, data2: 0 },
+        ]);
+        mix.render(session, 0, 8_192, pcm);
+        mix.midi.clear();
+        assert!(pcm[0][..37].iter().all(|&sample| sample == 0.0));
+        for (slot, frequency) in frequencies.into_iter().enumerate() {
+            let level = amplitude(&pcm[0][..4_096], frequency);
+            if slot == expected {
+                assert!(level > 0.1, "slot {slot}: {level}");
+            } else {
+                assert!(level < 0.003, "unselected slot {slot}: {level}");
+            }
+        }
+    };
+    for index in [0, 1, 2, 0] {
+        cycle_hit(&mut mix, &mut pcm, index);
+    }
+    mix.reset();
+    cycle_hit(&mut mix, &mut pcm, 0);
+    cycle_hit(&mut mix, &mut pcm, 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Create two short, original PCM pulses, one per output channel, for exact onset measurement.
+fn pattern_kit(root: &Path) -> (Harness<'static, SoundApp>, TrackId) {
+    let (mut harness, track) = kit([]);
+    for (note, channel) in [(36, 0), (38, 1)] {
+        let path = root.join(format!("Pulse {note}.wav"));
+        let mut channels = vec![vec![0.0; 32]; 2];
+        channels[channel][..8].fill(0.75);
+        let buffer = AudioBuffer { sample_rate: 48_000, channels };
+        let options = EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int16);
+        std::fs::write(&path, craft_audio::encode(&buffer, &options).unwrap()).unwrap();
+        harness.state_mut().engine.execute("mix.drum_pad_load", &json!({"track":track,"note":note,"path":path})).unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+    harness.run_steps(2);
+    harness.get_by_label("Step Sequencer").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Add Pattern Lane").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::SpinButton, "Pattern MIDI Note").set_value_accesskit(38.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Add Pattern Lane").click();
+    harness.run_steps(2);
+    (harness, track)
+}
+
+fn pattern_onsets(mix: &mut MixEngine, session: &Session, start: i64, end: i64, block: usize) -> [Vec<i64>; 2] {
+    let mut output = vec![vec![0.0; block]; 2];
+    let mut onsets = [Vec::new(), Vec::new()];
+    let mut sounding = [false; 2];
+    let mut position = start;
+    while position < end {
+        let count = block.min((end - position) as usize);
+        mix.render(session, position, count, &mut output);
+        for (channel, pcm) in output.iter().enumerate() {
+            for (offset, &sample) in pcm[..count].iter().enumerate() {
+                let active = sample.abs() > 0.05;
+                if active && !sounding[channel] {
+                    onsets[channel].push(position + offset as i64);
+                }
+                sounding[channel] = active;
+            }
+        }
+        position += count as i64;
+    }
+    onsets
+}
+
+#[test]
+fn drum_step_pattern_uses_host_positions_across_block_sizes_stop_and_locate() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-step-pattern").unwrap();
+    let (mut harness, _) = pattern_kit(&root);
+    for (step, note) in [(1, 36), (4, 36), (3, 38), (5, 38)] {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    harness.state_mut().engine.session_mut().tempo.set_tempo(0, 123.0).unwrap();
+    let path = root.join("Step kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    let session = reopened.session();
+
+    let sample = |step| (f64::from(step) * 48_000.0 * 60.0 / (123.0 * 4.0)).round() as i64;
+    let end = sample(19);
+    let expected = [[0, 3, 16], [2, 4, 18]].map(|steps| steps.into_iter().map(sample).collect::<Vec<_>>());
+    for block in [127, 1_021] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        assert_eq!(pattern_onsets(&mut mix, session, 0, end, block), expected);
+        mix.reset();
+        mix.monitor_only = true;
+        assert_eq!(pattern_onsets(&mut mix, session, sample(3) - 11, sample(4) + 8, block), [Vec::<i64>::new(), Vec::<i64>::new()]);
+        mix.monitor_only = false;
+        let start = sample(3) + 13;
+        assert_eq!(pattern_onsets(&mut mix, session, start, sample(5), block), [Vec::<i64>::new(), vec![sample(4)]]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn coprime_drum_lane_cycles_realign_without_restarting_at_bars_or_tempo_changes() {
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-lane-cycles").unwrap();
+    let (mut harness, _) = pattern_kit(&root);
+    for (note, length) in [(36, 5), (38, 7)] {
+        harness.get_by_role_and_label(Role::SpinButton, &format!("Cycle Length for Pad {note}")).set_value_accesskit(f64::from(length));
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::Button, &format!("Step 1 for Pad {note}")).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    let tempo = &mut harness.state_mut().engine.session_mut().tempo;
+    tempo.set_tempo(0, 110.0).unwrap();
+    tempo.set_tempo(TICKS_PER_QUARTER / 8 * 23, 135.0).unwrap();
+    let path = root.join("Coprime kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    let session = reopened.session();
+
+    let sample = |step: f64| {
+        let before = step.min(11.5) * 48_000.0 * 60.0 / (110.0 * 4.0);
+        let after = (step - 11.5).max(0.0) * 48_000.0 * 60.0 / (135.0 * 4.0);
+        (before + after).round() as i64
+    };
+    let expected = [5, 7].map(|length| (0..=35).step_by(length).map(|step| sample(f64::from(step))).collect::<Vec<_>>());
+    for block in [193, 997] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        assert_eq!(pattern_onsets(&mut mix, session, 0, sample(36.0), block), expected);
+        mix.reset();
+        let common = vec![sample(35.0)];
+        assert_eq!(pattern_onsets(&mut mix, session, sample(34.25), sample(36.0), block), [common.clone(), common]);
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

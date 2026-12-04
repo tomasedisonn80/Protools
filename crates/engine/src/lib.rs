@@ -109,6 +109,10 @@ pub enum TransportRequest {
         end: Option<Samples>,
     },
     RemoteDeck(deck::RemoteAction),
+    RemoteAutoEdit {
+        range: soundcraft_time::Range,
+        policy: u64,
+    },
     PlaySelection,
     /// Send an addressed transport command to a MIDI output without moving the local transport.
     MidiMachineControl {
@@ -290,6 +294,7 @@ impl Engine {
     pub fn new(mut session: Session) -> Self {
         install_panic_hook();
         no_input::upgrade_legacy_inputs(&mut session);
+        soundcraft_model::header_selection::initialize(&mut session.edit);
         let doc = Arc::new(session);
         Engine {
             saved: Arc::clone(&doc),
@@ -358,9 +363,17 @@ impl Engine {
     /// Advance a pending play handshake using the transport's last applied position.
     pub fn advance_deck_transport(&mut self, available: bool) -> bool {
         use deck::Advance;
+        if !cmd::serial_deck_online(self.session()) {
+            self.take_serial_deck_offline();
+        }
         let clock = deck::DeckClock::from(self.session());
         let available = available && !self.online_midi_clock_configured();
-        self.deck.forward_remote(available && !self.transport.recording, &mut self.transport_requests);
+        let accept_remote = available && !self.transport.recording;
+        let stopped_clock = (accept_remote && !self.transport.playing).then_some(clock);
+        let arms = self.deck.forward_remote(accept_remote, stopped_clock, &mut self.transport_requests);
+        if !arms.is_empty() {
+            self.apply_deck_record_enables(&arms);
+        }
         match self.deck.drive(clock, self.transport, available) {
             Some(Advance::Locate { at, .. }) => {
                 self.session_mut().edit.playhead = at;
@@ -388,9 +401,53 @@ impl Engine {
         self.deck.remote_connected()
     }
 
+    pub fn deck_ignores_remote_arm(&self) -> bool {
+        !self.deck.allow_remote_arm()
+    }
+
+    fn apply_deck_record_enables(&mut self, arms: &[deck::RemoteArm]) {
+        let profiles = deck::DeckChannelProfiles::from_session(self.session());
+        let Some(map) = profiles.selected.as_ref().and_then(|name| profiles.profiles.get(name)) else { return };
+        let changes: Vec<_> = map
+            .iter()
+            .filter_map(|(&id, &channel)| {
+                let track = self.session().track(id)?;
+                let armed = arms.iter().rev().find(|arm| arm.targets(channel))?.armed;
+                (track.mixer.record_arm != armed).then_some((id, armed))
+            })
+            .collect();
+        if !changes.is_empty() {
+            let session = self.runtime_session_mut();
+            for (id, armed) in changes {
+                if let Some(track) = session.track_mut(id) {
+                    track.mixer.record_arm = armed;
+                }
+            }
+        }
+    }
+
     pub fn use_local_deck_transport(&mut self) {
         self.deck.follow_local();
-        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_)));
+        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_) | TransportRequest::RemoteAutoEdit { .. }));
+    }
+
+    pub(crate) fn take_serial_deck_offline(&mut self) {
+        self.deck.take_offline();
+        self.transport_requests.retain(|request| {
+            !matches!(request, TransportRequest::RemoteDeck(_) | TransportRequest::DeckPlay { .. } | TransportRequest::RemoteAutoEdit { .. })
+        });
+    }
+
+    pub fn deck_auto_edit_enabled(&self) -> bool {
+        self.deck.allow_auto_edit()
+    }
+
+    pub fn deck_auto_edit_status(&self) -> deck::AutoEditStatus {
+        self.deck.auto_edit_status()
+    }
+
+    pub fn deck_auto_edit_permitted(&self, policy: u64) -> bool {
+        cmd::serial_deck_online(self.session()) && !self.online_midi_clock_configured() && self.deck.permits_auto_edit(policy)
     }
 
     fn online_midi_clock_configured(&self) -> bool {
@@ -429,6 +486,7 @@ impl Engine {
         self.cancel_deck_transport();
         self.use_local_deck_transport();
         no_input::upgrade_legacy_inputs(&mut s);
+        soundcraft_model::header_selection::initialize(&mut s.edit);
         self.transport = TransportStatus { position: s.edit.selection.start.max(0), ..TransportStatus::default() };
         self.transport_requests.clear();
         self.transport_requests.push(TransportRequest::ResetSession);
@@ -770,6 +828,11 @@ impl Engine {
         if self.messages.len() > 100 {
             self.messages.remove(0);
         }
+    }
+
+    /// Track headers selected for mixer and whole-track commands, in session order.
+    pub fn header_tracks(&self) -> Vec<TrackId> {
+        soundcraft_model::header_selection::tracks(self.session())
     }
 
     /// Tracks targeted by an edit: the selected tracks, or all tracks with playlists if none.

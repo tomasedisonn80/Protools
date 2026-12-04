@@ -72,12 +72,7 @@ fn resolve_clip(s: &mut Session, clip: &mut Clip, timing: Timing) -> Result<()> 
     let length_key = format!("clip.len0.{}", clip.id.0);
     match timing {
         Timing::Keep => {
-            keep_timing(s, clip)?;
-            if let Some(bpm) = declared_clip_tempo(s, clip.id) {
-                let ratio = s.edit.value(&elastic_key(clip.id, "ratio"), 1.0) * clip.stretch;
-                let rendered_bpm = bpm / ratio;
-                store_declaration(s, clip.id, Some(rendered_bpm).filter(|value| valid_declared_tempo(*value)));
-            }
+            return keep_timing(s, clip, COMMAND);
         }
         Timing::Revert => {
             restore_timing(s, clip, &length_key)?;
@@ -90,13 +85,26 @@ fn resolve_clip(s: &mut Session, clip: &mut Clip, timing: Timing) -> Result<()> 
     Ok(())
 }
 
-fn keep_timing(s: &mut Session, clip: &mut Clip) -> Result<()> {
+pub(in crate::cmd) fn keep_timing(s: &mut Session, clip: &mut Clip, command: &str) -> Result<()> {
+    bake_live_timing(s, clip, command)?;
+    if let Some(bpm) = declared_clip_tempo(s, clip.id) {
+        let ratio = s.edit.value(&elastic_key(clip.id, "ratio"), 1.0) * clip.stretch;
+        let rendered_bpm = bpm / ratio;
+        store_declaration(s, clip.id, Some(rendered_bpm).filter(|value| valid_declared_tempo(*value)));
+    }
+    clip.stretch = 1.0;
+    forget_rendered_warp(s, clip.id);
+    s.edit.values.remove(&format!("clip.len0.{}", clip.id.0));
+    Ok(())
+}
+
+fn bake_live_timing(s: &mut Session, clip: &mut Clip, command: &str) -> Result<()> {
     let ClipContent::Audio { source, offset } = clip.content else { return Ok(()) };
-    let audio = s.pool.get(source).ok_or_else(|| bad(COMMAND, format!("audio for `{}` is unavailable", clip.name)))?;
+    let audio = s.pool.get(source).ok_or_else(|| bad(command, format!("audio for `{}` is unavailable", clip.name)))?;
     if clip.stretch == 1.0 {
         return Ok(());
     }
-    io::refuse_longer(s, COMMAND, &clip.name, "keep Elastic timing", clip.length, io::render_limit(audio.buffer.channels.len()))?;
+    io::refuse_longer(s, command, &clip.name, "keep Elastic timing", clip.length, io::render_limit(audio.buffer.channels.len()))?;
     let channels = audio.buffer.channels.iter().map(|source| soundcraft_mix::render_clip_source_channel(source, clip, offset)).collect();
     let pcm = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels };
     clip.content = ClipContent::Audio { source: io::add_source(s, &format!("{}-Timing", clip.name), pcm, None, FileFormat::Wav), offset: 0 };

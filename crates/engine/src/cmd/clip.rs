@@ -7,6 +7,7 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 
 pub(super) mod loop_fades;
+pub(super) mod loop_resize;
 pub(super) mod midi_render;
 mod rename_batch;
 
@@ -88,6 +89,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{clips?, count?: n, length?: samples, fill?: bool, crossfade_ms?, crossfade_shape?}: count includes the original; length and fill end exactly at the requested boundary; crossfade_ms enables audio crossfades between iterations",
             has_selection,
             loop_clips
+        ),
+        cmd!(
+            "clip.resize_loop",
+            "Resize Clip Loop",
+            [],
+            None,
+            "{clip, edge: start|end, to: position} — trim or extend a repeated loop from its outer edge",
+            always,
+            loop_resize::resize
         ),
         cmd!("clip.rename", "Rename...", ["Clip"], Some("Cmd+Alt+Shift+R"), "{clip?, name}", has_selection, rename),
         cmd!(
@@ -556,6 +566,7 @@ fn loop_clips(e: &mut Engine, p: &Value) -> Result<Value> {
                 src.loop_id = Some(lid);
             }
             c.loop_id = Some(lid);
+            loop_resize::remember(s, &c, fade)?;
         }
         let faded = fade.map(|fade| fade.sources(s, &c, reps, last)).transpose()?.unwrap_or_default();
         let mut copies = Vec::new();

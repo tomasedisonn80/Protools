@@ -1,4 +1,12 @@
-use super::{ChannelFormat, MAX_CHANNELS, PanLaw, Speaker, SpeakerPos, SurroundPan, SurroundParams, db_to_gain, gains};
+use super::{ChannelFormat, MAX_CHANNELS, PanLaw, Session, Speaker, SpeakerPos, SurroundPan, SurroundParams, db_to_gain, gains};
+
+use soundcraft_model::object_presentation::{ObjectPresentation, SpeakerZone};
+use soundcraft_model::spatial_cluster::{Orbit, SpatialCluster};
+use soundcraft_model::surround_divergence::SurroundDivergence;
+use soundcraft_model::surround_path::{Mode as PathMode, SurroundPath};
+use soundcraft_time::{Samples, TICKS_PER_QUARTER};
+
+mod divergence;
 
 /// Per-block routing gains: `m[src][dst]`.
 pub(crate) type Matrix = [[f32; MAX_CHANNELS]; MAX_CHANNELS];
@@ -7,6 +15,10 @@ pub(crate) type Matrix = [[f32; MAX_CHANNELS]; MAX_CHANNELS];
 pub(crate) struct PanSpec<'a> {
     pub(crate) stereo: [f32; 2],
     pub(crate) surround: Option<&'a SurroundPan>,
+    pub(crate) spatial: Option<&'a SpatialCluster>,
+    pub(crate) object: Option<ObjectPresentation>,
+    pub(crate) path: Option<SurroundPath>,
+    pub(crate) divergence: Option<SurroundDivergence>,
 }
 
 pub(crate) fn identity_matrix(n: usize) -> Matrix {
@@ -42,6 +54,21 @@ fn layout_of(fmt: ChannelFormat, out: &mut [SpeakerPos; MAX_CHANNELS]) -> usize 
         *o = SpeakerPos { az: s.azimuth(), el: s.elevation(), lfe: s.is_lfe() };
     }
     sp.len().min(MAX_CHANNELS)
+}
+
+fn limit_zone(layout: &mut [SpeakerPos], format: ChannelFormat, object: Option<ObjectPresentation>) {
+    if let Some(object) = object {
+        for (pos, speaker) in layout.iter_mut().zip(format.speakers()) {
+            pos.lfe |= !object.zone.allows(*speaker);
+        }
+    }
+}
+
+fn spread_object(mut pan: SurroundPan, object: Option<ObjectPresentation>) -> SurroundPan {
+    if let Some(object) = object {
+        pan.divergence = object.divergence(pan.divergence);
+    }
+    pan
 }
 
 fn surround_params(sp: &SurroundPan, dx: f32) -> SurroundParams {
@@ -84,6 +111,11 @@ pub(crate) fn build_matrix(src_fmt: ChannelFormat, ns: usize, dst_fmt: ChannelFo
     let src_amb = src_fmt.is_ambisonic() && ns >= 4;
     if nd == 2 && !dst_fmt.is_ambisonic() {
         return stereo_dest(&link, src_amb);
+    }
+    if let Some(cluster) = pan.spatial.filter(|_| src_fmt.speakers().len() == ns && !src_amb && !dst_fmt.is_ambisonic())
+        && dst_fmt.speakers().len() == nd
+    {
+        return spatial_dest(&link, cluster);
     }
     if ns > 2 && src_fmt == dst_fmt && ns == nd {
         return identity_matrix(ns);
@@ -195,13 +227,60 @@ fn ambisonic_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
 fn surround_into_layout(m: &mut Matrix, l: &Link<'_>, layout: &[SpeakerPos], sp: &SurroundPan) {
     let (ns, nd) = (l.ns, l.nd);
     let mut g = [0.0f32; MAX_CHANNELS];
+    let sp = spread_object(*sp, l.pan.object);
+    let path = l.pan.path.filter(|_| SurroundPath::supports(l.dst_fmt));
     for s in 0..ns {
-        soundcraft_dsp::pan::surround_gains(layout, &surround_params(sp, spread_dx(ns, s)), &mut g);
+        let dx = spread_dx(ns, s);
+        let position = surround_params(&sp, dx);
+        g.fill(0.0);
+        if !path.is_some_and(|path| path.mode == PathMode::Discrete && path_gains(layout, path, position, dx, &mut g)) {
+            let mut position = position;
+            if let Some(path) = path.filter(|path| path.mode == PathMode::Interpolate) {
+                position.x = (path.horizontal(position.y) + dx).clamp(-1.0, 1.0);
+            }
+            soundcraft_dsp::pan::surround_gains(layout, &position, &mut g);
+            if let Some(settings) = l.pan.divergence.filter(|_| SurroundPath::supports(l.dst_fmt)) {
+                divergence::apply(layout, position, settings, &mut g);
+            }
+        }
         for (d, gd) in g.iter().enumerate().take(nd) {
             add_gain(m, s, d, *gd);
         }
     }
-    add_lfe(m, l.dst_fmt, nd, ns, sp.lfe_db);
+    if l.pan.object.is_none_or(|object| object.zone == SpeakerZone::All) {
+        add_lfe(m, l.dst_fmt, nd, ns, sp.lfe_db);
+    }
+}
+
+fn path_gains(layout: &[SpeakerPos], path: SurroundPath, position: SurroundParams, dx: f32, gains: &mut [f32; MAX_CHANNELS]) -> bool {
+    let closest = |front: bool, x: f32| {
+        let y = if front { 1.0 } else { -1.0 };
+        let azimuth = soundcraft_dsp::pan::puck_azimuth(layout, (x + dx).clamp(-1.0, 1.0), y);
+        let elevation = position.z * 90.0;
+        let distance = |speaker: &SpeakerPos| {
+            let az = (speaker.az - azimuth + 180.0).rem_euclid(360.0) - 180.0;
+            let el = speaker.el - elevation;
+            az * az + el * el
+        };
+        layout
+            .iter()
+            .enumerate()
+            .filter(|(_, speaker)| !speaker.lfe && if front { speaker.az.abs() < 90.0 } else { speaker.az.abs() > 90.0 })
+            .min_by(|(_, a), (_, b)| distance(a).total_cmp(&distance(b)))
+            .map(|(index, _)| index)
+    };
+    let front = closest(true, path.front);
+    let rear = closest(false, path.rear);
+    match (front, rear) {
+        (Some(front), Some(rear)) => {
+            let share = SurroundPath::front_share(position.y);
+            gains[front] = share.sqrt();
+            gains[rear] = (1.0 - share).sqrt();
+        }
+        (Some(index), None) | (None, Some(index)) => gains[index] = 1.0,
+        (None, None) => return false,
+    }
+    true
 }
 
 pub(crate) fn add_lfe(m: &mut Matrix, format: ChannelFormat, destinations: usize, sources: usize, db: f32) {
@@ -216,6 +295,34 @@ pub(crate) fn add_lfe(m: &mut Matrix, format: ChannelFormat, destinations: usize
     }
 }
 
+fn spatial_dest(link: &Link<'_>, cluster: &SpatialCluster) -> Matrix {
+    let mut matrix = [[0.0; MAX_CHANNELS]; MAX_CHANNELS];
+    let mut speakers = [SpeakerPos::default(); MAX_CHANNELS];
+    let count = layout_of(link.dst_fmt, &mut speakers);
+    limit_zone(&mut speakers[..count], link.dst_fmt, link.pan.object);
+    let speakers = &speakers[..count];
+    let full_zone = link.pan.object.is_none_or(|object| object.zone == SpeakerZone::All);
+    let lfe = full_zone.then(|| link.dst_fmt.speakers().iter().position(|speaker| speaker.is_lfe())).flatten();
+    let base = spread_object(link.pan.surround.copied().unwrap_or_default(), link.pan.object);
+    for (source, (speaker, row)) in link.src_fmt.speakers().iter().zip(&mut matrix).enumerate() {
+        if !speaker.is_lfe()
+            && let Some([x, y, z]) = cluster.position(source)
+        {
+            let p = surround_params(&SurroundPan { x, y, z, ..base }, 0.0);
+            soundcraft_dsp::pan::surround_gains(speakers, &p, row);
+        }
+    }
+    if let Some(channel) = lfe {
+        add_lfe(&mut matrix, link.dst_fmt, link.nd, link.ns, base.lfe_db);
+        for (index, speaker) in link.src_fmt.speakers().iter().enumerate() {
+            if speaker.is_lfe() {
+                matrix[index][channel] = 1.0;
+            }
+        }
+    }
+    matrix
+}
+
 /// Routing into a speaker layout other than stereo or ambisonic.
 fn layout_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
     let mut m = [[0.0f32; MAX_CHANNELS]; MAX_CHANNELS];
@@ -223,6 +330,7 @@ fn layout_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
     let src_sp = l.src_fmt.speakers();
     let mut layout = [SpeakerPos::default(); MAX_CHANNELS];
     let nl = layout_of(l.dst_fmt, &mut layout);
+    limit_zone(&mut layout[..nl], l.dst_fmt, l.pan.object);
     let layout = layout.get(..nl).unwrap_or(&[]);
     let dst_sp = l.dst_fmt.speakers();
     if dst_sp.len() != nd {
@@ -279,6 +387,99 @@ fn layout_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
         _ => return identity_matrix(ns.min(nd)),
     }
     m
+}
+
+/// Replace the selected share of each discrete side speaker with a power-matched phantom image.
+pub(crate) fn side_mix(matrix: &mut Matrix, format: ChannelFormat, percent: f32, zone: Option<SpeakerZone>) {
+    let speakers = format.speakers();
+    let discrete = percent * 0.01;
+    for side in [Speaker::Lss, Speaker::Rss] {
+        let Some(index) = speakers.iter().position(|speaker| *speaker == side) else { continue };
+        let angle = side.azimuth();
+        let mut layout = [SpeakerPos::default(); MAX_CHANNELS];
+        let count = layout_of(format, &mut layout);
+        for (channel, speaker) in layout.iter_mut().zip(speakers) {
+            channel.lfe |= matches!(speaker, Speaker::Lss | Speaker::Rss)
+                || speaker.is_height()
+                || speaker.azimuth().signum() != angle.signum()
+                || zone.is_some_and(|zone| !zone.allows(*speaker));
+        }
+        let mut phantom = [0.0; MAX_CHANNELS];
+        soundcraft_dsp::pan::direction_gains(&layout[..count], angle, 0.0, &mut phantom);
+        if phantom.iter().all(|gain| *gain == 0.0) {
+            continue;
+        }
+        for row in matrix.iter_mut() {
+            let gain = row[index];
+            if gain == 0.0 {
+                continue;
+            }
+            row[index] = gain * discrete.sqrt();
+            let power = gain * gain * (1.0 - discrete);
+            for (destination, phantom) in row.iter_mut().zip(phantom).filter(|(_, phantom)| *phantom != 0.0) {
+                *destination = (destination.mul_add(*destination, power * phantom * phantom)).sqrt();
+            }
+        }
+    }
+}
+
+/// Smoothly interpolate gain matrices on a fixed timeline grid so host block size and seeks agree.
+pub(crate) fn apply_orbit(
+    source: &[Vec<f32>],
+    destination: &mut [Vec<f32>],
+    session: &Session,
+    (position, span): (Samples, std::ops::Range<usize>),
+    cluster: &SpatialCluster,
+    matrix_at: impl Fn(&SpatialCluster) -> Matrix,
+) {
+    const STRIDE: Samples = 128;
+    let mut start = span.start;
+    let mut cluster = *cluster;
+    let authored_angle = cluster.angle;
+    let first = position.saturating_add(start as Samples);
+    let mut left = first.saturating_sub(first.rem_euclid(STRIDE));
+    cluster.angle = authored_angle + orbit_phase(session, cluster.orbit, left) * 360.0;
+    let mut a = matrix_at(&cluster);
+    while start < span.end {
+        let right = left.saturating_add(STRIDE);
+        let at = position.saturating_add(start as Samples);
+        let offset = at.saturating_sub(left).clamp(0, STRIDE - 1);
+        let end = span.end.min(start + (STRIDE - offset) as usize);
+        cluster.angle = authored_angle + orbit_phase(session, cluster.orbit, right) * 360.0;
+        let b = matrix_at(&cluster);
+        for (d, output) in destination.iter_mut().enumerate().take(MAX_CHANNELS) {
+            let Some(out) = output.get_mut(start..end) else { continue };
+            for (s, input) in source.iter().enumerate().take(MAX_CHANNELS) {
+                let (gain, after) = (a[s][d], b[s][d]);
+                if (gain != 0.0 || after != 0.0)
+                    && let Some(input) = input.get(start..end)
+                {
+                    let slope = (after - gain) / STRIDE as f32;
+                    for (i, (out, sample)) in out.iter_mut().zip(input).enumerate() {
+                        *out += sample * (gain + slope * (offset as usize + i) as f32);
+                    }
+                }
+            }
+        }
+        a = b;
+        left = right;
+        start = end;
+    }
+}
+
+fn orbit_phase(session: &Session, orbit: Orbit, at: Samples) -> f32 {
+    let map = &session.tempo;
+    let ticks = map.samples_to_ticks_f(at, session.sample_rate);
+    match orbit {
+        Orbit::Stationary => 0.0,
+        Orbit::Quarter => (ticks.rem_euclid(TICKS_PER_QUARTER as f64) / TICKS_PER_QUARTER as f64) as f32,
+        Orbit::Bar => {
+            let bar = map.bar_beat_at_tick(ticks.floor() as i64).bar;
+            let start = map.bar_start_tick(bar);
+            let end = map.bar_start_tick(bar.saturating_add(1));
+            ((ticks - start as f64) / end.saturating_sub(start).max(1) as f64).clamp(0.0, 1.0) as f32
+        }
+    }
 }
 
 /// `dst[d] += Σ_s src[s] × gain × m[s][d]` for every destination channel (no allocation).

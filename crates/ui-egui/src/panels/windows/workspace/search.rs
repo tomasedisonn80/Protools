@@ -3,8 +3,9 @@ use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
 use soundcraft_engine::io::{
     WorkspaceAudioFilter, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceSearchFilters, WorkspaceTextMatch, search_track_presets,
-    search_workspace_catalog, search_workspace_media,
+    search_workspace_catalog, search_workspace_library, search_workspace_media,
 };
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +31,8 @@ pub(crate) struct WorkspaceSearch {
     pub(super) sample_rate: String,
     pub(super) index: WorkspaceIndexing,
     pub(super) catalog: bool,
+    pub(super) library: bool,
+    library_roots: Option<BTreeSet<PathBuf>>,
     refresh_catalog_at: Option<Instant>,
     pub(super) metadata: MetadataFilters,
     generation: u64,
@@ -44,6 +47,7 @@ struct Request {
     text_match: WorkspaceTextMatch,
     presets: bool,
     catalog: bool,
+    library: Option<BTreeSet<PathBuf>>,
     audio: WorkspaceAudioFilter,
     metadata: Vec<WorkspaceMetadataCriterion>,
     cache: Option<PathBuf>,
@@ -65,6 +69,15 @@ impl Drop for Worker {
 impl WorkspaceSearch {
     pub(super) fn requested(&self) -> bool {
         !self.query.trim().is_empty() || !self.presets && (self.stereo_only || !self.sample_rate.trim().is_empty() || self.metadata.active())
+    }
+
+    pub(super) fn set_library_roots(&mut self, roots: &BTreeSet<PathBuf>) -> bool {
+        let desired = self.library.then_some(roots);
+        if self.library_roots.as_ref() == desired {
+            return false;
+        }
+        self.library_roots = desired.cloned();
+        true
     }
 
     pub(crate) fn set_preset_mode(&mut self, presets: bool) {
@@ -124,6 +137,7 @@ impl WorkspaceSearch {
             text_match: self.text_match,
             presets: self.presets,
             catalog,
+            library: self.library_roots.clone(),
             audio: WorkspaceAudioFilter { channels: self.stereo_only.then_some(2), sample_rate },
             metadata: self.metadata.criteria(),
             cache: cache.map(Path::to_owned),
@@ -145,6 +159,8 @@ impl WorkspaceSearch {
     pub(super) fn clear(&mut self) {
         self.index.clear();
         self.catalog = false;
+        self.library = false;
+        self.library_roots = None;
         self.metadata = MetadataFilters::default();
         if !self.query.is_empty() || !self.root.is_empty() || self.stereo_only || !self.sample_rate.is_empty() {
             self.cancel();
@@ -174,7 +190,7 @@ impl WorkspaceSearch {
 }
 
 fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { generation, folder, query, text_match, presets, catalog, audio, metadata, cache, roots } = request;
+    let Request { generation, folder, query, text_match, presets, catalog, library, audio, metadata, cache, roots } = request;
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (tx, result) = channel();
@@ -184,6 +200,8 @@ fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker>
             let filters = WorkspaceSearchFilters { mode: text_match, audio, metadata: &metadata };
             let result = if presets {
                 search_track_presets(&folder, &query, canceled)
+            } else if let Some(library) = library {
+                search_workspace_library(&library, &query, filters, canceled)
             } else if let Some(cache) = cache.as_deref().filter(|_| catalog) {
                 search_workspace_catalog(cache, &query, filters, canceled)
             } else {

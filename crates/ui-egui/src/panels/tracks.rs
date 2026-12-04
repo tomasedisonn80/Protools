@@ -212,7 +212,7 @@ fn draw_track_row(app: &mut SoundApp, ui: &mut Ui, row: &TrackRow, order: &[Trac
         crate::edit_window::click_track(app, row.id, ui.input(|i| i.modifiers), |s, track| list_depth(s, track).is_some());
     }
     let session = app.engine.session_arc();
-    if let Some(track) = session.track(row.id).filter(|track| track.playlists.len() > 1 || (row.selected && session.edit.selected_tracks.len() > 1)) {
+    if let Some(track) = session.track(row.id).filter(|track| track.playlists.len() > 1 || (row.selected && app.engine.header_tracks().len() > 1)) {
         resp.context_menu(|ui| {
             crate::edit_window::batch_rename_track_item(app, ui, row.id);
             if track.playlists.len() > 1 {
@@ -328,7 +328,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
                     name: track.name.clone(),
                     shown: !track.hidden,
                     color: track.color,
-                    selected: s.edit.selected_tracks.contains(&track.id),
+                    selected: soundcraft_model::header_selection::contains(&s.edit, track.id),
                     depth: list_depth(s, track)?,
                     folder_open: track.is_folder().then_some(track.folder_open),
                 })
@@ -353,7 +353,7 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
     let filter = group_filter_menu(ui, group_header);
     let focus_button = group_keyboard_button(ui, group_header);
     let s = app.engine.session();
-    let selected = s.edit.selected_tracks.iter().copied().collect();
+    let selected = soundcraft_model::header_selection::tracks(s).into_iter().collect();
     let groups: Vec<_> = s
         .groups
         .iter()
@@ -385,11 +385,11 @@ pub fn tracks_and_groups(app: &mut SoundApp, ui: &mut Ui) {
             let members: Vec<u64> =
                 app.engine.session().groups.iter().find(|g| g.id.0 == id).map(|g| g.members.iter().map(|m| m.0).collect()).unwrap_or_default();
             if resp.double_clicked() {
-                let _ = app.run("edit.select", json!({"tracks": members, "exact": true}));
+                let _ = app.run("track.select_headers", json!({"tracks": members, "exact": true}));
             }
             resp.context_menu(|ui| {
                 if ui.button(crate::localization::text("Select Tracks in Group")).clicked() {
-                    let _ = app.run("edit.select", json!({"tracks": members, "exact": true}));
+                    let _ = app.run("track.select_headers", json!({"tracks": members, "exact": true}));
                     ui.close();
                 }
                 if ui.add_enabled(!members.is_empty(), egui::Button::new(crate::localization::text("Show Only Group Tracks"))).clicked() {

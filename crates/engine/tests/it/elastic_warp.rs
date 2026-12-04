@@ -338,3 +338,98 @@ fn exterior_attenuation_is_applied_before_resampling_and_leaves_fixed_audio_inta
     assert!(engine.undo());
     assert_eq!(engine.session(), before.as_ref());
 }
+
+#[test]
+fn moving_live_elastic_audio_adapts_to_rendered_mode_then_keeps_standalone_pcm() {
+    let mut session = Session { bit_depth: BitDepthSetting::Float32, ..Default::default() };
+    let rate = session.sample_rate.hz();
+    let duration = 7200;
+    let offset = 123;
+    let channels: Vec<Vec<f32>> =
+        [0.6_f32, -0.3].map(|gain| (0..offset + duration + 300).map(|frame| (frame as f32 * 0.089).sin() * gain).collect()).into();
+    let source = io::add_source(
+        &mut session,
+        "Synthetic stereo tone",
+        craft_audio::AudioBuffer { sample_rate: rate, channels: channels.clone() },
+        None,
+        FileFormat::Wav,
+    );
+    let [live, rendered, ordinary] =
+        ["Live", "Rendered", "Ordinary"].map(|name| session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name)));
+    session.track_mut(live).unwrap().elastic = Some("varispeed".into());
+    session.track_mut(rendered).unwrap().elastic = Some("monophonic".into());
+    let mut clip = Clip::audio(session.new_clip_id(), "Transfer tone", source, offset as i64, 4200, duration as i64);
+    clip.gain_env = vec![(0, -1.0), (5900, -2.0)];
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(&mut session, live, clip.clone());
+    let mut engine = Engine::new(session);
+    engine.execute("clip.conform_to_tempo", &json!({"clip": id, "source_bpm": 180})).unwrap();
+    let live_document = engine.session_arc();
+    let active = live_document.find_clip(id).unwrap().1;
+    assert_eq!(active.stretch, 1.5);
+    let span = active.range();
+    let live_pcm = pcm(&engine, live, span.start, span.end);
+
+    engine.execute("edit.move_clips", &json!({"clip": id, "track": rendered})).unwrap();
+    let on_rendered = engine.session_arc();
+    let (track, adapted) = on_rendered.find_clip(id).unwrap();
+    assert_eq!(track, rendered);
+    assert_eq!(adapted.range(), span);
+    assert_eq!(adapted.gain_env, clip.gain_env);
+    assert_eq!(adapted.stretch, 1.0);
+    let input = channels.iter().map(|c| c[offset..offset + duration].to_vec()).collect::<Vec<_>>();
+    let expected = soundcraft_dsp::offline::stretch_monophonic(&input, 1.5, rate as f32);
+    let wet = adapted.source().unwrap();
+    assert_ne!(wet, source);
+    assert_eq!(on_rendered.pool.get(wet).unwrap().buffer.channels, expected);
+    let rendered_pcm = pcm(&engine, rendered, span.start, span.end);
+    assert_ne!(rendered_pcm, live_pcm);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), live_document.as_ref());
+    assert!(engine.redo());
+    assert_eq!(engine.session(), on_rendered.as_ref());
+
+    engine.execute("edit.move_clips", &json!({"clip": id, "track": ordinary})).unwrap();
+    let (track, plain) = engine.session().find_clip(id).unwrap();
+    assert_eq!(track, ordinary);
+    assert_eq!(plain.range(), span);
+    assert_eq!(plain.source(), Some(wet));
+    assert!(plain.stretch == 1.0 && !soundcraft_engine::edit::clip_has_elastic_processing(engine.session(), plain));
+    assert_eq!(pcm(&engine, ordinary, span.start, span.end), rendered_pcm);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), on_rendered.as_ref());
+    assert!(engine.redo());
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-elastic-transfer").unwrap();
+    let path = dir.join("Elastic transfer.scraft");
+    io::save_session(&mut engine, path.to_str().unwrap()).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, path.to_str().unwrap()).unwrap().is_empty());
+    assert_eq!(reopened.session().pool.get(wet).unwrap().buffer.channels, expected);
+    assert_eq!(pcm(&reopened, ordinary, span.start, span.end), rendered_pcm);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn processor_adaptation_keeps_modern_exterior_timing_and_undo() {
+    let (mut engine, source, clip) = fixture();
+    let destination = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Rhythmic destination"));
+    engine.execute("track.elastic", &json!({"track": source, "algorithm": "varispeed"})).unwrap();
+    engine.execute("track.elastic", &json!({"track": destination, "algorithm": "rhythmic"})).unwrap();
+    engine.execute("clip.warp_anchors", &json!({"clip": clip.id, "anchors": [600, 1900, 2900]})).unwrap();
+    move_to(&mut engine, &clip, 150, 3925);
+    move_to(&mut engine, &clip, 3560, 7890);
+    let pins = anchors(&mut engine, &clip);
+    let before = engine.session_arc();
+    let from = before.find_clip(clip.id).unwrap().1;
+    engine.execute("edit.move_clips", &json!({"clip": clip.id, "track": destination})).unwrap();
+    let to = engine.session().find_clip(clip.id).unwrap().1;
+    assert_eq!(to.range(), from.range());
+    assert_ne!(to.source(), from.source());
+    assert_eq!(anchors(&mut engine, &clip), pins);
+    let channel = &pcm(&engine, destination, 3700, 8550)[0];
+    assert_eq!(channel[3925 - 3700], 0.2);
+    assert_eq!(channel[7890 - 3700], 0.8);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+}

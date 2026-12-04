@@ -346,6 +346,8 @@ struct PreferencesDraft {
     english_automatic_names: bool,
     edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
+    default_eq: Option<&'static str>,
+    default_dynamics: Option<&'static str>,
     absolute_group_pan: bool,
     delay_time_mode: DelayTimeMode,
     zoom_toggle: ZoomToggleSettings,
@@ -391,6 +393,8 @@ struct PreferencesDraft {
     english_automatic_names_edited: bool,
     edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
+    default_eq_edited: bool,
+    default_dynamics_edited: bool,
     absolute_group_pan_edited: bool,
     delay_time_mode_edited: bool,
     last_zoom_scale_edited: bool,
@@ -447,6 +451,8 @@ impl PreferencesDraft {
             english_automatic_names: app.ui.english_automatic_names,
             edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
+            default_eq: default_effect(app.ui.default_eq.as_deref(), soundcraft_dsp::Category::Eq).map(|effect| effect.id),
+            default_dynamics: default_effect(app.ui.default_dynamics.as_deref(), soundcraft_dsp::Category::Dynamics).map(|effect| effect.id),
             absolute_group_pan: app.ui.absolute_group_pan,
             delay_time_mode: app.ui.delay_time_mode,
             zoom_toggle: app.ui.zoom_toggle,
@@ -492,6 +498,8 @@ impl PreferencesDraft {
             english_automatic_names_edited: false,
             edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
+            default_eq_edited: false,
+            default_dynamics_edited: false,
             absolute_group_pan_edited: false,
             delay_time_mode_edited: false,
             last_zoom_scale_edited: false,
@@ -593,12 +601,7 @@ impl PreferencesDraft {
         if !self.edit_selection_follows_clip_list_edited {
             self.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
         }
-        if !self.absolute_group_pan_edited {
-            self.absolute_group_pan = app.ui.absolute_group_pan;
-        }
-        if !self.sends_default_edited {
-            self.sends_default = app.ui.sends_default;
-        }
+        self.sync_unedited_mixing(&app.ui);
         self.sync_unedited_edit_view(&app.ui);
         self.sync_unedited_playback(app);
         if !self.checkpoints_edited {
@@ -606,6 +609,21 @@ impl PreferencesDraft {
         }
         if !self.transport_step_edited {
             self.transport_step = TransportStep::for_session(app.engine.session());
+        }
+    }
+
+    fn sync_unedited_mixing(&mut self, live: &crate::UiState) {
+        if !self.absolute_group_pan_edited {
+            self.absolute_group_pan = live.absolute_group_pan;
+        }
+        if !self.default_eq_edited {
+            self.default_eq = default_effect(live.default_eq.as_deref(), soundcraft_dsp::Category::Eq).map(|effect| effect.id);
+        }
+        if !self.default_dynamics_edited {
+            self.default_dynamics = default_effect(live.default_dynamics.as_deref(), soundcraft_dsp::Category::Dynamics).map(|effect| effect.id);
+        }
+        if !self.sends_default_edited {
+            self.sends_default = live.sends_default;
         }
     }
 
@@ -708,6 +726,8 @@ impl PreferencesDraft {
         self.absolute_group_pan_edited |= self.absolute_group_pan != before.absolute_group_pan;
         self.delay_time_mode_edited |= self.delay_time_mode != before.delay_time_mode;
         self.sends_default_edited |= self.sends_default != before.sends_default;
+        self.default_eq_edited |= self.default_eq != before.default_eq;
+        self.default_dynamics_edited |= self.default_dynamics != before.default_dynamics;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
         self.collapse_zoom_range_edited |= self.zoom_toggle.collapse_range != before.zoom_toggle.collapse_range;
         self.zoom_track_view_edited |= self.zoom_toggle.waveforms_and_notes != before.zoom_toggle.waveforms_and_notes;
@@ -731,6 +751,21 @@ impl PreferencesDraft {
         self.transport_step_edited |= self.transport_step != before.transport_step;
         self.checkpoints_edited |= self.checkpoints != before.checkpoints;
     }
+}
+
+pub(crate) fn default_effect(plugin: Option<&str>, category: soundcraft_dsp::Category) -> Option<&'static soundcraft_dsp::PluginInfo> {
+    soundcraft_dsp::plugin_info(plugin?).filter(|effect| !effect.is_instrument && effect.category == category)
+}
+
+fn effect_choice(ui: &mut egui::Ui, id: egui::Id, label: &str, category: soundcraft_dsp::Category, selected: &mut Option<&'static str>) {
+    let text = crate::localization::text;
+    let name = default_effect(*selected, category).map_or("None", |effect| effect.name);
+    egui::ComboBox::new(id, text(label)).selected_text(text(name)).show_ui(ui, |ui| {
+        ui.selectable_value(selected, None, text("None"));
+        for effect in soundcraft_dsp::plugins().iter().filter(|effect| !effect.is_instrument && effect.category == category) {
+            ui.selectable_value(selected, Some(effect.id), text(effect.name));
+        }
+    });
 }
 
 /// Transient Preferences-window state that is never stored in a session.
@@ -788,6 +823,8 @@ enum Control {
     ConvertImportedWavToBwf,
     EditFollowsClipList,
     SendsDefault,
+    DefaultEq,
+    DefaultDynamics,
     AbsoluteGroupPan,
     DelayTimeMode,
     ZoomHorizontal,
@@ -829,6 +866,8 @@ impl Control {
             | Self::ChoiceOptions(label, _, _)
             | Self::Value(label, _)
             | Self::Radios(label, _) => label,
+            Self::DefaultEq => "Default EQ",
+            Self::DefaultDynamics => "Default Dynamics",
             Self::Theme => "UI Theme",
             Self::ReduceVisualEffects => "Reduce Visual Effects",
             Self::FunctionTooltips => "Function Tool Tips",
@@ -1141,9 +1180,9 @@ const MIXING: &[Section] = &[
             Control::Check("Send Pans Default to Follow Main Pan"),
             Control::AbsoluteGroupPan,
             Control::Check("Allow Sends to Persist During Low-Latency Monitoring"),
-            Control::Choice("Default EQ", "None"),
+            Control::DefaultEq,
             Control::Choice("Default EQ Insert Slot", "None"),
-            Control::Choice("Default Dynamics", "None"),
+            Control::DefaultDynamics,
             Control::Choice("Default Dynamics Insert Slot", "None"),
             Control::Check("Auto Insert Default Plugins from Control Surfaces"),
         ],
@@ -1568,6 +1607,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run(
                 "ui.set",
                 json!({
+                    "default_eq": draft.default_eq,
+                    "default_dynamics": draft.default_dynamics,
                     "after_write": draft.after_write,
                     "trim_coalesce": draft.trim_coalesce,
                     "include_sends_in_trim": draft.include_sends_in_trim,
@@ -1852,6 +1893,10 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     ui.selectable_value(&mut draft.delay_time_mode, mode, label(mode.label()));
                 }
             });
+        }
+        Control::DefaultEq => effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Eq, &mut draft.default_eq),
+        Control::DefaultDynamics => {
+            effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Dynamics, &mut draft.default_dynamics);
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(
@@ -2240,6 +2285,54 @@ mod tests {
             },
             app,
         )
+    }
+
+    #[test]
+    fn preferred_effects_reopen_from_the_insert_menu_after_restart() {
+        let mut h = preferences_harness(egui::vec2(1_400.0, 1_050.0));
+        h.state_mut().ui.preferences_page = PreferencesPage::Mixing;
+        h.run_steps(4);
+        for (setting, effect) in [("Default EQ", "EQ 1-Band"), ("Default Dynamics", "De-Esser")] {
+            h.get_by_role_and_label(egui::Role::ComboBox, setting).click();
+            h.run_steps(2);
+            h.get_by_label(effect).click();
+            h.run_steps(2);
+        }
+        assert!(h.state().ui.default_eq.is_none());
+        assert!(h.state().ui.default_dynamics.is_none());
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(h.state().ui.default_eq.as_deref(), Some("eq_1band"));
+        assert_eq!(h.state().ui.default_dynamics.as_deref(), Some("de_esser"));
+        assert!(h.state_mut().take_recent_changed());
+        assert!(!h.state().engine.is_dirty());
+
+        let saved = serde_json::to_vec(&h.state().ui).unwrap();
+        let mut reopened = SoundApp::new(Engine::default(), None, crate::Services::default());
+        reopened.ui = serde_json::from_slice(&saved).unwrap();
+        let track =
+            reopened.engine.session_mut().add_track(soundcraft_model::TrackKind::Audio, soundcraft_model::ChannelFormat::Stereo, Some("Vocal"));
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1_400.0, 900.0)).build_ui_state(
+            move |ui, app| {
+                app.logic(&ui.ctx().clone());
+                for (slot, label) in ["Insert A", "Insert B"].into_iter().enumerate() {
+                    ui.menu_button(label, |ui| crate::mix_window::plugin_menu(app, ui, track, slot, false));
+                }
+            },
+            reopened,
+        );
+        h.run_steps(4);
+        for (slot, (insert, shortcut, effect)) in
+            [("Insert A", "Default EQ · EQ 1-Band", "eq_1band"), ("Insert B", "Default Dynamics · De-Esser", "de_esser")].into_iter().enumerate()
+        {
+            h.get_by_label(insert).click();
+            h.run_steps(2);
+            h.get_by_label(shortcut).click();
+            h.run_steps(2);
+            let inserts = &h.state().engine.session().track(track).unwrap().mixer.inserts;
+            assert_eq!(inserts[slot].as_ref().unwrap().plugin, effect);
+            assert!(h.state().ui.plugin_windows.contains(&(track, slot)));
+        }
     }
 
     #[test]

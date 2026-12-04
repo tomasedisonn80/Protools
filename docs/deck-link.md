@@ -13,6 +13,16 @@ Poll `transport.deck_status` on the same running engine for completion. A reply
 includes the requested label and, on success, the confirmed deck position. A
 failed reply records whether the device acknowledged the cue before the failure.
 
+## Take an external machine offline
+
+In **Playback Engine**, **Serial deck online** and **MIDI Machine Control
+output online** enable the two machines independently. Turning off the serial
+deck ends an active Follow connection and blocks new deck commands. Turning
+off MMC blocks messages to its configured output. Each machine keeps its
+configuration, and changing one switch leaves the other switch in place.
+Use `setup.external_machine_endpoints` with `serial` or `mmc` set to true or
+false to control the same switches.
+
 ## Cue before an edit
 
 Set **Deck servo preroll (frames)** for the selected device and select **Cue deck
@@ -68,6 +78,31 @@ Play and Stop apply to playback and leave local recording alone.
 Use `setup.deck_transport_role` with `role: "remote"` and `device` to connect,
 or `role: "local"` to disconnect. Omit `role` to read the current state.
 
+**Ignore remote record-arm** is on by default. Turn it off while following a
+deck to let incoming arm and disarm requests change local record enables on
+the tracks mapped in the active deck channel profile. Unmapped channels are
+ignored. Local record enables remain available with either setting. A remote
+arm request leaves transport in place and never starts a recording. Returning
+to local control restores the protection.
+
+Use `setup.deck_remote_arm` with `ignore: true` to protect local record enables
+or `ignore: false` to accept mapped arming while following a deck. Omit
+`ignore` to read the current setting.
+
+## Record a remote Auto Edit
+
+With **Follow deck transport** active, turn on **Allow remote Auto Edit** and
+record-enable the local tracks that should take part. The controller sends an
+in mark, an exclusive out mark, then `PERFORM`. The transport records the
+bounded interval on those tracks. It uses the session timecode rate and origin
+and leaves the local edit selection in place. Invalid, reversed, missing and
+already used ranges create no take. Turning off the option or leaving Follow
+discards pending marks.
+
+Use `setup.deck_auto_edit` with `enabled: true` to accept requests or
+`enabled: false` to disable them. Omit `enabled` to read the setting and the
+state of the marks.
+
 ## Arm mapped deck channels
 
 Under **Deck channel arming**, enter a profile name and map each local track
@@ -102,6 +137,9 @@ with one line feed. Replies occupy at most 32 bytes including their terminator.
 | Controller → deck | `UNFOLLOW` | End the remote transport connection. No reply is required. |
 | Controller → deck | `ARM VALUE MASK` | Set record enables on the masked channels only. Use `1` to arm or `0` to disarm. The 16-digit hexadecimal mask uses channel 1 at its least significant bit. Leave all unmasked channels unchanged and reply `ACK` or `REJECT`. |
 | Deck → controller | `PLAY` / `STOP` | Start or stop local playback during an acknowledged Follow connection. |
+| Deck → controller | `ARM VALUE MASK` | Request local record enables on mapped channels during an acknowledged Follow connection. The controller honors the request only when its remote record-arm protection is off. |
+| Deck → controller | `IN HH:MM:SS:FF` / `OUT HH:MM:SS:FF` | Set a fresh local Auto Edit in mark and exclusive out mark. The out mark must follow the in mark within the session timeline. |
+| Deck → controller | `PERFORM` | Use a fresh, valid pair of marks once to record the opted-in local Auto Edit. |
 | Deck → controller | `ACK` | The deck accepted the target. |
 | Deck → controller | `POSITION HH:MM:SS:FF` | The actual position after the cue. It may differ from the target. |
 | Deck → controller | `REJECT` | The deck refused the cue or failed to reach a reportable position. This can replace either reply. |
@@ -111,4 +149,4 @@ accepting a position. It times out after eight seconds and sends no automatic
 retries. A Follow connection can remain idle. The controller closes it on
 request and limits incomplete command lines to one second. The receiving
 device must implement cue and position reporting without starting playback.
-Arming changes channel enable flags. No command in this protocol starts recording.
+Arming changes channel enable flags. An accepted Auto Edit is recorded locally.

@@ -11,12 +11,13 @@ use soundcraft_model::{ChannelFormat, ClipContent, Group, GroupId, Playlist, Rou
 use std::collections::{HashMap, HashSet};
 
 mod duplicate_vca;
-mod elastic;
+pub(super) mod elastic;
 mod width;
 
 /// Returns the track command specifications exposed to UI and automation clients.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
+        cmd!(noundo "track.select_headers", "Select Track Headers", [], None, "{tracks?: [id|name]}", always, select_headers),
         cmd!(
             "track.new",
             "New...",
@@ -192,12 +193,12 @@ pub fn specs() -> Vec<CommandSpec> {
             "Commit...",
             ["Track"],
             Some("Alt+Shift+C"),
-            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake, copy_sends?: bool, copy_groups?: bool, bit_depth?: 16|24|32f}",
+            "{tracks?, selection?: bool, start?, end?, length?, preserve_clips?: bool, merge_tails?: bool, through_slot?: zero-based index, source_action?: keep|inactive|hide_inactive, placement?: adjacent|grouped, mix_automation?: editable|bake, copy_sends?: bool, copy_groups?: bool, include_plugin_returns?: bool, bit_depth?: 16|24|32f}",
             has_selection,
             commit
         ),
         cmd!(noundo "track.bounce", "Bounce...", ["Track"], Some("Cmd+Alt+Shift+B"), "{path, track?, start?, end?, length?, bit_depth?: 16|24|32f, include_mix_controls?: bool, replace?: bool}", |e| {
-            if e.target_tracks().len() == 1 { Ok(()) } else { Err("select one track to bounce".into()) }
+            if e.header_tracks().len() == 1 { Ok(()) } else { Err("select one track to bounce".into()) }
         }, super::track_bounce::run),
         cmd!("track.bypass_inserts", "All", ["Track", "Bypass Inserts"], Some("Shift+A"), "{tracks?, bypass?: bool}", has_selection, bypass_inserts),
         cmd!(
@@ -223,7 +224,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "track.scroll_to", "Scroll to Track...", ["Track"], Some("Cmd+Alt+F"), "{track}", has_tracks, |e, p| {
             let t = track_param(e, "track.scroll_to", p, "track")?.ok_or_else(|| bad("track.scroll_to", "`track` required"))?;
             let s = e.session_mut();
-            s.edit.selected_tracks = vec![t];
+            soundcraft_model::header_selection::set(&mut s.edit, &[t]);
             Ok(json!({"track": t}))
         }),
         cmd!("track.clear_clip_indicators", "Clear All Clip Indicators", ["Track"], Some("Alt+C"), "{}", always, |_, _| Ok(json!({"cleared": true}))),
@@ -385,7 +386,7 @@ fn new_track(e: &mut Engine, p: &Value) -> Result<Value> {
     } else {
         new_track_row(e, p)?
     };
-    e.session_mut().edit.selected_tracks = ids.clone();
+    soundcraft_model::header_selection::set(&mut e.session_mut().edit, &ids);
     let result = json!({"tracks": ids});
     e.last_track_settings = ids.last().and_then(|id| e.session().track(*id)).map(|t| (t.kind, t.format, t.ticks_timebase));
     Ok(result)
@@ -763,7 +764,7 @@ fn duplicate(e: &mut Engine, p: &Value) -> Result<Value> {
             s.tracks.insert(idx + offset, track);
         }
     }
-    s.edit.selected_tracks = out.clone();
+    soundcraft_model::header_selection::set(&mut s.edit, &out);
     Ok(json!({"tracks": out}))
 }
 
@@ -969,7 +970,18 @@ fn folder_toggle(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn sibling_anchor(e: &Engine) -> Option<TrackId> {
     let s = e.session();
-    s.edit.selected_tracks.iter().copied().find(|id| s.track(*id).is_some_and(|track| track.folder.is_some()))
+    soundcraft_model::header_selection::tracks(s).into_iter().find(|id| s.track(*id).is_some_and(|track| track.folder.is_some()))
+}
+
+fn select_headers(e: &mut Engine, params: &Value) -> Result<Value> {
+    if e.session().edit.link_track_edit {
+        return super::edit::select(e, params);
+    }
+    let tracks = super::tracks_param(e, "track.select_headers", params)?;
+    if tracks != e.header_tracks() {
+        soundcraft_model::header_selection::set(&mut e.session_mut().edit, &tracks);
+    }
+    Ok(json!({"tracks":tracks}))
 }
 
 fn select_siblings(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -979,7 +991,7 @@ fn select_siblings(e: &mut Engine, p: &Value) -> Result<Value> {
     let parent = s.track(id).and_then(|track| track.folder).filter(|parent| s.track(*parent).is_some_and(Track::is_folder));
     let parent = parent.ok_or_else(|| bad(CMD, "the track has no parent folder"))?;
     let siblings: Vec<_> = s.tracks.iter().filter(|track| track.folder == Some(parent)).map(|track| track.id).collect();
-    super::edit::select(e, &json!({"tracks": siblings, "exact": true}))
+    select_headers(e, &json!({"tracks": siblings, "exact": true}))
 }
 
 /// Keep a folder's members together immediately below it, preserving their relative order.
@@ -1585,10 +1597,17 @@ fn commit(e: &mut Engine, p: &Value) -> Result<Value> {
         })
         .transpose()?;
     let options = CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups, precision };
-    for track in tracks {
-        if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
-            out.push(id);
-            last_source = Some(track);
+    if flag("include_plugin_returns")?
+        && let Some(committed) = crate::io::commit_with_plugin_returns(e, &tracks, options)?
+    {
+        last_source = committed.last().map(|(source, _)| *source);
+        out.extend(committed.into_iter().map(|(_, created)| created));
+    } else {
+        for track in tracks {
+            if let Some(id) = crate::io::commit_track_with_options(e, track, options)? {
+                out.push(id);
+                last_source = Some(track);
+            }
         }
     }
     if grouped && let Some(anchor) = last_source.and_then(|id| e.session().track_index(id)) {

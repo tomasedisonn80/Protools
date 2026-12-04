@@ -5,7 +5,11 @@ use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Sense, vec2};
 use serde_json::{Value, json};
-use soundcraft_model::TrackKind;
+use soundcraft_model::{
+    TrackKind,
+    object_presentation::{ObjectPresentation, is_object},
+    surround_height::HeightMode,
+};
 
 mod renderer_scene;
 
@@ -108,15 +112,17 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
     let t = Tokens::current();
     let fmt = app.engine.session().main_format();
     let peaks: Vec<f32> = if app.player.is_some() { app.meter_snapshot.main.peaks.clone() } else { Vec::new() };
-    let objects: Vec<(String, f32, f32, f32)> = app
+    let objects: Vec<renderer_scene::Object> = app
         .engine
         .session()
         .tracks
         .iter()
-        .filter(|tr| tr.kind != TrackKind::Master && app.engine.session().edit.flag(&format!("object.{}", tr.id.0)))
+        .filter(|tr| tr.kind != TrackKind::Master && is_object(&app.engine.session().edit, tr.id))
         .map(|tr| {
             let sp = tr.mixer.surround.unwrap_or_default();
-            (tr.name.clone(), sp.x, sp.y, sp.z)
+            let mode = HeightMode::read(&app.engine.session().edit, tr.id);
+            let extent = ObjectPresentation::read(&app.engine.session().edit, tr.id).extent;
+            renderer_scene::Object { name: tr.name.clone(), position: [sp.x, sp.y, mode.elevation(sp)], extent }
         })
         .collect();
     egui::Window::new(egui::RichText::new(crate::localization::text("Renderer")).font(bold(13.0)))

@@ -1,6 +1,18 @@
 use super::{BusId, Route, Session, Track, TrackId, TrackKind};
-use soundcraft_model::{INSERT_SLOTS, plugin_aux, sidechain};
+use soundcraft_model::object_presentation::{self, ObjectPresentation};
+use soundcraft_model::surround_divergence::SurroundDivergence;
+use soundcraft_model::surround_path::{self, Mode, SurroundPath};
+use soundcraft_model::{
+    INSERT_SLOTS, plugin_aux, sidechain,
+    spatial_cluster::{self, SpatialCluster},
+};
+use soundcraft_model::{
+    side_contribution,
+    surround_height::{self, HeightMode},
+};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::ops::Bound::{Included, Unbounded};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -9,6 +21,12 @@ pub(crate) struct RouteSettings {
     inputs: HashSet<TrackId>,
     outputs: HashSet<TrackId>,
     surround_lfe_only: HashSet<TrackId>,
+    spatial_clusters: HashMap<TrackId, SpatialCluster>,
+    height_modes: HashMap<TrackId, HeightMode>,
+    side_contributions: HashMap<TrackId, f32>,
+    surround_divergence: HashMap<TrackId, SurroundDivergence>,
+    surround_paths: HashMap<TrackId, SurroundPath>,
+    object_presentations: HashMap<TrackId, ObjectPresentation>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
     plugin_aux: HashMap<TrackId, Vec<BusId>>,
 }
@@ -34,6 +52,31 @@ impl RouteSettings {
             {
                 self.plugin_aux.entry(route.track).or_default().push(route.bus);
             }
+        }
+        self.surround_divergence.clear();
+        for track in SurroundDivergence::configured_tracks(&s.edit) {
+            self.surround_divergence.entry(track).or_insert_with(|| SurroundDivergence::read(&s.edit, track));
+        }
+        self.surround_paths.clear();
+        for id in surround_path::active_tracks(&s.edit) {
+            let path = SurroundPath::read(&s.edit, id);
+            if path.mode != Mode::Free {
+                self.surround_paths.insert(id, path);
+            }
+        }
+        self.side_contributions.clear();
+        self.side_contributions.extend(side_contribution::overrides(&s.edit));
+        self.height_modes.clear();
+        self.height_modes.extend(surround_height::active_modes(&s.edit));
+        self.spatial_clusters.clear();
+        for id in spatial_cluster::enabled_tracks(&s.edit) {
+            if let Some(track) = s.track(id).filter(|track| SpatialCluster::supports(track.format)) {
+                self.spatial_clusters.insert(id, SpatialCluster::read(&s.edit, id, track.format));
+            }
+        }
+        self.object_presentations.clear();
+        for id in object_presentation::configured_tracks(&s.edit).filter(|&id| object_presentation::is_object(&s.edit, id)) {
+            self.object_presentations.entry(id).or_insert_with(|| ObjectPresentation::read(&s.edit, id));
         }
         self.keys.clear();
         for (track, slot, bus) in sidechain::insert_keys(&s.edit) {
@@ -69,6 +112,30 @@ impl RouteSettings {
         self.inputs.contains(&track)
     }
 
+    pub(crate) fn object_presentation(&self, track: TrackId) -> Option<ObjectPresentation> {
+        self.object_presentations.get(&track).copied()
+    }
+
+    pub(crate) fn surround_divergence(&self, track: TrackId) -> Option<SurroundDivergence> {
+        self.surround_divergence.get(&track).copied().filter(|value| *value != SurroundDivergence::default())
+    }
+
+    pub(crate) fn surround_path(&self, track: TrackId) -> Option<SurroundPath> {
+        self.surround_paths.get(&track).copied()
+    }
+
+    pub(crate) fn side_contribution(&self, track: TrackId) -> Option<f32> {
+        self.side_contributions.get(&track).copied().filter(|percent| *percent < 100.0)
+    }
+
+    pub(crate) fn height_mode(&self, track: TrackId) -> HeightMode {
+        self.height_modes.get(&track).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn spatial_cluster(&self, track: TrackId) -> Option<&SpatialCluster> {
+        self.spatial_clusters.get(&track)
+    }
+
     pub(crate) fn surround_lfe_only(&self, track: TrackId) -> bool {
         self.surround_lfe_only.contains(&track)
     }
@@ -76,7 +143,6 @@ impl RouteSettings {
 
 /// Hash of everything `sync`/`processing_order` depend on (tracks, kinds, routing, plugins, sends).
 pub(crate) fn structure_fingerprint(s: &Session) -> usize {
-    use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for t in &s.tracks {
         t.id.hash(&mut h);
@@ -104,8 +170,9 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         // Which decoded audio it is, so new audio under the same id (another session) re-syncs.
         sample.and_then(|id| s.pool.get(id)).map(|a| Arc::as_ptr(a) as usize).hash(&mut h);
         if let Some(instrument) = t.instrument.as_ref().filter(|i| i.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID) {
-            for (layer, source) in soundcraft_model::drum_samples::drum_samples(instrument) {
-                (layer, source, s.pool.get(source).map(Arc::as_ptr)).hash(&mut h);
+            soundcraft_model::drum_samples::drum_round_robin_pads(instrument).hash(&mut h);
+            for (layer, sample) in soundcraft_model::drum_samples::drum_samples(instrument) {
+                (layer, sample.source, sample.gain.to_bits(), s.pool.get(sample.source).map(Arc::as_ptr)).hash(&mut h);
             }
         }
     }
@@ -159,7 +226,22 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     for key in sidechain::insert_keys(&s.edit) {
         key.hash(&mut h);
     }
+    hash_spatial_settings(s, &mut h);
     h.finish() as usize
+}
+
+fn hash_spatial_settings(session: &Session, hash: &mut impl Hasher) {
+    for prefix in ["mix.surround.", "mix.spatial_cluster.", "mix.object."] {
+        for (key, value) in session.edit.values.range::<str, _>((Included(prefix), Unbounded)).take_while(|(key, _)| key.starts_with(prefix)) {
+            key.hash(hash);
+            value.to_bits().hash(hash);
+        }
+    }
+    for prefix in ["mix.spatial_cluster.", "object."] {
+        for key in session.edit.flags.range::<str, _>((Included(prefix), Unbounded)).take_while(|key| key.starts_with(prefix)) {
+            key.hash(hash);
+        }
+    }
 }
 
 /// Audio/instrument tracks first, then auxes ordered so bus producers come before consumers.

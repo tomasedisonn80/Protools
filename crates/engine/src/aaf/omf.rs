@@ -121,7 +121,7 @@ fn plan_track(
         }
         cursor = end;
     }
-    Ok(ImportTrack { name: track.name.clone(), channels: track.channels as u16, clips })
+    Ok(ImportTrack { name: track.name.clone(), channels: track.channels as u16, clips, volume: Vec::new() })
 }
 
 fn decode_source(source: &mut Source, index: usize, media_dir: &Path, remaining_samples: &mut u64) -> Result<(Media, AudioBuffer)> {

@@ -24,9 +24,11 @@ mod clip_pitch;
 mod clip_stretch_input;
 mod clip_tempo;
 pub(crate) mod clip_warp;
+mod drum_pattern;
 mod drum_samples;
 mod edit;
 mod edit_more;
+mod elastic_transfer;
 mod event;
 mod event_more;
 mod field_recorder;
@@ -47,7 +49,7 @@ pub(crate) mod sampler;
 mod setup_more;
 pub use setup_more::{
     ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_machine_control_output,
-    midi_surface, midi_surface_parameter, midi_timecode_source,
+    midi_surface, midi_surface_parameter, midi_timecode_lock_frames, midi_timecode_source,
 };
 mod strip_silence;
 mod surround;
@@ -57,7 +59,7 @@ mod track_bounce;
 mod track_more;
 mod transcript;
 mod transport;
-pub use transport::{dynamic_playback_range, dynamic_playback_start};
+pub use transport::{dynamic_playback_range, dynamic_playback_start, midi_machine_control_online, serial_deck_online};
 mod video;
 mod video_frames;
 mod view;
@@ -65,8 +67,11 @@ mod view_more;
 mod vst3;
 mod zoom_toggle;
 
+pub use audio_midi::audio_midi_drop_range;
 pub use clip::elastic_ratio;
 pub(crate) use clip::loop_fades::loop_fade_original;
+pub use clip::loop_resize::is_loop_resize_edge;
+pub(crate) use clip::loop_resize::original as loop_template_source;
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
 pub(crate) use clip_pitch::pitch_correction_original;
 pub use clip_pitch::selected_pitch_shift;
@@ -225,6 +230,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(instrument::specs());
         v.extend(sampler::specs());
         v.extend(drum_samples::specs());
+        v.extend(drum_pattern::specs());
         v.extend(video::specs());
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());
@@ -252,7 +258,11 @@ pub fn has_tracks(e: &Engine) -> std::result::Result<(), String> {
 
 pub fn has_selection(e: &Engine) -> std::result::Result<(), String> {
     let s = e.session();
-    if s.edit.selected_tracks.is_empty() && s.edit.selected_clips.is_empty() { Err("nothing is selected".into()) } else { Ok(()) }
+    if s.edit.selected_tracks.is_empty() && s.edit.selected_clips.is_empty() && e.header_tracks().is_empty() {
+        Err("nothing is selected".into())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn has_range(e: &Engine) -> std::result::Result<(), String> {
@@ -344,7 +354,7 @@ pub fn tracks_param(e: &Engine, cmd: &str, p: &Value) -> Result<Vec<TrackId>> {
     if let Some(t) = track_param(e, cmd, p, "track")? {
         return Ok(vec![t]);
     }
-    Ok(e.target_tracks())
+    if cmd.starts_with("track.") || cmd.starts_with("mix.") { Ok(e.header_tracks()) } else { Ok(e.target_tracks()) }
 }
 
 /// Like `tracks_param` but errors when empty.

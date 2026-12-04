@@ -24,6 +24,7 @@ pub(crate) mod freeze;
 mod import;
 pub(crate) mod import_bwf;
 pub(crate) mod import_depth;
+mod media_copy;
 mod midi;
 mod midi_take;
 mod missing_plugins;
@@ -35,7 +36,7 @@ mod pcm_depth;
 pub(crate) mod recovery_names;
 mod sd2_import;
 pub(crate) use pcm_depth::CommitPrecision;
-mod picture_copy;
+pub(crate) mod picture_copy;
 mod range_copy;
 mod record;
 mod recording_time;
@@ -68,9 +69,10 @@ pub use import::{
     DecodedImport, ResampleQuality, add_source, decode_import, decode_import_with_format, decode_import_with_quality, import_audio_bytes,
     load_sampler_bytes, relink_videos,
 };
+pub use media_copy::{MediaCopyProgress, copy_media_file};
 pub(crate) use midi::export_midi_with_format;
 pub(crate) use midi::{MidiImportDestination, MidiImportOptions, import_midi, midi_clip_length};
-pub use midi::{export_midi, import_midi_bytes};
+pub use midi::{copy_midi_passage, export_midi, import_midi_bytes};
 pub use midi_take::{
     MAX_MIDI_TAKE_EVENTS, MidiMergeRelease, MidiPass, MidiTake, MidiTakeEvent, add_midi_recording, add_midi_recording_from, midi_record_inputs,
     records_midi,
@@ -84,7 +86,7 @@ pub use movie_delivery::{
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
-pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options};
+pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options, commit_with_plugin_returns};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
 pub(crate) use session::{
     DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session,
@@ -94,15 +96,16 @@ pub(crate) use strip::transients_in_band;
 pub use strip::{
     StripMode, StripNames, StripScan, TransientBand, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in,
 };
-pub(crate) use workspace::read_workspace_file_comment;
 pub use workspace::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceCatalog,
     WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator,
     WorkspaceSearchFilters, WorkspaceTextMatch, can_preview_split_stereo, create_workspace_catalog, decode_workspace_preview,
     decode_workspace_preview_loop, decode_workspace_split_preview, edit_workspace_catalog, inspect_cached_workspace_waveform,
     inspect_workspace_audio, is_workspace_media, open_workspace_catalog, place_catalog_placeholder, refresh_workspace_index, search_track_presets,
-    search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
+    search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed,
+    search_workspace_library, search_workspace_media,
 };
+pub(crate) use workspace::{edit_workspace_file_comment, read_workspace_file_comment, workspace_file_comment_edit};
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 
 pub(crate) const TRACK_PRESET_FORMAT: &str = "soundcraft-track-preset";
@@ -250,11 +253,18 @@ pub(crate) fn open_deck_serial(path: &Path) -> io::Result<SerialDevice> {
 
 /// Open a regular file inside the read scope and verify its identity where the host allows it.
 fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
+    open_checked_file_with(path, false)
+}
+
+fn open_checked_file_with(path: &Path, writable: bool) -> Result<(std::fs::File, PathBuf)> {
     crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    if writable {
+        crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    }
     let err = |err: std::io::Error| EngineError::Io(format!("{}: {err}", path.display()));
     // opened without waiting for a FIFO's writer (the type is checked on the opened handle, below)
     let mut options = std::fs::OpenOptions::new();
-    options.read(true);
+    options.read(true).write(writable);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
     let file = options.open(path).map_err(err)?;
@@ -681,7 +691,12 @@ pub(crate) fn write_path(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Res
 /// never copied) plus its audio on a new audio track when it has a usable audio stream. Fails
 /// only when the file has neither a readable picture nor audio.
 pub fn import_video_bytes(e: &mut Engine, path: &str, bytes: Vec<u8>, at: Samples) -> Result<Value> {
-    import_video_with_options(e, path, bytes, at, None, true)
+    import_video_with_options(
+        e,
+        path,
+        bytes,
+        VideoImportOptions { at, destination: None, import_audio: true, require_picture: false, movie_timecode: false },
+    )
 }
 
 /// Decode movie audio in picture time. Keep its source origin so a trimmed picture clip can
@@ -730,23 +745,38 @@ pub(crate) fn movie_audio_for_clip(path: &str, rate: soundcraft_time::SampleRate
     Ok(audio)
 }
 
+pub(crate) struct VideoImportOptions {
+    pub at: Samples,
+    pub destination: Option<TrackId>,
+    pub import_audio: bool,
+    pub require_picture: bool,
+    pub movie_timecode: bool,
+}
+
 /// Import picture at a caller-selected destination and include movie audio if requested.
-pub(crate) fn import_video_with_options(
-    e: &mut Engine,
-    path: &str,
-    bytes: Vec<u8>,
-    at: Samples,
-    destination: Option<TrackId>,
-    import_audio: bool,
-) -> Result<Value> {
+pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u8>, options: VideoImportOptions) -> Result<Value> {
+    let VideoImportOptions { mut at, destination, import_audio, require_picture, movie_timecode } = options;
     let stem = Path::new(path).file_stem().and_then(OsStr::to_str).unwrap_or("Video").to_string();
     let ext = Path::new(path).extension().and_then(OsStr::to_str).unwrap_or("mp4").to_ascii_lowercase();
     let bytes: Arc<[u8]> = bytes.into();
     let audio_name = format!("{stem} audio.{}", if ext == "mov" { "mp4" } else { ext.as_str() });
-    let import_movie_audio = |e: &mut Engine| import_audio_bytes(e, &audio_name, &bytes, Some(path), None, at);
+    let import_movie_audio = |e: &mut Engine, at: Samples| import_audio_bytes(e, &audio_name, &bytes, Some(path), None, at);
     let info = match soundcraft_video::Movie::open(Arc::clone(&bytes)) {
-        Ok(movie) => movie.info().clone(),
-        Err(verr) if import_audio && destination.is_none() => match import_movie_audio(e) {
+        Ok(movie) => {
+            if movie_timecode {
+                let (frame, config) = movie.start_timecode().map_err(|error| EngineError::Io(format!("{path}: {error}")))?;
+                let s = e.session();
+                let units = i128::from(frame) * i128::from(config.frame_duration) * i128::from(s.sample_rate.hz());
+                let scale = i128::from(config.timescale);
+                let position = (units + scale / 2).div_euclid(scale) - i128::from(s.timecode_start);
+                at = i64::try_from(position)
+                    .ok()
+                    .filter(|&sample| (0..=crate::cmd::MAX_POSITION).contains(&sample))
+                    .ok_or_else(|| crate::cmd::bad("file.import_video", "the embedded timecode is outside this project timeline"))?;
+            }
+            movie.info().clone()
+        }
+        Err(verr) if import_audio && !require_picture && !movie_timecode && destination.is_none() => match import_movie_audio(e, at) {
             Ok(audio) => {
                 e.message(format!("{stem}: imported the audio; no picture ({verr})"));
                 return Ok(json!({"audio": audio, "video": Value::Null, "video_error": verr.to_string()}));
@@ -759,6 +789,9 @@ pub(crate) fn import_video_with_options(
     let len = (info.duration * sr).round();
     let len = if len.is_finite() { (len as Samples).clamp(1, sr as Samples * 3600 * 48) } else { 1 };
     let range = Range::new(at, at.saturating_add(len));
+    if (require_picture || movie_timecode) && range.end > crate::cmd::MAX_POSITION {
+        return Err(crate::cmd::bad("file.import_video", "the picture extends past the timeline limit"));
+    }
     if let Some(destination) = destination {
         let track = e.session().track(destination).ok_or_else(|| crate::cmd::bad("file.import_video", "no such destination track"))?;
         if track.kind != TrackKind::Video || track.playlist().is_none() {
@@ -768,7 +801,7 @@ pub(crate) fn import_video_with_options(
             return Err(crate::cmd::bad("file.import_video", format!("`{}` already has video at this position", track.name)));
         }
     }
-    let audio = import_audio.then(|| import_movie_audio(e));
+    let audio = import_audio.then(|| import_movie_audio(e, at));
     let abs = std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
     let s = e.session_mut();
     let vid = SourceId(s.alloc());
@@ -783,17 +816,26 @@ pub(crate) fn import_video_with_options(
         codec: info.codec.clone(),
         offline: None,
     });
-    // Reuse the first Video track when the new clip does not overlap its clips; else add one at the top.
-    let track = destination.unwrap_or_else(|| match s.tracks.iter().find(|t| t.kind == TrackKind::Video) {
-        Some(t) if !t.clips().iter().any(|c| c.range().overlaps(&range)) => t.id,
-        _ => {
-            let id = s.add_track(TrackKind::Video, ChannelFormat::Mono, Some(&stem));
-            if let Some(i) = s.track_index(id) {
-                let t = s.tracks.remove(i);
-                s.tracks.insert(0, t);
-            }
-            id
+    // An automatic batch needs room on one lane for its entire sequence. A single import can
+    // still reuse the first picture lane whenever its own interval is clear.
+    let track = destination.unwrap_or_else(|| {
+        let existing = if require_picture {
+            s.tracks.iter().find(|track| track.kind == TrackKind::Video && track.playlist().is_some() && track.clips().is_empty())
+        } else {
+            s.tracks
+                .iter()
+                .find(|track| track.kind == TrackKind::Video)
+                .filter(|track| !track.clips().iter().any(|clip| clip.range().overlaps(&range)))
+        };
+        if let Some(track) = existing {
+            return track.id;
         }
+        let id = s.add_track(TrackKind::Video, ChannelFormat::Mono, Some(&stem));
+        if let Some(i) = s.track_index(id) {
+            let track = s.tracks.remove(i);
+            s.tracks.insert(0, track);
+        }
+        id
     });
     let cid = s.new_clip_id();
     crate::edit::place_clip(s, track, Clip::video(cid, stem.clone(), vid, 0, at, len));
@@ -805,7 +847,7 @@ pub(crate) fn import_video_with_options(
         e.message(format!("{stem}: no usable audio stream ({err})"));
     }
     Ok(json!({
-        "video": {"track": track, "clip": cid, "source": vid, "length": len, "info": info},
+        "video": {"track": track, "clip": cid, "source": vid, "start": at, "length": len, "info": info},
         "audio": audio.as_ref().and_then(|audio| audio.as_ref().ok()),
         "audio_error": audio_error.map(ToString::to_string),
     }))
@@ -1420,7 +1462,7 @@ struct PendingAudio {
 /// Files created while saving a new or portable project. Failure removes only entries claimed
 /// by this write, leaving all existing media untouched.
 #[derive(Default)]
-struct MediaWrites {
+pub(crate) struct MediaWrites {
     dirs: Vec<PathBuf>,
     files: Vec<PathBuf>,
 }
@@ -1439,7 +1481,7 @@ impl MediaWrites {
         Ok(())
     }
 
-    fn commit(mut self) {
+    pub(crate) fn commit(mut self) {
         self.files.clear();
         self.dirs.clear();
     }
@@ -1655,7 +1697,16 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             None
         };
         let precision = precision.get(&src.id).copied().or_else(|| imported.filter(|_| !convert).map(|storage| storage.depth));
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, import_bwf.as_ref().map(|_| src.id), folder, recovery_stem);
+        let key = (
+            Arc::as_ptr(audio),
+            encode_format,
+            compatible_source.clone(),
+            bwf_time,
+            precision,
+            import_bwf.as_ref().map(|_| src.id),
+            folder,
+            recovery_stem,
+        );
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -1982,6 +2033,14 @@ fn managed_audio_path(path: &Path, audio_dir: &Path) -> Option<String> {
 /// rather than deleting an existing entry to make room for it.
 fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
+    replace_with_owned_temp_using(path, |file| file.write_all(bytes), || Ok(()))
+}
+
+fn replace_with_owned_temp_using(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    verify: impl FnOnce() -> std::io::Result<()>,
+) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
@@ -1991,9 +2050,9 @@ fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
         crate::file_access::check_write(&tmp).map_err(EngineError::Io)?;
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp) {
             Ok(mut file) => {
-                let result = file.write_all(bytes).and_then(|()| file.sync_all());
+                let result = write(&mut file).and_then(|()| file.sync_all());
                 drop(file);
-                return replace_with(&tmp, path, result);
+                return replace_with(&tmp, path, result.and_then(|()| verify()));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(EngineError::Io(format!("{}: {err}", path.display()))),
@@ -2606,6 +2665,7 @@ pub(crate) fn read_aaf_plan(
     path: &str,
     media_dir: Option<&str>,
     composition: Option<&str>,
+    effect_media: soundcraft_interchange::aaf::EffectMedia,
     embedded_keys: &std::collections::HashSet<String>,
     accept: impl FnMut(
         &soundcraft_interchange::Media,
@@ -2637,7 +2697,7 @@ pub(crate) fn read_aaf_plan(
     check_file(std::fs::metadata(&aaf).map_err(|e| EngineError::Io(e.to_string()))?)?;
     let file = std::fs::File::open(&aaf).map_err(|e| EngineError::Io(e.to_string()))?;
     check_file(file.metadata().map_err(|e| EngineError::Io(e.to_string()))?)?;
-    let options = AafOptions { composition, base_dir: base, default_name: &stem };
+    let options = AafOptions { effect_media, composition, base_dir: base, default_name: &stem };
     read_aaf_embedded(std::io::BufReader::new(file), &options, &mut LocalMedia { media_dir: Some(folder) }, embedded_keys, accept)
         .map_err(|e| EngineError::Io(e.to_string()))
 }
@@ -2713,6 +2773,7 @@ pub(crate) fn read_aaf_plan(
     _: &str,
     _: Option<&str>,
     _: Option<&str>,
+    _: soundcraft_interchange::aaf::EffectMedia,
     _: &std::collections::HashSet<String>,
     _: impl FnMut(&soundcraft_interchange::Media, soundcraft_interchange::aaf::Essence) -> std::result::Result<(), soundcraft_interchange::ImportError>,
 ) -> Result<soundcraft_interchange::Plan> {

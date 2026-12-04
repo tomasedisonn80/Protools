@@ -65,6 +65,8 @@ Scripted input (`ui.click`, `ui.drag`, `ui.scroll`, `ui.zoom`, `ui.key`, `ui.tex
 
 In Playback Engine, **External timecode span** sets the earliest and latest MIDI Timecode labels the online transport accepts. Bounds are inclusive. If the earliest label is later than the latest label, the allowed span crosses midnight. Outside the span, the incoming position leaves the playhead in place. Set `setup.external_timecode_span` with `start` and `end` timecode labels. Pass both as `null` to clear the span.
 
+Set **Stable timecode before play (frames)** in Playback Engine or use `setup.midi_timecode_stability` with `frames`. A value of zero starts online playback on the first valid reference. Any higher value waits for consecutive moving quarter-frame labels. A discontinuity, a rate or device change, a full-frame locate, or a gap longer than two reference frames restarts acquisition. Quarter-frame messages deliver a complete label every two frames.
+
 In **Session Setup**, choose **Feet+Frames rate** independently of **Timecode Rate**. The film counter, Feet+Frames ruler, and Spot fields use the selected film rate. Pass `feet_frames_rate:24` or `feet_frames_rate:23.976` to `setup.session`, or pass `null` to follow the session timecode rate. Positions can be addressed with `feet_frames:120+08`.
 
 With **Auto-Spot Clips** enabled, spotting a clip uses the last stopped position reported by the MIDI Timecode input, even with local transport offline. Choose the input with `setup.midi_timecode_input` and enable the option with `options.auto_spot_clips`. A moving timecode reference or unavailable stopped position opens the Spot dialog.
@@ -115,6 +117,18 @@ soundcraft-cli app --port $P file.import_video '{"path":"/media/picture.mov","tr
 ```
 
 The `track` parameter accepts a track ID or name. An explicit destination must have room at the chosen position. Omit `track` for automatic placement. Movie audio is imported by default.
+
+Select several movies in **Browse…** to see their import order and enter a gap in seconds. Use **Move earlier** or **Move later** to change the order. The first picture starts at the requested position and each later picture starts after the previous one plus the gap. Automatic placement uses an empty picture lane or creates one for the whole batch. The whole import is one undo step.
+
+```sh
+soundcraft-cli app --port $P file.import_video '{"paths":["/media/scene-03.mov","/media/scene-01.mov"],"at":48000,"gap":{"seconds":1},"import_audio":false}'
+```
+
+For one movie, turn on **Use embedded movie timecode** to place its picture start using the source timecode track and the project timecode origin. A missing or ambiguous track or a timecode outside the project timeline stops the import. Enter a **Timeline position** for explicit placement.
+
+```sh
+soundcraft-cli app --port $P file.import_video '{"path":"/media/picture.mov","movie_timecode":true}'
+```
 
 To extract audio later, use **Extract Movie Audio at Clip** in the picture clip's context menu or the Clip List. The new audio clip starts at the picture's current timeline position and uses its current source offset and duration. `video.extract_audio` accepts a `clip` ID and an optional destination audio `track`. The destination must have room for the extracted clip.
 

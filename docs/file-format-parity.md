@@ -29,7 +29,22 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 | Clip groups `.rgrp` / ours `.scgrp` | read/write | 🟡 | 🟡 | Our own `.scgrp` format; Pro Tools' clip-group files not read |
 | Track presets, fade presets, I/O settings, workspace, sync settings | read/write | ❌ | ❌ | Their equivalents don't exist yet (G-16) |
 
+A portable **Clip Group** can include picture clips and audio. Copy mode writes the
+complete movie beside the group as a companion file. Reference mode stores paths
+within the group folder. Import preserves the clip in-points, timing, and shared
+group membership, including for reusable Clip List items.
+
 AAF composition event slots can supply point and range markers independently of audio tracks. In the AAF import dialog, select **Import Timeline Markers** to bring marker names, comments, and positions into the destination ruler using the chosen timecode mapping. The supported marker slots use a zero event origin.
+
+**AAF Effect Media** can select the original input or the rendered source before analysis
+for an audio operation with a separate rendering. Each choice retains the operation's
+edit position and duration. The original source choice requires one input SourceClip.
+**Use supported clip effects** keeps the existing editable clip-gain workflow.
+
+Select **Import Volume Automation** after analyzing a track with a supported AAF
+linear amplitude envelope. The imported volume lane keeps the authored positions
+and adds editable dB points where needed to follow the original gain curve.
+The option starts off.
 
 The AAF export dialog can align edits to picture frames. It rounds each exported boundary to the nearest frame at the session timecode rate, choosing the later frame at a tie. Adjacent edits share a boundary and retain their source in-points. Frame alignment requires enough audio after each in-point and leaves the source session's sample positions intact.
 
@@ -75,6 +90,12 @@ The preserve-original choice continues to copy intact compatible files byte for 
 | Standard MIDI File (type 0/1) | import/export | ✅ | 🟡 | Exported MIDI omits imported controllers and ignores the tracks filter (#87, #98; PR #125) |
 | MusicXML (to Sibelius) | export | — | ✅ | `file.export_sibelius`, `score.rs` |
 | Printable score | print | — | ✅ (SVG) | |
+
+**Edit > MIDI Clipboard** exchanges an edit selection or selected MIDI clips with the
+desktop system clipboard as an RFC 2397 `data:audio/midi;base64,` URL containing a
+Standard MIDI File. Select one MIDI or instrument track and an insertion point before
+pasting. The destination tempo controls playback and the original notes retain their
+durations, velocities and MIDI channels.
 
 ## Video
 

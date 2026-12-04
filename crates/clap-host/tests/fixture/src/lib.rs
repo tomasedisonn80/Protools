@@ -74,6 +74,7 @@ static WIDE16_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wid
 static WIDE17_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wide17ports", c"Fixture Wide 17 ports");
 static WIDE65_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wide65ch", c"Fixture Wide 65 channels");
 
+static STEM_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.aux-stems", c"Fixture Auxiliary Stems");
 static AUX_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.aux-output", c"Fixture Auxiliary Output");
 
 static GAIN_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
@@ -297,6 +298,31 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let n = pr.frames_count as usize;
     let ev = unsafe { &*pr.in_events };
     let count = unsafe { (ev.size.unwrap())(pr.in_events) };
+    if std::ptr::eq(f.plugin.desc, &STEM_DESC) {
+        if pr.audio_outputs_count != 3 || pr.audio_inputs_count == 0 {
+            return CLAP_PROCESS_ERROR;
+        }
+        // SAFETY: CLAP supplies the negotiated buffers for this call. The fixture negotiated
+        // three stereo output ports and at least one stereo input port.
+        let input = unsafe { &*pr.audio_inputs };
+        let ports = unsafe { std::slice::from_raw_parts(pr.audio_outputs, 3) };
+        if input.channel_count != 2 || ports.iter().any(|port| port.channel_count != 2) {
+            return CLAP_PROCESS_ERROR;
+        }
+        for frame in 0..n {
+            for channel in 0..2 {
+                // SAFETY: Each stereo input channel is readable up to the host's frame count.
+                let sample = unsafe { *(*input.data32.add(channel)).add(frame) };
+                let delayed = std::mem::replace(&mut f.delay[channel][f.delay_pos], sample);
+                for (port, gain) in ports.iter().zip([1.0, 0.5, -0.75]) {
+                    // SAFETY: Each negotiated channel points at writable storage for this frame.
+                    unsafe { *(*port.data32.add(channel)).add(frame) = delayed * gain };
+                }
+            }
+            f.delay_pos = (f.delay_pos + 1) % 3;
+        }
+        return CLAP_PROCESS_CONTINUE;
+    }
     if std::ptr::eq(f.plugin.desc, &AUX_DESC) {
         if pr.audio_outputs_count != 2 {
             return CLAP_PROCESS_ERROR;
@@ -479,9 +505,28 @@ unsafe extern "C" fn ports_get(p: *const clap_plugin, index: u32, is_input: bool
             return false;
         }
         let info = unsafe { &mut *info };
-        let auxiliary = std::ptr::eq(unsafe { fx(p) }.plugin.desc, &AUX_DESC) && !is_input && index == 1;
-        info.id = if auxiliary { 37 } else { index * 2 + u32::from(is_input) };
-        write_name(&mut info.name, if auxiliary { c"Isolated Return" } else { c"wide" });
+        let desc = unsafe { fx(p) }.plugin.desc;
+        let auxiliary = std::ptr::eq(desc, &AUX_DESC) && !is_input && index == 1;
+        let stem = std::ptr::eq(desc, &STEM_DESC) && !is_input && index > 0;
+        info.id = if auxiliary {
+            37
+        } else if stem {
+            50 + index
+        } else {
+            index * 2 + u32::from(is_input)
+        };
+        write_name(
+            &mut info.name,
+            if auxiliary {
+                c"Isolated Return"
+            } else if stem && index == 1 {
+                c"First Return"
+            } else if stem {
+                c"Second Return"
+            } else {
+                c"wide"
+            },
+        );
         info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
         info.channel_count = channels;
         info.port_type = std::ptr::null();
@@ -724,7 +769,7 @@ unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
 // ---- factory + entry ----
 
 unsafe extern "C" fn factory_count(_f: *const clap_plugin_factory) -> u32 {
-    9
+    10
 }
 
 unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
@@ -738,6 +783,7 @@ unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *co
         6 => &REFUSE_DESC,
         7 => &AUX_DESC,
         8 => &SAMPLE_DESC,
+        9 => &STEM_DESC,
         _ => std::ptr::null(),
     }
 }
@@ -750,6 +796,8 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         (&SAMPLE_DESC as *const _, true, None)
     } else if id == c"org.soundcraft.test.synth" {
         (&SYNTH_DESC as *const _, true, None)
+    } else if id == c"org.soundcraft.test.aux-stems" {
+        (&STEM_DESC as *const _, false, Some((3, 2)))
     } else if id == c"org.soundcraft.test.aux-output" {
         (&AUX_DESC as *const _, false, Some((2, 2)))
     } else if id == c"org.soundcraft.test.wide16" {

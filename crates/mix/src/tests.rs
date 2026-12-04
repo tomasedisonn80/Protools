@@ -3807,3 +3807,31 @@ fn mono_to_stereo_auto_pan_widens_at_its_slot_and_feeds_both_outputs_to_the_next
     assert_eq!(session.track(track).unwrap().clips()[0].source(), Some(source));
     assert_eq!(session.pool.get(source).unwrap().buffer.channels.len(), 1);
 }
+
+#[test]
+fn changing_a_playing_objects_zone_updates_the_existing_mixer_on_the_next_block() {
+    use soundcraft_model::object_presentation::{ObjectPresentation, SpeakerZone};
+
+    let (mut session, track) = session_with_dc(0.25, 512);
+    session.outputs[0].format = ChannelFormat::Surround51;
+    session.track_mut(track).unwrap().mixer.surround = Some(SurroundPan { x: -1.0, y: -1.0, ..SurroundPan::default() });
+    let output = session.main_format();
+    let left = output.speakers().iter().position(|speaker| *speaker == Speaker::L).unwrap();
+    let surround = output.speakers().iter().position(|speaker| *speaker == Speaker::Ls).unwrap();
+    let mut mixer = MixEngine::new(48_000.0, 128);
+    let mut audio = vec![vec![0.0; 128]; output.channels()];
+    mixer.render(&session, 0, 128, &mut audio);
+    assert!(audio[surround][90] > 0.1);
+    assert_eq!(audio[left][90], 0.0);
+
+    session.edit.set_flag(&format!("object.{track}"), true);
+    ObjectPresentation { zone: SpeakerZone::Front, extent: 0.0 }.store(&mut session.edit, track);
+    mixer.render(&session, 128, 128, &mut audio);
+    assert!(audio[left][90] > 0.1);
+    assert_eq!(audio[surround][90], 0.0);
+
+    session.edit.set_flag(&format!("object.{track}"), false);
+    mixer.render(&session, 256, 128, &mut audio);
+    assert!(audio[surround][90] > 0.1);
+    assert_eq!(audio[left][90], 0.0);
+}

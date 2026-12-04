@@ -19,6 +19,12 @@ pub(super) enum RoomGuide {
     Blank,
 }
 
+pub(super) struct Object {
+    pub name: String,
+    pub position: [f32; 3],
+    pub extent: f32,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct View {
     perspective: Perspective,
@@ -51,7 +57,7 @@ impl View {
         }
     }
 
-    pub(super) fn paint(self, painter: &Painter, rect: Rect, format: ChannelFormat, peaks: &[f32], objects: &[(String, f32, f32, f32)]) {
+    pub(super) fn paint(self, painter: &Painter, rect: Rect, format: ChannelFormat, peaks: &[f32], objects: &[Object]) {
         painter.rect_filled(rect, 6.0, Color32::from_rgb(16, 19, 23));
         let center = rect.center();
         let radius = rect.width() * 0.40;
@@ -74,11 +80,15 @@ impl View {
             };
             painter.text(front, alignment, text("front"), regular(9.0), Tokens::current().text_dim);
         }
-        for (name, x, y, z) in objects {
-            let pos = center + self.project(*x, *y, *z) * radius;
+        for object in objects {
+            let [x, y, z] = object.position;
+            let pos = center + self.project(x, y, z) * radius;
+            if object.extent > 0.0 {
+                painter.circle_stroke(pos, 7.0 + object.extent * radius * 0.35, Stroke::new(1.0, Color32::from_rgb(186, 126, 58)));
+            }
             let size = if self.perspective == Perspective::Top { 5.0 + z.clamp(0.0, 1.0) * 3.0 } else { 6.0 };
             painter.circle_filled(pos, size, OBJECT_COLOR);
-            painter.text(pos + vec2(8.0, 0.0), Align2::LEFT_CENTER, name, regular(9.0), Color32::from_rgb(240, 200, 120));
+            painter.text(pos + vec2(8.0, 0.0), Align2::LEFT_CENTER, &object.name, regular(9.0), Color32::from_rgb(240, 200, 120));
         }
     }
 

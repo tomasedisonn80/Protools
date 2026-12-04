@@ -3,6 +3,7 @@
 use crate::{SoundApp, localization::text};
 use egui::{RichText, ScrollArea};
 use serde_json::{Value, json};
+use soundcraft_engine::aaf::EffectMedia;
 use std::sync::mpsc::{self, Receiver};
 
 pub struct ImportState {
@@ -16,6 +17,8 @@ pub struct ImportState {
     preview: Option<Value>,
     selected: Vec<bool>,
     import_markers: bool,
+    import_volume: bool,
+    effect_media: EffectMedia,
     filter: String,
     absolute: bool,
     offset: String,
@@ -37,6 +40,8 @@ impl Default for ImportState {
             preview: None,
             selected: Vec::new(),
             import_markers: false,
+            import_volume: false,
+            effect_media: EffectMedia::default(),
             filter: String::new(),
             absolute: true,
             offset: "0".into(),
@@ -87,7 +92,7 @@ impl ImportState {
         self.preview = None;
         let path = self.path.clone();
         let media = self.media_dir.clone();
-        let mut params = json!({"path":path,"media_dir":media});
+        let mut params = json!({"path":path,"media_dir":media,"effect_media":self.effect_media.id()});
         if !self.composition.is_empty() {
             params["composition"] = json!(self.composition);
         }
@@ -124,6 +129,14 @@ pub fn command(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
     Ok(app.aaf_import.inspect())
 }
 
+fn effect_media_label(mode: EffectMedia) -> &'static str {
+    text(match mode {
+        EffectMedia::SupportedEffects => "Use supported clip effects",
+        EffectMedia::Original => "Use original source media",
+        EffectMedia::Rendered => "Use rendered effect media",
+    })
+}
+
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut state = std::mem::take(&mut app.aaf_import);
     if let Some(rx) = &state.busy {
@@ -132,6 +145,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             Ok(Ok(preview)) => {
                 state.selected = vec![true; preview.get("tracks").and_then(Value::as_array).map_or(0, Vec::len)];
                 state.import_markers = false;
+                state.import_volume = false;
                 state.preview = Some(preview);
                 state.busy = None;
             }
@@ -155,7 +169,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if state.pending {
         state.pending = false;
         let indices: Vec<_> = state.selected.iter().enumerate().filter_map(|(i, on)| on.then_some(i)).collect();
-        let params = json!({"plan":state.preview.as_ref().and_then(|v|v.get("plan")),"path":state.path,"composition":(!state.composition.is_empty()).then_some(&state.composition),"media_dir":state.media_dir,"selected":indices,"import_markers":state.import_markers,"media":"copy","mapping":if state.absolute{"absolute"}else{"relative"},"offset_samples":state.offset.parse::<i64>().ok()});
+        let params = json!({"plan":state.preview.as_ref().and_then(|v|v.get("plan")),"path":state.path,"composition":(!state.composition.is_empty()).then_some(&state.composition),"media_dir":state.media_dir,"effect_media":state.effect_media.id(),"selected":indices,"import_markers":state.import_markers,"import_volume_automation":state.import_volume,"media":"copy","mapping":if state.absolute{"absolute"}else{"relative"},"offset_samples":state.offset.parse::<i64>().ok()});
         match app.run("file.import_aaf", params) {
             Ok(v) => {
                 state.report = Some(v);
@@ -187,6 +201,17 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 if ui.add_enabled(state.busy.is_none()&&!state.path.is_empty(),egui::Button::new("Analyze AAF")).clicked() { state.analyze(ctx); }
             });
+            let previous = state.effect_media;
+            ui.add_enabled_ui(state.busy.is_none(), |ui| {
+                egui::ComboBox::from_label(text("AAF Effect Media")).selected_text(effect_media_label(previous)).show_ui(ui, |ui| {
+                    for mode in [EffectMedia::SupportedEffects, EffectMedia::Original, EffectMedia::Rendered] {
+                        ui.selectable_value(&mut state.effect_media, mode, effect_media_label(mode));
+                    }
+                });
+            });
+            if state.effect_media != previous {
+                state.invalidate();
+            }
             if state.busy.is_some() { ui.horizontal(|ui|{ui.spinner();ui.label("Reading source properties and locating media…");}); }
             if !state.compositions.is_empty() {
                 ui.horizontal(|ui| {
@@ -246,7 +271,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     ui.add_space(8.0);
                     ui.label(RichText::new("Initial import scope").strong());
-                    ui.small("New tracks and editable clips. Clip gain, automation, parametric fades, video, plugins and routing are not transferred. Existing playlists are not replaced.");
+                    ui.small(text("New tracks, editable clips, and optional timeline markers and volume automation."));
                 });
                 ui.add_space(12.0);
                 ui.vertical(|ui| {
@@ -273,6 +298,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     });
                     if preview.as_ref().and_then(|p| p["markers"].as_u64()).is_some_and(|count| count > 0) {
                         ui.checkbox(&mut state.import_markers, text("Import Timeline Markers"));
+                    }
+                    if preview.as_ref().and_then(|p| p["volume_tracks"].as_u64()).is_some_and(|count| count > 0) {
+                        ui.checkbox(&mut state.import_volume, text("Import Volume Automation"));
                     }
                     ui.separator();
                     let warnings=preview.as_ref().and_then(|p|p["warnings"].as_array());

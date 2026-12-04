@@ -199,6 +199,15 @@ const CLIP_FX_TAIL_FLOOR: f32 = 1e-9;
 
 /// Render only one track's clips (no mixer processing) — Consolidate.
 pub fn render_clips(s: &Session, track: TrackId, range: Range) -> Vec<Vec<f32>> {
+    render_clips_where(s, track, range, |_| true)
+}
+
+/// Render an individual audio clip with the same gain, fades and effects as the track's audio.
+pub fn render_one_clip(s: &Session, track: TrackId, clip: soundcraft_model::ClipId, range: Range) -> Vec<Vec<f32>> {
+    render_clips_where(s, track, range, |id| id == clip)
+}
+
+fn render_clips_where(s: &Session, track: TrackId, range: Range, matches: impl Fn(soundcraft_model::ClipId) -> bool) -> Vec<Vec<f32>> {
     let Some(t) = s.track(track) else { return Vec::new() };
     let len = usize::try_from(range.len().max(0)).unwrap_or(0).min(MAX_RENDER_SAMPLES / t.channels().max(1));
     let mut out = vec![vec![0.0f32; len]; t.channels().max(1)];
@@ -206,7 +215,7 @@ pub fn render_clips(s: &Session, track: TrackId, range: Range) -> Vec<Vec<f32>> 
     // One reusable block for every clip with effects.
     let mut block: Vec<Vec<f32>> = Vec::new();
     let max_tail = s.sample_rate.samples(MAX_CLIP_FX_TAIL_SECONDS).max(0);
-    for c in t.clips().iter().filter(|c| !c.muted && c.range().overlaps(&range)) {
+    for c in t.clips().iter().filter(|c| matches(c.id) && !c.muted && c.range().overlaps(&range)) {
         match clip_fx_params(s, c.id.0) {
             None => render_clip(s, c, range.start, len, &mut out, &mut scratch),
             Some(params) => {
@@ -267,6 +276,68 @@ pub fn render_clips(s: &Session, track: TrackId, range: Range) -> Vec<Vec<f32>> 
         }
     }
     out
+}
+
+/// One offline graph pass captures all commit stems, so a plug-in's main and auxiliary
+/// outputs originate in the same invocation even when the processor is nondeterministic.
+pub fn render_aligned_commit_stems(session: &Session, stems: &[(TrackId, Option<BusId>, usize)], range: Range) -> Option<Vec<Vec<Vec<f32>>>> {
+    let start = range.start.min(0);
+    let selected = usize::try_from(range.start.checked_sub(start)?).ok()?;
+    let length = usize::try_from(range.len()).ok()?;
+    let channels = stems.iter().try_fold(0usize, |sum, (_, _, channels)| sum.checked_add(*channels))?;
+    if length == 0 || channels == 0 || length > MAX_RENDER_SAMPLES / channels {
+        return None;
+    }
+    let mut engine = MixEngine::new(session.sample_rate.as_f64() as f32, 1024);
+    engine.set_offline(true);
+    let mut output: Vec<Vec<Vec<f32>>> = stems.iter().map(|(_, _, channels)| (0..*channels).map(|_| Vec::with_capacity(length)).collect()).collect();
+    let mut latency = Vec::with_capacity(stems.len());
+    let mut stop = selected.checked_add(length)?;
+    let mut done = 0;
+    while done < stop {
+        let block = (stop - done).min(engine.max_block());
+        let position = start.checked_add(i64::try_from(done).ok()?)?;
+        engine.render(session, position, block, &mut []);
+        if engine.idle_plugins() && done == 0 {
+            for _ in 0..FIRST_BLOCK_TRIES {
+                engine.reset_and_reprepare();
+                engine.render(session, position, block, &mut []);
+                if !engine.idle_plugins() {
+                    break;
+                }
+            }
+        }
+        if done == 0 {
+            latency.extend(stems.iter().map(|(track, _, _)| {
+                let return_delay = if session.track(*track).is_some_and(super::is_aux) { engine.aux_latency } else { 0 };
+                engine.track_latency.saturating_add(return_delay)
+            }));
+            stop = stop.checked_add(latency.iter().copied().max().unwrap_or_default())?;
+        }
+        for (((track, bus, width), output), &delay) in stems.iter().zip(&mut output).zip(&latency) {
+            let first = selected.checked_add(delay)?;
+            let from = first.saturating_sub(done).min(block);
+            let to = first.checked_add(length)?.saturating_sub(done).min(block);
+            let audio = match bus {
+                Some(bus) => engine.bus_audio(*bus)?,
+                None => engine.strips.get(track)?.buf.as_slice(),
+            };
+            if *width == 1 && audio.len() == 2 {
+                output[0].extend(audio[0][from..to].iter().zip(&audio[1][from..to]).map(|(left, right)| 0.5 * (left + right)));
+            } else if *width == audio.len() {
+                for (target, source) in output.iter_mut().zip(audio) {
+                    target.extend_from_slice(&source[from..to]);
+                }
+            } else {
+                return None;
+            }
+        }
+        done += block;
+    }
+    if stems.iter().any(|(track, _, _)| !successful_track_capture(session, &engine, *track)) {
+        return None;
+    }
+    Some(output)
 }
 
 /// Render one track through its inserts (pre-fader) — Commit / Freeze.
@@ -456,8 +527,11 @@ fn stream_track_and_tail(
 }
 
 fn successful_strip_capture(s: &Session, render: &RangeRender) -> bool {
-    let Some(id) = render.strip else { return true };
-    let (Some(strip), Some(track)) = (render.eng.strips.get(&id), s.track(id)) else { return false };
+    render.strip.is_none_or(|id| successful_track_capture(s, &render.eng, id))
+}
+
+fn successful_track_capture(s: &Session, engine: &MixEngine, id: TrackId) -> bool {
+    let (Some(strip), Some(track)) = (engine.strips.get(&id), s.track(id)) else { return false };
     let cache = strip.frozen_audio.as_ref().and_then(|_| soundcraft_model::freeze::cache(s, track));
     (cache.is_some() || track.instrument.is_none() || strip.instrument.is_some())
         && strip.failures.count == 0

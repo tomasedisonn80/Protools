@@ -2,64 +2,108 @@
 use crate::{Insert, SourceId};
 
 pub const DRUM_SYNTH_ID: &str = "drum_synth";
+pub const MAX_DRUM_SAMPLE_SLOT: u8 = 24;
+pub const MAX_DRUM_SAMPLE_GAIN: f32 = 2.0;
 const PREFIX: &str = "drum_sample.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DrumLayer {
     pub note: u8,
     pub minimum_velocity: u8,
+    pub slot: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrumSample {
+    pub source: SourceId,
+    pub gain: f32,
+}
+
+fn digits(value: &str, width: usize, range: std::ops::RangeInclusive<u8>) -> Option<u8> {
+    (value.len() == width && value.as_bytes().iter().all(u8::is_ascii_digit))
+        .then(|| value.parse::<u8>().ok())
+        .flatten()
+        .filter(|value| range.contains(value))
 }
 
 fn parse(key: &str) -> Option<(DrumLayer, SourceId)> {
-    let (note, rest) = key.strip_prefix(PREFIX)?.split_once('.')?;
-    if note.len() != 3 || !note.as_bytes().iter().all(u8::is_ascii_digit) {
+    let mut parts = key.strip_prefix(PREFIX)?.split('.');
+    let note = digits(parts.next()?, 3, 0..=127)?;
+    let mut source = parts.next()?;
+    let mut layer = DrumLayer { note, minimum_velocity: 1, slot: 1 };
+    if let Some(next) = parts.next() {
+        layer.minimum_velocity = digits(source, 3, 1..=127)?;
+        source = next;
+    }
+    if let Some(next) = parts.next() {
+        layer.slot = digits(source, 2, 1..=MAX_DRUM_SAMPLE_SLOT)?;
+        source = next;
+    }
+    if parts.next().is_some() {
         return None;
     }
-    let note = note.parse::<u8>().ok().filter(|note| *note <= 127)?;
-    let (minimum_velocity, source) = match rest.split_once('.') {
-        Some((velocity, source)) if velocity.len() == 3 && velocity.as_bytes().iter().all(u8::is_ascii_digit) => {
-            (velocity.parse::<u8>().ok().filter(|velocity| (1..=127).contains(velocity))?, source)
-        }
-        Some(_) => return None,
-        None => (1, rest),
-    };
-    Some((DrumLayer { note, minimum_velocity }, SourceId(source.parse().ok()?)))
+    Some((layer, SourceId(source.parse().ok()?)))
 }
 
 /// The source id is stored in the parameter key, keeping all 64 bits in the existing insert format.
-pub fn drum_samples(insert: &Insert) -> impl Iterator<Item = (DrumLayer, SourceId)> + '_ {
+pub fn drum_samples(insert: &Insert) -> impl Iterator<Item = (DrumLayer, DrumSample)> + '_ {
     use std::ops::Bound::{Included, Unbounded};
     let mut note = None;
-    let mut seen = 0u128;
+    let mut seen = [0u32; 128];
     insert
         .params
         .range::<str, _>((Included(PREFIX), Unbounded))
         .take_while(|(key, _)| insert.plugin == DRUM_SYNTH_ID && key.starts_with(PREFIX))
-        .filter_map(|(key, _)| parse(key))
-        .filter(move |(layer, _)| {
+        .filter_map(move |(key, &gain)| {
+            let (layer, source) = parse(key)?;
             if note.replace(layer.note) != Some(layer.note) {
-                seen = 0;
+                seen.fill(0);
             }
-            let mask = 1u128 << layer.minimum_velocity;
-            let new = seen & mask == 0;
-            seen |= mask;
-            new
+            let mask = 1u32 << layer.slot;
+            let velocity = &mut seen[usize::from(layer.minimum_velocity)];
+            let new = *velocity & mask == 0;
+            *velocity |= mask;
+            new.then_some((layer, DrumSample { source, gain: gain.clamp(0.0, MAX_DRUM_SAMPLE_GAIN) }))
         })
 }
 
-pub fn set_drum_sample(insert: &mut Insert, layer: DrumLayer, source: Option<SourceId>) {
+pub fn set_drum_sample(insert: &mut Insert, layer: DrumLayer, sample: Option<DrumSample>) {
     insert.params.retain(|key, _| parse(key).is_none_or(|(pad, _)| pad != layer));
-    if let Some(source) = source {
-        let DrumLayer { note, minimum_velocity } = layer;
-        let key = if minimum_velocity == 1 {
-            format!("{PREFIX}{note:03}.{}", source.0)
-        } else {
-            format!("{PREFIX}{note:03}.{minimum_velocity:03}.{}", source.0)
+    if let Some(DrumSample { source, gain }) = sample {
+        let DrumLayer { note, minimum_velocity, slot } = layer;
+        let key = match (minimum_velocity, slot) {
+            (1, 1) => format!("{PREFIX}{note:03}.{}", source.0),
+            (_, 1) => format!("{PREFIX}{note:03}.{minimum_velocity:03}.{}", source.0),
+            _ => format!("{PREFIX}{note:03}.{minimum_velocity:03}.{slot:02}.{}", source.0),
         };
-        insert.params.insert(key, 1.0);
+        insert.params.insert(key, gain);
     }
 }
 
 pub fn instrument_sources(insert: &Insert) -> impl Iterator<Item = SourceId> + '_ {
-    insert.sample.into_iter().chain(drum_samples(insert).map(|(_, source)| source))
+    insert.sample.into_iter().chain(drum_samples(insert).map(|(_, sample)| sample.source))
+}
+
+const CYCLE_PREFIX: &str = "drum_round_robin.";
+
+pub fn drum_round_robin_pads(insert: &Insert) -> u128 {
+    use std::ops::Bound::{Included, Unbounded};
+    insert
+        .params
+        .range::<str, _>((Included(CYCLE_PREFIX), Unbounded))
+        .take_while(|(key, _)| insert.plugin == DRUM_SYNTH_ID && key.starts_with(CYCLE_PREFIX))
+        .filter_map(|(key, value)| {
+            let note = digits(key.strip_prefix(CYCLE_PREFIX)?, 3, 0..=127)?;
+            (*value == 1.0).then_some(note)
+        })
+        .fold(0, |mask, note| mask | 1u128 << note)
+}
+
+pub fn set_drum_round_robin(insert: &mut Insert, note: u8, enabled: bool) {
+    let key = format!("{CYCLE_PREFIX}{note:03}");
+    if enabled {
+        insert.params.insert(key, 1.0);
+    } else {
+        insert.params.remove(&key);
+    }
 }

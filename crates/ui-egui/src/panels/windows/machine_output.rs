@@ -1,10 +1,14 @@
 use crate::SoundApp;
 use crate::localization::text;
 use serde_json::json;
-use soundcraft_engine::cmd::midi_machine_control_output;
+use soundcraft_engine::cmd::{midi_machine_control_online, midi_machine_control_output};
 
 pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     let (original, mut device) = midi_machine_control_output(app.engine.session());
+    let mut online = midi_machine_control_online(app.engine.session());
+    if ui.checkbox(&mut online, text("MIDI Machine Control output online")).changed() {
+        let _ = app.run("setup.external_machine_endpoints", json!({"mmc":online}));
+    }
     let ports = super::midi_output_destinations(ui);
     let mut destination = original.clone();
     let mut changed = false;
@@ -27,7 +31,7 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
     ui.horizontal(|ui| {
         for (label, action) in [("Send MMC Play", "play"), ("Send MMC Stop", "stop")] {
-            if ui.add_enabled(destination.is_some(), egui::Button::new(text(label))).clicked() {
+            if ui.add_enabled(online && destination.is_some(), egui::Button::new(text(label))).clicked() {
                 let _ = app.run("transport.mmc_send", json!({"action": action}));
             }
         }
@@ -40,6 +44,38 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_playback::midi::MidiInputs;
     use std::{cell::RefCell, rc::Rc};
+
+    #[test]
+    fn an_offline_mmc_endpoint_does_not_dispatch_queued_messages() {
+        let packets = Rc::new(RefCell::new(Vec::new()));
+        let captured = Rc::clone(&packets);
+        let mut app = SoundApp::new(
+            crate::Engine::default(),
+            None,
+            crate::Services {
+                mmc_output_fixture: Some(Box::new(move |_, bytes| {
+                    captured.borrow_mut().push(*bytes);
+                    Ok(())
+                })),
+                ..Default::default()
+            },
+        );
+        app.run("setup.midi_machine_control_output", json!({"destination":"Fixture bus","device_id":19})).unwrap();
+        app.run("setup.external_machine_endpoints", json!({"serial":false})).unwrap();
+        app.run("transport.mmc_send", json!({"action":"play"})).unwrap();
+        app.handle_transport(0.0);
+        assert_eq!(*packets.borrow(), [[0xF0, 0x7F, 19, 0x06, 2, 0xF7]]);
+
+        app.run("setup.external_machine_endpoints", json!({"mmc":false,"serial":true})).unwrap();
+        app.engine.transport_requests.push(soundcraft_engine::TransportRequest::MidiMachineControl {
+            destination: "Fixture bus".into(),
+            device: 19,
+            play: false,
+        });
+        app.handle_transport(0.0);
+        assert_eq!(packets.borrow().len(), 1);
+        assert!(!app.is_playing());
+    }
 
     #[test]
     fn addressed_mmc_play_and_stop_reach_one_virtual_device_without_moving_the_local_transport() {

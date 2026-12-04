@@ -4629,3 +4629,56 @@ fn dropping_a_trimmed_gain_adjusted_clip_feeds_an_actual_clap_sample_input() {
     assert!(render(s).iter().flatten().all(|sample| *sample == 0.0));
     assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
 }
+
+#[test]
+fn unlinked_header_selection_controls_track_height_while_the_edit_range_cuts_another_track() {
+    use soundcraft_model::{FileFormat, TrackHeight};
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"count": 2, "format":"mono"})).unwrap();
+    engine.execute("edit.tool", &json!({"tool":"selector"})).unwrap();
+    engine.execute("edit.mode", &json!({"mode":"slip"})).unwrap();
+    let session = engine.session_mut();
+    session.edit.zoom.samples_per_px = 40.0;
+    let ids: Vec<_> = session.tracks.iter().map(|track| track.id).collect();
+    let source = soundcraft_engine::io::add_source(
+        session,
+        "Selection fixture",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 32_000]] },
+        None,
+        FileFormat::Wav,
+    );
+    for track in &ids {
+        let clip = Clip::audio(session.new_clip_id(), "Selection fixture", source, 0, 0, 32_000);
+        session.track_mut(*track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    }
+    let original_height = session.track(ids[1]).unwrap().height;
+    let mut h = harness_with(engine);
+    let heading = row(&h, 0).min + vec2(60.0, 10.0);
+    click(&mut h, heading);
+    assert_eq!(h.state().engine.header_tracks(), ids[..1]);
+    h.state_mut().run("options.link_track_edit", json!({"value":false})).unwrap();
+    h.run_steps(2);
+    let begin = lane_point(&h, 1);
+    drag(&mut h, begin, begin + vec2(160.0, 0.0));
+    let selected = h.state().engine.session().edit.selection;
+    assert!(selected.start > 0 && selected.end < 32_000 && !selected.is_empty());
+    assert_eq!(h.state().engine.target_tracks(), ids[1..]);
+    assert_eq!(h.state().engine.header_tracks(), ids[..1]);
+    h.state_mut().run("track.height", json!({"height":"jumbo"})).unwrap();
+    let session = h.state().engine.session();
+    assert_eq!(session.track(ids[0]).unwrap().height, TrackHeight::Jumbo);
+    assert_eq!(session.track(ids[1]).unwrap().height, original_height);
+    h.state_mut().run("edit.clear", json!({})).unwrap();
+    let session = h.state().engine.session();
+    assert_eq!(session.track(ids[0]).unwrap().clips().len(), 1);
+    let clips = session.track(ids[1]).unwrap().clips();
+    assert_eq!(clips.len(), 2);
+    assert_eq!((clips[0].end(), clips[1].start), (selected.start, selected.end));
+    let (bytes, _) = soundcraft_engine::io::session_bundle(session).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Unlinked Header Selection.scraftz", &bytes).unwrap();
+    assert_eq!(reopened.header_tracks(), ids[..1]);
+    assert_eq!(reopened.target_tracks(), ids[1..]);
+    reopened.execute("options.link_track_edit", &json!({"value":true})).unwrap();
+    assert_eq!(reopened.header_tracks(), ids[1..]);
+}

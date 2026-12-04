@@ -36,10 +36,16 @@ struct Warp {
     original_start_delta: Samples,
     target_length: Samples,
     rendered: Option<SourceId>,
+    #[serde(default)]
+    exterior_events: [Option<Anchor>; 2],
 }
 
 fn prefix(id: ClipId) -> String {
     format!("elastic.warp.{}=", id.0)
+}
+
+pub(super) fn has_anchors(s: &Session, id: ClipId) -> bool {
+    record(s, id).is_some()
 }
 
 fn record(s: &Session, id: ClipId) -> Option<&str> {
@@ -202,7 +208,7 @@ pub(super) fn set_anchors(e: &mut Engine, p: &Value) -> Result<Value> {
     if !valid_positions(anchors.iter().map(|pin| pin.source), source.length) || !valid_positions(anchors.iter().map(|pin| pin.target), clip.length) {
         return Err(bad(SET, "anchor offsets must be in ascending order, distinct, and inside both source and target spans"));
     }
-    let warp = Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None };
+    let warp = Warp { source, anchors, original_start_delta: 0, target_length: clip.length, rendered: None, exterior_events: [None; 2] };
     let encoded = encode(&warp, SET)?;
     let id = clip.id;
     store(e.session_mut(), id, encoded);
@@ -264,16 +270,7 @@ impl Exterior {
 
     fn preview(&self, s: &Session, track: TrackId, clip: &Clip, warp: &Warp) -> ExteriorWarpPreview {
         let algorithm = s.track(track).and_then(|track| track.elastic.as_deref());
-        let processor = match algorithm {
-            Some("rhythmic") => "Rhythmic",
-            Some("monophonic") => "Monophonic",
-            Some("x-form") => "Rendered (High Quality)",
-            None | Some("varispeed") => "Varispeed",
-            _ => "Polyphonic",
-        };
-        // Varispeed uses sample interpolation. The pitch-preserving algorithms limit the ratio
-        // internally, so report any request outside the range before it reaches those processors.
-        let (minimum, maximum) = if processor == "Varispeed" { (0.05, 20.0) } else { (0.1, 10.0) };
+        let (processor, minimum, maximum) = processor_limits(algorithm);
         let mut start = match self.edge {
             Edge::Left => self.range.start,
             Edge::Right => clip.start + self.pin.target,
@@ -378,6 +375,75 @@ fn exterior_params(e: &Engine, p: &Value, command: &str) -> Result<(Samples, Sam
     let source = p.get("source").and_then(Value::as_i64).ok_or_else(|| bad(command, "enter the transient's original source sample offset"))?;
     let target = position_param(e, command, p, "target")?.ok_or_else(|| bad(command, "enter the transient's target position"))?;
     Ok((source, target))
+}
+
+fn processor_limits(algorithm: Option<&str>) -> (&'static str, f64, f64) {
+    // Varispeed interpolates the source and the pitch-preserving DSP limits the ratio internally.
+    match algorithm {
+        Some("rhythmic") => ("Rhythmic", 0.1, 10.0),
+        Some("monophonic") => ("Monophonic", 0.1, 10.0),
+        Some("x-form") => ("Rendered (High Quality)", 0.1, 10.0),
+        None | Some("varispeed") => ("Varispeed", 0.05, 20.0),
+        _ => ("Polyphonic", 0.1, 10.0),
+    }
+}
+
+/// Rerender an already-authored map with another Elastic mode, keeping every timing coordinate.
+pub(super) fn reprocess(s: &mut Session, clip: &mut Clip, algorithm: &str, command: &str) -> Result<()> {
+    let mut warp = current_warp(s, clip, command)?.ok_or_else(|| bad(command, "the saved Warp anchors are unavailable"))?;
+    let audio = s.pool.get(warp.source.id).ok_or_else(|| bad(command, "the original clip audio is unavailable"))?;
+    let width = audio.buffer.channels.len();
+    io::refuse_longer(
+        s,
+        command,
+        &clip.name,
+        "adapt Elastic timing",
+        warp.source.length.max(clip.length),
+        io::render_limit(width).min(soundcraft_dsp::offline::MAX_OFFLINE_SAMPLES),
+    )?;
+    let segments = transfer_segments(&warp, clip.start, algorithm, command)?;
+    let stretch = (algorithm != "varispeed").then(|| more_util::time_stretcher(Some(algorithm)));
+    let input_gain = super::clip_stretch_input::gain(s, clip.id);
+    let sr = s.sample_rate.hz();
+    let mut channels: Vec<_> = (0..width).map(|_| Vec::with_capacity(clip.length as usize)).collect();
+    for segment in segments {
+        let audio = segment.render(&audio.buffer.channels, clip, warp.source.offset, stretch, sr, input_gain);
+        for (dst, segment) in channels.iter_mut().zip(audio) {
+            dst.extend(segment);
+        }
+    }
+    let source = io::add_source(s, &format!("{}-Warp", clip.name), AudioBuffer { sample_rate: sr, channels }, None, FileFormat::Wav);
+    clip.content = ClipContent::Audio { source, offset: 0 };
+    warp.rendered = Some(source);
+    store(s, clip.id, encode(&warp, command)?);
+    s.edit.flags.insert(rendered_key(clip.id));
+    Ok(())
+}
+
+fn transfer_segments(warp: &Warp, start: Samples, algorithm: &str, command: &str) -> Result<Vec<Segment>> {
+    let points = [Anchor { source: 0, target: 0 }]
+        .into_iter()
+        .chain(warp.exterior_events[0])
+        .chain(warp.anchors.iter().copied())
+        .chain(warp.exterior_events[1])
+        .chain([Anchor { source: warp.source.length, target: warp.target_length }])
+        .collect::<Vec<_>>();
+    let (processor, minimum, maximum) = processor_limits(Some(algorithm));
+    points
+        .windows(2)
+        .map(|points| {
+            let a = points[0];
+            let b = points[1];
+            let source_len = b.source.saturating_sub(a.source);
+            let target_len = b.target.saturating_sub(a.target);
+            let ratio = target_len as f64 / source_len as f64;
+            if source_len <= 0 || target_len <= 0 || !(minimum..=maximum).contains(&ratio) {
+                let (from, to) = (start.saturating_add(a.target), start.saturating_add(b.target));
+                return Err(bad(command, format!("timeline samples {from}–{to} need {ratio:.3}×. {processor} supports {minimum}–{maximum}×")));
+            }
+            Ok(Segment { source_start: a.source, source_len, target_len })
+        })
+        .collect()
 }
 
 pub(super) fn ensure_space(s: &Session, track: TrackId, clip: &Clip, range: Range, command: &str) -> Result<()> {
@@ -503,8 +569,12 @@ pub(super) fn move_exterior(e: &mut Engine, p: &Value) -> Result<Value> {
     let mut next = clip.clone();
     set_range(&mut next, exterior.range);
     let shift = clip.start - next.start;
-    for pin in &mut warp.anchors {
+    for pin in warp.anchors.iter_mut().chain(warp.exterior_events.iter_mut().flatten()) {
         pin.target += shift;
+    }
+    match exterior.edge {
+        Edge::Left => warp.exterior_events[0] = Some(exterior.transient),
+        Edge::Right => warp.exterior_events[1] = Some(exterior.transient),
     }
     warp.original_start_delta = warp.original_start_delta.saturating_add(shift);
     warp.target_length = next.length;
@@ -572,6 +642,7 @@ pub(super) fn reset(e: &mut Engine, p: &Value) -> Result<Value> {
             warp.original_start_delta = 0;
             warp.target_length = warp.source.length;
             warp.rendered = None;
+            warp.exterior_events = [None; 2];
             (next, Some(encode(&warp, RESET)?))
         }
         None => (reset_legacy(s, clip)?, None),

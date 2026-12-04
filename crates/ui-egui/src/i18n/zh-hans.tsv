@@ -268,6 +268,13 @@
 	Low Latency Monitoring	低延迟监听
 	Lower Dock	下方停靠区
 	MIDI	MIDI
+	MIDI Clipboard	MIDI 剪贴板
+	Copy MIDI Passage	复制 MIDI 乐段
+	Paste MIDI Passage	粘贴 MIDI 乐段
+	MIDI passage copied to the system clipboard	MIDI 乐段已复制到系统剪贴板
+	MIDI clipboard contents exceed the size limit	MIDI 剪贴板内容超过大小限制
+	The clipboard does not contain a MIDI data URL	剪贴板不包含 MIDI 数据网址
+	MIDI passage pasted from the system clipboard	已从系统剪贴板粘贴 MIDI 乐段
 	MIDI Beat Clock output: {error}	MIDI 节拍时钟输出：{error}
 	MIDI Beat Clock...	MIDI 节拍时钟...
 	MIDI Control Surface...	MIDI 控制台…
@@ -702,6 +709,7 @@
 	Pan	声像
 	Parent folder	父文件夹
 	Peak dB	峰值 dB
+	Analyze clips together	一起分析片段
 	Place on New Track	放在新轨道
 	Place on Selected Track	放在所选轨道
 	Play (Space)	播放（空格）
@@ -2429,6 +2437,42 @@ automation	trim	微调
 	Minimum Velocity	最低力度
 	Velocity Layers	力度层
 	No Sample in Layer	此层无采样
+	AAF Effect Media	AAF 效果媒体
+	Use supported clip effects	使用支持的片段效果
+	Use original source media	使用原始源媒体
+	Use rendered effect media	使用已渲染的效果媒体
+	Spatial Cluster	空间通道组
+	Use Spatial Cluster	使用空间通道组
+	Anchor Left / Right	锚点左 / 右
+	Anchor Back / Front	锚点后 / 前
+	Anchor Height	锚点高度
+	Rotation (degrees)	旋转角度（度）
+	Width Scale	宽度缩放
+	Depth Scale	深度缩放
+	Height Scale	高度缩放
+	Channel {name}	通道 {name}
+	Link {name} to anchor	将 {name} 链接到锚点
+	Local X	局部 X
+	Local Y	局部 Y
+	Local Z	局部 Z
+	Room X	房间 X
+	Room Y	房间 Y
+	Room Z	房间 Z
+	Musical Orbit	音乐节拍旋转
+	Stationary	静止
+	One Turn per Quarter Note	每四分音符转一圈
+	One Turn per Bar	每小节转一圈
+	Height Mode	高度模式
+	Manual Height	手动高度
+	Front Rises	前方升高
+	Edges Rise	边缘升高
+	Automatic Height {percent}%	自动高度 {percent}%
+	Speaker Zone	扬声器区域
+	All Speakers	所有扬声器
+	Front Speakers	前方扬声器
+	Rear Speakers	后方扬声器
+	Overhead Speakers	顶部扬声器
+	Object Extent	声像对象范围
 	Keep clip gain editable	保留可编辑的片段增益
 	Process mono tracks as a stereo pair	将单声道轨道作为立体声对处理
 	Select a range on exactly two mono audio tracks.	请在两条单声道音频轨道上选择一个范围。
@@ -2450,3 +2494,62 @@ automation	trim	微调
 	Deck acknowledged playback at {position}	走带机已确认从 {position} 播放
 	Deck armed channels {channels}	走带机已准备录制通道 {channels}
 	Deck disarmed channels {channels}	走带机已取消录制准备的通道 {channels}
+	Sample Slot	采样槽
+	Sample Gain (%)	采样增益 (%)
+	No Sample in Slot	此槽无采样
+	Set Drum Pad Sample Gain	设置鼓垫采样增益
+	Round Robin	轮换播放
+	Set Drum Pad Round Robin	设置鼓垫轮换播放
+	Cycle slots in each velocity layer. Stop, seek, or edit a layer to start its cycle again.	轮换播放各力度层中的采样槽。停止、定位或编辑力度层后，轮换从头开始。
+	Offline Processor Presets	离线处理器预置
+	Save Offline Processor Preset	保存离线处理器预置
+	Load Offline Processor Preset	载入离线处理器预置
+	Choose an offline processor with parameters	选择带参数的离线处理器
+	No preset directory is available	没有可用的预置目录
+	Enter a valid preset name	输入有效的预置名称
+	Invalid offline preset parameters	离线预置参数无效
+	Could not save the offline preset	无法保存离线预置
+	Could not read the offline preset	无法读取离线预置
+	Include Plugin Auxiliary Returns	包含插件辅助返回
+	Path Color for {name}	{name} 路径颜色
+	Clear Path Color	清除路径颜色
+	Red	红色
+	Orange	橙色
+	Yellow	黄色
+	Green	绿色
+	Teal	青绿色
+	Blue	蓝色
+	Purple	紫色
+	Pink	粉色
+	Inherited Path Color	继承的路径颜色
+	Waiting for stable MIDI Timecode ({stable}/{required} frames)	正在等待稳定的 MIDI 时间码（{stable}/{required} 帧）
+	Remove library folder {path}	移除声音库文件夹 {path}
+	{name} · {rating}	{name} · {rating}
+	{} stars	{} 星
+	Stable timecode before play (frames)	播放前的稳定时间码（帧）
+	Step Sequencer	步进音序器
+	Play Step Pattern	播放步进节奏
+	Pattern MIDI Note	节奏 MIDI 音符
+	Add Pattern Lane	添加节奏行
+	Remove Lane	移除节奏行
+	Remove Lane for Pad {note}	移除鼓垫 {note} 的节奏行
+	Step {step} for Pad {note}	鼓垫 {note} 的第 {step} 步
+	Edit Drum Step Pattern	编辑鼓组步进节奏
+	Side Contribution	侧方扬声器占比
+	Import Volume Automation	导入音量自动化
+	New tracks, editable clips, and optional timeline markers and volume automation.	新建轨道和可编辑片段，并可选择导入时间线标记和音量自动化。
+	Cycle Length	循环长度
+	Cycle Length for Pad {note}	鼓垫 {note} 的循环长度
+	Surround Path	环绕声路径
+	Free Position	自由位置
+	Interpolate Endpoints	在端点间插值
+	Discrete Speakers	独立扬声器
+	Front Endpoint	前方端点
+	Rear Endpoint	后方端点
+	Recording the remote Auto Edit range	正在录制远程自动编辑范围
+	Could not start the copy: {}	无法开始复制：{}
+	Copy {source}	复制 {source}
+	{bytes} of {total} bytes	已复制 {bytes} 字节，共 {total} 字节
+	Front Divergence	前方扩散
+	Rear Divergence	后方扩散
+	Front-to-Back Divergence	前后扩散

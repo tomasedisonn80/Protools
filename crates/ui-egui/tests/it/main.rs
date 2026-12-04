@@ -3,9 +3,11 @@
 //! Tests that switch the process-wide Light/Dark palette, and `recovery.rs` (whose autosave locks
 //! leak into child processes other tests start), are separate binaries in `tests/`.
 
+mod aaf_effect_media;
 mod aaf_export;
 mod aaf_markers;
 mod aaf_split_import;
+mod aaf_volume;
 mod appearance;
 mod audio_device;
 mod auto_rename;
@@ -43,6 +45,7 @@ mod midi_editor_keys;
 mod midi_export;
 mod midi_front_visibility;
 mod midi_inputs;
+mod midi_clipboard;
 mod midi_panel;
 mod midi_quantize;
 mod missing_audio;
@@ -62,7 +65,9 @@ mod recording_allocation;
 mod recover_media_names;
 mod rename_dialog;
 mod renderer_room;
+mod picture_clip_group;
 mod reusable_clip_group;
+mod route_colors;
 mod rtp_window;
 mod sampler_window;
 mod save_as_replace;

@@ -71,6 +71,10 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
         ui.close();
         return;
     }
+    if let Some(plugin) = default_effect_menu(app, ui, id) {
+        pick_insert(app, ui, id, slot, plugin);
+        return;
+    }
     if let Some(plugin) = favorites_menu(app, ui, false) {
         pick_insert(app, ui, id, slot, &plugin);
         return;
@@ -93,6 +97,21 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
     if let Some(plugin) = hosted_menus(app, ui, false) {
         pick_insert(app, ui, id, slot, &plugin);
     }
+}
+
+fn default_effect_menu(app: &SoundApp, ui: &mut Ui, id: TrackId) -> Option<&'static str> {
+    use soundcraft_dsp::Category;
+
+    if !app.engine.session().track(id).is_some_and(|track| track.kind.is_audio_path()) {
+        return None;
+    }
+    let entries =
+        [("Default EQ", app.ui.default_eq.as_deref(), Category::Eq), ("Default Dynamics", app.ui.default_dynamics.as_deref(), Category::Dynamics)];
+    entries.into_iter().find_map(|(label, plugin, category)| {
+        let effect = crate::preferences::default_effect(plugin, category)?;
+        let text = crate::localization::text;
+        ui.button(format!("{} · {}", text(label), text(effect.name))).clicked().then_some(effect.id)
+    })
 }
 
 /// The instrument picker of an instrument track: a search field that takes typing at once, then

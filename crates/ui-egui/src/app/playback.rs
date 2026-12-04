@@ -10,6 +10,23 @@ use std::path::{Path, PathBuf};
 
 const AUTOMATION_PASS: &str = "automation_pass";
 
+fn arm_capture(
+    recorder: &mut soundcraft_playback::record::Recorder,
+    destinations: Vec<(TrackId, Vec<usize>, PathBuf)>,
+    files: soundcraft_playback::record::TakeFiles,
+    split_mono: bool,
+    session_rate: u32,
+    bounded: Option<Samples>,
+) -> Result<(), String> {
+    if let Some(samples) = bounded {
+        let frames = (u128::from(samples.unsigned_abs()) * u128::from(recorder.sample_rate)).div_ceil(u128::from(session_rate));
+        let frames = u64::try_from(frames).map_err(|_| "Auto Edit capture length exceeds the recorder limit")?;
+        recorder.arm_bounded_in_existing_folders(destinations, files, split_mono, frames)
+    } else {
+        recorder.arm_in_existing_folders(destinations, files, split_mono)
+    }
+}
+
 /// Whether another automation-write pass is due: the transport moved at least
 /// `step` since `last` in either direction. `last == i64::MIN` marks "never
 /// written", so the first pass after (re)start is always due. Saturating
@@ -224,6 +241,10 @@ impl SoundApp {
     }
 
     fn start_recording(&mut self, fallback: Option<RecordingFallback<'_>>) -> bool {
+        self.start_recording_in(fallback, None)
+    }
+
+    fn start_recording_in(&mut self, fallback: Option<RecordingFallback<'_>>, remote: Option<Range>) -> bool {
         if fallback.is_none() && matches!(self.dialogs.open, Some(crate::dialogs::Dialog::RecoverRecording(_))) {
             return false;
         }
@@ -244,7 +265,7 @@ impl SoundApp {
         let audio_tracks = soundcraft_engine::io::records_audio(&self.engine);
         let midi_tracks = soundcraft_engine::io::records_midi(&self.engine);
         let midi_ready = midi_tracks && self.midi_connected();
-        let wait_for_note = !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
+        let wait_for_note = remote.is_none() && !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
         if wait_for_note {
             if audio_tracks {
                 self.ui.status =
@@ -269,9 +290,9 @@ impl SoundApp {
         let takes = if audio_tracks {
             // An audio track is record-enabled: its audio has to be recordable. A pass that would
             // quietly record only the MIDI tracks is refused, with the reason.
-            match self.arm_recorder(fallback) {
+            match self.arm_recorder(fallback, remote.map(|range| range.len())) {
                 Ok(takes) => takes,
-                Err(TakePlanError::Unavailable(failures)) => {
+                Err(TakePlanError::Unavailable(failures)) if remote.is_none() => {
                     let directory = self.suggest_recording_fallback();
                     self.dialogs.open_recording_recovery(self.doc_epoch, failures, directory);
                     return false;
@@ -289,11 +310,11 @@ impl SoundApp {
                 crate::localization::text("Cannot record: no MIDI input device is connected (Setup > Playback Engine lists them)").into();
             return false;
         };
-        self.begin_recording(takes, wait_for_note);
+        self.begin_recording(takes, wait_for_note, remote);
         true
     }
 
-    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool) {
+    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool, remote: Option<Range>) {
         self.lost_shown = 0;
         self.begin_midi_take(wait_for_note);
         if !wait_for_note && let Some(p) = &self.player {
@@ -307,6 +328,13 @@ impl SoundApp {
         }
         if !self.automation_recording_allowed() {
             self.reset_record_automation_span();
+        }
+        if let Some(range) = remote {
+            self.record_start = range.start;
+            self.punch = Some(range);
+            self.start_record_transport(range.start, Some(range.end), None, false);
+            self.plan_recording(takes, None);
+            return;
         }
         if already_playing {
             // Punch in on the fly at the current playhead.
@@ -365,7 +393,11 @@ impl SoundApp {
 
     /// Arm the input for the record-enabled tracks; a session never saved records into its
     /// autosave folder. Returns the takes it records.
-    fn arm_recorder(&mut self, fallback: Option<RecordingFallback<'_>>) -> Result<Vec<soundcraft_engine::io::Take>, TakePlanError> {
+    fn arm_recorder(
+        &mut self,
+        fallback: Option<RecordingFallback<'_>>,
+        bounded: Option<Samples>,
+    ) -> Result<Vec<soundcraft_engine::io::Take>, TakePlanError> {
         let error = soundcraft_engine::EngineError::Io;
         let name = soundcraft_engine::io::sanitize_name(&self.engine.session().name);
         // Without a settings folder the takes go under the temporary folder, in a folder of this
@@ -421,7 +453,7 @@ impl SoundApp {
                 part: soundcraft_engine::io::take_part,
             };
             let mut recorder = player.routed_recorder(rate, inputs);
-            if let Err(problem) = recorder.arm_in_existing_folders(destinations, files, split_mono) {
+            if let Err(problem) = arm_capture(&mut recorder, destinations, files, split_mono, rate, bounded) {
                 player.clear_routed_recorder();
                 return Err(error(problem).into());
             }
@@ -435,7 +467,7 @@ impl SoundApp {
             samples: soundcraft_engine::io::take_file_samples(r.sample_rate, rate),
             part: soundcraft_engine::io::take_part,
         };
-        r.arm_in_existing_folders(plan.takes, files, split_mono).map_err(error)?;
+        arm_capture(r, plan.takes, files, split_mono, rate, bounded).map_err(error)?;
         Ok(takes)
     }
 
@@ -2050,17 +2082,27 @@ impl SoundApp {
         let online = self.online_timecode_source().is_some();
         let observe = online || self.engine.session().edit.flag("options.auto_spot_clips");
         let source = observe.then(|| self.connected_timecode_port(inputs)).flatten();
-        let (changed, position) = inputs.feed().timecode(source);
+        let lock = online.then(|| soundcraft_engine::cmd::midi_timecode_lock_frames(self.engine.session()));
+        if self.midi_chase_lock_frames != lock {
+            inputs.feed().reset_timecode_stability();
+            self.midi_chase_lock_frames = lock;
+        }
+        let (changed, position) = inputs.feed().timecode_with_stability(source);
         if changed || !online || source.is_none() {
             self.midi_chase_started = false;
         }
         if !online {
             return;
         }
-        let Some(position) = position else { return };
+        let Some((position, stable)) = position else { return };
         let session = self.engine.session();
         let span = soundcraft_engine::cmd::external_timecode_span(session);
         if self.engine.transport.recording || (self.midi_chase_started && (span.is_none() || !position.locate)) {
+            return;
+        }
+        if let Some(required) = lock.filter(|&required| !self.midi_chase_started && stable < required) {
+            self.ui.status =
+                crate::localized_format!("Waiting for stable MIDI Timecode ({stable}/{required} frames)", stable = stable, required = required);
             return;
         }
         let Some(at) = self.timecode_position(position) else {
@@ -2211,12 +2253,17 @@ impl SoundApp {
                     self.engine.transport.position = at;
                 }
                 TransportRequest::DeckPlay { from, end } => {
-                    if !self.is_playing() && !self.engine.transport.recording && !self.waiting_for_midi_note {
+                    if soundcraft_engine::cmd::serial_deck_online(self.engine.session())
+                        && !self.is_playing()
+                        && !self.engine.transport.recording
+                        && !self.waiting_for_midi_note
+                    {
                         self.deck_rehearsal = end.is_some();
                         self.start_play(from, end, None);
                     }
                 }
                 TransportRequest::RemoteDeck(action) => self.follow_deck_transport(action),
+                TransportRequest::RemoteAutoEdit { range, policy } => self.perform_remote_auto_edit(range, policy),
                 TransportRequest::PlaySelection => {
                     let sel = self.engine.session().edit.selection;
                     self.start_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
@@ -2243,7 +2290,11 @@ impl SoundApp {
                         player.stop_offline_preview();
                     }
                 }
-                TransportRequest::MidiMachineControl { destination, device, play } => self.send_midi_machine_control(&destination, device, play),
+                TransportRequest::MidiMachineControl { destination, device, play } => {
+                    if soundcraft_engine::cmd::midi_machine_control_online(self.engine.session()) {
+                        self.send_midi_machine_control(&destination, device, play);
+                    }
+                }
                 TransportRequest::AllNotesOff => {}
             }
         }
@@ -2253,6 +2304,7 @@ impl SoundApp {
     fn follow_deck_transport(&mut self, action: soundcraft_engine::deck::RemoteAction) {
         use soundcraft_engine::deck::{RemoteAction, RemoteStatus};
         if !matches!(self.engine.deck_remote_status(), RemoteStatus::Following)
+            || !soundcraft_engine::cmd::serial_deck_online(self.engine.session())
             || self.engine.transport.recording
             || self.waiting_for_midi_note
             || self.deck_rehearsal
@@ -2264,6 +2316,21 @@ impl SoundApp {
             RemoteAction::Play if !self.is_playing() => self.play_from_selection(),
             RemoteAction::Stop if self.is_playing() => self.stop_play(),
             _ => {}
+        }
+    }
+
+    fn perform_remote_auto_edit(&mut self, range: Range, policy: u64) {
+        if self.engine.deck_auto_edit_permitted(policy)
+            && range.start >= 0
+            && !range.is_empty()
+            && !self.engine.transport.recording
+            && !self.is_playing()
+            && !self.waiting_for_midi_note
+            && !self.deck_rehearsal
+            && !self.quit_requested
+            && self.start_recording_in(None, Some(range))
+        {
+            self.ui.status = crate::localization::text("Recording the remote Auto Edit range").into();
         }
     }
 
@@ -2339,6 +2406,9 @@ impl SoundApp {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod remote_auto_edit_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2815,6 +2885,45 @@ mod tests {
         assert!(app.is_playing());
         assert!(audio.iter().any(|sample| sample.abs() > 0.003));
         assert_eq!(feed.activity(), (0, None));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn online_transport_requires_the_configured_stable_frames_at_two_reference_rates() {
+        use soundcraft_playback::midi::MidiInputs;
+        use soundcraft_time::{FrameRate, Timecode};
+        for (format_bits, rate) in [(0, FrameRate::Fps24), (0x20, FrameRate::Fps25)] {
+            let engine = crate::Engine::default();
+            let (player, _callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Generated clock".into()]);
+            let feed = inputs.feed().clone();
+            let port = feed.ports().assign("Generated clock");
+            app.midi_inputs = Some(inputs);
+            app.run("setup.midi_timecode_input", json!({"source":"Generated clock"})).unwrap();
+            app.run("setup.midi_timecode_stability", json!({"frames":4})).unwrap();
+            app.run("options.transport_online", json!({"value":true})).unwrap();
+            app.receive_midi_timecode();
+            let send = |app: &mut SoundApp, frame| {
+                let label = Timecode::from_frames(frame, rate);
+                let hour = label.hours as u8 | format_bits;
+                let components = [label.frames as u8, label.seconds as u8, label.minutes as u8, hour];
+                for (slot, component) in components.into_iter().enumerate() {
+                    feed.receive(port, &[0xF1, (slot as u8 * 2) << 4 | (component & 15)]);
+                    feed.receive(port, &[0xF1, (slot as u8 * 2 + 1) << 4 | (component >> 4)]);
+                }
+                app.receive_midi_timecode();
+            };
+            for frame in [20, 22, 27, 29] {
+                send(&mut app, frame);
+                assert!(!app.is_playing(), "the discontinuity must restart acquisition");
+                assert_eq!(app.engine.transport.position, 0);
+            }
+            assert!(app.ui.status.contains("2/4"));
+            send(&mut app, 31);
+            assert!(app.is_playing());
+            assert_eq!(app.engine.transport.position, rate.samples_at_frame(33, app.engine.session().sample_rate));
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

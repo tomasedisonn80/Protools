@@ -1,21 +1,24 @@
 use crate::{
-    Services, SoundApp, WorkspaceAssetFavorites,
+    Services, SoundApp, WorkspaceAssetFavorites, WorkspaceAssetRatings,
     localization::{error_text, text},
 };
 use egui::vec2;
 use soundcraft_playback::Player;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod catalog;
 mod directory;
 mod favorites;
+mod file_comment;
 mod files;
 mod folder_creation;
 mod indexing;
 mod inspection;
+mod library;
 mod metadata_filters;
 mod preview;
+mod ratings;
 mod search;
 use preview::WorkspacePreview;
 use search::WorkspaceSearch;
@@ -110,6 +113,8 @@ struct Host<'a> {
     player: Option<&'a Player>,
     favorites: &'a mut Vec<String>,
     asset_favorites: &'a mut WorkspaceAssetFavorites,
+    asset_ratings: &'a mut WorkspaceAssetRatings,
+    library_roots: &'a mut BTreeSet<PathBuf>,
     status: &'a mut String,
 }
 
@@ -123,16 +128,30 @@ enum PreviewStart {
     Automatic,
 }
 
+#[derive(Clone)]
+struct PlaybackShortcut {
+    alternate: bool,
+    path: PathBuf,
+    available: bool,
+}
+
 pub(super) struct MediaSelection {
     path: PathBuf,
     open: bool,
     available: bool,
 }
 
+struct MediaRows<'a, Selected> {
+    follow: bool,
+    selected: Selected,
+    ratings: &'a WorkspaceAssetRatings,
+}
+
 #[derive(Default)]
 struct FrameAction {
     create: bool,
     preview: Option<PreviewStart>,
+    transport: bool,
     open: Option<Open>,
     place: Option<(PathBuf, u64)>,
 }
@@ -145,6 +164,14 @@ impl FrameAction {
         }
         if selection.open && selection.available {
             self.open = Some(Open::Media(selection.path));
+        }
+    }
+
+    fn shortcut(&mut self, preview: &mut WorkspacePreview, player: Option<&Player>, shortcut: PlaybackShortcut) {
+        if preview.space_controls_preview() != shortcut.alternate {
+            self.preview = preview.toggle_audition(&shortcut.path, shortcut.available, player).then_some(PreviewStart::Manual);
+        } else {
+            self.transport = true;
         }
     }
 }
@@ -175,6 +202,8 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         player: app.player.as_ref(),
         favorites: &mut app.ui.workspace_favorite_folders,
         asset_favorites: &mut app.ui.workspace_asset_favorites,
+        asset_ratings: &mut app.ui.workspace_asset_ratings,
+        library_roots: &mut app.ui.workspace_library_roots,
         status: &mut app.ui.status,
     };
     let windows = &mut app.workspace_windows;
@@ -206,6 +235,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
     }
     let mut openings = Vec::new();
     let mut placements = Vec::new();
+    let mut toggle_transport = false;
     for (id, action) in actions {
         if action.create
             && let Some(browser) = if id == MAIN { Some(&windows.main) } else { windows.extra.get(&id) }
@@ -217,8 +247,12 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
             windows.start_preview(id, app.player.as_ref(), start);
             ctx.request_repaint();
         }
+        toggle_transport |= action.transport;
         openings.extend(action.open);
         placements.extend(action.place);
+    }
+    if toggle_transport {
+        let _ = app.run("transport.toggle", serde_json::json!({}));
     }
     for (path, asset) in placements {
         match crate::dialogs::unicode(&path) {
@@ -251,7 +285,15 @@ fn show_window(ctx: &egui::Context, id: u64, open: &mut bool, browser: &mut Brow
         let stagger = ((id - 2) % 5) as f32 * 24.0;
         window = window.default_pos(ctx.content_rect().right_top() + vec2(-480.0 - stagger, 44.0 + stagger));
     }
-    window.show(ctx, |ui| show_browser(ui, browser, host)).and_then(|window| window.inner)
+    window
+        .show(ctx, |ui| {
+            let mut action = show_browser(ui, browser, host);
+            if let Some(shortcut) = ctx.data_mut(|data| data.remove_temp::<Option<PlaybackShortcut>>(shortcut_id(ui))).flatten() {
+                action.shortcut(&mut browser.preview, host.player, shortcut);
+            }
+            action
+        })
+        .and_then(|window| window.inner)
 }
 
 fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -> FrameAction {
@@ -278,8 +320,8 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
         if catalog.showing {
             browser.preview.folder_changed("media-catalog", host.player);
             let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
-            action.preview = (browser.preview.controls(ui, host.player) || audition).then_some(PreviewStart::Manual);
-            if let Some(selection) = catalog.show(ui, host.services, browser.preview.follows_selection()) {
+            action.preview = (browser.preview.controls(ui, host.player, host.asset_ratings) || audition).then_some(PreviewStart::Manual);
+            if let Some(selection) = catalog.show(ui, host.services, browser.preview.follows_selection(), host.asset_ratings) {
                 action.accept_media(ui, &mut browser.preview, host.player, selection, false);
             }
             action.place = catalog.take_placement();
@@ -296,15 +338,18 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
         }
         browser.preview.folder_changed(&browser.location, host.player);
         let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
-        action.preview = (browser.preview.controls(ui, host.player) || audition).then_some(PreviewStart::Manual);
+        action.preview = (browser.preview.controls(ui, host.player, host.asset_ratings) || audition).then_some(PreviewStart::Manual);
         files_changed = browser.preview.files.controls(ui, Path::new(&browser.location), host.services);
-        search_field(&mut browser.search, host.services, ui, &browser.location, files_changed);
+        search_field(&mut browser.search, host, ui, &browser.location, files_changed);
         if browser.search.requested() {
             let preview = &mut browser.preview;
             let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
-            if let Some(selection) = search_results(ui, &browser.search, favorites, preview.follows_selection(), |path| {
-                preview.files.selected(path, preview.selected.as_deref())
-            }) {
+            let rows = MediaRows {
+                follow: preview.follows_selection(),
+                selected: |path: &Path| preview.files.selected(path, preview.selected.as_deref()),
+                ratings: host.asset_ratings,
+            };
+            if let Some(selection) = search_results(ui, &browser.search, favorites, rows) {
                 action.accept_media(ui, preview, host.player, selection, true);
             }
             return action;
@@ -323,7 +368,8 @@ fn show_directory(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui,
     let preview = &mut browser.preview;
     let selected = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(revealed_path));
     let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
-    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, (preview.follows_selection(), selected));
+    let rows = MediaRows { follow: preview.follows_selection(), selected, ratings: host.asset_ratings };
+    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, rows);
     ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
     match choice {
         Some(directory::Action::Transfer(file, folder)) => preview.files.transfer(ui, file, folder),
@@ -368,7 +414,11 @@ fn choose_folder(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui) 
             if let Some(chosen) = favorites::menu(ui, host.favorites, &browser.location, &mut browser.favorite_notice) {
                 browser.location = chosen;
             }
-            !cfg!(target_arch = "wasm32") && ui.button(text("New Workspace Window")).clicked()
+            let create = !cfg!(target_arch = "wasm32") && ui.button(text("New Workspace Window")).clicked();
+            if !cfg!(target_arch = "wasm32") && !browser.search.presets {
+                library::menu(ui, host, Path::new(&browser.location), &mut browser.search);
+            }
+            create
         })
         .inner;
     let location = ui.label(egui::RichText::new(&browser.location).small());
@@ -382,21 +432,26 @@ fn choose_folder(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui) 
 
 fn show_preset_search(browser: &mut Browser, host: &Host<'_>, ui: &mut egui::Ui) -> Option<Open> {
     let search = &mut browser.search;
-    search_field(search, host.services, ui, &browser.location, false);
+    search_field(search, host, ui, &browser.location, false);
     if search.query.trim().is_empty() {
         ui.label(text("Enter a tag to find saved track presets in this folder and its subfolders."));
         return None;
     }
-    let MediaSelection { path, open, .. } = search_results(ui, search, None, false, |path| search.selected_preset.as_deref() == Some(path))?;
+    let rows = MediaRows { follow: false, selected: |path: &Path| search.selected_preset.as_deref() == Some(path), ratings: host.asset_ratings };
+    let MediaSelection { path, open, .. } = search_results(ui, search, None, rows)?;
     search.selected_preset = Some(path.clone());
     open.then_some(Open::Preset(path))
 }
 
-fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui::Ui, root: &str, files_changed: bool) {
+fn search_field(search: &mut WorkspaceSearch, host: &Host<'_>, ui: &mut egui::Ui, root: &str, files_changed: bool) {
     use soundcraft_engine::io::WorkspaceTextMatch;
 
-    let cache = services.workspace_metadata_index.as_deref();
+    let cache = host.services.workspace_metadata_index.as_deref();
     let index_changed = !search.presets && cache.is_some_and(|cache| search.index.controls(ui, root, cache, &mut search.catalog));
+    if index_changed && search.catalog {
+        search.library = false;
+    }
+    let library_changed = search.set_library_roots(host.library_roots);
     let filter_changed = !search.presets
         && ui
             .horizontal(|ui| {
@@ -420,11 +475,17 @@ fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui
             })
             .inner;
     ui.horizontal(|ui| {
-        let label = ui.label(text(if search.presets { "Search preset tags" } else { "Search filenames" }));
+        let label = ui.label(text(if search.presets {
+            "Search preset tags"
+        } else if search.library {
+            "Search library filenames"
+        } else {
+            "Search filenames"
+        }));
         let field = ui.add(egui::TextEdit::singleline(&mut search.query).desired_width(210.0)).labelled_by(label.id);
         search.update(
             root,
-            field.changed() || filter_changed || text_match_changed || metadata_changed || index_changed || files_changed,
+            field.changed() || filter_changed || text_match_changed || metadata_changed || index_changed || library_changed || files_changed,
             cache,
             ui.ctx(),
         );
@@ -438,8 +499,7 @@ fn search_results(
     ui: &mut egui::Ui,
     search: &WorkspaceSearch,
     favorites: Option<&WorkspaceAssetFavorites>,
-    follow: bool,
-    selected: impl Fn(&Path) -> bool,
+    presentation: MediaRows<'_, impl Fn(&Path) -> bool>,
 ) -> Option<MediaSelection> {
     let Some(report) = &search.result else {
         ui.label(text(if search.busy() { "Searching folders…" } else { "Search cancelled" }));
@@ -472,8 +532,9 @@ fn search_results(
             ui.label(crate::localized_format!("{online} online · {offline} offline", online = report.paths.len(), offline = report.offline.len()));
         ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
     }
-    let root = (!search.catalog).then(|| std::path::absolute(&search.root).ok()).flatten();
+    let root = (!search.catalog && !search.library).then(|| std::path::absolute(&search.root).ok()).flatten();
     let mut selection = None;
+    let follow = presentation.follow;
     let row_height = ui.spacing().interact_size.y;
     let confirmed = report.paths.len();
     let online = confirmed + report.metadata_unavailable.len();
@@ -488,9 +549,12 @@ fn search_results(
         let mut next = None;
         let mut shown = Vec::new();
         for index in rows {
-            let Some((path, available, row)) = show_search_row(ui, report, root.as_deref(), search.presets, index, follow, &selected) else {
+            let Some((path, available, row)) = show_search_row(ui, report, root.as_deref(), search.presets, index, &presentation) else {
                 continue;
             };
+            if !search.presets && playback_shortcut(ui, &row, path, available) {
+                continue;
+            }
             let activate = available && row_opened(ui, &row);
             if activate || row_selected(ui, &row, follow) {
                 selection = Some(MediaSelection { path: path.clone(), open: activate, available });
@@ -525,8 +589,7 @@ fn show_search_row<'a>(
     root: Option<&Path>,
     presets: bool,
     index: usize,
-    follow: bool,
-    selected: &impl Fn(&Path) -> bool,
+    presentation: &MediaRows<'_, impl Fn(&Path) -> bool>,
 ) -> Option<(&'a PathBuf, bool, egui::Response)> {
     let confirmed = report.paths.len();
     let online = confirmed + report.metadata_unavailable.len();
@@ -543,17 +606,20 @@ fn show_search_row<'a>(
         ui.label(crate::localized_format!("{} · Metadata unavailable", relative.display())).on_hover_text(path.to_string_lossy());
         return None;
     }
+    let selected = (presentation.selected)(path);
     let row = if !available {
         let label = crate::localized_format!("{} · Offline", path.display());
-        if !follow {
+        let label = presentation.ratings.row_label(label, path);
+        if !presentation.follow {
             ui.label(label).on_hover_text(path.to_string_lossy());
             return None;
         }
-        ui.push_id(path, |ui| ui.selectable_label(selected(path), label)).inner
+        ui.push_id(path, |ui| ui.selectable_label(selected, label)).inner
     } else if presets {
-        ui.selectable_label(selected(path), relative.to_string_lossy())
+        ui.selectable_label(selected, relative.to_string_lossy())
     } else {
-        ui.push_id(path, |ui| files::file_row(ui, selected(path), relative.to_string_lossy(), path)).inner
+        let label = presentation.ratings.row_label(relative.to_string_lossy(), path);
+        ui.push_id(path, |ui| files::file_row(ui, selected, label, path)).inner
     }
     .on_hover_text(path.to_string_lossy());
     Some((path, available, row))
@@ -595,6 +661,27 @@ fn focus_preview_row(ui: &egui::Ui, row: &egui::Response) {
 
 fn row_selected(ui: &egui::Ui, row: &egui::Response, follow: bool) -> bool {
     row.clicked() || follow && row.gained_focus() && ui.input(|input| !input.pointer.any_down() && !input.modifiers.command)
+}
+
+fn shortcut_id(ui: &egui::Ui) -> egui::Id {
+    ui.layer_id().id.with("workspace-playback-shortcut")
+}
+
+fn playback_shortcut(ui: &egui::Ui, row: &egui::Response, path: &Path, available: bool) -> bool {
+    if !row.has_focus() || ui.ctx().any_popup_open() {
+        return false;
+    }
+    let alternate = ui.input_mut(|input| {
+        if input.consume_key(egui::Modifiers::SHIFT, egui::Key::Space) {
+            Some(true)
+        } else {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Space).then_some(false)
+        }
+    });
+    let Some(alternate) = alternate else { return false };
+    let shortcut = PlaybackShortcut { alternate, path: path.to_owned(), available };
+    ui.ctx().data_mut(|data| data.insert_temp(shortcut_id(ui), Some(shortcut)));
+    true
 }
 
 fn row_opened(ui: &egui::Ui, row: &egui::Response) -> bool {

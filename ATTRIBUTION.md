@@ -30,6 +30,9 @@ Split-stereo preview fixtures encode original constant PCM channels with differe
 Preview gain tests use original stereo PCM cues and a separate generated project signal.
 The loop preview fixture generates a one-second stereo cue with two distinguishable sections.
 Automatic preview cases use generated PCM cues, including temporarily missing catalog and search files.
+The shortcut fixture generates distinct PCM signals for the project and for a Workspace cue.
+The file ratings fixture generates two original PCM recordings in an external library.
+The library registration fixture generates three original PCM recordings in separate folders.
 Filename search cases generate small constant-amplitude WAV files with different names and
 locations using the same Rust test module and license.
 The metadata index test uses the same original PCM generation to verify refreshes and
@@ -39,7 +42,11 @@ Metadata search fixtures use the same generated samples and encode original auth
 values in Broadcast Wave headers.
 The multi-key sorting fixture varies source sample rate and length, with one truncated header.
 The two-catalog comment fixture generates one Broadcast Wave recording and changes its description between reads.
+The embedded comment editor fixture generates Broadcast Wave PCM, originator data, and an unrelated private RIFF chunk.
 The catalog reference, virtual folder, relink, offline placement, and asset favorite fixtures use generated WAV files in disposable library folders.
+
+The Task Manager acceptance fixture in `crates/ui-egui/src/media_tasks.rs` generates original
+PCM room tone and a separately identifiable take from constant samples (SoundCraft contributors, MIT OR Apache-2.0).
 
 `crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with
 `craft-audio` to test missing-media discovery, verification and playback. These test files are

@@ -328,7 +328,7 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
                     return Gesture::RenderMidiClip { clip: c.id, offset: at_origin - c.start, landing: None };
                 }
                 let clips = if s.edit.selected_clips.contains(&c.id) { s.edit.selected_clips.clone() } else { vec![c.id] };
-                Gesture::MoveClips { clips, grab_at: at_origin, delta: 0, from_track: track.id, to_track: track.id }
+                Gesture::MoveClips { clips, grab_at: at_origin, delta: 0, from_track: track.id, to_track: track.id, midi_drop: None }
             }),
             Tool::Trim => hit.as_ref().map(|c| {
                 let start = near_edge(inp, c) != Some(false) && at_origin - c.start < c.end() - at_origin;

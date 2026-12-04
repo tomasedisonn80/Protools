@@ -1,6 +1,6 @@
 use crate::{SoundApp, localization::text};
 use serde_json::json;
-use soundcraft_engine::deck::{DeckStatus, RemoteStatus, SUPPORTED};
+use soundcraft_engine::deck::{AutoEditStatus, DeckStatus, RemoteStatus, SUPPORTED};
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,21 +13,25 @@ pub(super) fn show(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
     let id = ui.make_persistent_id("deck_serial_device");
     let mut device = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+    let mut online = soundcraft_engine::cmd::serial_deck_online(app.engine.session());
+    if ui.checkbox(&mut online, text("Serial deck online")).changed() {
+        let _ = app.run("setup.external_machine_endpoints", json!({"serial":online}));
+    }
     let pending =
         app.engine.deck_transport_pending() || matches!(app.engine.deck_status(), DeckStatus::Pending { .. } | DeckStatus::ArmPending { .. });
     let locked = pending || app.engine.deck_remote_connected();
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(text("Deck serial device"));
         ui.add_enabled(!locked, egui::TextEdit::singleline(&mut device).desired_width(175.0)).labelled_by(label.id);
-        if ui.add_enabled(!locked && Path::new(device.trim()).is_absolute(), egui::Button::new(text("Cue deck to insertion"))).clicked() {
+        if ui.add_enabled(online && !locked && Path::new(device.trim()).is_absolute(), egui::Button::new(text("Cue deck to insertion"))).clicked() {
             let _ = app.run("transport.deck_locate", json!({"device":device.trim()}));
         }
     });
-    remote_role_controls(app, ui, device.trim(), pending);
-    preroll_controls(app, ui, device.trim(), locked);
-    playback_controls(app, ui, device.trim(), locked);
-    rehearsal_controls(app, ui, device.trim(), locked);
-    ui.collapsing(text("Deck channel arming"), |ui| arming::show(app, ui, device.trim(), locked));
+    remote_role_controls(app, ui, device.trim(), pending || !online);
+    preroll_controls(app, ui, device.trim(), locked || !online);
+    playback_controls(app, ui, device.trim(), locked || !online);
+    rehearsal_controls(app, ui, device.trim(), locked || !online);
+    ui.collapsing(text("Deck channel arming"), |ui| arming::show(app, ui, device.trim(), locked || !online));
     ui.data_mut(|data| data.insert_temp(id, device));
     let status = match app.engine.deck_status() {
         DeckStatus::Idle => return,
@@ -80,6 +84,28 @@ fn remote_role_controls(app: &mut SoundApp, ui: &mut egui::Ui, device: &str, pen
     if ui.add_enabled(ready, egui::Checkbox::new(&mut follow, text("Follow deck transport"))).changed() {
         let role = if follow { "remote" } else { "local" };
         let _ = app.run("setup.deck_transport_role", json!({"role":role,"device":device}));
+    }
+    let mut ignore_arm = app.engine.deck_ignores_remote_arm();
+    if ui
+        .add_enabled(follow, egui::Checkbox::new(&mut ignore_arm, text("Ignore remote record-arm")))
+        .on_hover_text(text("Applies to deck arming requests. Local record enables stay available."))
+        .changed()
+    {
+        let _ = app.run("setup.deck_remote_arm", json!({"ignore":ignore_arm}));
+    }
+    let mut auto_edit = app.engine.deck_auto_edit_enabled();
+    if ui.add_enabled(follow, egui::Checkbox::new(&mut auto_edit, text("Allow remote Auto Edit"))).changed() {
+        let _ = app.run("setup.deck_auto_edit", json!({"enabled":auto_edit}));
+    }
+    if auto_edit {
+        let notice = match app.engine.deck_auto_edit_status() {
+            AutoEditStatus::Waiting => text("Waiting for remote edit marks"),
+            AutoEditStatus::MarkedIn => text("Remote edit in accepted"),
+            AutoEditStatus::Ready => text("Remote edit range ready"),
+            AutoEditStatus::Invalid => text("Remote edit range rejected"),
+            AutoEditStatus::Queued => text("Remote edit range accepted"),
+        };
+        live_status(ui, notice);
     }
     let status = match app.engine.deck_remote_status() {
         RemoteStatus::Local => return,

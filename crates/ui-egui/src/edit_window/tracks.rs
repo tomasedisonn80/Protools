@@ -9,7 +9,7 @@ use super::{
     Ui, json, ops, pos2, regular, rgb, vec2,
 };
 
-use soundcraft_model::{TrackPitch, VOLUME_COMPOSITE_VIEW, playlist_lane, track_has_volume_trim};
+use soundcraft_model::{TrackPitch, VOLUME_COMPOSITE_VIEW, header_selection, playlist_lane, track_has_volume_trim};
 
 pub(super) fn in_edit_window(s: &Session, t: &Track) -> bool {
     ops::shown(s, t)
@@ -30,7 +30,7 @@ pub(crate) fn create_track_context_menu(app: &mut SoundApp, ui: &mut Ui) {
 
 /// Pro Tools' rule for track height: Alt reaches every shown track, Alt+Shift the selected ones too.
 pub(crate) fn height_targets(s: &Session, m: egui::Modifiers, own: &[TrackId]) -> Vec<u64> {
-    let extra = |t: &Track| if m.shift { s.edit.selected_tracks.contains(&t.id) } else { in_edit_window(s, t) };
+    let extra = |t: &Track| if m.shift { header_selection::contains(&s.edit, t.id) } else { in_edit_window(s, t) };
     s.tracks.iter().filter(|t| own.contains(&t.id) || (m.alt && extra(t))).map(|t| t.id.0).collect()
 }
 
@@ -52,7 +52,7 @@ pub(crate) fn click_track(app: &mut SoundApp, id: TrackId, mods: egui::Modifiers
     let s = app.engine.session();
     let order: Vec<TrackId> = s.tracks.iter().filter(|t| shown(s, t)).map(|t| t.id).collect();
     let row = |t: &TrackId| order.iter().position(|o| o == t);
-    let mut tracks = s.edit.selected_tracks.clone();
+    let mut tracks = header_selection::tracks(s);
     if mods.command {
         if tracks.contains(&id) {
             tracks.retain(|t| *t != id);
@@ -69,7 +69,7 @@ pub(crate) fn click_track(app: &mut SoundApp, id: TrackId, mods: egui::Modifiers
         tracks = vec![id];
     }
     let ids: Vec<u64> = tracks.iter().map(|t| t.0).collect();
-    let _ = app.run("edit.select", json!({"tracks": ids}));
+    let _ = app.run("track.select_headers", json!({"tracks": ids}));
 }
 
 // ---- track rows ------------------------------------------------------------------------------
@@ -87,10 +87,11 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     let t = Tokens::current();
     let s = app.engine.session_arc();
     let Some(track) = s.track(id) else { return };
-    let selected = s.edit.selected_tracks.contains(&id);
+    let selected = header_selection::contains(&s.edit, id);
     let head = Rect::from_min_max(row.min, pos2(row.min.x + HEADER_W, row.max.y));
     let tint = crate::theme::strip_tint_color(track.color, app.ui.track_tint_brightness, app.ui.track_tint_saturation);
-    let (head_bg, lane_bg) = crate::theme::edit_track_backgrounds(&t, tint, selected, app.ui.track_tint);
+    let (head_bg, _) = crate::theme::edit_track_backgrounds(&t, tint, selected, app.ui.track_tint);
+    let (_, lane_bg) = crate::theme::edit_track_backgrounds(&t, tint, s.edit.selected_tracks.contains(&id), app.ui.track_tint);
     let mut x = head.max.x;
     for &(col, _, _, w) in cols {
         header_column(app, ui, track, col, Rect::from_min_size(pos2(x, row.min.y), vec2(w, row.height())), head_bg);
@@ -395,7 +396,7 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
 }
 
 pub(crate) fn batch_rename_track_item(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
-    let selected = &app.engine.session().edit.selected_tracks;
+    let selected = app.engine.header_tracks();
     if selected.len() > 1 && selected.contains(&id) && ui.button(crate::localization::text("Batch Rename…")).clicked() {
         let _ = app.dialogs.open_for_command(&app.engine, "track.rename_batch");
         ui.close();
@@ -445,7 +446,7 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         ("Group...", "track.group"),
     ];
     let selection: Vec<u64> = {
-        let selected = &app.engine.session().edit.selected_tracks;
+        let selected = app.engine.header_tracks();
         if selected.contains(&id) { selected.iter().map(|track| track.0).collect() } else { vec![tid] }
     };
     batch_rename_track_item(app, ui, id);

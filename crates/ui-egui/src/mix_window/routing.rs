@@ -10,6 +10,26 @@ pub(crate) fn route_name(app: &SoundApp, r: &Route) -> String {
     }
 }
 
+pub(crate) fn paint_route_color(app: &SoundApp, ui: &Ui, rect: egui::Rect, route: &Route) {
+    if let Some([r, g, b]) = soundcraft_model::route_color::for_route(app.engine.session(), route) {
+        let marker = egui::Rect::from_min_size(rect.min + egui::vec2(1.0, 2.0), egui::vec2(2.0, (rect.height() - 4.0).max(1.0)));
+        ui.painter().rect_filled(marker, 1.0, egui::Color32::from_rgb(r, g, b));
+    }
+}
+
+pub(super) fn route_menu_row(ui: &mut Ui, highlighted: bool, label: &str, color: Option<[u8; 3]>) -> bool {
+    if let Some([r, g, b]) = color {
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+            ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
+            menu_row(ui, highlighted, label)
+        })
+        .inner
+    } else {
+        menu_row(ui, highlighted, label)
+    }
+}
+
 pub(crate) fn output_name(app: &SoundApp, track: &Track) -> String {
     let name = route_name(app, &track.mixer.output);
     if soundcraft_model::supports_output_deactivation(track) && app.engine.session().edit.flag(&soundcraft_model::inactive_output_flag(track.id)) {
@@ -177,35 +197,42 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
         return;
     }
     let search = MenuSearch::show(ui, selector.with(("route-search", id.0, input)), hint);
-    let busses: Vec<String> = app.engine.session().busses.iter().map(|b| b.name.clone()).collect();
-    let main_name = app.engine.session().outputs.first().map_or_else(|| "Out 1-2".to_string(), |o| o.name.clone());
-    // (label, the route the command is given)
-    let mut fixed = vec![(crate::localization::text(if input { "no input" } else { "no output" }).to_string(), "none".to_string())];
+    let session = app.engine.session();
+    let colors = |route| soundcraft_model::route_color::for_route(session, &route);
+    let busses: Vec<_> = session.busses.iter().map(|bus| (bus.name.clone(), colors(Route::Bus(bus.id)))).collect();
+    let main_name = session.outputs.first().map_or_else(|| "Out 1-2".to_string(), |output| output.name.clone());
+    let mut fixed = vec![(crate::localization::text(if input { "no input" } else { "no output" }).to_string(), "none".to_string(), None)];
     if input {
-        fixed.extend((1..=8).map(|i| (crate::localized_format!("In {}", i), format!("In {i}"))));
+        fixed.extend((1..=8).map(|i| (crate::localized_format!("In {}", i), format!("In {i}"), None)));
     } else {
-        fixed.push((main_name, "main".to_string()));
+        fixed.push((main_name, "main".to_string(), colors(Route::Main)));
     }
     if search.typing() {
-        let visible: Vec<(&String, &String)> =
-            fixed.iter().map(|(l, v)| (l, v)).chain(busses.iter().map(|b| (b, b))).filter(|(l, _)| search.matches(l)).collect();
-        let picked = search.rows(ui, visible.len(), 420.0, |ui, i, highlighted| visible.get(i).is_some_and(|(l, _)| menu_row(ui, highlighted, l)));
-        if let Some((_, value)) = picked.and_then(|i| visible.get(i)) {
+        let visible: Vec<_> = fixed
+            .iter()
+            .map(|(label, value, color)| (label, value, *color))
+            .chain(busses.iter().map(|(name, color)| (name, name, *color)))
+            .filter(|(label, _, _)| search.matches(label))
+            .collect();
+        let picked = search.rows(ui, visible.len(), 420.0, |ui, i, highlighted| {
+            visible.get(i).is_some_and(|(label, _, color)| route_menu_row(ui, highlighted, label, *color))
+        });
+        if let Some((_, value, _)) = picked.and_then(|i| visible.get(i)) {
             let _ = app.run(cmd, json!({"track": id.0, key: value}));
             ui.close();
         }
         return;
     }
-    for (label, value) in &fixed {
-        if ui.button(label).clicked() {
+    for (label, value, color) in &fixed {
+        if route_menu_row(ui, false, label, *color) {
             let _ = app.run(cmd, json!({"track": id.0, key: value}));
             ui.close();
         }
     }
     ui.separator();
     ui.strong(crate::localization::text("Bus"));
-    if let Some(bus) = search
-        .rows(ui, busses.len(), 420.0, |ui, i, highlighted| busses.get(i).is_some_and(|b| menu_row(ui, highlighted, b)))
+    if let Some((bus, _)) = search
+        .rows(ui, busses.len(), 420.0, |ui, i, highlighted| busses.get(i).is_some_and(|(name, color)| route_menu_row(ui, highlighted, name, *color)))
         .and_then(|i| busses.get(i))
     {
         let _ = app.run(cmd, json!({"track": id.0, key: bus}));
@@ -213,7 +240,7 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
     }
     if ui.button(crate::localization::text("new bus...")).clicked() {
         let mut n = busses.len() + 1;
-        while busses.contains(&format!("Bus {n}")) || app.engine.session().track_by_name(&format!("Bus {n}")).is_some() {
+        while busses.iter().any(|(name, _)| name == &format!("Bus {n}")) || app.engine.session().track_by_name(&format!("Bus {n}")).is_some() {
             n += 1;
         }
         let _ = app.run(cmd, json!({"track": id.0, key: format!("Bus {n}")}));

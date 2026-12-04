@@ -90,7 +90,7 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         scroll_to = follow_to;
     }
     // Ghost of a clip move.
-    if let Some(Gesture::MoveClips { clips, delta, from_track, to_track, grab_at }) = &app.gesture
+    if let Some(Gesture::MoveClips { clips, delta, from_track, to_track, grab_at, midi_drop: None }) = &app.gesture
         && let plan = drag_plan(ui.ctx(), s, app.engine.revision, clips, (*from_track, *to_track), *grab_at)
         && let Some(dest) = &plan.dest
     {
@@ -112,6 +112,12 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
                 );
             }
         }
+    }
+    if let Some(Gesture::MoveClips { midi_drop: Some((track, range)), .. }) = &app.gesture
+        && let Some((_, row)) = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0)
+    {
+        let ghost = Rect::from_min_max(pos2(x_of(s, tl, range.start), row[1] + 1.0), pos2(x_of(s, tl, range.end), row[3] - 1.0));
+        painter.rect_stroke(ghost, 2.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
     }
     if let Some(Gesture::RenderMidiClip { clip, landing: Some((track, start)), .. }) = &app.gesture
         && let Some((_, clip)) = s.find_clip(*clip)

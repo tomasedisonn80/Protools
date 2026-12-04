@@ -79,6 +79,7 @@ pub(crate) struct Strip {
     /// The pool audio handed to the instrument with `set_sample` (sample-playing instruments).
     pub(crate) sample: Option<Arc<SourceAudio>>,
     pub(crate) drum_samples: super::drum_samples::LoadedPads,
+    pub(crate) drum_round_robin: u128,
     /// MIDI notes currently sounding on the instrument (pitch), for note-offs at stops/seek.
     pub(crate) held: Vec<u8>,
     /// Notes held by live MIDI input.
@@ -262,6 +263,7 @@ impl Strip {
             frozen_input_delay: 0,
             sample: None,
             drum_samples: Default::default(),
+            drum_round_robin: 0,
             held: Vec::new(),
             live: LiveNotes::default(),
             mpe: ExpressionNotes::default(),
@@ -481,7 +483,7 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
             m
         } else {
             let stereo = if ns == 1 { [0.0, 0.0] } else { [-1.0, 1.0] };
-            build_matrix(src.fmt, ns, dst_fmt, nd, &PanSpec { stereo, surround: None }, PanLaw::Minus3)
+            build_matrix(src.fmt, ns, dst_fmt, nd, &PanSpec { stereo, surround: None, spatial: None, object: None, path: None, divergence: None }, PanLaw::Minus3)
         };
         apply_matrix(&src.buf, frames, &mut strip.buf[..nd], &m, 1.0);
         return input_age;
@@ -504,6 +506,9 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         // `level = -12 dB` sounds the same as `level = -6 dB`.
         if let Some(ins) = &t.instrument {
             apply_params(&mut inst, ins, t, INSTRUMENT_SLOT, pos, &s.edit);
+            if !live.monitor_only {
+                super::drum_pattern::schedule(s, ins, inst.plugin.as_mut(), pos, frames);
+            }
         }
         inst.plugin.set_transport(transport);
         update_expression_mode(s, t, strip, &mut inst);

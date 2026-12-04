@@ -1,6 +1,6 @@
-use super::{MediaSelection, row_opened, row_selected};
+use super::{MediaSelection, playback_shortcut, row_opened, row_selected};
 use crate::{
-    Services,
+    Services, WorkspaceAssetRatings,
     localization::{error_text, text},
 };
 use serde_json::{Value, json};
@@ -103,7 +103,7 @@ impl CatalogPane {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, services: &Services, follow: bool) -> Option<MediaSelection> {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, services: &Services, follow: bool, ratings: &WorkspaceAssetRatings) -> Option<MediaSelection> {
         let name = &self.document.as_ref()?.1.name;
         ui.heading(name);
         ui.add_enabled_ui(self.job.is_none(), |ui| {
@@ -147,10 +147,13 @@ impl CatalogPane {
                     let row = ui
                         .push_id(asset.id, |ui| {
                             let label = if available { name.into_owned() } else { crate::localized_format!("{} · Offline", name) };
-                            ui.selectable_label(self.selected == Some(item), label)
+                            ui.selectable_label(self.selected == Some(item), ratings.row_label(label, path))
                         })
                         .inner
                         .on_hover_text(path.to_string_lossy());
+                    if playback_shortcut(ui, &row, path, available) {
+                        continue;
+                    }
                     let open = available && row_opened(ui, &row);
                     if open || row_selected(ui, &row, follow) {
                         if self.selected != Some(item) {

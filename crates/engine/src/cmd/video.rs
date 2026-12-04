@@ -269,6 +269,115 @@ mod tests {
     }
 
     #[test]
+    fn embedded_movie_timecode_maps_source_frames_to_an_exact_project_sample() {
+        // An original numbered-frame movie with source label 01:01:00;02 at 30000/1001.
+        let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-picture-timecode-test").unwrap();
+        struct Files(std::path::PathBuf);
+        impl Drop for Files {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Files(dir);
+        let picture = dir.0.join("timestamped.mov");
+        let unstamped = dir.0.join("without-timecode.mov");
+        let code = soundcraft_video::isobmff::TimecodeConfig {
+            flags: 1,
+            timescale: 30_000,
+            frame_duration: 1001,
+            frames_per_second: 30,
+            ..Default::default()
+        };
+        std::fs::write(&picture, soundcraft_video::synth::mjpeg_timecode_mov(5, code, 109_692).unwrap()).unwrap();
+        std::fs::write(&unstamped, soundcraft_video::synth::mjpeg_mov(3).unwrap()).unwrap();
+        let mut e = Engine::default();
+        e.session_mut().timecode_start = e.session().sample_rate.samples(3600.0);
+        e.session_mut().frame_rate = soundcraft_time::FrameRate::Fps25;
+        assert!(e.execute("file.import_video", &json!({"path":unstamped,"movie_timecode":true})).is_err());
+        assert!(e.execute("file.import_video", &json!({"path":picture,"movie_timecode":true,"at":0})).is_err());
+        assert!(e.session().tracks.is_empty());
+
+        let result = e.execute("file.import_video", &json!({"path":picture,"movie_timecode":true,"import_audio":false})).unwrap();
+        let expected = 2_882_707;
+        assert_eq!(result["video"]["start"], expected);
+        let id = serde_json::from_value(result["video"]["clip"].clone()).unwrap();
+        assert_eq!(e.session().find_clip(id).unwrap().1.start, expected);
+        assert_eq!(e.session().frame_rate, soundcraft_time::FrameRate::Fps25);
+        let result = e.execute("file.import_video", &json!({"path":picture,"at":10_025,"import_audio":false})).unwrap();
+        let id = serde_json::from_value(result["video"]["clip"].clone()).unwrap();
+        assert_eq!(e.session().find_clip(id).unwrap().1.start, 10_025);
+
+        e.session_mut().timecode_start = e.session().sample_rate.samples(3700.0);
+        let current = e.session().videos.len();
+        assert!(e.execute("file.import_video", &json!({"path":picture,"movie_timecode":true,"import_audio":false})).is_err());
+        assert_eq!(e.session().videos.len(), current);
+    }
+
+    #[test]
+    fn batch_picture_import_preserves_order_and_exact_gaps_in_one_undo() {
+        // Original numbered fixtures use the in-tree MJPEG writer, with varying frame counts.
+        struct Files(std::path::PathBuf);
+        impl Drop for Files {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder = Files(std::env::temp_dir().join(format!("sc-batch-picture-engine-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let paths: Vec<_> = [("3", 4), ("1", 7), ("2", 3)]
+            .iter()
+            .map(|(number, frames)| {
+                let path = folder.0.join(format!("{number}.mov"));
+                std::fs::write(&path, soundcraft_video::synth::mjpeg_mov(*frames).unwrap()).unwrap();
+                path
+            })
+            .collect();
+        let mut e = Engine::default();
+        let first = e.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("Original lane"));
+        let destination = e.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("Picture sequence"));
+        let at = 11_025;
+        let options = json!({"paths": paths,"at": at, "gap":{"seconds":1}, "track": destination,"import_audio":false});
+        let result = e.execute("file.import_video", &options).unwrap();
+        let imported = result["imports"].as_array().unwrap();
+        assert_eq!(imported.len(), paths.len());
+        let s = e.session();
+        let clips = s.track(destination).unwrap().clips();
+        assert_eq!(clips.iter().map(|clip| clip.name.as_str()).collect::<Vec<_>>(), ["3", "1", "2"]);
+        assert_eq!(clips[0].start, at);
+        let gap = s.sample_rate.samples(1.0);
+        for window in clips.windows(2) {
+            assert_eq!(window[1].start - window[0].range().end, gap);
+        }
+        assert!(s.track(first).unwrap().clips().is_empty());
+        for (clip, (path, frames)) in clips.iter().zip(paths.iter().zip([4, 7, 3])) {
+            let video = s.videos.iter().find(|video| Some(video.id) == clip.video_source()).unwrap();
+            assert_eq!(std::path::Path::new(&video.path), path);
+            let movie = soundcraft_video::Movie::open(std::sync::Arc::<[u8]>::from(std::fs::read(path).unwrap())).unwrap();
+            assert_eq!(movie.info().frame_count, frames);
+            assert_eq!(clip.length, s.sample_rate.samples(movie.info().duration));
+        }
+        assert_eq!(e.undo_history().len(), 1);
+        assert!(e.undo());
+        assert!(e.session().track(destination).unwrap().clips().is_empty());
+        assert!(e.session().videos.is_empty());
+
+        let mut invalid = options;
+        invalid["paths"][1] = json!(folder.0.join("missing.mov"));
+        assert!(e.execute("file.import_video", &invalid).is_err());
+        assert!(e.session().track(destination).unwrap().clips().is_empty());
+        assert!(e.session().videos.is_empty());
+        assert!(!e.can_undo());
+
+        // An occupied lane may fit the first clip but collide with a later clip. Automatic
+        // placement keeps the batch on one lane and leaves the occupied lane alone.
+        e.execute("file.import_video", &json!({"path": paths[1], "at": 90_000, "track": first, "import_audio": false})).unwrap();
+        let before = e.session().track(first).unwrap().clips().to_vec();
+        e.execute("file.import_video", &json!({"paths": paths, "at": 0, "gap":{"seconds":1}, "import_audio":false})).unwrap();
+        assert_eq!(e.session().track(first).unwrap().clips(), before);
+        assert_eq!(e.session().track(destination).unwrap().clips().len(), 3);
+    }
+
+    #[test]
     fn import_video_adds_a_video_track_and_survives_save_and_open() {
         let dir = std::env::temp_dir().join(format!("sc-video-import-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

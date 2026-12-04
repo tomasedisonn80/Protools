@@ -16,6 +16,8 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.preset_cycle_start", "Audition Presets", "", None),
     ("ui.preset_cycle_use", "Use Auditioned Preset", "", None),
     ("ui.preset_cycle_cancel", "Cancel Preset Audition", "", None),
+    ("ui.offline_preset_save", "Save Offline Processor Preset", "", None),
+    ("ui.offline_preset_load", "Load Offline Processor Preset", "", None),
     ("ui.dock", "Arrange Panel", "", None),
     ("ui.dock.reset", "Reset Panel Layout", "Window > Reset Panel Layout", None),
     ("window.mix", "Mix", "Window > Mix", Some("Cmd+=")),
@@ -238,6 +240,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "clip.rename_batch",
     "clip.loop",
     "clip.elastic_properties",
+    "edit.extract_audio_as_midi",
 ];
 
 /// Shared menu hierarchy for egui and native desktop hosts.
@@ -341,6 +344,8 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
     insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
     insert_path(&mut roots, "Edit > Paste Special > Merge Automation");
+    insert_path(&mut roots, "Edit > Copy Special > Percussion as MIDI");
+    insert_path(&mut roots, "Edit > Extract MIDI from Audio...");
     insert_path(&mut roots, "Edit > Automation > Glide and Hold to Next Breakpoint");
     insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Previous Value");
     insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Next Value");
@@ -408,6 +413,9 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                     ui.menu_button(crate::localization::text(&root.label), |ui| {
                         scrolling(ui, |ui| {
                             ui.add_enabled_ui(menu_entries_enabled, |ui| {
+                                if root.path == "Edit" && !cfg!(target_arch = "wasm32") {
+                                    crate::midi_clipboard::menu(app, ui);
+                                }
                                 for c in &root.children {
                                     menu_node(app, ui, c, &extra);
                                     if c.path == "File > Open" {
@@ -777,8 +785,12 @@ pub(crate) fn commit_routing_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks:
         ui.checkbox(&mut copy_sends, crate::localization::text("Copy Sends"));
         ui.checkbox(&mut copy_groups, crate::localization::text("Copy Group Membership"));
         ui.data_mut(|data| data.insert_temp(key, (copy_sends, copy_groups)));
+        let returns_key = key.with("plugin_returns");
+        let mut include_returns = ui.data(|data| data.get_temp::<bool>(returns_key)).unwrap_or_default();
+        ui.checkbox(&mut include_returns, crate::localization::text("Include Plugin Auxiliary Returns"));
+        ui.data_mut(|data| data.insert_temp(returns_key, include_returns));
         if ui.button(crate::localization::text("Commit")).clicked() {
-            let mut params = json!({"copy_sends": copy_sends, "copy_groups": copy_groups});
+            let mut params = json!({"copy_sends": copy_sends, "copy_groups": copy_groups, "include_plugin_returns": include_returns});
             if let Some(tracks) = tracks {
                 params["tracks"] = json!(tracks);
             }
@@ -897,6 +909,9 @@ fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, Strin
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     if matches!(id, "ui.preset_cycle_start" | "ui.preset_cycle_use" | "ui.preset_cycle_cancel") {
         return Some(crate::panels::preset_cycle_command(app, id, p));
+    }
+    if let Some(result) = crate::dialogs::offline_preset_command(app, id, p) {
+        return Some(result);
     }
     if id == "ui.save_session_template" {
         return Some(crate::dialogs::session_templates::save_in_category(app, p));
@@ -1397,6 +1412,8 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         || app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
         || app.ui.favorite_plugins != next.favorite_plugins
         || app.ui.insert_default_presets != next.insert_default_presets
+        || app.ui.default_eq != next.default_eq
+        || app.ui.default_dynamics != next.default_dynamics
         || app.ui.group_link_presets != next.group_link_presets
         || app.ui.absolute_group_pan != next.absolute_group_pan
         || app.ui.delay_time_mode != next.delay_time_mode;
@@ -1938,5 +1955,80 @@ mod tests {
         ] {
             assert_eq!(retired_feature_label(label), None, "{label}");
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod commit_plugin_returns_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, Session, TrackKind};
+
+    #[test]
+    fn commit_routing_prints_two_aligned_clap_return_stems_only_when_included() {
+        let _palette = crate::theme::lock_test_palette();
+        crate::clap_test_fixture::fixture_dir();
+        let mut s = Session::default();
+        s.edit.delay_compensation = true;
+        let source_track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Source"));
+        let a = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Return A"));
+        let b = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Return B"));
+        let a_bus = s.add_bus("First return", ChannelFormat::Stereo);
+        let b_bus = s.add_bus("Second return", ChannelFormat::Stereo);
+        s.track_mut(a).unwrap().mixer.input = Route::Bus(a_bus);
+        s.track_mut(b).unwrap().mixer.input = Route::Bus(b_bus);
+        let mut generated = vec![0.0; 4096];
+        generated[1300] = 0.5;
+        let rate = s.sample_rate.hz();
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            "Original generated impulse",
+            craft_audio::AudioBuffer { sample_rate: rate, channels: vec![generated.clone(), generated] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(s.new_clip_id(), "Impulse", source, 0, 0, 4096);
+        soundcraft_engine::edit::place_clip(&mut s, source_track, clip);
+        let mut engine = soundcraft_engine::Engine::new(s);
+        engine.execute("mix.insert", &json!({"track": source_track, "slot": 0, "plugin": "clap:org.soundcraft.test.aux-stems"})).unwrap();
+        for (port, bus) in [(51, a_bus), (52, b_bus)] {
+            engine.execute("mix.plugin_aux_output", &json!({"track": source_track, "slot": 0, "port": port, "bus": bus})).unwrap();
+        }
+        engine.execute("mix.insert", &json!({"track": a, "slot": 0, "plugin": "clap:org.soundcraft.test.offline-effect"})).unwrap();
+        let original = engine.session().clone();
+        let mut excluded = soundcraft_engine::Engine::new(original.clone());
+        let regular = excluded.execute("track.commit", &json!({"track": source_track, "include_plugin_returns": false})).unwrap();
+        assert_eq!(regular["tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(excluded.session().tracks.len(), 4);
+        assert!(!excluded.session().track(a).unwrap().inactive);
+        assert!(!excluded.session().track(b).unwrap().inactive);
+
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(850.0, 640.0))
+            .build_ui_state(move |ui, app| commit_routing_menu(app, ui, Some(&[source_track.0])), app);
+        h.run_steps(3);
+        h.get_by_label("Commit Routing").click();
+        h.run_steps(2);
+        h.get_by_label("Include Plugin Auxiliary Returns").click();
+        h.run_steps(2);
+        h.get_by_label("Commit").click();
+        h.run_steps(3);
+        let s = h.state().engine.session();
+        assert_eq!(s.tracks.len(), 6, "{}", h.state().ui.status);
+        for (name, expected) in [("Source.cm", 0.5f32), ("Return A.cm", 0.25), ("Return B.cm", -0.375)] {
+            let track = s.tracks.iter().find(|track| track.name == name).unwrap();
+            let clip = &track.clips()[0];
+            assert_eq!(clip.start, 0);
+            let audio = s.pool.get(clip.source().unwrap()).unwrap();
+            for ch in &audio.buffer.channels {
+                let (index, sample) = ch.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
+                assert_eq!(index, 1300, "{name}");
+                assert!((*sample - expected).abs() < 1e-6, "{name} {sample}");
+            }
+        }
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().engine.session().tracks, original.tracks);
     }
 }

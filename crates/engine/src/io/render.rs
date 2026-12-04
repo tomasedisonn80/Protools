@@ -142,18 +142,25 @@ fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable:
     if layout == ChannelFormat::Mono { ChannelFormat::Stereo } else { layout }
 }
 
-pub(crate) fn commit_track_with_options(
+mod plugin_returns;
+pub(crate) use plugin_returns::commit_with_plugin_returns;
+
+pub(crate) fn commit_track_with_options(e: &mut Engine, t: TrackId, options: CommitOptions) -> Result<Option<TrackId>> {
+    commit_render(e, t, options, None)
+}
+
+fn commit_render(
     e: &mut Engine,
     t: TrackId,
     CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups, precision }: CommitOptions,
+    prepared: Option<(Range, Vec<Vec<f32>>)>,
 ) -> Result<Option<TrackId>> {
     let s = e.session();
-    let Some(tr) = s.track(t) else { return Ok(None) };
-    if !tr.kind.is_audio_path() || tr.kind == TrackKind::Master {
+    let Some(tr) = s.track(t).filter(|track| track.kind.is_audio_path() && track.kind != TrackKind::Master) else {
         return Ok(None);
-    }
+    };
     let end = tr.clips().iter().map(Clip::end).max().unwrap_or(0);
-    if tr.clips().is_empty() || (selection.is_none() && end <= 0) {
+    if prepared.is_none() && (tr.clips().is_empty() || (selection.is_none() && end <= 0)) {
         return Ok(None);
     }
     let editable = through.is_some() || mix_automation == CommitAutomation::Editable;
@@ -168,7 +175,7 @@ pub(crate) fn commit_track_with_options(
     let minimum_tail = s.sample_rate.samples(2.0);
     let name = format!("{}.cm", tr.name);
     let mut regions = if layout == CommitLayout::Consolidated { Vec::new() } else { source_regions(tr.clips(), selection) };
-    if layout == CommitLayout::MergeTails {
+    if prepared.is_none() && layout == CommitLayout::MergeTails {
         let prefix = through.map(|through| {
             let mut probe = s.clone();
             soundcraft_model::freeze::set_cache(&mut probe, t, None);
@@ -181,7 +188,9 @@ pub(crate) fn commit_track_with_options(
         });
         regions = merge_bridged_regions(prefix.as_ref().unwrap_or(s), t, regions, minimum_tail as usize).ok_or_else(too_long)?;
     }
-    let (range, mut audio) = if let Some(through) = through {
+    let (range, mut audio) = if let Some(rendered) = prepared {
+        rendered
+    } else if let Some(through) = through {
         let render_error = || {
             EngineError::BadParams(
                 "track.commit".into(),
@@ -230,9 +239,7 @@ pub(crate) fn commit_track_with_options(
         let range = Range::new(0, end);
         (range, soundcraft_mix::render_track_pre_fader(s, t, range))
     };
-    if audio.len() != fmt.channels() || audio.iter().any(|channel| channel.len() as Samples != range.len()) {
-        return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
-    }
+    validate_commit_audio(&audio, fmt, range)?;
     if let Some(precision) = precision {
         precision.apply(&mut audio);
     }
@@ -291,11 +298,7 @@ pub(crate) fn commit_track_with_options(
         }
     }
     if copy_groups {
-        for group in &mut s.groups {
-            if let Some(index) = group.members.iter().position(|member| *member == t) {
-                group.members.insert(index + 1, nt);
-            }
-        }
+        copy_commit_group_memberships(s, t, nt);
     }
     if let Some(ntr) = s.track_mut(nt) {
         ntr.ticks_timebase = ticks_timebase;
@@ -327,6 +330,21 @@ pub(crate) fn commit_track_with_options(
         }
     }
     Ok(Some(nt))
+}
+
+fn validate_commit_audio(audio: &[Vec<f32>], format: ChannelFormat, range: Range) -> Result<()> {
+    if audio.len() != format.channels() || audio.iter().any(|channel| channel.len() as Samples != range.len()) {
+        return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
+    }
+    Ok(())
+}
+
+fn copy_commit_group_memberships(session: &mut Session, source: TrackId, committed: TrackId) {
+    for group in &mut session.groups {
+        if let Some(index) = group.members.iter().position(|member| *member == source) {
+            group.members.insert(index + 1, committed);
+        }
+    }
 }
 
 fn carry_unrendered_routing(s: &mut Session, source: TrackId, committed: TrackId, source_kind: TrackKind, baked: bool) {

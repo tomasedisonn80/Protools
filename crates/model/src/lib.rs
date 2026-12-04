@@ -23,8 +23,10 @@ mod beat_anchors;
 pub mod clip_gain;
 mod conductor;
 pub mod console;
+pub mod drum_pattern;
 pub mod drum_samples;
 pub mod freeze;
+pub mod header_selection;
 pub mod multi_mono;
 
 /// Automation categories the operator can disarm independently during a live write pass.
@@ -78,11 +80,18 @@ impl AutomationWriteType {
 
 pub mod metronome;
 mod midi_input;
+pub mod object_presentation;
 pub mod playlist_lane;
 pub mod plugin_aux;
 pub mod recording;
+pub mod route_color;
+pub mod side_contribution;
 pub mod sidechain;
 pub mod source_timestamp;
+pub mod spatial_cluster;
+pub mod surround_divergence;
+pub mod surround_height;
+pub mod surround_path;
 mod timeline_axis;
 mod transport_step;
 mod waveform;

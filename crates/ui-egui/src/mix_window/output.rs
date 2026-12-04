@@ -1,13 +1,19 @@
 //! The Output window, as in Pro Tools: one track's volume fader and readout, pan, Solo and Mute,
 //! floating over the Edit window. The fader button beside a track's Output selector opens it.
 
-use super::routing::{destination_meter, output_name, route_popup};
+use super::routing::{destination_meter, output_name, paint_route_color, route_popup};
 use super::sends::{Readout, editable_readout, parse_db, parse_pan};
 use super::{
     SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, output_format, pan_knob, pan_text, surround_pan_controls, surround_panned,
     text_toggle, vec2,
 };
 use crate::widgets::{SelectorLabels, selector_box_named};
+
+mod cluster;
+mod divergence;
+mod height;
+mod presentation;
+mod trajectory;
 
 /// Open this track's Output controls, or close them when they are already open.
 pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
@@ -57,6 +63,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                         selector_box_named(ui, width, 18.0, &route, t.counter_text, SelectorLabels { name: &label, value: &route, tooltip: &label })
                     })
                     .inner;
+                paint_route_color(app, ui, destination.rect, &track.mixer.output);
                 route_popup(app, &destination, id, false);
                 destination_meter(app, ui, &track.mixer.output, &crate::localized_format!("Output destination meter for {}", name));
                 if track.kind != TrackKind::Master {
@@ -73,6 +80,25 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                 if surround_panned(app, &track) {
                     let format = output_format(app, &track);
                     surround_pan_controls(app, ui, &track, format, 100.0, crate::localization::text("Output window"));
+                    if soundcraft_model::surround_path::SurroundPath::supports(format) {
+                        trajectory::show(app, ui, id);
+                        divergence::show(app, ui, id);
+                    }
+                    if format.has_height() {
+                        height::show(app, ui, &track);
+                    }
+                    if soundcraft_model::side_contribution::supported(format) {
+                        let mut percent = soundcraft_model::side_contribution::read(&app.engine.session().edit, track.id);
+                        let control = egui::Slider::new(&mut percent, 0.0..=100.0).text(crate::localization::text("Side Contribution")).suffix(" %");
+                        let response = ui.add(control);
+                        if response.changed() {
+                            let _ =
+                                app.engine.execute_merged("mix.surround_pan", &json!({"track":id,"side":percent}), &format!("surround-side:{id}"));
+                        }
+                        if response.drag_stopped() || response.lost_focus() {
+                            app.engine.end_merge();
+                        }
+                    }
                 } else if !track.mixer.pan.is_empty() && track.kind != TrackKind::Vca {
                     ui.horizontal(|ui| {
                         let n = track.mixer.pan.len().min(2);
@@ -106,6 +132,14 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                             });
                         }
                     });
+                }
+                let destination_format = output_format(app, &track);
+                cluster::show(app, ui, &track, destination_format);
+                if destination_format.channels() > 2
+                    && !destination_format.is_ambisonic()
+                    && soundcraft_model::object_presentation::is_object(&app.engine.session().edit, track.id)
+                {
+                    presentation::show(app, ui, track.id);
                 }
                 let (fr, _) = ui.allocate_exact_size(vec2(56.0, 220.0), egui::Sense::hover());
                 // Distinct from the strip's "<track> level", so a label query while the Mix window

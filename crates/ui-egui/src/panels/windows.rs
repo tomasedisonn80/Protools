@@ -14,6 +14,7 @@ mod clip_eq;
 mod color_palette;
 mod deck;
 mod disk_usage;
+mod io_path_color;
 mod layout_transfer;
 mod loudness;
 mod machine_output;
@@ -306,10 +307,12 @@ fn task_manager(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.label(crate::localized_format!("Bouncing {} ({:.0}%)", b.path().display(), b.progress() * 100.0));
                 ui.add(egui::ProgressBar::new(b.progress()));
             }
-            None => {
+            None if app.media_tasks.is_empty() => {
                 ui.label(crate::localization::text("No background tasks are running."));
             }
+            None => {}
         }
+        app.media_tasks.show(ui, &app.services);
         ui.label(
             egui::RichText::new(crate::localization::text("Renders and AudioSuite processes run to completion before returning."))
                 .small()
@@ -820,7 +823,11 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
     snap.favorite_plugins.clear();
     snap.workspace_favorite_folders.clear();
     snap.workspace_asset_favorites = Default::default();
+    snap.workspace_asset_ratings = Default::default();
+    snap.workspace_library_roots.clear();
     snap.insert_default_presets.clear();
+    snap.default_eq = None;
+    snap.default_dynamics = None;
     snap.group_link_presets.clear();
     snap.docking_version = crate::docking::LAYOUT_VERSION;
     let mut value = serde_json::to_value(&snap).map_err(|error| error.to_string())?;
@@ -1028,7 +1035,11 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.favorite_plugins = app.ui.favorite_plugins.clone();
     st.workspace_favorite_folders.clone_from(&app.ui.workspace_favorite_folders);
     st.workspace_asset_favorites.clone_from(&app.ui.workspace_asset_favorites);
+    st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
+    st.workspace_library_roots.clone_from(&app.ui.workspace_library_roots);
     st.insert_default_presets = app.ui.insert_default_presets.clone();
+    st.default_eq = app.ui.default_eq.clone();
+    st.default_dynamics = app.ui.default_dynamics.clone();
     st.group_link_presets = app.ui.group_link_presets.clone();
     st.session_locations = app.ui.session_locations.clone();
     st.session_templates = app.ui.session_templates.clone();
@@ -1258,6 +1269,13 @@ fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
     if ui.checkbox(&mut online, crate::localization::text("Transport Online")).changed() {
         let _ = app.run("options.transport_online", json!({"value": online}));
     }
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::localization::text("Stable timecode before play (frames)"));
+        let mut frames = soundcraft_engine::cmd::midi_timecode_lock_frames(app.engine.session());
+        if ui.add(egui::DragValue::new(&mut frames).range(0..=u16::MAX)).labelled_by(label.id).changed() {
+            let _ = app.run("setup.midi_timecode_stability", json!({"frames": frames}));
+        }
+    });
     ui.collapsing(crate::localization::text("External timecode span"), |ui| external_timecode_span_controls(app, ui));
 }
 
@@ -1777,9 +1795,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_io_setup;
     win(ctx, &mut open, "I/O Setup", vec2(420.0, 300.0), |ui| {
         ui.label(egui::RichText::new(crate::localization::text("Busses")).strong());
-        let busses: Vec<(String, String)> = app.engine.session().busses.iter().map(|b| (b.name.clone(), b.format.label().to_string())).collect();
-        egui::Grid::new("busses").num_columns(3).striped(true).show(ui, |ui| {
-            for (name, fmt) in busses {
+        let busses = app.engine.session().busses.clone();
+        egui::Grid::new("busses").num_columns(4).striped(true).show(ui, |ui| {
+            for bus in busses {
+                let name = bus.name;
                 let key = egui::Id::unique(("bus_name", name.clone()));
                 let mut edit: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| name.clone());
                 let r =
@@ -1788,7 +1807,8 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 if r.lost_focus() && edit != name {
                     let _ = app.run("setup.io", json!({"action": "rename_bus", "name": name, "new_name": edit}));
                 }
-                ui.label(fmt);
+                ui.label(bus.format.label());
+                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Bus(bus.id), &name, "set_bus_color");
                 if ui.small_button(crate::localization::text("Delete")).clicked() {
                     let _ = app.run("setup.io", json!({"action": "delete_bus", "name": name}));
                 }
@@ -1817,7 +1837,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localized_format!("{n} ch", n = main.channels())).small());
         });
         for o in app.engine.session().outputs.clone() {
-            ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
+            ui.horizontal(|ui| {
+                ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
+                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(&o.name), &o.name, "set_output_color");
+            });
         }
     });
     app.ui.show_io_setup = open;

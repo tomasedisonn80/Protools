@@ -57,6 +57,7 @@ impl SoundApp {
             midi_scan_at: 0.0,
             midi_chase_started: false,
             midi_step: Default::default(),
+            midi_chase_lock_frames: None,
             midi_take: Vec::new(),
             midi_take_lost: 0,
             midi_take_inputs: Vec::new(),
@@ -66,6 +67,7 @@ impl SoundApp {
             ui: UiState::default(),
             bus_users_filter: None,
             audio_health_report: None,
+            midi_clipboard: None,
             midi_event_filter: Default::default(),
             midi_event_note: None,
             services,
@@ -93,6 +95,7 @@ impl SoundApp {
             palette: palette::PaletteState::default(),
             color_palette: panels::windows::ColorPaletteState::default(),
             workspace_windows: panels::windows::WorkspaceWindows::default(),
+            media_tasks: crate::media_tasks::MediaTasks::default(),
             transcript_window: panels::windows::TranscriptWindow::default(),
             preferences: preferences::PreferencesState::default(),
             clip_list_selection: None,
@@ -267,6 +270,7 @@ impl SoundApp {
             bounce::step(self, ctx);
             import::step(self, ctx);
             crate::catalog_audio::step(self, ctx);
+            self.media_tasks.update(ctx);
             updates_ui::tick(self, ctx);
         }
         if !self.pointer_down {

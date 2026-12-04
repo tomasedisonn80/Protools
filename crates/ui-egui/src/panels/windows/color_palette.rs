@@ -51,7 +51,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
 
 fn held_actions(app: &mut SoundApp, ui: &mut egui::Ui) {
     let edit = &app.engine.session().edit;
-    let targets = [("Apply to Tracks", !edit.selected_tracks.is_empty(), false), ("Apply to Clips", !edit.selected_clips.is_empty(), true)];
+    let targets = [("Apply to Tracks", !app.engine.header_tracks().is_empty(), false), ("Apply to Clips", !edit.selected_clips.is_empty(), true)];
     ui.horizontal(|ui| {
         for (label, has_selection, clips) in targets {
             let swatch = app.color_palette.swatch;

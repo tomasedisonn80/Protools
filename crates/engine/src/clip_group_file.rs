@@ -1,17 +1,17 @@
 //! Clip group files (`.scgrp`): clips exported from a session (Clip List › Export Clip Groups)
 //! and imported into another (File › Import › Clip Groups…).
 //!
-//! The JSON stores clips per lane with starts relative to the group. Version 1 includes 32-bit
-//! float WAVs in a sibling folder. Version 2 references existing media within the group folder.
+//! The JSON stores clips per lane with starts relative to the group. Version 1 packages 32-bit
+//! float WAVs and original movie companions. Version 2 references media within the group folder.
 
 use crate::{Engine, EngineError, Result, cmd};
 use craft_audio::EncodeOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use soundcraft_model::FileFormat;
 use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, Session, SourceId, TrackId, TrackKind};
+use soundcraft_model::{FileFormat, VideoSource};
 use soundcraft_time::{MAX_POSITION, Samples};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub const EXTENSION: &str = "scgrp";
@@ -29,6 +29,9 @@ struct GroupFile {
     lanes: Vec<Vec<Clip>>,
     /// Source id (as written) → audio file path relative to the group file.
     audio: BTreeMap<u64, String>,
+    /// Picture sources are companion movies under the same portable group folder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pictures: BTreeMap<u64, String>,
 }
 
 /// Write the clips `ids` (grouped by track) to `path`. Returns the number of clips written.
@@ -55,12 +58,44 @@ pub(crate) fn export_with_media_mode(e: &Engine, ids: &[ClipId], path: &str, ref
         return Err(EngineError::BadParams("file.export_clip_groups".into(), "no clips to export".into()));
     };
     let n = clips.len();
+    let picture_ids = clips.iter().filter_map(|clip| clip.video_source()).collect::<BTreeSet<_>>();
     lanes.sort_by_key(|(i, _)| *i);
     let stem = p.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Clip Group").to_string();
     let audio_dir_name = format!("{} Audio", crate::io::sanitize_name(&stem));
     let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
     let reference_directory = if dir.as_os_str().is_empty() { Path::new(".") } else { &dir };
     let reference_root = reference_media.then(|| crate::io::canonical_path(reference_directory)).transpose()?;
+    let mut picture_sources = picture_ids
+        .into_iter()
+        .map(|id| {
+            s.video(id)
+                .filter(|source| source.offline.is_none())
+                .cloned()
+                .ok_or_else(|| cmd::bad("file.export_clip_groups", "a picture source is offline"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let picture_folder = format!("{} Pictures", crate::io::sanitize_name(&stem));
+    let session_doc = s.folder.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
+    if let Ok(output) = crate::io::canonical_path(&p) {
+        for source in &picture_sources {
+            let path = crate::io::stored_path(&source.path, &session_doc).map_err(EngineError::Io)?;
+            if crate::io::canonical_path(path).is_ok_and(|path| path == output) {
+                return Err(cmd::bad("file.export_clip_groups", "a clip group cannot replace its picture source"));
+            }
+        }
+    }
+    let mut companions = crate::io::MediaWrites::default();
+    if !picture_sources.is_empty() {
+        if let Some(root) = &reference_root {
+            for source in &mut picture_sources {
+                let path = crate::io::stored_path(&source.path, &session_doc).map_err(EngineError::Io)?;
+                source.path = relative_media_reference(path, &p, root)?;
+            }
+        } else {
+            crate::io::picture_copy::copy_picture_companions(&mut picture_sources, &session_doc, &dir, &picture_folder, false, &mut companions)?;
+        }
+    }
+    let pictures = picture_sources.into_iter().map(|source| (source.id.0, source.path)).collect();
     let mut audio = BTreeMap::new();
     let mut out_lanes = Vec::new();
     for (_, v) in lanes {
@@ -92,21 +127,31 @@ pub(crate) fn export_with_media_mode(e: &Engine, ids: &[ClipId], path: &str, ref
         length: end - start,
         lanes: out_lanes,
         audio,
+        pictures,
     };
     let text = serde_json::to_string_pretty(&file).map_err(|err| EngineError::Io(err.to_string()))?;
     crate::io::write_path(&p, text)?;
+    companions.commit();
     Ok(n)
 }
 
 fn media_reference(e: &Engine, source: SourceId, group: &Path, root: &Path) -> Result<String> {
     let file = crate::io::audio_source_file(e, source).map_err(EngineError::Io)?;
+    relative_media_reference(file, group, root)
+}
+
+fn relative_media_reference(file: PathBuf, group: &Path, root: &Path) -> Result<String> {
     let file = crate::io::canonical_path(file)?;
+    crate::file_access::check_read(&file).map_err(EngineError::Io)?;
+    if !crate::io::file_found(&file) {
+        return Err(EngineError::Io(format!("{}: media file is missing", file.display())));
+    }
     if crate::io::canonical_path(group).is_ok_and(|output| output == file) {
-        return Err(EngineError::Io("A clip group cannot replace a referenced audio file".into()));
+        return Err(EngineError::Io("A clip group cannot replace a referenced media file".into()));
     }
     let relative = file
         .strip_prefix(root)
-        .map_err(|_| EngineError::Io(format!("{}: save the clip group beside or above its referenced audio files", file.display())))?;
+        .map_err(|_| EngineError::Io(format!("{}: save the clip group beside or above its referenced media files", file.display())))?;
     relative
         .components()
         .map(|component| component.as_os_str().to_str().ok_or_else(|| EngineError::Io("The referenced media filename must be valid Unicode".into())))
@@ -164,6 +209,51 @@ fn decode_group_audio(
     Ok((decoded, file_of))
 }
 
+fn decode_group_pictures(entries: &BTreeMap<u64, String>, dir: &Path) -> Result<(Vec<VideoSource>, BTreeMap<u64, usize>)> {
+    if entries.is_empty() {
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
+    let root = crate::io::canonical_path(if dir.as_os_str().is_empty() { Path::new(".") } else { dir })?;
+    let mut decoded = Vec::new();
+    let mut index = BTreeMap::new();
+    let mut file_of = BTreeMap::new();
+    for (&old, rel) in entries {
+        if Path::new(rel)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+        {
+            return Err(cmd::bad(IMPORT, format!("picture path escapes the group folder: {rel}")));
+        }
+        let path = crate::io::canonical_path(root.join(rel))?;
+        if !path.starts_with(&root) {
+            return Err(cmd::bad(IMPORT, format!("picture path escapes the group folder: {rel}")));
+        }
+        let at = if let Some(&at) = index.get(&path) {
+            at
+        } else {
+            let info = crate::io::picture_copy::read_group_picture(&path, &root)?;
+            let stored = path.to_str().ok_or_else(|| cmd::bad(IMPORT, "the picture file path must be valid Unicode"))?.to_owned();
+            let name = path.file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("Picture").to_owned();
+            let at = decoded.len();
+            decoded.push(VideoSource {
+                id: SourceId(0),
+                name,
+                path: stored,
+                width: info.width,
+                height: info.height,
+                frame_rate: info.frame_rate,
+                duration: info.duration,
+                codec: info.codec,
+                offline: None,
+            });
+            index.insert(path, at);
+            at
+        };
+        file_of.insert(old, at);
+    }
+    Ok((decoded, file_of))
+}
+
 const REUSABLE_PREFIX: &str = "session.reusable_clip_group=";
 const IMPORT: &str = "file.import_clip_groups";
 const PLACE: &str = "clip.place_reusable_group";
@@ -204,6 +294,10 @@ pub(crate) fn reusable_sources(session: &Session) -> impl Iterator<Item = Source
     reusable(session).flat_map(|group| group.lanes.into_iter().flat_map(|lane| lane.clips.into_iter().filter_map(|clip| clip.source())))
 }
 
+pub(crate) fn reusable_pictures(session: &Session) -> impl Iterator<Item = SourceId> + '_ {
+    reusable(session).flat_map(|group| group.lanes.into_iter().flat_map(|lane| lane.clips.into_iter().filter_map(|clip| clip.video_source())))
+}
+
 pub(crate) fn remove_for_sources(session: &mut Session, sources: &std::collections::BTreeSet<SourceId>) {
     if !sources.is_empty() {
         session.edit.flags.retain(|flag| {
@@ -217,6 +311,9 @@ pub(crate) fn remove_for_sources(session: &mut Session, sources: &std::collectio
 /// Import a group directly onto the timeline, retaining the existing lane assignment.
 pub fn import(e: &mut Engine, path: &str, first: Option<TrackId>, at: Samples) -> Result<Vec<ClipId>> {
     let lanes = load_group(e.session_mut(), path)?;
+    if lanes.iter().any(|lane| lane.kind == TrackKind::Video) {
+        validate_placement(e.session(), &lanes, first, at)?;
+    }
     Ok(place_lanes(e.session_mut(), lanes, first, at))
 }
 
@@ -258,13 +355,26 @@ fn load_group(s: &mut Session, path: &str) -> Result<Vec<GroupLane>> {
     if file.format != FORMAT {
         return Err(cmd::bad(IMPORT, "not a SoundCraft clip group file"));
     }
-    if file.lanes.iter().map(|l| l.len().max(1)).sum::<usize>() > MAX_CLIPS || file.audio.len() > MAX_CLIPS {
+    if file.lanes.iter().map(|l| l.len().max(1)).sum::<usize>() > MAX_CLIPS || file.audio.len().saturating_add(file.pictures.len()) > MAX_CLIPS {
         return Err(cmd::bad(IMPORT, "clip group file has too many clips"));
     }
     let dir = Path::new(path).parent().unwrap_or(Path::new(""));
     let rate = s.sample_rate.hz();
     // Decode each file once even if the group names the same audio with multiple IDs.
     let (decoded, file_of) = decode_group_audio(&file.audio, dir, rate, IMPORT)?;
+    let (movies, picture_of) = decode_group_pictures(&file.pictures, dir)?;
+    if !file.pictures.is_empty() && file.lanes.iter().flatten().filter_map(Clip::video_source).any(|id| !picture_of.contains_key(&id.0)) {
+        return Err(cmd::bad(IMPORT, "the clip group is missing a picture source"));
+    }
+    let picture_ids: Vec<_> = movies
+        .into_iter()
+        .map(|mut movie| {
+            movie.id = SourceId(s.alloc());
+            let id = movie.id;
+            s.videos.push(movie);
+            id
+        })
+        .collect();
     let ratio = f64::from(rate) / f64::from(file.sample_rate.max(1));
     let scale = |v: Samples| -> Samples { (v as f64 * ratio).round() as Samples };
     let sources: Vec<SourceId> = decoded
@@ -280,21 +390,32 @@ fn load_group(s: &mut Session, path: &str) -> Result<Vec<GroupLane>> {
         .lanes
         .into_iter()
         .map(|lane| {
-            let kind = if lane.iter().any(Clip::is_audio) { TrackKind::Audio } else { TrackKind::Midi };
+            let kind = if lane.iter().any(Clip::is_audio) {
+                TrackKind::Audio
+            } else if lane.iter().filter_map(Clip::video_source).any(|id| picture_of.contains_key(&id.0)) {
+                TrackKind::Video
+            } else {
+                TrackKind::Midi
+            };
             let channels = lane
                 .iter()
                 .filter_map(Clip::source)
                 .find_map(|source| map.get(&source.0).and_then(|id| s.pool.get(*id)).map(|audio| audio.buffer.num_channels()))
                 .unwrap_or(2);
-            let format = if channels == 1 { ChannelFormat::Mono } else { ChannelFormat::Stereo };
+            let format = if channels == 1 || kind == TrackKind::Video { ChannelFormat::Mono } else { ChannelFormat::Stereo };
             let clips = lane
                 .into_iter()
                 .filter_map(|mut clip| {
-                    if let ClipContent::Audio { source, offset } = &mut clip.content {
-                        *source = *map.get(&source.0)?;
-                        *offset = scale(*offset);
-                    } else if !matches!(clip.content, ClipContent::Midi { .. }) {
-                        return None;
+                    match &mut clip.content {
+                        ClipContent::Audio { source, offset } => {
+                            *source = *map.get(&source.0)?;
+                            *offset = scale(*offset);
+                        }
+                        ClipContent::Video { source, offset } => {
+                            *source = *picture_ids.get(*picture_of.get(&source.0)?)?;
+                            *offset = scale(*offset);
+                        }
+                        ClipContent::Midi { .. } => {}
                     }
                     clip.id = ClipId(0);
                     clip.start = scale(clip.start.max(0));
@@ -316,7 +437,7 @@ fn load_group(s: &mut Session, path: &str) -> Result<Vec<GroupLane>> {
 
 fn validate_placement(s: &Session, lanes: &[GroupLane], first: Option<TrackId>, at: Samples) -> Result<()> {
     if lanes.iter().all(|lane| lane.clips.is_empty()) {
-        return Err(cmd::bad(PLACE, "the clip group has no audio or MIDI clips"));
+        return Err(cmd::bad(PLACE, "the clip group has no audio, MIDI or picture clips"));
     }
     let start = first.and_then(|id| s.tracks.iter().position(|track| track.id == id));
     for (i, lane) in lanes.iter().enumerate() {
@@ -337,8 +458,18 @@ fn validate_placement(s: &Session, lanes: &[GroupLane], first: Option<TrackId>, 
             {
                 return Err(cmd::bad(PLACE, format!("missing audio or an invalid source range for {}", clip.name)));
             }
-            if clip.is_audio() != (lane.kind == TrackKind::Audio) {
-                return Err(cmd::bad(PLACE, "a reusable lane must contain either audio or MIDI"));
+            if let Some(id) = clip.video_source()
+                && !s.video(id).is_some_and(|source| {
+                    source.offline.is_none()
+                        && crate::io::file_found(&source.path)
+                        && clip.source_offset() >= 0
+                        && clip.source_offset().saturating_add(clip.length) <= s.sample_rate.samples(source.duration)
+                })
+            {
+                return Err(cmd::bad(PLACE, format!("missing picture or an invalid source range for {}", clip.name)));
+            }
+            if clip.is_audio() != (lane.kind == TrackKind::Audio) || clip.is_video() != (lane.kind == TrackKind::Video) {
+                return Err(cmd::bad(PLACE, "a reusable lane must contain one media kind"));
             }
         }
     }

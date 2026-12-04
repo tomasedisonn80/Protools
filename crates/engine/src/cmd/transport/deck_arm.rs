@@ -1,4 +1,4 @@
-use super::deck_device;
+use super::{deck_device, require_online_serial};
 use crate::cmd::{bad, more_util, track_param, tracks_required};
 use crate::deck::{DeckChannelProfiles, SELECTED};
 use crate::{Engine, Result};
@@ -61,6 +61,7 @@ fn map_channel(engine: &mut Engine, params: &Value, profiles: &DeckChannelProfil
 }
 
 pub(super) fn arm(engine: &mut Engine, params: &Value) -> Result<Value> {
+    require_online_serial(engine, ARM)?;
     let device = deck_device(ARM, params)?;
     let armed = params.get("value").and_then(Value::as_bool).ok_or_else(|| bad(ARM, "choose arm or disarm explicitly"))?;
     if params.get("tracks").is_some_and(|tracks| !tracks.is_array() || params.get("track").is_some()) {

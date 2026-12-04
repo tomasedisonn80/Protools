@@ -225,19 +225,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Video...",
             ["File", "Import"],
             Some("Cmd+Ctrl+I"),
-            "{path, at?, track?: video track ID or name, import_audio?: true} — places the picture on the specified or an automatic Video track and optionally imports movie audio onto a new track",
+            "{path or paths: [file, ...], at?, gap?: samples or {seconds}, movie_timecode?: false (single movie, replaces at), track?: video track ID or name, import_audio?: true} — imports picture in supplied order or places a single picture at its embedded timecode",
             always,
-            |e, p| {
-                let path = str_param(p, "path").ok_or_else(|| bad("file.import_video", "`path` required"))?.to_string();
-                let at = position_param(e, "file.import_video", p, "at")?.unwrap_or(0).max(0);
-                let track = track_param(e, "file.import_video", p, "track")?;
-                let import_audio = match p.get("import_audio") {
-                    None => true,
-                    Some(value) => value.as_bool().ok_or_else(|| bad("file.import_video", "`import_audio` must be a boolean"))?,
-                };
-                let bytes = crate::io::read_file(&path)?;
-                crate::io::import_video_with_options(e, &path, bytes, at, track, import_audio)
-            }
+            import_video
         ),
         cmd!(
             "session.bounce_folder",
@@ -477,6 +467,69 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 /// Writing a session over an existing file needs `replace: true` (see `io::replaces`).
+fn import_video(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "file.import_video";
+    use crate::io::{VideoImportOptions, import_video_with_options, read_file};
+
+    let mut at = position_param(e, ID, p, "at")?.unwrap_or(0).max(0);
+    let mut destination = track_param(e, ID, p, "track")?;
+    let import_audio = match p.get("import_audio") {
+        None => true,
+        Some(value) => value.as_bool().ok_or_else(|| bad(ID, "`import_audio` must be a boolean"))?,
+    };
+    let movie_timecode = match p.get("movie_timecode") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad(ID, "`movie_timecode` must be a boolean"))?,
+    };
+    if movie_timecode && (p.get("at").is_some() || p.get("paths").is_some()) {
+        return Err(bad(ID, "movie timecode placement requires one movie and cannot be combined with an explicit timeline position"));
+    }
+    let Some(paths) = p.get("paths") else {
+        let path = str_param(p, "path").ok_or_else(|| bad(ID, "`path` required"))?;
+        return import_video_with_options(
+            e,
+            path,
+            read_file(path)?,
+            VideoImportOptions { at, destination, import_audio, require_picture: false, movie_timecode },
+        );
+    };
+    if p.get("path").is_some() {
+        return Err(bad(ID, "supply either `path` or `paths`"));
+    }
+    let paths = paths.as_array().filter(|paths| !paths.is_empty()).ok_or_else(|| bad(ID, "`paths` must contain at least one movie path"))?;
+    let gap = position_param(e, ID, p, "gap")?.unwrap_or(0);
+    if gap < 0 {
+        return Err(bad(ID, "the gap between pictures cannot be negative"));
+    }
+
+    let mut imports = Vec::with_capacity(paths.len());
+    // Run within a single command so a later unreadable file or collision restores the original edit.
+    let original_messages = e.messages.clone();
+    let result = (|| {
+        for (index, path) in paths.iter().enumerate() {
+            let path = path.as_str().filter(|path| !path.is_empty()).ok_or_else(|| bad(ID, "each movie path must be a nonempty string"))?;
+            let result = import_video_with_options(
+                e,
+                path,
+                read_file(path)?,
+                VideoImportOptions { at, destination, import_audio, require_picture: true, movie_timecode: false },
+            )?;
+            let video = &result["video"];
+            destination = video["track"].as_u64().map(TrackId);
+            if index + 1 < paths.len() {
+                let length = video["length"].as_i64().ok_or_else(|| bad(ID, "the picture duration could not be resolved"))?;
+                at = at.saturating_add(length).saturating_add(gap);
+            }
+            imports.push(result);
+        }
+        Ok(json!({"imports": imports}))
+    })();
+    if result.is_err() {
+        e.messages = original_messages;
+    }
+    result
+}
+
 fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> Result<()> {
     // First, so a path outside the write root is refused as such and never reported as existing.
     crate::file_access::check_write(file).map_err(EngineError::Io)?;

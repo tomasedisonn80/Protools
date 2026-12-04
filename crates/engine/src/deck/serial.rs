@@ -1,29 +1,37 @@
+use super::auto_edit::AutoEditMessage;
 use super::{DeckFailure, DeckStatus, Rehearsal, playback::WorkerEvent};
-use super::{RemoteAction, remote::RemoteEvent};
+use super::{
+    RemoteAction,
+    remote::{RemoteArm, RemoteEvent},
+};
 use crate::io::{SerialDevice, open_deck_serial};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::termios::{self, ControlModes, OptionalActions, QueueSelector, Termios};
 use soundcraft_time::{FrameRate, Timecode};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::time::{Duration, Instant};
 
 const CUE_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_LINE_BYTES: usize = 32;
 
-pub(super) fn cue(path: &Path, requested: String, rate: FrameRate) -> DeckStatus {
+pub(super) fn cue(path: &Path, requested: String, rate: FrameRate, enabled: &AtomicBool) -> DeckStatus {
     let mut acknowledged = false;
-    let exchange = Connection::open(path).and_then(|mut port| port.position(Some(&requested), rate, &mut acknowledged));
+    let exchange = Connection::open(path).and_then(|mut port| {
+        require_online(enabled)?;
+        port.position(Some(&requested), rate, &mut acknowledged)
+    });
     match exchange {
         Ok(position) => DeckStatus::Cued { requested, position, acknowledged },
         Err(reason) => DeckStatus::Failed { requested, acknowledged, reason },
     }
 }
 
-pub(super) fn arm(path: &Path, mask: u64, channels: Vec<u8>, armed: bool) -> DeckStatus {
+pub(super) fn arm(path: &Path, mask: u64, channels: Vec<u8>, armed: bool, enabled: &AtomicBool) -> DeckStatus {
     let exchange = Connection::open(path).and_then(|mut port| {
+        require_online(enabled)?;
         port.send(&format!("ARM {} {mask:016X}\n", u8::from(armed)))?;
         port.acknowledge()
     });
@@ -33,10 +41,18 @@ pub(super) fn arm(path: &Path, mask: u64, channels: Vec<u8>, armed: bool) -> Dec
     }
 }
 
-pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsal: Option<&Rehearsal>, events: &SyncSender<WorkerEvent>) {
+pub(super) fn start(
+    path: &Path,
+    target: Option<&str>,
+    rate: FrameRate,
+    rehearsal: Option<&Rehearsal>,
+    enabled: &AtomicBool,
+    events: &SyncSender<WorkerEvent>,
+) {
     let mut acknowledged = false;
     let mut exchange = || -> Result<(), DeckFailure> {
         let mut port = Connection::open(path)?;
+        require_online(enabled)?;
         let position = port.position(target, rate, &mut acknowledged)?;
         if target.is_some_and(|requested| requested != position) {
             return Err(DeckFailure::PositionMismatch);
@@ -47,6 +63,7 @@ pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsa
             mpsc::RecvTimeoutError::Timeout => DeckFailure::Timeout,
             mpsc::RecvTimeoutError::Disconnected => DeckFailure::TransportChanged,
         })?;
+        require_online(enabled)?;
         if let Some(plan) = rehearsal {
             port.send(&format!("REHEARSE {} {:016X}\n", plan.end, plan.channels))?;
         } else {
@@ -61,7 +78,11 @@ pub(super) fn start(path: &Path, target: Option<&str>, rate: FrameRate, rehearsa
     let _ = events.send(event);
 }
 
-pub(super) fn listen(path: &Path, listening: &AtomicBool, events: &SyncSender<RemoteEvent>) {
+fn require_online(enabled: &AtomicBool) -> Result<(), DeckFailure> {
+    if enabled.load(Ordering::Acquire) { Ok(()) } else { Err(DeckFailure::Offline) }
+}
+
+pub(super) fn listen(path: &Path, listening: &AtomicBool, arm_policy: &AtomicU64, edit_policy: &AtomicU64, events: &SyncSender<RemoteEvent>) {
     let exchange = || -> Result<(), DeckFailure> {
         let mut port = Connection::open(path)?;
         if !listening.load(Ordering::Acquire) {
@@ -76,12 +97,28 @@ pub(super) fn listen(path: &Path, listening: &AtomicBool, events: &SyncSender<Re
                 _ => return Err(DeckFailure::InvalidReply),
             }
             while let Some(command) = port.remote_line(listening, None)? {
-                let action = match command.as_str() {
-                    "PLAY" => RemoteAction::Play,
-                    "STOP" => RemoteAction::Stop,
-                    _ => continue,
+                let event = match command.as_str() {
+                    "PLAY" => RemoteEvent::Action(RemoteAction::Play),
+                    "STOP" => RemoteEvent::Action(RemoteAction::Stop),
+                    _ => {
+                        if let Some(request) = RemoteArm::parse(&command) {
+                            let policy = arm_policy.load(Ordering::Acquire);
+                            if policy & 1 == 0 {
+                                continue;
+                            }
+                            RemoteEvent::Arm { policy, request }
+                        } else if let Some(message) = AutoEditMessage::parse(&command) {
+                            let policy = edit_policy.load(Ordering::Acquire);
+                            if policy & 1 == 0 {
+                                continue;
+                            }
+                            RemoteEvent::Edit { policy, message }
+                        } else {
+                            continue;
+                        }
+                    }
                 };
-                events.try_send(RemoteEvent::Action(action)).map_err(|_| DeckFailure::Link)?;
+                events.try_send(event).map_err(|_| DeckFailure::Link)?;
             }
         }
         port.0.get_mut().deadline = Instant::now() + Duration::from_millis(100);

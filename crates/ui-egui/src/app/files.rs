@@ -25,6 +25,7 @@ impl SoundApp {
         self.computer_keyboard.release(self.midi_inputs.as_ref());
         self.preset_cycle = None;
         self.midi_chase_started = false;
+        self.midi_chase_lock_frames = None;
         if let Some(inputs) = &self.midi_inputs {
             inputs.feed().timecode(None);
             inputs.feed().take_surface_actions(None);
@@ -38,6 +39,7 @@ impl SoundApp {
         // Note indices and gestures belong to the old session's clips (#443); every document
         // replacement (run, Recover, a session the browser read) goes through here.
         self.midi = midi_editor::MidiEditorState::default();
+        self.midi_clipboard = None;
         self.clip_list_selection = None;
         self.playlist_visibility = Default::default();
         if matches!(

@@ -20,7 +20,7 @@ mod slots;
 
 pub(crate) use output::{output_window_id, toggle_output_window};
 pub use plugin_menu::{instrument_menu, plugin_info, plugin_menu};
-pub(crate) use routing::{input_name, output_name, route_popup};
+pub(crate) use routing::{input_name, output_name, paint_route_color, route_popup};
 #[cfg(test)]
 use sends::dragged_send_db;
 pub(crate) use sends::{Readout, editable_readout, parse_db, parse_pan};
@@ -255,10 +255,16 @@ fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: Ch
     let id = track.id;
     let name = &track.name;
     let label = crate::localized_format!("Surround position for {name}, {location}", name = name, location = location);
-    let z = fmt.has_height().then_some(pan.z);
+    let mode = soundcraft_model::surround_height::HeightMode::read(&app.engine.session().edit, id);
+    let z = (fmt.has_height() && mode == soundcraft_model::surround_height::HeightMode::Manual).then_some(pan.z);
+    use soundcraft_model::surround_path::{Mode, SurroundPath};
+    let path = SurroundPath::read(&app.engine.session().edit, id);
+    let on_path = path.mode != Mode::Free && SurroundPath::supports(fmt);
+    let x = if on_path { path.horizontal(pan.y) } else { pan.x };
     let speakers = panner_speakers(fmt);
-    if let Some(edit) = surround_panner(ui, size, &speakers, (pan.x, pan.y), pan.divergence, z, &label) {
+    if let Some(edit) = surround_panner(ui, size, &speakers, (x, pan.y), pan.divergence, z, &label) {
         let params = match edit {
+            PannerEdit::Position(_, y) if on_path => json!({"track": id, "y": y}),
             PannerEdit::Position(x, y) => json!({"track": id, "x": x, "y": y}),
             PannerEdit::Divergence(d) => json!({"track": id, "divergence": d}),
             PannerEdit::Height(h) => json!({"track": id, "z": h}),
@@ -377,7 +383,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapsh
         let margin = ui.ctx().global_style().spacing.item_spacing.x;
         ui.scroll_to_rect(r.translate(vec2(margin, 0.0)), Some(egui::Align::Min));
     }
-    let selected = app.engine.session().edit.selected_tracks.contains(&id);
+    let selected = soundcraft_model::header_selection::contains(&app.engine.session().edit, id);
     let tint = crate::theme::strip_tint_color(track.color, app.ui.track_tint_brightness, app.ui.track_tint_saturation);
     let tint_amount = if app.ui.mix_views.iter().any(|view| view == "color") { app.ui.track_tint } else { 0.0 };
     let bg = crate::theme::mix_strip_background(&t, tint, selected, tint_amount);
@@ -638,6 +644,7 @@ fn io_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) ->
                     tooltip: crate::localization::text("Input"),
                 },
             );
+            paint_route_color(app, &c, resp.rect, &track.mixer.input);
             route_popup(app, &resp, id, true);
         }
         let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("mix-output", id.0)).max_rect(out_r));
@@ -654,6 +661,7 @@ fn io_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) ->
                 tooltip: crate::localization::text("Output"),
             },
         );
+        paint_route_color(app, &c, resp.rect, &track.mixer.output);
         route_popup(app, &resp, id, false);
         let am_r = Rect::from_min_size(pos2(x0 + 2.0, sec.min.y + 15.0 + 2.0 * 18.0), vec2(inner_w - 4.0, 16.0));
         automation_selector(app, ui, cx, am_r);

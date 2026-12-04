@@ -114,7 +114,15 @@ fn keep_media(copy: &mut Session) {
         .flat_map(|clip| {
             let unwarped = crate::cmd::warp_original(copy, clip.id).map(|(source, _, _)| source);
             let loop_original = clip.source().and_then(|source| crate::cmd::loop_fade_original(copy, source));
-            [clip.source(), unwarped, crate::cmd::pitch_correction_original(copy, clip), loop_original].into_iter().flatten()
+            [
+                clip.source(),
+                unwarped,
+                crate::cmd::pitch_correction_original(copy, clip),
+                loop_original,
+                crate::cmd::loop_template_source(copy, clip.id),
+            ]
+            .into_iter()
+            .flatten()
         })
         .chain(copy.tracks.iter().filter_map(|track| track.instrument.as_ref()).flat_map(soundcraft_model::drum_samples::instrument_sources))
         .chain(copy.tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)))
@@ -123,7 +131,8 @@ fn keep_media(copy: &mut Session) {
         .chain(crate::clip_group_file::reusable_sources(copy))
         .chain(copy.room_tone.iter().map(|tone| tone.source))
         .collect();
-    let pictures: HashSet<_> = copy.all_clips().filter_map(|clip| clip.video_source()).collect();
+    let pictures: HashSet<_> =
+        copy.all_clips().filter_map(|clip| clip.video_source()).chain(crate::clip_group_file::reusable_pictures(copy)).collect();
     let removed: Vec<_> = copy.sources.iter().filter(|source| !audio.contains(&source.id)).map(|source| source.id).collect();
     for id in removed {
         forget_audio_source(copy, id);

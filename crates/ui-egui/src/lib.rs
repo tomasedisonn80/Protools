@@ -31,6 +31,7 @@ pub mod icons;
 pub mod import;
 pub mod localization;
 pub mod menus;
+mod midi_clipboard;
 pub mod mix_window;
 pub mod os_window;
 pub mod palette;
@@ -52,7 +53,7 @@ use soundcraft_model::TrackId;
 use soundcraft_playback::record::Trouble;
 use soundcraft_playback::{OutputTrouble, Player};
 use soundcraft_time::{Range, Samples};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::Receiver;
 
 pub use control::ControlRequest;
@@ -70,6 +71,7 @@ pub use panels::windows;
 mod app;
 mod capture;
 mod catalog_audio;
+mod media_tasks;
 mod midi_keyboard;
 mod services;
 mod state;
@@ -115,6 +117,11 @@ pub struct WorkspaceAssetFavorites {
     revision: u64,
 }
 
+/// Personal ratings for files in Workspace libraries.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+pub struct WorkspaceAssetRatings(std::collections::BTreeMap<std::path::PathBuf, u8>);
+
 /// UI state (serde, so agents can read and set it).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -125,6 +132,9 @@ pub struct UiState {
     pub favorite_plugins: std::collections::BTreeSet<String>,
     /// Default user presets by catalog ID, applied to newly created inserts.
     pub insert_default_presets: std::collections::BTreeMap<String, InsertDefaultPreset>,
+    /// Catalog IDs offered as quick choices in an audio insert menu.
+    pub default_eq: Option<String>,
+    pub default_dynamics: Option<String>,
     /// Saved mix link patterns shared by the new and existing group dialogs.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub group_link_presets: std::collections::BTreeMap<String, dialogs::GroupLinkPreset>,
@@ -282,6 +292,10 @@ pub struct UiState {
     /// Saved paths for the Workspace’s Favorite Folders menu on this machine.
     pub workspace_favorite_folders: Vec<String>,
     pub workspace_asset_favorites: WorkspaceAssetFavorites,
+    #[serde(skip_serializing_if = "WorkspaceAssetRatings::is_empty")]
+    pub workspace_asset_ratings: WorkspaceAssetRatings,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub workspace_library_roots: BTreeSet<std::path::PathBuf>,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -303,6 +317,8 @@ impl Default for UiState {
             recent_sessions: Vec::new(),
             favorite_plugins: Default::default(),
             insert_default_presets: Default::default(),
+            default_eq: None,
+            default_dynamics: None,
             group_link_presets: Default::default(),
             session_locations: Vec::new(),
             session_templates: Default::default(),
@@ -414,6 +430,8 @@ impl Default for UiState {
             workspace_dir: String::new(),
             workspace_favorite_folders: Vec::new(),
             workspace_asset_favorites: WorkspaceAssetFavorites::default(),
+            workspace_asset_ratings: WorkspaceAssetRatings::default(),
+            workspace_library_roots: BTreeSet::new(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,
@@ -455,26 +473,106 @@ pub struct MeterDisplay {
 /// An in-progress mouse gesture in the Edit window.
 #[derive(Debug, Clone)]
 pub enum Gesture {
-    Select { track: TrackId, anchor: Samples, tracks: Vec<TrackId> },
-    MoveClips { clips: Vec<soundcraft_model::ClipId>, grab_at: Samples, delta: Samples, from_track: TrackId, to_track: TrackId },
-    RenderMidiClip { clip: soundcraft_model::ClipId, offset: Samples, landing: Option<(TrackId, Samples)> },
-    TrimStart { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
-    TrimEnd { clip: soundcraft_model::ClipId, track: TrackId, to: Samples, audition: bool },
-    StretchEdge { clip: soundcraft_model::ClipId, start: bool, to: Samples },
-    Fade { clip: soundcraft_model::ClipId, track: TrackId, fade_in: bool, to: Samples },
-    FadeCurve { clip: soundcraft_model::ClipId, fade_in: bool, curvature: f32, anchor: (f32, f32), height: f32 },
-    Scrub { track: TrackId, last: Samples, anchor: Option<Samples> },
-    TimelineRange { anchor: Samples, original: Option<Range>, preview: Range },
-    RulerPan { origin_x: f32, initial_scroll: Samples },
-    Fader { track: TrackId, start_db: f32 },
-    SendFader { track: TrackId, slot: usize },
-    SendPan { track: TrackId, slot: usize },
-    ClipGain { clip: soundcraft_model::ClipId, track: TrackId, pos: f32, anchor: (f32, f32), fine: bool, fader_bottom: egui::Pos2 },
-    Pencil { track: TrackId, points: Vec<(Samples, f32)> },
+    Select {
+        track: TrackId,
+        anchor: Samples,
+        tracks: Vec<TrackId>,
+    },
+    MoveClips {
+        clips: Vec<soundcraft_model::ClipId>,
+        grab_at: Samples,
+        delta: Samples,
+        from_track: TrackId,
+        to_track: TrackId,
+        midi_drop: Option<(TrackId, Range)>,
+    },
+    RenderMidiClip {
+        clip: soundcraft_model::ClipId,
+        offset: Samples,
+        landing: Option<(TrackId, Samples)>,
+    },
+    TrimStart {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        to: Samples,
+        audition: bool,
+    },
+    TrimEnd {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        to: Samples,
+        audition: bool,
+    },
+    StretchEdge {
+        clip: soundcraft_model::ClipId,
+        start: bool,
+        to: Samples,
+    },
+    Fade {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        fade_in: bool,
+        to: Samples,
+    },
+    FadeCurve {
+        clip: soundcraft_model::ClipId,
+        fade_in: bool,
+        curvature: f32,
+        anchor: (f32, f32),
+        height: f32,
+    },
+    Scrub {
+        track: TrackId,
+        last: Samples,
+        anchor: Option<Samples>,
+    },
+    TimelineRange {
+        anchor: Samples,
+        original: Option<Range>,
+        preview: Range,
+    },
+    RulerPan {
+        origin_x: f32,
+        initial_scroll: Samples,
+    },
+    Fader {
+        track: TrackId,
+        start_db: f32,
+    },
+    SendFader {
+        track: TrackId,
+        slot: usize,
+    },
+    SendPan {
+        track: TrackId,
+        slot: usize,
+    },
+    ClipGain {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        pos: f32,
+        anchor: (f32, f32),
+        fine: bool,
+        fader_bottom: egui::Pos2,
+    },
+    Pencil {
+        track: TrackId,
+        points: Vec<(Samples, f32)>,
+    },
     PencilPattern(PencilPattern),
-    Breakpoint { track: TrackId, param: soundcraft_model::AutoParam, at: Samples },
-    MidiClip { track: TrackId, from: Samples, to: Samples },
-    ZoomBox { start: f32 },
+    Breakpoint {
+        track: TrackId,
+        param: soundcraft_model::AutoParam,
+        at: Samples,
+    },
+    MidiClip {
+        track: TrackId,
+        from: Samples,
+        to: Samples,
+    },
+    ZoomBox {
+        start: f32,
+    },
 }
 
 /// A patterned pencil gesture stores its preview without changing the session.
@@ -563,6 +661,7 @@ pub struct SoundApp {
     midi_scan_at: f64,
     midi_chase_started: bool,
     pub(crate) midi_step: app::LiveStepInput,
+    midi_chase_lock_frames: Option<u16>,
     /// MIDI played during the current record pass.
     midi_take: Vec<soundcraft_playback::midi::RecordedMidi>,
     /// Recorded MIDI events of the current pass that were dropped before they got here.
@@ -580,6 +679,7 @@ pub struct SoundApp {
     /// Temporary Mix view filter for bus users, independent of saved visibility.
     bus_users_filter: Option<soundcraft_model::BusId>,
     pub audio_health_report: Option<Result<Value, String>>,
+    midi_clipboard: Option<midi_clipboard::Paste>,
     pub(crate) midi_event_filter: panels::windows::MidiEventFilter,
     pub(crate) midi_event_note: Option<panels::windows::EventListNoteDraft>,
     pub services: Services,
@@ -617,6 +717,7 @@ pub struct SoundApp {
     pub palette: palette::PaletteState,
     pub(crate) color_palette: panels::windows::ColorPaletteState,
     pub(crate) workspace_windows: panels::windows::WorkspaceWindows,
+    media_tasks: media_tasks::MediaTasks,
     pub(crate) transcript_window: panels::windows::TranscriptWindow,
     pub preferences: preferences::PreferencesState,
     clip_list_selection: Option<panels::ClipListSelection>,

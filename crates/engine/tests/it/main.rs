@@ -1,8 +1,10 @@
 //! Integration tests, built as one test binary: each file is a module.
 
+mod audio_midi;
 mod audiosuite_preview;
 mod bounce;
 mod clap_e2e;
+mod clip_loop_resize;
 mod commit_multichannel;
 mod consolidate_selection;
 mod convolution_reverb;

@@ -16,6 +16,7 @@ use soundcraft_model::{
 use soundcraft_time::Samples;
 use std::sync::Arc;
 
+mod audio_midi_extract;
 mod audiosuite;
 mod batch_rename;
 mod batch_track_rename;
@@ -46,7 +47,7 @@ mod strip_silence;
 #[cfg(test)]
 use audiosuite::SPEED_RAMP_CHOICES;
 use audiosuite::audiosuite_window;
-pub(crate) use audiosuite::{audiosuite_window_id, hosted_effect_menu};
+pub(crate) use audiosuite::{audiosuite_window_id, hosted_effect_menu, offline_preset_command};
 pub use files::{NotUnicode, ask_to_save, open_path, open_session_bytes, run_or_ask, takes_path, unicode};
 use files::{OPEN_PENDING, default_dir, open_pending_session, path_dialog};
 pub use group_link_presets::GroupLinkPreset;
@@ -254,11 +255,7 @@ pub enum Dialog {
         key_signatures: bool,
         markers: bool,
     },
-    ImportVideo {
-        path: String,
-        destination: Option<TrackId>,
-        import_audio: bool,
-    },
+    ImportVideo(ImportVideoForm),
     ExportMidi {
         title: String,
         path: String,
@@ -323,6 +320,7 @@ pub enum Dialog {
     },
     SourceProperties(source_properties::SourceProperties),
     ElasticProperties(elastic_properties::ElasticProperties),
+    AudioMidiExtraction(audio_midi_extract::AudioMidiExtraction),
     FieldRecorderMatch(field_recorder::FieldRecorderMatch),
     FieldRecorderExpansion(field_recorder_expand::FieldRecorderExpansion),
     DisableElastic(TrackId),
@@ -636,10 +634,11 @@ impl Dialogs {
             Dialog::ClearClips { .. } => "clear_clips",
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
+            Dialog::AudioMidiExtraction(_) => "audio_midi_extract",
             Dialog::TrackBounce { .. } => "track_bounce",
             Dialog::PathPrompt { .. } | Dialog::ImportMidi { .. } | Dialog::ExportAaf { .. } | Dialog::ExportMidi { .. } => "path",
             Dialog::ImportCdTrack { .. } => "import_cd_track",
-            Dialog::ImportVideo { .. } => "import_video",
+            Dialog::ImportVideo(_) => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
             Dialog::DisableElastic(_) => "disable_elastic",
@@ -881,19 +880,19 @@ impl Dialogs {
             "setup.disk_allocation" => Dialog::DiskAllocation(disk_allocation::DiskAllocation::new(e.session())),
             "track.new" => Dialog::NewTracks(new_tracks::NewTracks::default()),
             "track.rename_batch" => {
-                let tracks = e.target_tracks();
+                let tracks = e.header_tracks();
                 if tracks.is_empty() {
                     return false;
                 }
                 Dialog::BatchTrackRename(batch_track_rename::BatchTrackRename::new(tracks))
             }
             "track.duplicate" => {
-                self.open_duplicate_tracks(e.target_tracks());
+                self.open_duplicate_tracks(e.header_tracks());
                 return true;
             }
-            "track.delete" => return self.open_delete_folder_tracks(e.session(), e.target_tracks()),
+            "track.delete" => return self.open_delete_folder_tracks(e.session(), e.header_tracks()),
             "track.save_preset" => {
-                let Some(track) = e.target_tracks().first().and_then(|id| e.session().track(*id)) else { return false };
+                let Some(track) = e.header_tracks().first().and_then(|id| e.session().track(*id)) else { return false };
                 let folder = track.is_folder();
                 let recall = if folder { PresetRecall::FOLDER } else { PresetRecall::LEGACY };
                 Dialog::TrackPreset {
@@ -905,7 +904,7 @@ impl Dialogs {
                 }
             }
             "track.recall_preset_inserts" | "track.recall_preset_sends" => {
-                let Some(track) = e.target_tracks().first().copied() else { return false };
+                let Some(track) = e.header_tracks().first().copied() else { return false };
                 if id == "track.recall_preset_inserts" {
                     self.open_recall_preset_inserts(track);
                 } else {
@@ -935,7 +934,7 @@ impl Dialogs {
                 markers: false,
             },
             "file.import_cd_track" => Dialog::ImportCdTrack { path: String::new(), number: 1 },
-            "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
+            "file.import_video" => Dialog::ImportVideo(ImportVideoForm { import_audio: true, gap_seconds: "0".into(), ..Default::default() }),
             "file.bounce_movie" => Dialog::BounceMovie {
                 path: bounce_dialog_path(e, "mov"),
                 picture: true,
@@ -964,7 +963,7 @@ impl Dialogs {
                 match_tracks: MatchDraft::default(),
             },
             "track.bounce" => {
-                let tracks = e.target_tracks();
+                let tracks = e.header_tracks();
                 let [track] = tracks.as_slice() else { return false };
                 let Some(source) = e.session().track(*track) else { return false };
                 let name = soundcraft_engine::io::sanitize_name(&source.name);
@@ -1038,6 +1037,7 @@ impl Dialogs {
                 let bar = s.tempo.bar_beat_at(at, s.sample_rate).bar.saturating_add(s.bar_number_offset());
                 Dialog::RenumberBars { at, bar }
             }
+            "edit.extract_audio_as_midi" => Dialog::AudioMidiExtraction(audio_midi_extract::AudioMidiExtraction::default()),
             "clip.elastic_properties" => {
                 let Some(properties) = elastic_properties::ElasticProperties::new(e) else { return false };
                 Dialog::ElasticProperties(properties)
@@ -1809,13 +1809,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ClearClips { .. } => "Clear",
         Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::ElasticProperties(_) => "Elastic Properties",
+        Dialog::AudioMidiExtraction(_) => "Extract MIDI from Audio",
         Dialog::TrackBounce { .. } => "Bounce Track",
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::ExportMidi { title, .. } | Dialog::Number { title, .. } => {
             title.as_str()
         }
         Dialog::ImportCdTrack { .. } => "Import Audio CD Track",
         Dialog::ImportMidi { .. } => "Import MIDI",
-        Dialog::ImportVideo { .. } => "Import Video",
+        Dialog::ImportVideo(_) => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
         Dialog::DisableElastic(_) => "Disable Elastic Audio",
@@ -1965,6 +1966,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::SourceProperties(properties) => keep = !properties.show(app, ui, enter),
                 Dialog::ElasticProperties(properties) => action = properties.show(app, ui, enter),
+                Dialog::AudioMidiExtraction(extraction) => action = extraction.show(ui, enter),
                 Dialog::FieldRecorderExpansion(expansion) => {
                     action = expansion.show(ui, enter).map(|params| ("clip.expand_field_recorder".into(), params));
                     keep = !ui.button(crate::localization::text("Cancel")).clicked();
@@ -1995,8 +1997,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 dialog @ Dialog::ImportMidi { .. } => {
                     action = import_midi_form(app, ui, dialog, enter);
                 }
-                Dialog::ImportVideo { path, destination, import_audio } => {
-                    action = import_video_form(app, ui, path, destination, import_audio, enter);
+                Dialog::ImportVideo(form) => {
+                    action = import_video_form(app, ui, form, enter);
                 }
                 Dialog::ExportMidi { path, single_track, .. } => {
                     crate::widgets::checkbox(ui, single_track, crate::localization::text("Single MIDI track (Format 0)"));
@@ -2422,19 +2424,39 @@ fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
     })
 }
 
-fn import_video_form(
-    app: &mut SoundApp,
-    ui: &mut egui::Ui,
-    path: &mut String,
-    destination: &mut Option<TrackId>,
-    import_audio: &mut bool,
-    enter: bool,
-) -> Option<DialogCommand> {
+#[derive(Debug, Clone, Default)]
+pub struct ImportVideoForm {
+    path: String,
+    multiple: Vec<String>,
+    gap_seconds: String,
+    destination: Option<TrackId>,
+    import_audio: bool,
+    movie_timecode: bool,
+    position: String,
+}
+
+fn import_video_form(app: &mut SoundApp, ui: &mut egui::Ui, form: &mut ImportVideoForm, enter: bool) -> Option<DialogCommand> {
+    let ImportVideoForm { path, multiple, gap_seconds, destination, import_audio, movie_timecode, position } = form;
     let text = crate::localization::text;
     ui.horizontal(|ui| {
-        let label = ui.label(text("Video file"));
-        ui.add(egui::TextEdit::singleline(path).desired_width(300.0)).labelled_by(label.id);
-        if let Some(pick) = &app.services.pick_open
+        if multiple.is_empty() {
+            let label = ui.label(text("Video file"));
+            ui.add(egui::TextEdit::singleline(path).desired_width(300.0)).labelled_by(label.id);
+        }
+        if let Some(pick) = &app.services.pick_open_many {
+            if ui.button(text("Browse…")).clicked() {
+                let files = pick("file.import_video");
+                match files.iter().map(|file| unicode(file).map(str::to_owned)).collect::<Result<Vec<_>, _>>() {
+                    Ok(mut chosen) if chosen.len() == 1 => {
+                        *path = chosen.remove(0);
+                        multiple.clear();
+                    }
+                    Ok(chosen) if !chosen.is_empty() => *multiple = chosen,
+                    Ok(_) => {}
+                    Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+                }
+            }
+        } else if let Some(pick) = &app.services.pick_open
             && ui.button(text("Browse…")).clicked()
             && let Some(file) = pick("file.import_video", &["mov", "mp4", "m4v"])
         {
@@ -2443,7 +2465,31 @@ fn import_video_form(
                 Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
             }
         }
+        if !multiple.is_empty() && ui.button(text("Clear list")).clicked() {
+            multiple.clear();
+        }
     });
+    let gap = gap_seconds.trim().parse::<f64>().ok().filter(|&seconds| seconds.is_finite() && seconds >= 0.0);
+    if !multiple.is_empty() {
+        video_import_order(ui, multiple);
+        ui.horizontal(|ui| {
+            let label = ui.label(text("Gap between clips (seconds)"));
+            ui.add(egui::TextEdit::singleline(gap_seconds).desired_width(85.0)).labelled_by(label.id);
+        });
+        if gap.is_none() {
+            ui.label(text("Enter a nonnegative gap in seconds."));
+        }
+    }
+
+    if multiple.is_empty() {
+        crate::widgets::checkbox(ui, movie_timecode, text("Use embedded movie timecode"));
+    }
+    if !*movie_timecode || !multiple.is_empty() {
+        ui.horizontal(|ui| {
+            let label = ui.label(text("Timeline position"));
+            ui.add(egui::TextEdit::singleline(position).hint_text(text("Project start")).desired_width(135.0)).labelled_by(label.id);
+        });
+    }
 
     let s = app.engine.session();
     let auto = text("Automatic");
@@ -2458,15 +2504,49 @@ fn import_video_form(
         }
     });
     crate::widgets::checkbox(ui, import_audio, text("Include movie audio"));
-    let ready = !path.trim().is_empty() && destination.is_none_or(|id| s.track(id).is_some());
+    let ready = (if multiple.is_empty() { !path.trim().is_empty() } else { gap.is_some() }) && destination.is_none_or(|id| s.track(id).is_some());
     if buttons_enabled(ui, "Import", enter, ready) {
-        let mut params = json!({"path": path, "import_audio": import_audio});
+        let mut params = if multiple.is_empty() {
+            json!({"path": path, "import_audio": import_audio})
+        } else {
+            json!({"paths": multiple, "gap": {"seconds": gap.unwrap_or_default()}, "import_audio": import_audio})
+        };
         if let Some(id) = destination {
             params["track"] = json!(id);
+        }
+        if multiple.is_empty() && *movie_timecode {
+            params["movie_timecode"] = json!(true);
+        } else if !position.trim().is_empty() {
+            let value = position.trim();
+            params["at"] = value.parse::<i64>().map_or_else(|_| json!(value), |samples| json!(samples));
         }
         return Some(("file.import_video".into(), params));
     }
     None
+}
+
+fn video_import_order(ui: &mut egui::Ui, paths: &mut [String]) {
+    let text = crate::localization::text;
+    let mut swap = None;
+    egui::ScrollArea::vertical().max_height(150.0).show(ui, |ui| {
+        for (index, path) in paths.iter().enumerate() {
+            let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or(path);
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    let label = ui.label(name).on_hover_text(path);
+                    if ui.add_enabled(index > 0, egui::Button::new(text("Move earlier"))).labelled_by(label.id).clicked() {
+                        swap = Some((index, index - 1));
+                    }
+                    if ui.add_enabled(index + 1 < paths.len(), egui::Button::new(text("Move later"))).labelled_by(label.id).clicked() {
+                        swap = Some((index, index + 1));
+                    }
+                });
+            });
+        }
+    });
+    if let Some((from, to)) = swap {
+        paths.swap(from, to);
+    }
 }
 
 fn score_paper_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
@@ -2700,7 +2780,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                             | Dialog::SessionCredits(_)
                             | Dialog::SaveSessionTemplate { .. }
                             | Dialog::SaveSessionCopy { .. }
-                            | Dialog::ImportVideo { .. }
+                            | Dialog::ImportVideo(_)
                             | Dialog::SessionText(_)
                             | Dialog::CreateSendReturn { .. }
                             | Dialog::MissingPlugins { .. }
@@ -2710,6 +2790,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                             | Dialog::FieldRecorderExpansion(_)
                             | Dialog::ScoreSetup { .. }
                             | Dialog::ElasticProperties(_)
+                            | Dialog::AudioMidiExtraction(_)
                             | Dialog::DisableElastic(_)
                     );
             }
@@ -4694,6 +4775,124 @@ mod tests {
         assert_eq!(s.tracks.len(), 2);
         assert!(s.track(first).unwrap().clips().is_empty());
         assert!(s.track(second).unwrap().clips()[0].video_source().is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_import_dialog_switches_between_embedded_timecode_and_an_explicit_position() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let fixture = Fixture(std::env::temp_dir().join(format!("sc-picture-timecode-dialog-{}.mov", std::process::id())));
+        let clock = soundcraft_video::isobmff::TimecodeConfig { timescale: 25, frame_duration: 1, frames_per_second: 25, ..Default::default() };
+        let source_frame = 25 * (3600 + 12) + 7;
+        std::fs::write(&fixture.0, soundcraft_video::synth::mjpeg_timecode_mov(5, clock, source_frame).unwrap()).unwrap();
+        let picked = fixture.0.clone();
+        let mut engine = Engine::default();
+        engine.session_mut().timecode_start = engine.session().sample_rate.samples(3600.0);
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_video", "File > Import > Video...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Use embedded movie timecode").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Import").click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        assert_eq!(session.tracks[0].clips()[0].start, session.sample_rate.samples(12.0 + 7.0 / 25.0));
+
+        let app = h.state_mut();
+        crate::menus::invoke_menu(app, "file.import_video", "File > Import > Video...");
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::TextInput, "Timeline position").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("20000".into()));
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Import").click();
+        h.run_steps(2);
+        let clips = h.state().engine.session().tracks[0].clips();
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].start, 20_000);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_import_dialog_accepts_multiple_files_and_a_keyboard_entered_gap() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        // The in-tree encoder creates each source without importing an external asset.
+        struct Files(std::path::PathBuf);
+        impl Drop for Files {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder = Files(std::env::temp_dir().join(format!("sc-batch-video-dialog-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let paths: Vec<_> = ["Third", "First", "Second"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let path = folder.0.join(format!("{name}.mov"));
+                std::fs::write(&path, soundcraft_video::synth::mjpeg_mov(3 + i).unwrap()).unwrap();
+                path
+            })
+            .collect();
+        let services = crate::Services {
+            pick_open_many: Some(Box::new(move |purpose| {
+                assert_eq!(purpose, "file.import_video");
+                paths.clone()
+            })),
+            ..Default::default()
+        };
+        let mut app = SoundApp::new(Engine::default(), None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_video", "File > Import > Video...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        for name in ["Third.mov", "First.mov", "Second.mov"] {
+            h.get_by_role_and_label(egui::Role::Label, name);
+        }
+        h.get_by_role_and_label(egui::Role::TextInput, "Gap between clips (seconds)").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("1".into()));
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Import").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert!(h.state().dialogs.open_name().is_none());
+        let engine = &h.state().engine;
+        let clips = engine.session().tracks[0].clips();
+        assert_eq!(clips.iter().map(|clip| clip.name.as_str()).collect::<Vec<_>>(), ["Third", "First", "Second"]);
+        assert!(clips.windows(2).all(|pair| pair[1].start - pair[0].range().end == engine.session().sample_rate.samples(1.0)));
+        assert_eq!(engine.undo_history().len(), 1);
     }
 
     #[test]
