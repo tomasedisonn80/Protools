@@ -64,6 +64,7 @@ impl PluginSlot {
 
 pub(crate) struct Strip {
     pub(crate) buf: Vec<Vec<f32>>,
+    pub(crate) widen_at: Option<usize>,
     /// Pre-fader copy for pre-fader sends.
     pub(crate) pre: Vec<Vec<f32>>,
     pub(crate) scratch: Vec<f32>,
@@ -229,12 +230,17 @@ impl Strip {
         }
     }
 
-    fn apply_console(&mut self, blk: Block) {
+    fn input_channels(&self) -> usize {
+        if self.widen_at.is_some() { 1 } else { self.buf.len() }
+    }
+
+    fn apply_console(&mut self, blk: Block, channels: usize) {
         if self.console_bypass {
             return;
         }
-        self.console_activity = super::console::apply(blk.console, &mut self.buf, blk.frames);
-        self.console_tone.process(blk.console_tone, &mut self.buf, blk.frames);
+        let signal = &mut self.buf[..channels];
+        self.console_activity = super::console::apply(blk.console, signal, blk.frames);
+        self.console_tone.process(blk.console_tone, signal, blk.frames);
     }
 
     pub(crate) fn instrument_latency(&self) -> usize {
@@ -244,6 +250,7 @@ impl Strip {
     pub(crate) fn new() -> Self {
         Strip {
             buf: Vec::new(),
+            widen_at: None,
             pre: Vec::new(),
             scratch: Vec::new(),
             plugins: Vec::new(),
@@ -402,7 +409,8 @@ fn monitor_input(t: &Track, strip: &mut Strip, live: &LiveInput<'_>, frames: usi
         _ => 0,
     };
     let n_in = live.input.len().max(1);
-    for (k, dst) in strip.buf.iter_mut().enumerate() {
+    let channels = strip.input_channels();
+    for (k, dst) in strip.buf.iter_mut().take(channels).enumerate() {
         if let Some(src) = live.input.get((first + k) % n_in) {
             for (d, x) in dst.iter_mut().zip(src.iter()).take(frames) {
                 *d = *x;
@@ -415,6 +423,7 @@ fn monitor_input(t: &Track, strip: &mut Strip, live: &LiveInput<'_>, frames: usi
 fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
     let Block { pos, frames, .. } = blk;
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
+    let nch = strip.input_channels();
     for clip in t.clips() {
         if clip.muted || !clip.is_audio() || !clip.range().overlaps(&block) {
             continue;
@@ -424,10 +433,9 @@ fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
                 if let Some(fx) = strip.clip_fx.get_mut(&clip.id.0) {
                     fx.reset_cuts();
                 }
-                render_clip(s, clip, pos, frames, &mut strip.buf, &mut strip.scratch);
+                render_clip(s, clip, pos, frames, &mut strip.buf[..nch], &mut strip.scratch);
             }
             Some(params) => {
-                let nch = strip.buf.len();
                 if strip.clipbuf.len() != nch || strip.clipbuf.first().map_or(0, Vec::len) < frames {
                     strip.clipbuf = vec![vec![0.0; frames.max(strip.scratch.len())]; nch];
                 }
@@ -452,7 +460,7 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
         && let Some(src) = busses.get(b)
     {
         let input_age = src.age.input();
-        let (ns, nd) = (src.buf.len(), strip.buf.len());
+        let (ns, nd) = (src.buf.len(), strip.input_channels());
         let dst_fmt = strip_format(t, nd);
         let m = if src.fmt == dst_fmt && ns == nd {
             identity_matrix(ns)
@@ -466,7 +474,7 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
             let stereo = if ns == 1 { [0.0, 0.0] } else { [-1.0, 1.0] };
             build_matrix(src.fmt, ns, dst_fmt, nd, &PanSpec { stereo, surround: None }, PanLaw::Minus3)
         };
-        apply_matrix(&src.buf, frames, &mut strip.buf, &m, 1.0);
+        apply_matrix(&src.buf, frames, &mut strip.buf[..nd], &m, 1.0);
         return input_age;
     }
     SignalAge::Known(0)
@@ -650,7 +658,19 @@ fn run_inserts(
     let mut latency = inst_latency;
     let mut send_age = input_age.delayed(inst_latency);
     let mut program_delay = 0usize;
+    let mut channels = strip.input_channels();
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
+        if strip.widen_at == Some(i) {
+            // A centered mono input has the same power with or without the widening insert.
+            if let [left, right] = strip.buf.as_mut_slice() {
+                for (left, right) in left.iter_mut().zip(right).take(frames) {
+                    *left *= std::f32::consts::FRAC_1_SQRT_2;
+                    *right = *left;
+                }
+            }
+            channels = 2;
+        }
+        let signal = &mut strip.buf[..channels];
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
         if !ins.active || ins.bypass || slot.failed {
             slot.key_alignment.clear();
@@ -661,15 +681,15 @@ fn run_inserts(
         if let Some(id) = strip.key_inputs.get(i).copied().flatten().filter(|_| slot.mono.is_none()) {
             let bus = busses.get(&id).filter(|bus| soundcraft_model::sidechain::supports_key_format(bus.fmt));
             let budget = strip.key_program_budget.map(|base| base.saturating_sub(program_delay));
-            let (key, pad) = slot.key_alignment.align(id, bus, &mut strip.buf, frames, budget, send_age);
-            slot.plugin.process_with_key(&mut strip.buf, frames, key);
+            let (key, pad) = slot.key_alignment.align(id, bus, signal, frames, budget, send_age);
+            slot.plugin.process_with_key(signal, frames, key);
             program_delay += pad;
             send_age = send_age.delayed(pad);
         } else {
             slot.key_alignment.clear();
-            slot.process_audio(&mut strip.buf, frames);
+            slot.process_audio(signal, frames);
         }
-        if contain_failure(slot, &mut strip.buf, frames) {
+        if contain_failure(slot, signal, frames) {
             strip.failures.record(i);
             continue;
         }
@@ -749,6 +769,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     strip.console_activity = None;
     strip.clip_midi_activity = false;
     zero_buf(&mut strip.buf, frames);
+    let channels = strip.input_channels();
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
     let auto_input = if live.monitor_only { !live.mute_armed_while_stopped } else { live.recording };
@@ -756,7 +777,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         if !live.monitor_only {
             let delay = strip.frozen_input_delay;
             input_age = input_age.delayed(delay);
-            copy_freeze_audio(audio, &mut strip.buf, pos.saturating_sub(delay as Samples), frames);
+            copy_freeze_audio(audio, &mut strip.buf[..channels], pos.saturating_sub(delay as Samples), frames);
         }
     } else {
         match t.kind {
@@ -783,7 +804,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         }
     }
     if click_track == Some(t.id) {
-        super::click::render(s, pos, frames, &mut strip.buf);
+        super::click::render(s, pos, frames, &mut strip.buf[..channels]);
         input_age.include(SignalAge::Known(0));
     }
     let trim = db_to_gain(t.mixer.trim_db) * if t.mixer.phase_invert { -1.0 } else { 1.0 };
@@ -794,11 +815,11 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     }
     let audio = t.kind == TrackKind::Audio;
     if audio && !strip.console_post_insert && strip.frozen_audio.is_none() {
-        strip.apply_console(blk);
+        strip.apply_console(blk, channels);
     }
     run_inserts(t, strip, blk, &transport, input_age, busses, &s.edit);
     if audio && strip.console_post_insert {
-        strip.apply_console(blk);
+        strip.apply_console(blk, strip.buf.len());
     }
     let soloed_out = solo_muted(s, t, any_solo);
     let vca = t.mixer.vca.and_then(|id| s.track(TrackId(id))).filter(|track| track.kind == TrackKind::Vca);
@@ -842,8 +863,26 @@ pub(crate) fn contain_failure(slot: &mut PluginSlot, buf: &mut [Vec<f32>], frame
     true
 }
 
-pub(crate) fn strip_channels(t: &Track, main_ch: usize) -> usize {
-    super::track_processing_width(t.kind, t.format, main_ch)
+pub(crate) struct StripWidths {
+    pub input: usize,
+    pub widen_at: Option<usize>,
+}
+
+impl StripWidths {
+    pub fn new(track: &Track, main_channels: usize) -> Self {
+        let input = super::track_processing_width(track.kind, track.format, main_channels);
+        let widen_at = if track.kind == TrackKind::Audio && input == 1 {
+            let widening = soundcraft_dsp::plugins::auto_pan::STEREO_FROM_MONO_INFO.id;
+            track.mixer.inserts.iter().position(|insert| insert.as_ref().is_some_and(|insert| insert.active && insert.plugin == widening))
+        } else {
+            None
+        };
+        Self { input, widen_at }
+    }
+
+    pub fn through(&self, slot: usize) -> usize {
+        if self.widen_at.is_some_and(|widen_at| widen_at <= slot) { 2 } else { self.input }
+    }
 }
 
 /// The format a strip's buffer actually carries (a mono instrument renders in stereo).

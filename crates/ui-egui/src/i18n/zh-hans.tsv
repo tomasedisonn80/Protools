@@ -2352,3 +2352,4 @@ automation	trim	微调
 	Sample End	采样终点
 	Link Mono Channels	链接单声道通道
 	Link Channel {}	链接通道 {}
+	Mono to Stereo Auto Pan	单声道转立体声自动声像

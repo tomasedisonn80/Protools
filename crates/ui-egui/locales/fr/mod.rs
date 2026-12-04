@@ -748,6 +748,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Select a plug-in insert" => "Sélectionnez un insert de plug-in",
         "Save two compatible presets to audition them in sequence" => "Enregistrez deux préréglages compatibles pour les écouter à la suite",
         "Compare Preset" => "Comparer le préréglage",
+        "Mono to Stereo Auto Pan" => "Panoramique automatique mono vers stéréo",
         "Multi-Mono" => "Multi-mono",
         "Link Channel {}" => "Lier le canal {}",
         "Link Mono Channels" => "Lier les canaux mono",

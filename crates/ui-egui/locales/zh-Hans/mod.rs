@@ -1088,6 +1088,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Momentary" => "瞬时",
         "Monitor MIDI on Selected Instrument" => "在所选乐器轨道上监听 MIDI",
         "Mono" => "单声道",
+        "Mono to Stereo Auto Pan" => "单声道转立体声自动声像",
         "Move Beat Anchor…" => "移动拍点锚点…",
         "Move Clips" => "移动片段",
         "Move Earlier" => "上移",

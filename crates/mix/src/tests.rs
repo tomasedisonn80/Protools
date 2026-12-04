@@ -3747,3 +3747,63 @@ fn midi_transposer_matches_pcm_of_explicitly_shifted_clip_notes_and_live_release
     assert!(peak(&acted[34 * 512..39 * 512]) > 0.01, "releasing other owners leaves the bypassed note sounding");
     assert!(peak(&acted[195 * 512..]) < 0.001, "all released notes decay");
 }
+
+#[test]
+fn mono_to_stereo_auto_pan_widens_at_its_slot_and_feeds_both_outputs_to_the_next_insert() {
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Mono source"));
+    let source = SourceId(130);
+    let range = Range::new(0, 16_000);
+    session
+        .pool
+        .insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.25; 16_000]] })));
+    let clip = Clip::audio(session.new_clip_id(), "Generated mono signal", source, 0, 0, range.len());
+    let t = session.track_mut(track).unwrap();
+    t.playlist_mut().unwrap().clips.push(clip);
+    let mut before = Insert::new("gain");
+    before.params.insert("gain".into(), -6.0);
+    t.mixer.inserts[0] = Some(before);
+    let mut pan = Insert::new(soundcraft_dsp::plugins::auto_pan::STEREO_FROM_MONO_INFO.id);
+    pan.params.insert("width".into(), 0.0);
+    pan.params.insert("manual".into(), 40.0);
+    t.mixer.inserts[1] = Some(pan);
+    let mut after = Insert::new("gain");
+    after.params.insert("gain".into(), -12.0);
+    t.mixer.inserts[2] = Some(after);
+    let at = 14_000;
+    let before = render_track_insert_prefix(&session, track, range, 0).unwrap();
+    let widened = render_track_insert_prefix(&session, track, range, 1).unwrap();
+    let after = render_track_insert_prefix(&session, track, range, 2).unwrap();
+    assert_eq!(before.len(), 1);
+    assert!((before[0][at] - 0.25 * db_to_gain(-6.0)).abs() < 1e-4);
+    assert_eq!((widened.len(), after.len()), (2, 2));
+    assert!(widened[1][at] > widened[0][at] * 1.7 && widened[0][at] > 0.01);
+    for channel in 0..2 {
+        assert!((after[channel][at] / widened[channel][at] - db_to_gain(-12.0)).abs() < 0.001);
+    }
+    let panned = render_range(&session, range, 256);
+    assert!(panned[1][at] > panned[0][at] * 1.7 && panned[0][at] > 0.001);
+
+    let mut bypassed = session.clone();
+    bypassed.track_mut(track).unwrap().mixer.inserts[1].as_mut().unwrap().bypass = true;
+    let bypass = render_track_insert_prefix(&bypassed, track, range, 2).unwrap();
+    assert_eq!(bypass[0], bypass[1]);
+    let bypass_main = render_range(&bypassed, range, 256);
+    assert_eq!(bypass_main[0], bypass_main[1]);
+    assert_eq!(render_track_pre_fader(&session, track, range).len(), 2);
+    let mut live = MixEngine::new(session.sample_rate.hz() as f32, 256);
+    let mut buffer = vec![vec![0.0; 256]; 2];
+    live.render(&session, 0, 256, &mut buffer);
+    assert_eq!(live.strips[&track].buf.len(), 2);
+    let mut deactivated = session.clone();
+    deactivated.track_mut(track).unwrap().mixer.inserts[1].as_mut().unwrap().active = false;
+    live.render(&deactivated, 256, 256, &mut buffer);
+    assert_eq!(live.strips[&track].buf.len(), 1);
+    let mut unchanged = session.clone();
+    unchanged.track_mut(track).unwrap().mixer.inserts[1].as_mut().unwrap().plugin = "auto_pan".into();
+    let mono = render_track_insert_prefix(&unchanged, track, range, 2).unwrap();
+    assert_eq!(mono.len(), 1);
+    assert_eq!(session.track(track).unwrap().format, ChannelFormat::Mono);
+    assert_eq!(session.track(track).unwrap().clips()[0].source(), Some(source));
+    assert_eq!(session.pool.get(source).unwrap().buffer.channels.len(), 1);
+}

@@ -5,7 +5,7 @@ use soundcraft_model::{Insert, TrackId, multi_mono};
 pub(super) fn menu(app: &mut SoundApp, ui: &mut Ui, track: TrackId, slot: usize, insert: &Insert, info: &PluginInfo) {
     let session = app.engine.session();
     let Some(entry) = session.track(track).filter(|track| track.kind.is_audio_path()) else { return };
-    let width = soundcraft_mix::track_processing_width(entry.kind, entry.format, session.main_format().channels());
+    let width = soundcraft_mix::insert_processing_width(entry, soundcraft_mix::main_channels(session), slot);
     if width < 2 || !multi_mono::supported(&insert.plugin) {
         return;
     }

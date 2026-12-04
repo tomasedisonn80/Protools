@@ -81,7 +81,7 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         }
         t.mixer.output.hash(&mut h);
         for i in &t.mixer.inserts {
-            i.as_ref().map(|x| x.plugin.as_str()).hash(&mut h);
+            i.as_ref().map(|x| (x.plugin.as_str(), x.active)).hash(&mut h);
             i.as_ref().and_then(|insert| super::instances::insert_media(s, insert)).map(|audio| Arc::as_ptr(audio) as usize).hash(&mut h);
         }
         for snd in t.mixer.sends.iter().flatten() {

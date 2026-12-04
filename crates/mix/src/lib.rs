@@ -105,9 +105,7 @@ pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix, apply_matrix_span, build_matrix};
 pub use routing::solo_mutes;
 use routing::{RouteSettings, any_solo, processing_order, structure_fingerprint};
-use strip::{
-    Block, BusBuf, LiveInput, SlotCtx, Strip, apply_params, contain_failure, note_insert_latency, process_strip, strip_channels, strip_format,
-};
+use strip::{Block, BusBuf, LiveInput, SlotCtx, Strip, StripWidths, apply_params, contain_failure, note_insert_latency, process_strip, strip_format};
 #[cfg(test)]
 use strip::{DelayLine, MAX_LATENCY};
 use threads::run_strips;
@@ -131,6 +129,11 @@ pub fn track_processing_width(kind: TrackKind, format: ChannelFormat, main_chann
         TrackKind::Instrument => format.channels().clamp(2, MAX_CHANNELS),
         _ => format.channels().clamp(1, MAX_CHANNELS),
     }
+}
+
+/// Actual channel count a processor at this insert position receives and returns.
+pub fn insert_processing_width(track: &Track, main_channels: usize, slot: usize) -> usize {
+    StripWidths::new(track, main_channels).through(slot)
 }
 
 /// Number of channels of a session's main mix.
@@ -402,7 +405,8 @@ impl MixEngine {
         let console_post_inserts: HashSet<_> = soundcraft_model::console::post_insert_tracks(&s.edit).collect();
         let console_bypassed: HashSet<_> = soundcraft_model::console::bypassed_tracks(&s.edit).collect();
         for t in &s.tracks {
-            let ch = strip_channels(t, main_ch);
+            let widths = StripWidths::new(t, main_ch);
+            let ch = widths.through(usize::MAX);
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
             strip.key_inputs = self.route_settings.keys(t.id);
             strip.input_inactive = self.route_settings.input(t.id);
@@ -421,7 +425,8 @@ impl MixEngine {
                     meter.console_activity = None;
                 }
             }
-            let frozen = instances::frozen_input(s, t, ch);
+            let frozen = instances::frozen_input(s, t, &widths);
+            strip.widen_at = widths.widen_at.filter(|&slot| !frozen.is_some_and(|(cache, _)| cache.covers(slot)));
             if strip.frozen_audio.is_some() != frozen.is_some() {
                 strip.clip_fx.clear();
                 strip.console_tone.clear();
@@ -435,6 +440,7 @@ impl MixEngine {
             }
             strip.plugins.resize_with(t.mixer.inserts.len(), || None);
             for (idx, (slot, ins)) in strip.plugins.iter_mut().zip(t.mixer.inserts.iter()).enumerate() {
+                let ch = widths.through(idx);
                 let media_key = ins.as_ref().and_then(|i| instances::insert_media(s, i)).map(|audio| Arc::as_ptr(audio) as usize);
                 let want = ins.as_ref().filter(|insert| insert.active && !frozen.is_some_and(|(cache, _)| cache.covers(idx)));
                 let mono = ch > 1
@@ -1025,13 +1031,19 @@ impl MixEngine {
             },
             _ => return,
         };
+        let widened_mono = t.kind == TrackKind::Audio && t.channels() == 1 && src.len() == 2;
         let mut start = 0;
         while start < frames {
             let (at, end) = pan_segment(t, pos, start, frames, automation_suspended);
-            let spec = PanSpec {
-                stereo: [pan_at(t, 0, at, automation_suspended, edit), pan_at(t, 1, at, automation_suspended, edit)],
-                surround: if lfe_only { None } else { t.mixer.surround.as_ref() },
+            let pan = pan_at(t, 0, at, automation_suspended, edit);
+            let stereo = if widened_mono {
+                // Preserve the stereo effect at the mono panner's center and move both sides
+                // toward the chosen side as the mono panner goes off center.
+                [(2.0 * pan - 1.0).max(-1.0), (2.0 * pan + 1.0).min(1.0)]
+            } else {
+                [pan, pan_at(t, 1, at, automation_suspended, edit)]
             };
+            let spec = PanSpec { stereo, surround: if lfe_only { None } else { t.mixer.surround.as_ref() } };
             let mut m = build_matrix(src_fmt, src.len(), dst_fmt, dst.len(), &spec, law);
             if lfe_only && let Some(pan) = t.mixer.surround {
                 pan::add_lfe(&mut m, dst_fmt, dst.len(), src.len(), pan.lfe_db);

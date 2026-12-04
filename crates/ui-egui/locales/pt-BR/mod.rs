@@ -2073,6 +2073,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Select a plug-in insert" => "Selecione uma inserção de plug-in",
         "Save two compatible presets to audition them in sequence" => "Salve dois presets compatíveis para ouvi-los em sequência",
         "Compare Preset" => "Comparar preset",
+        "Mono to Stereo Auto Pan" => "Pan automático de mono para estéreo",
         "Multi-Mono" => "Multimono",
         "Link Channel {}" => "Vincular canal {}",
         "Link Mono Channels" => "Vincular canais mono",
