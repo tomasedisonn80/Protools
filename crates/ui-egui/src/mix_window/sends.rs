@@ -2,10 +2,10 @@ use super::plugin_menu::MenuSearch;
 use super::routing::{destination_meter, paint_route_color, route_menu_row, route_name};
 use super::slots::{COMPACT_SLOT, Mark, SendSlotFace, empty_slot, level_icon, used_slot};
 use super::{
-    Align2, Rect, Route, Sense, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackId, TrackKind, Ui, db_text, fader, json, pan_knob, pan_text, pos2,
+    Align2, Rect, Route, Sense, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackId, TrackKind, Ui, db_text, json, pan_knob, pan_text, pos2,
     regular, text_toggle, vec2,
 };
-use crate::widgets::{SelectorLabels, selector_box_named};
+use crate::widgets::{SelectorLabels, fader, selector_box_named};
 
 /// Draw one send slot: the route area picks a destination, while the level area opens or edits the send level.
 pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: usize, r: Rect) {
