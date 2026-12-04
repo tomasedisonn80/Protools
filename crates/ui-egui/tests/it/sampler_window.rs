@@ -208,3 +208,50 @@ fn desktop_audio_drop_aligns_the_clip_tail_to_the_edit_cursor() {
     assert_eq!(h.state().engine.session().sources.len(), 1);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn sampler_end_control_omits_the_one_shot_tail_and_keeps_its_loop_points() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+    let (mut h, keys) = harness();
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-sampler-end").unwrap();
+    let path = dir.join("Two Part Hit.wav");
+    let fixture = AudioBuffer { sample_rate: 48_000, channels: vec![[vec![0.25; 2_400], vec![-0.75; 2_400]].concat()] };
+    let options = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(BitDepth::Int16);
+    std::fs::write(&path, craft_audio::encode(&fixture, &options).unwrap()).unwrap();
+    drop_on_window(&mut h, keys, Dropped { path, bytes: Vec::new() });
+    h.state_mut().engine.session_mut().track_mut(keys).unwrap().playlist_mut().unwrap().clips.clear();
+    for (param, value) in [("play_mode", 1.0), ("loop_start", 10.0), ("loop_end", 90.0)] {
+        h.state_mut().run("mix.instrument_param", json!({"track": keys.0, "param": param, "value": value})).unwrap();
+    }
+    let clip = h.state_mut().run("midi.new_clip", json!({"track":keys.0,"start":0,"end":12000})).unwrap()["clip"].clone();
+    h.state_mut().run("midi.note_add", json!({"clip":clip,"pitch":60,"start_ticks":0,"length_ticks":480,"velocity":127})).unwrap();
+    h.run_steps(3);
+    let range = soundcraft_time::Range::new(0, 8_000);
+    let baseline = soundcraft_mix::render_track_pre_fader(h.state().engine.session(), keys, range);
+    assert!(baseline[0][3_000] < -0.2);
+
+    let control = h.get_by_role_and_label(Role::Slider, "Sample End");
+    control.scroll_to_me();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Slider, "Sample End").set_value_accesskit(50.0);
+    h.run_steps(3);
+    let settings = instrument(&h, keys);
+    assert_eq!(settings.params.get("end"), Some(&50.0));
+    assert_eq!(settings.params.get("loop_start"), Some(&10.0));
+    assert_eq!(settings.params.get("loop_end"), Some(&90.0));
+    let session = h.state().engine.session();
+    let processed = soundcraft_mix::render_track_pre_fader(session, keys, range);
+    assert!(processed[0][300] > 0.05);
+    assert!(processed[0][2_400..].iter().all(|&sample| sample.abs() < 1e-6));
+    assert!(session.pool.get(settings.sample.unwrap()).unwrap().buffer.channels[0][3_000] < -0.7);
+    let (bytes, _) = soundcraft_engine::io::session_bundle(session).unwrap();
+    let mut engine = soundcraft_engine::Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut engine, "Trimmed Hit.scraftz", &bytes).unwrap();
+    assert_eq!(rendered(&engine, keys, range), processed);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn rendered(engine: &soundcraft_engine::Engine, track: TrackId, range: soundcraft_time::Range) -> Vec<Vec<f32>> {
+    soundcraft_mix::render_track_pre_fader(engine.session(), track, range)
+}

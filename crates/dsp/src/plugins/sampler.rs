@@ -35,8 +35,9 @@ const LOOP_MODE: usize = 15;
 const LOOP_START: usize = 16;
 const LOOP_END: usize = 17;
 const LEVEL: usize = 18;
+const END: usize = 19;
 
-static SAMPLER_PARAMS: [ParamInfo; 19] = [
+static SAMPLER_PARAMS: [ParamInfo; 20] = [
     lin("root_note", "Root Note", 0.0, 127.0, 60.0, Unit::None),
     lin("transpose", "Transpose", -48.0, 48.0, 0.0, Unit::Semitones),
     lin("fine_tune", "Fine Tune", -100.0, 100.0, 0.0, Unit::Cents),
@@ -56,6 +57,7 @@ static SAMPLER_PARAMS: [ParamInfo; 19] = [
     lin("loop_start", "Loop Start", 0.0, 100.0, 0.0, Unit::Percent),
     lin("loop_end", "Loop End", 0.0, 100.0, 100.0, Unit::Percent),
     lin("level", "Level", -48.0, 12.0, 0.0, Unit::Db),
+    lin("end", "Sample End", 0.0, 100.0, 100.0, Unit::Percent),
 ];
 
 pub static SAMPLER_INFO: PluginInfo = PluginInfo {
@@ -119,6 +121,7 @@ struct Derived {
     sens: f32,
     one_shot: bool,
     start: f64,
+    end: f64,
     loop_mode: LoopMode,
     /// Loop start and end as fractions of the sample (start <= end).
     loop_span: (f64, f64),
@@ -191,6 +194,7 @@ impl Sampler {
                 sens: 0.7,
                 one_shot: false,
                 start: 0.0,
+                end: 1.0,
                 loop_mode: LoopMode::Off,
                 loop_span: (0.0, 1.0),
             },
@@ -221,6 +225,7 @@ impl Sampler {
             sens: (v(VEL_SENS) / 100.0).clamp(0.0, 1.0),
             one_shot: self.p.choice(PLAY_MODE) == 1,
             start: pct(START),
+            end: pct(END),
             loop_mode: match self.p.choice(LOOP_MODE) {
                 1 => LoopMode::Forward,
                 2 => LoopMode::PingPong,
@@ -232,6 +237,10 @@ impl Sampler {
         self.level.set(db_to_gain(v(LEVEL)));
     }
 
+    fn end_frame(&self) -> usize {
+        if self.d.one_shot { (self.d.end * self.len as f64).round() as usize } else { self.len }
+    }
+
     /// The loop region in sample frames, when it is long enough to loop.
     fn loop_frames(&self) -> Option<(f64, f64)> {
         if self.d.loop_mode == LoopMode::Off {
@@ -239,7 +248,7 @@ impl Sampler {
         }
         let len = self.len as f64;
         let (a, b) = (self.d.loop_span.0 * len, self.d.loop_span.1 * len);
-        (b - a >= 1.0).then_some((a, b))
+        (b - a >= 1.0 && b <= self.end_frame() as f64).then_some((a, b))
     }
 
     fn start_note(&mut self, note: u8, vel: u8) {
@@ -255,6 +264,10 @@ impl Sampler {
         let semis = if d.key_track { f64::from(note) - d.root } else { 0.0 } + d.offset;
         let step = f64::from(self.sample_sr) / f64::from(self.sr) * 2f64.powf(semis / 12.0);
         if !step.is_finite() || step <= 0.0 {
+            return;
+        }
+        let start = d.start * self.len.saturating_sub(1) as f64;
+        if start >= self.end_frame() as f64 {
             return;
         }
         if !d.one_shot {
@@ -273,7 +286,6 @@ impl Sampler {
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
-        let start = d.start * self.len.saturating_sub(1) as f64;
         let looping = self.loop_frames().is_some_and(|(_, end)| start < end);
         let gain = (1.0 - d.sens) + d.sens * f32::from(vel) / 127.0;
         if let Some(v) = self.voices.get_mut(idx) {
@@ -308,22 +320,28 @@ impl Sampler {
     fn render_frame(&mut self, io: &mut [Vec<f32>], ch: usize, n: usize, level: f32) {
         let Some(sample) = self.sample.as_deref() else { return };
         let nch = sample.num_channels();
-        let len = self.len as f64;
+        let end = self.end_frame();
         let mode = self.d.loop_mode;
         let region = self.loop_frames();
         for v in &mut self.voices {
             if !v.active() {
                 continue;
             }
+            let r = if v.looping { region } else { None };
+            if r.is_none() && v.pos >= end as f64 {
+                // A live edit may move the exclusive end behind an already playing voice.
+                v.stop();
+                continue;
+            }
             let a = v.env.next(&self.rates) * v.gain * level;
             for (c, b) in io.iter_mut().take(ch).enumerate() {
                 let src = if nch == 1 { 0 } else { c };
                 if let (Some(x), Some(data)) = (b.get_mut(n), sample.channel(src)) {
-                    *x += hermite(data, v.pos) * a;
+                    // Keep interpolation taps on the retained side of the playback edit.
+                    *x += hermite(&data[..data.len().min(end)], v.pos) * a;
                 }
             }
-            let r = if v.looping { region } else { None };
-            advance(v, len, r, mode);
+            advance(v, end as f64, r, mode);
         }
     }
 }
@@ -425,7 +443,7 @@ impl Plugin for Sampler {
     fn tail_samples(&self) -> usize {
         let release = ms_to_samples(self.p.v(RELEASE), self.sr);
         // A one-shot keeps playing its sample after the note ends.
-        let rest = if self.d.one_shot { self.len as f32 * self.sr / self.sample_sr } else { 0.0 };
+        let rest = if self.d.one_shot { self.end_frame() as f32 * self.sr / self.sample_sr } else { 0.0 };
         let t = release + rest;
         if t.is_finite() { t.min(1.0e9) as usize } else { 0 }
     }

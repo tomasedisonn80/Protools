@@ -1525,6 +1525,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "SPOT" => "定位",
         "Safe" => "已保护",
         "Same-pitch overlap gap (ticks)" => "同音高重叠间隔（刻度）",
+        "Sample End" => "采样终点",
         "Sample Rate" => "采样率",
         "Sample rate" => "采样率",
         "Sample rate (Hz)" => "采样率 (Hz)",
