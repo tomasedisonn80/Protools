@@ -2272,3 +2272,6 @@ automation	trim	微调
 	Audio CD Track...	音频 CD 音轨...
 	CD track number	CD 音轨编号
 	Relink to {}?	重新链接到 {}？
+	MIDI Chord Trigger	MIDI 和弦触发
+	First Note	首个音符
+	Loudest Note	力度最大的音符

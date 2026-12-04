@@ -1983,3 +1983,41 @@ fn independent_dynamic_start_enters_the_native_loop_without_moving_either_select
     assert_eq!(edit.timeline_selection, looped);
     assert_eq!(h.state_mut().run("transport.dynamic_start", json!({})).unwrap()["at"], 240);
 }
+
+#[test]
+fn beat_analysis_chooses_the_first_or_loudest_attack_of_each_midi_chord() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"name": "Trigger fixture", "kind": "midi"})).unwrap();
+    let clip = app.run("midi.new_clip", json!({"track": "Trigger fixture", "start": 4_800, "end": 48_000})).unwrap()["clip"].clone();
+    for (at, pitch, velocity) in [(120, 60, 42), (128, 64, 66), (144, 67, 112), (1_200, 69, 95), (1_218, 72, 72)] {
+        app.run("midi.note_add", json!({"clip": clip, "pitch": pitch, "start_ticks": at, "length_ticks": 240, "velocity": velocity})).unwrap();
+    }
+    app.run("edit.select", json!({"tracks": ["Trigger fixture"], "start": 4_800, "end": 48_000})).unwrap();
+    app.run("window.beat_detective", json!({"value": true})).unwrap();
+    let original = app.engine.session_arc();
+    let stamp = |tick| {
+        let at = original.tempo.samples_to_ticks(4_800, original.sample_rate);
+        original.tempo.tick_to_samples(at + tick, original.sample_rate)
+    };
+    let mut h = Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1024.0, 768.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h.get_by_label("Analyze").click();
+    h.run_steps(2);
+    let report = |h: &Harness<'_, SoundApp>| serde_json::from_str::<serde_json::Value>(&h.state().ops.beat_result).unwrap();
+    assert_eq!(report(&h)["beats"], json!([stamp(120), stamp(1_200)]));
+    h.get_by_role_and_label(Role::ComboBox, "MIDI Chord Trigger").click();
+    h.run_steps(2);
+    h.get_by_label("Loudest Note").click();
+    h.run_steps(2);
+    h.get_by_label("Analyze").click();
+    h.run_steps(2);
+    assert_eq!(report(&h)["beats"], json!([stamp(144), stamp(1_200)]));
+    assert_eq!(report(&h)["count"], 2);
+    assert!(std::sync::Arc::ptr_eq(&h.state().engine.session_arc(), &original));
+}

@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use soundcraft_midi::Note;
 use soundcraft_midi::ops::QuantizeOptions;
 use soundcraft_model::{BeatAnchors, BeatUnit, MeterClick, TempoNotation};
-use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Session, TrackId, TrackKind};
+use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Session, Track, TrackId, TrackKind};
 use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap};
 
 /// Most tempo events one curve may write.
@@ -141,7 +141,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Beat Analysis",
             ["Event"],
             None,
-            "{tracks?, start?, end?, sensitivity?: 0.5, separate?: false, set_tempo?: false}",
+            "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, separate?: false, set_tempo?: false}",
             has_range,
             beat_detective
         ),
@@ -833,6 +833,66 @@ fn extract_chords(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"chords": chords, "markers": marks.len()}))
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiChordTrigger {
+    #[default]
+    FirstNote,
+    LoudestNote,
+}
+
+impl MidiChordTrigger {
+    pub const ALL: [Self; 2] = [Self::FirstNote, Self::LoudestNote];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FirstNote => "First Note",
+            Self::LoudestNote => "Loudest Note",
+        }
+    }
+}
+
+fn midi_trigger_attacks(s: &Session, track: &Track, range: Range, out: &mut Vec<(Samples, u8)>) {
+    let sr = s.sample_rate;
+    for clip in track.clips().iter().filter(|clip| !clip.muted && clip.range().overlaps(&range)) {
+        let ClipContent::Midi { sequence } = &clip.content else { continue };
+        let base = s.tempo.samples_to_ticks(clip.start, sr);
+        for note in sequence.notes.iter().filter(|note| note.start >= 0) {
+            let at = s.tempo.tick_to_samples(base.saturating_add(note.start), sr);
+            if range.contains(at) && clip.range().contains(at) {
+                out.push((at, note.velocity));
+            }
+        }
+    }
+}
+
+fn midi_chord_triggers(mut attacks: Vec<(Samples, u8)>, min_gap: Samples, mode: MidiChordTrigger) -> Vec<Samples> {
+    attacks.sort_unstable_by_key(|&(at, _)| at);
+    let mut beats = Vec::new();
+    let mut group: Option<(Samples, Samples, u8)> = None;
+    for (at, velocity) in attacks {
+        match &mut group {
+            // Anchor the chord window to its first attack. The chosen trigger can move later
+            // without pulling the next chord into the same group.
+            Some((first, trigger, loudest)) if at.saturating_sub(*first) < min_gap => {
+                if mode == MidiChordTrigger::LoudestNote && velocity > *loudest {
+                    *trigger = at;
+                    *loudest = velocity;
+                }
+            }
+            _ => {
+                if let Some((_, trigger, _)) = group.replace((at, at, velocity)) {
+                    beats.push(trigger);
+                }
+            }
+        }
+    }
+    if let Some((_, trigger, _)) = group {
+        beats.push(trigger);
+    }
+    beats
+}
+
 fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "event.beat_detective";
     let tracks = tracks_required(e, id, p)?;
@@ -846,10 +906,17 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
     let sens = f32_or(p, "sensitivity", 0.5).clamp(0.0, 1.0);
     let s = e.session();
     let sr = s.sample_rate;
+    let chord_trigger = match p.get("midi_chord_trigger") {
+        None => MidiChordTrigger::default(),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "midi_chord_trigger must be first_note or loudest_note"))?,
+    };
     let mut hits: Vec<Samples> = Vec::new();
-    for t in &tracks {
-        if s.track(*t).is_some_and(|x| x.kind.has_playlist() && !x.kind.is_midi()) {
-            hits.extend(crate::io::transients_in(s, *t, r, sens));
+    let mut midi = Vec::new();
+    for track in tracks.iter().filter_map(|&track| s.track(track)) {
+        if track.kind.is_midi() {
+            midi_trigger_attacks(s, track, r, &mut midi);
+        } else if track.kind.has_playlist() {
+            hits.extend(crate::io::transients_in(s, track.id, r, sens));
         }
     }
     hits.sort_unstable();
@@ -860,6 +927,9 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
             beats.push(h);
         }
     }
+    beats.extend(midi_chord_triggers(midi, min_gap, chord_trigger));
+    beats.sort_unstable();
+    beats.dedup();
     let mut iois: Vec<f64> = beats.windows(2).filter_map(|w| Some((w.get(1)? - w.first()?) as f64)).filter(|d| *d > 0.0).collect();
     iois.sort_by(f64::total_cmp);
     let bpm = iois.get(iois.len() / 2).map(|d| {
@@ -877,9 +947,9 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
     });
     let separate = bool_or(p, "separate", false);
     let set_tempo = bool_or(p, "set_tempo", false);
-    let s = e.session_mut();
     let mut separated = 0;
     if separate {
+        let s = e.session_mut();
         for t in &tracks {
             for b in &beats {
                 separated += crate::edit::separate_at(s, *t, *b);
@@ -887,6 +957,7 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     if set_tempo && let Some(b) = bpm {
+        let s = e.session_mut();
         let tick = s.tempo.samples_to_ticks(r.start, sr);
         s.tempo.set_tempo(tick, b).map_err(|err| bad(id, err.to_string()))?;
     }

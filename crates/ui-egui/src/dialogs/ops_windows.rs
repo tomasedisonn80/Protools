@@ -5,12 +5,13 @@ use crate::SoundApp;
 use crate::theme::Tokens;
 use egui::vec2;
 use serde_json::{Value, json};
-use soundcraft_engine::cmd::{GrooveSettings, MAX_GROOVE_COMMENT, groove_infos};
+use soundcraft_engine::cmd::{GrooveSettings, MAX_GROOVE_COMMENT, MidiChordTrigger, groove_infos};
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct OpsState {
     pub beat_sensitivity: f32,
+    pub beat_midi_chord_trigger: MidiChordTrigger,
     pub beat_separate: bool,
     pub beat_set_tempo: bool,
     pub beat_result: String,
@@ -85,6 +86,7 @@ impl Default for OpsState {
     fn default() -> Self {
         OpsState {
             beat_sensitivity: 0.5,
+            beat_midi_chord_trigger: MidiChordTrigger::default(),
             beat_separate: true,
             beat_set_tempo: false,
             beat_result: String::new(),
@@ -179,19 +181,21 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
         .show(ctx, |ui| {
             ui.label(crate::localization::text("Analyses the edit selection on the selected tracks."));
             ui.add(egui::Slider::new(&mut app.ops.beat_sensitivity, 0.0..=1.0).text(crate::localization::text("Sensitivity")));
+            egui::ComboBox::new("beat_midi_chord_trigger", crate::localization::text("MIDI Chord Trigger"))
+                .selected_text(crate::localization::text(app.ops.beat_midi_chord_trigger.label()))
+                .show_ui(ui, |ui| {
+                    for trigger in MidiChordTrigger::ALL {
+                        ui.selectable_value(&mut app.ops.beat_midi_chord_trigger, trigger, crate::localization::text(trigger.label()));
+                    }
+                });
             crate::widgets::checkbox(ui, &mut app.ops.beat_separate, crate::localization::text("Separate clips at detected beats"));
             crate::widgets::checkbox(ui, &mut app.ops.beat_set_tempo, crate::localization::text("Set the session tempo from the beats"));
             ui.horizontal(|ui| {
                 if ui.button(crate::localization::text("Analyze")).clicked() {
-                    let r = app.run("event.beat_detective", json!({"sensitivity": app.ops.beat_sensitivity, "separate": false, "set_tempo": false}));
-                    app.ops.beat_result = r.map_or_else(|e| e, |v| v.to_string());
+                    analyze_beats(app, false, false);
                 }
                 if ui.button(egui::RichText::new(crate::localization::text("Apply")).strong()).clicked() {
-                    let r = app.run(
-                        "event.beat_detective",
-                        json!({"sensitivity": app.ops.beat_sensitivity, "separate": app.ops.beat_separate, "set_tempo": app.ops.beat_set_tempo}),
-                    );
-                    app.ops.beat_result = r.map_or_else(|e| e, |v| v.to_string());
+                    analyze_beats(app, app.ops.beat_separate, app.ops.beat_set_tempo);
                 }
             });
             ui.separator();
@@ -211,6 +215,19 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
     app.ui.show_beat_detective = open;
+}
+
+fn analyze_beats(app: &mut SoundApp, separate: bool, set_tempo: bool) {
+    let result = app.run(
+        "event.beat_detective",
+        json!({
+            "sensitivity": app.ops.beat_sensitivity,
+            "midi_chord_trigger": app.ops.beat_midi_chord_trigger,
+            "separate": separate,
+            "set_tempo": set_tempo,
+        }),
+    );
+    app.ops.beat_result = result.map_or_else(|error| error, |value| value.to_string());
 }
 
 /// Command the Tempo Operations Apply button sends. Stretch uses `factor = start / end`

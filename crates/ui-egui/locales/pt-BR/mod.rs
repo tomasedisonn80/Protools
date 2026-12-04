@@ -456,6 +456,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
             "Uma estação de trabalho de áudio digital de código aberto da equipe ArtCraft."
         }
         "Analyses the edit selection on the selected tracks." => "Analisa a seleção de edição nas faixas selecionadas.",
+        "MIDI Chord Trigger" => "Disparo de acorde MIDI",
+        "First Note" => "Primeira nota",
+        "Loudest Note" => "Nota mais forte",
         "Analyze" => "Analisar",
         "Appearance" => "Aparência",
         "Applies across the edit selection (constant: at the insertion point; scale: factor = end / start; stretch: factor = start / end)." => {
