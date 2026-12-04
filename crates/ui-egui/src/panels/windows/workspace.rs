@@ -20,6 +20,7 @@ mod inspection;
 mod library;
 mod metadata_filters;
 mod preview;
+mod production;
 mod ratings;
 mod search;
 mod transfer_folders;
@@ -38,6 +39,7 @@ struct Browser {
     location: String,
     search: WorkspaceSearch,
     preview: WorkspacePreview,
+    production: production::ProductionSearch,
     catalog: catalog::CatalogPane,
     directory: directory::Directory,
     columns: column_views::Editor,
@@ -49,6 +51,7 @@ struct Browser {
 impl Browser {
     fn close(&mut self, player: Option<&Player>) {
         self.search.clear();
+        self.production.close();
         self.preview.close(player);
         self.directory.close();
     }
@@ -316,6 +319,10 @@ fn show_window(ctx: &egui::Context, id: u64, open: &mut bool, browser: &mut Brow
 
 fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -> FrameAction {
     let mut action = FrameAction { create: choose_folder(browser, host, ui), ..FrameAction::default() };
+    if !cfg!(target_arch = "wasm32") && !browser.search.presets && browser.production.show(ui, host.services, Path::new(&browser.location)) {
+        browser.preview.stop(host.player);
+        return action;
+    }
     if !cfg!(target_arch = "wasm32") && !browser.search.presets {
         let files = &mut browser.preview.files;
         let catalog = &mut browser.catalog;

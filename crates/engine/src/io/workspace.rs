@@ -26,6 +26,8 @@ pub use index::{WorkspaceIndexReport, refresh_workspace_index};
 mod metadata;
 pub(crate) use metadata::read_workspace_file_comment;
 pub use metadata::{WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator};
+mod production;
+pub use production::{WorkspaceProductionCandidate, WorkspaceProductionMatches, search_workspace_production_channels};
 mod split_preview;
 pub use split_preview::{can_preview_split_stereo, decode_workspace_split_preview};
 
@@ -512,6 +514,16 @@ impl DecodedAudio {
 
 /// Read the loop descriptor from the same bounded file handle used by the decoder.
 fn workspace_loop_timing(file: &impl ByteSource, canceled: &impl Fn() -> bool) -> Option<super::import::LoopTiming> {
+    let [(offset, size)] = wave_chunks(file, [b"acid"], canceled)?;
+    if size < 24 {
+        return None;
+    }
+    let mut descriptor = [0; 24];
+    file.read_at(offset, &mut descriptor).ok()?;
+    super::import::wave_loop_descriptor(&descriptor)
+}
+
+fn wave_chunks<const N: usize>(file: &impl ByteSource, wanted: [&[u8; 4]; N], canceled: &impl Fn() -> bool) -> Option<[(u64, u64); N]> {
     let mut header = [0; 12];
     file.read_at(0, &mut header).ok()?;
     let rf64 = &header[..4] == b"RF64";
@@ -521,6 +533,8 @@ fn workspace_loop_timing(file: &impl ByteSource, canceled: &impl Fn() -> bool) -
     let mut position = 12;
     let end = if rf64 { file.len() } else { (u64::from(u32::from_le_bytes(header[4..8].try_into().ok()?)) + 8).min(file.len()) };
     let mut data_size = None;
+    let mut chunks = [(0, 0); N];
+    let mut remaining = N;
     for _ in 0..4096 {
         if canceled() || position + 8 > end {
             break;
@@ -535,10 +549,14 @@ fn workspace_loop_timing(file: &impl ByteSource, canceled: &impl Fn() -> bool) -
         if tail > end {
             return None;
         }
-        if kind == b"acid" && size >= 24 {
-            let mut descriptor = [0; 24];
-            file.read_at(body, &mut descriptor).ok()?;
-            return super::import::wave_loop_descriptor(&descriptor);
+        if let Some(index) = wanted.iter().position(|target| kind == *target)
+            && chunks[index].0 == 0
+        {
+            chunks[index] = (body, size);
+            remaining -= 1;
+            if remaining == 0 {
+                return Some(chunks);
+            }
         }
         if rf64 && kind == b"ds64" && size >= 16 {
             let mut bytes = [0; 8];

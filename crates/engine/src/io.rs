@@ -108,11 +108,12 @@ pub use workspace::parse_catalog_tags;
 pub use workspace::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, CatalogTagQuery, WorkspaceAudioFilter, WorkspaceAudioInspection,
     WorkspaceCatalog, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField,
-    WorkspaceMetadataOperator, WorkspaceSearchFilters, WorkspaceTextMatch, can_preview_split_stereo, collect_workspace_catalog,
-    create_workspace_catalog, decode_workspace_preview, decode_workspace_preview_at_tempo, decode_workspace_preview_loop,
-    decode_workspace_split_preview, edit_workspace_catalog, inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media,
-    open_workspace_catalog, place_catalog_placeholder, refresh_workspace_index, search_track_presets, search_workspace, search_workspace_audio,
-    search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_library, search_workspace_media,
+    WorkspaceMetadataOperator, WorkspaceProductionCandidate, WorkspaceProductionMatches, WorkspaceSearchFilters, WorkspaceTextMatch,
+    can_preview_split_stereo, collect_workspace_catalog, create_workspace_catalog, decode_workspace_preview, decode_workspace_preview_at_tempo,
+    decode_workspace_preview_loop, decode_workspace_split_preview, edit_workspace_catalog, inspect_cached_workspace_waveform,
+    inspect_workspace_audio, is_workspace_media, open_workspace_catalog, place_catalog_placeholder, refresh_workspace_index, search_track_presets,
+    search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed,
+    search_workspace_library, search_workspace_media, search_workspace_production_channels,
 };
 pub(crate) use workspace::{edit_workspace_file_comment, read_workspace_file_comment, workspace_file_comment_edit};
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
