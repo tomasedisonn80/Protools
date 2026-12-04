@@ -254,6 +254,7 @@ pub enum Dialog {
         title: String,
         path: String,
         render_fades: bool,
+        embedded: bool,
     },
     Number {
         cmd: String,
@@ -1908,8 +1909,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         (cmd, params)
                     });
                 }
-                Dialog::ExportAaf { path, render_fades, .. } => {
-                    action = aaf_export_form(app, ui, path, render_fades, enter);
+                Dialog::ExportAaf { path, render_fades, embedded, .. } => {
+                    action = aaf_export_form(app, ui, path, render_fades, embedded, enter);
                 }
                 Dialog::TrackPreset { track, path, tags, include_members, recall } => {
                     ui.horizontal(|ui| {
@@ -2854,10 +2855,26 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
     None
 }
 
-fn aaf_export_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, render_fades: &mut bool, enter: bool) -> Option<(String, Value)> {
-    crate::widgets::checkbox(ui, render_fades, crate::localization::text("Render fades to linked audio"));
+fn aaf_export_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    path: &mut String,
+    render_fades: &mut bool,
+    embedded: &mut bool,
+    enter: bool,
+) -> Option<(String, Value)> {
+    crate::widgets::checkbox(ui, embedded, crate::localization::text("Embed audio in the AAF"));
+    let fades = if *embedded {
+        crate::localization::text("Render fades to embedded audio")
+    } else {
+        crate::localization::text("Render fades to linked audio")
+    };
+    crate::widgets::checkbox(ui, render_fades, fades);
     path_prompt_form(app, ui, "file.export_aaf", path, "path", enter).map(|(cmd, mut params)| {
         params["render_fades"] = json!(render_fades);
+        if *embedded {
+            params["media"] = json!("embedded");
+        }
         (cmd, params)
     })
 }

@@ -10,12 +10,12 @@ use std::{
 };
 
 const CLASS_ESSENCE_DATA: &str = "0d010101-0101-2300-060e-2b3402060101";
-const PID_ESSENCE_STREAM: u16 = 0x2702;
+pub(super) const PID_ESSENCE_STREAM: u16 = 0x2702;
 const PID_QUANTIZATION_BITS: u16 = 0x3D01;
 const PID_AUDIO_SAMPLING_RATE: u16 = 0x3D03;
 const PID_COMPRESSION: u16 = 0x3D06;
 const PID_BLOCK_ALIGN: u16 = 0x3D0A;
-const SF_DATA_STREAM: u16 = 0x42;
+pub(super) const SF_DATA_STREAM: u16 = 0x42;
 const MAX_ESSENCE_BYTES: u64 = 512 * 1024 * 1024;
 const EMBEDDED_PREFIX: &str = "aaf-embedded:";
 
@@ -58,8 +58,8 @@ pub(super) fn inspect<F: Read + Seek>(store: &mut Store<F>, object: &Obj, key: &
     let (_, reference) = object
         .props
         .get(&PID_ESSENCE_STREAM)
-        .filter(|(form, reference)| *form == SF_DATA_STREAM && reference.first() == Some(&0x4c))
-        .ok_or_else(|| fail("Referenced EssenceData lacks a little-endian data stream"))?;
+        .filter(|(form, reference)| *form == SF_DATA_STREAM && matches!(reference.first(), Some(0x4c | 0x55)))
+        .ok_or_else(|| fail("Referenced EssenceData lacks a supported data stream"))?;
     let name = utf16(&reference[1..]);
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
         return Err(fail("Invalid referenced EssenceData stream name"));

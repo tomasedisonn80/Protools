@@ -1979,6 +1979,8 @@ automation	trim	微调
 	Analyzing source audio…	正在分析源音频…
 	Save Translation Report…	保存转换报告…
 	Render fades to linked audio	将淡化渲染为链接音频
+	Embed audio in the AAF	将音频嵌入 AAF
+	Render fades to embedded audio	将淡化渲染为嵌入音频
 	Adds one file per selected audio track to the Clip List.	为每条选中的音频轨道向片段列表添加一个文件。
 	Adds the processed audio to the Clip List for later use.	将处理后的音频添加到片段列表以供后续使用。
 	Continuous selection	连续选区

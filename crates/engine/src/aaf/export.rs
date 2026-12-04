@@ -61,7 +61,7 @@ impl LinkedSources {
         }
         self.samples = self.samples.saturating_add(source.frames.saturating_mul(u64::from(channels)));
         if self.samples > MAX_EXPORT_SAMPLES {
-            return Err(bad("AAF export exceeds the linked audio size limit"));
+            return Err(bad("AAF export exceeds the audio size limit"));
         }
         let index = self.waves.len();
         let filename = format!("{prefix}-source-{}.wav", index + 1);
@@ -137,6 +137,26 @@ impl LinkedSources {
     }
 }
 
+fn embed_sources(sources: &mut LinkedSources) {
+    use craft_audio::pcm_export::{self, PcmContainer, SampleFormat};
+
+    const FRAMES_PER_BLOCK: usize = 4096;
+    let mut interleaved = Vec::with_capacity(FRAMES_PER_BLOCK * 2);
+    for (source, (_, audio)) in sources.metadata.iter_mut().zip(sources.waves.drain(..)) {
+        let frames = audio.buffer.frames();
+        let mut pcm = Vec::with_capacity(frames * audio.buffer.num_channels() as usize * SampleFormat::Int24.bytes());
+        for start in (0..frames).step_by(FRAMES_PER_BLOCK) {
+            interleaved.clear();
+            for frame in start..(start + FRAMES_PER_BLOCK).min(frames) {
+                interleaved.extend(audio.buffer.channels.iter().map(|channel| channel.get(frame).copied().unwrap_or(0.0)));
+            }
+            pcm_export::encode(PcmContainer::Wav, &interleaved, SampleFormat::Int24, &mut pcm);
+        }
+        source.path = None;
+        source.embedded = Some(pcm);
+    }
+}
+
 /// Export active, selected audio playlists with their whole source files and original timeline positions.
 pub(crate) fn write_export(
     session: &Session,
@@ -145,9 +165,10 @@ pub(crate) fn write_export(
     range: Range,
     format: ExportFormat,
     render_fades: bool,
+    embedded: bool,
 ) -> Result<Value> {
     if cfg!(target_arch = "wasm32") {
-        return Err(bad("Linked AAF export is available in the desktop build"));
+        return Err(bad("AAF export is available in the desktop build"));
     }
     let extension = format.extension();
     if !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) {
@@ -198,6 +219,9 @@ pub(crate) fn write_export(
         tracks,
         markers: Vec::new(),
     };
+    if embedded {
+        embed_sources(&mut sources);
+    }
     let doc = Document { compositions: vec![composition], sources: sources.metadata, ..Document::default() };
     let identity = Identity {
         company: "Craft",
@@ -208,7 +232,7 @@ pub(crate) fn write_export(
     };
     let bytes = match format {
         ExportFormat::Aaf => {
-            soundcraft_interchange::aaf::write_linked_aaf(&doc, &WriteOptions { identity, small_sectors: false }, &mut sources.report)
+            soundcraft_interchange::aaf::write_audio_aaf(&doc, &WriteOptions { identity, small_sectors: false }, &mut sources.report)
                 .map_err(|error| bad(error.to_string()))?
         }
         ExportFormat::Omf => {
@@ -233,5 +257,5 @@ pub(crate) fn write_export(
     let manifest_path = manifest.as_ref().map(|(path, _)| path.clone());
     let media = crate::io::write_linked_audio_export(path, &bytes, sources.waves, manifest)?;
     Ok(json!({"path": path, "tracks": track_count, "clips": sources.clips, "media": media,
-        "manifest": manifest_path, "rendered_fades": rendered_fades, "warnings": sources.report.warnings().map(|entry| entry.message.as_str()).collect::<Vec<_>>() }))
+        "embedded_sources": if embedded { doc.sources.len() } else { 0 }, "manifest": manifest_path, "rendered_fades": rendered_fades, "warnings": sources.report.warnings().map(|entry| entry.message.as_str()).collect::<Vec<_>>() }))
 }

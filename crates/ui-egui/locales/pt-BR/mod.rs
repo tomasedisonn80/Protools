@@ -243,6 +243,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Audition Next Take in Selection" => "Pré-escutar a próxima tomada na seleção",
         "Audition Previous Take in Selection" => "Pré-escutar a tomada anterior na seleção",
         "Render fades to linked audio" => "Renderizar fades em áudio vinculado",
+        "Embed audio in the AAF" => "Incorporar áudio ao AAF",
+        "Render fades to embedded audio" => "Renderizar fades em áudio incorporado",
         "Assign Alternate Playlist" => "Atribuir playlist alternativa",
         "Playlists for {}" => "Playlists de {}",
         "{} · {}" => "{} · {}",

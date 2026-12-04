@@ -36,7 +36,7 @@ mod split;
 mod write_gain;
 mod write_linked;
 pub use embedded::{Essence, embedded_key};
-pub use write_linked::write_linked_aaf;
+pub use write_linked::write_audio_aaf;
 
 use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, SkipReason, SkippedEdit, TimecodeRate};
 use craft_aaf::aaf::linked_audio::{AudioFileDescriptor, DescriptorFieldError, DescriptorKind, DescriptorProperty};

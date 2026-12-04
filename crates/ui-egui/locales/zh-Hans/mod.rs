@@ -1387,6 +1387,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Render" => "渲染",
         "Render Volume, Pan and Mute" => "渲染音量、声像和静音",
         "Render fades to linked audio" => "将淡化渲染为链接音频",
+        "Embed audio in the AAF" => "将音频嵌入 AAF",
+        "Render fades to embedded audio" => "将淡化渲染为嵌入音频",
         "Renderer" => "渲染器",
         "Renders and AudioSuite processes run to completion before returning." => "渲染与 AudioSuite 处理会执行完毕后再返回。",
         "Renders the entire edit range on each selected audio track." => "渲染每条选中的音频轨道上的完整编辑范围。",
