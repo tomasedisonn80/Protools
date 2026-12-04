@@ -2599,3 +2599,10 @@ automation	trim	微调
 	Place Picture at Edit Selection	将画面放置在编辑选区
 	Create Renderer Inputs	创建渲染器输入
 	Renderer Object Output	渲染器对象输出
+	Renderer Endpoint	渲染器端点
+	Disconnect Renderer	断开渲染器
+	Connect Renderer	连接渲染器
+	Renderer Offline	渲染器离线
+	Connecting to Renderer	正在连接渲染器
+	Renderer Connected	渲染器已连接
+	Renderer Connection Lost	渲染器连接已丢失

@@ -126,6 +126,8 @@ impl SoundApp {
             gesture_acks: VecDeque::new(),
             pending_shots: Vec::new(),
             doc_epoch: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            renderer_link: Default::default(),
             host_geometry: None,
             last_tick: None,
             clock_offset: std::time::Duration::ZERO,

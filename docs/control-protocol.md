@@ -261,3 +261,15 @@ through the ordinary automation writer during playback.
 Playback Engine lists the machine-control destination independently of the incoming device. Choose a MIDI output and a device ID from 0 to 126, then use **Send MMC Play** or **Send MMC Stop**. The selected device receives a Universal Real-Time MIDI message. Sending a command leaves the local transport in its current state.
 
 Use `setup.midi_machine_control_output` with `destination` and `device_id` for the session setup, then send `transport.mmc_send` with action `play` or `stop`.
+
+### Renderer status connection
+
+The desktop Renderer opens a TCP connection to the endpoint selected in the window. Each request
+and response is a UTF-8 JSON object followed by a newline. A response can contain up to 8,192 bytes,
+including its newline.
+
+The desktop sends `{"type":"hello","version":1}`. A compatible renderer responds with
+`{"type":"renderer","version":1}`. While the connection is active, the desktop sends
+`{"type":"ping"}` and expects `{"type":"pong"}`. If a response times out or the connection ends,
+the Renderer shows the loss and offers to reconnect. Input addresses belong to the session
+and remain available after reconnecting.

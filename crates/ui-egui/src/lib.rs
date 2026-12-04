@@ -39,6 +39,8 @@ pub mod palette;
 pub mod panels;
 pub mod preferences;
 mod regular_windows;
+#[cfg(not(target_arch = "wasm32"))]
+mod renderer_link;
 pub mod shortcuts;
 pub mod theme;
 pub mod toolbar;
@@ -635,6 +637,8 @@ struct VolumePreview {
 }
 
 pub struct SoundApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) renderer_link: renderer_link::Client,
     pub engine: Engine,
     /// The session path as of the last frame, and whether the recent list changed since the host
     /// last saved it (see `recent`).

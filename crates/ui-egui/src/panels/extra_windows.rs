@@ -209,6 +209,8 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             app.extra.renderer_view.controls(ui);
             renderer_monitor_controls(app, ui);
             renderer_input_controls(app, ui);
+            #[cfg(not(target_arch = "wasm32"))]
+            app.renderer_link.show(ui);
             let side = ui.available_width().clamp(60.0, 360.0);
             let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             app.extra.renderer_view.paint(&ui.painter_at(rect), rect, fmt, &peaks, &objects);
