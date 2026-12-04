@@ -1566,9 +1566,9 @@ impl SoundApp {
         }
     }
 
-    /// Apply engine transport requests to the player and recorder, read back the position and refresh meters. A reset
-    /// request also clears per-document capture, edit-gesture and meter state.
-    pub(crate) fn handle_transport(&mut self, dt: f32) {
+    /// Apply engine transport requests to the player and recorder. A reset also clears
+    /// per-document capture, edit-gesture and meter state.
+    fn apply_transport_requests(&mut self) {
         let reqs: Vec<TransportRequest> = std::mem::take(&mut self.engine.transport_requests);
         for r in reqs {
             if self.waiting_for_midi_note
@@ -1683,7 +1683,11 @@ impl SoundApp {
                 TransportRequest::AllNotesOff => {}
             }
         }
-        // Read back the position.
+    }
+
+    /// Apply requests, read back the position and refresh meters.
+    pub(crate) fn handle_transport(&mut self, dt: f32) {
+        self.apply_transport_requests();
         if self.waiting_for_midi_note && self.player.as_ref().is_some_and(|p| !p.waiting_for_midi_note()) {
             self.waiting_for_midi_note = false;
             self.mark_play_started(self.record_start);
