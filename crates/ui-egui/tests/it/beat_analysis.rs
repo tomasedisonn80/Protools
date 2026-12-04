@@ -180,7 +180,7 @@ fn corrected_beat_assignment_maps_the_original_hit_without_moving_the_audio_edit
         assert_eq!(after.tempo.tick_to_samples(anchor.tick, after.sample_rate), anchor.sample);
     }
     let (a, b) = (&before.tracks[0].playlists[0].clips[0], &after.tracks[0].playlists[0].clips[0]);
-    assert_eq!((a.id, a.start, a.len), (b.id, b.start, b.len));
+    assert_eq!((a.id, a.start, a.length), (b.id, b.start, b.length));
     let source = before.sources[0].id;
     assert!(std::sync::Arc::ptr_eq(before.pool.get(source).unwrap(), after.pool.get(source).unwrap()));
     assert!(after.markers.is_empty());
