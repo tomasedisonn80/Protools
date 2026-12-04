@@ -146,3 +146,61 @@ fn moving_one_analysis_event_preserves_neighbor_positions_and_rolls_back_a_colli
     assert!(e.undo());
     assert_eq!(e.session(), before.as_ref());
 }
+
+fn generated_analysis() -> (Engine, Clip) {
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Analysis"));
+    let mut samples = vec![0.0; 40_000];
+    for at in [4800, 13_200, 25_600] {
+        for i in 0..480 {
+            samples[at + i] = (i as f32 * 0.73).sin() * 0.7 * (1.0 - i as f32 / 480.0);
+        }
+    }
+    let audio = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![samples] };
+    let source = io::add_source(&mut session, "Original attacks", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Analysis fixture", source, 0, 1000, 39_000);
+    place_clip(&mut session, track, clip.clone());
+    let mut engine = Engine::new(session);
+    assert_eq!(engine.execute("clip.analyze_elastic_events", &json!({"clip":clip.id})).unwrap()["count"], 3);
+    (engine, clip)
+}
+
+#[test]
+fn manually_added_analysis_marker_reopens_without_becoming_a_warp_anchor() {
+    let (mut engine, clip) = generated_analysis();
+    let before = engine.session_arc();
+    let pcm = soundcraft_mix::render_range(&before, clip.range(), 512);
+    let warp = soundcraft_engine::cmd::elastic_ratio(&before, clip.id);
+    engine.execute("clip.edit_elastic_event", &json!({"clip":clip.id,"at":31_234})).unwrap();
+    let (bytes, _) = io::session_bundle(engine.session()).unwrap();
+    let mut reopened = Engine::default();
+    io::open_session_bytes(&mut reopened, "Manual marker", &bytes).unwrap();
+    let markers = elastic_events(reopened.session(), &clip).unwrap();
+    let manual = markers.iter().find(|point| point.at == 31_234).unwrap();
+    assert_eq!(manual.source, 30_234);
+    assert!(manual.confidence.is_none());
+    assert_eq!(soundcraft_engine::cmd::elastic_ratio(reopened.session(), clip.id), warp);
+    assert_eq!(reopened.session().find_clip(clip.id), before.find_clip(clip.id));
+    assert_eq!(soundcraft_mix::render_range(reopened.session(), clip.range(), 512), pcm);
+}
+
+#[test]
+fn false_transient_stays_suppressed_after_reopen_and_reanalysis() {
+    let (mut engine, clip) = generated_analysis();
+    let before = engine.session_arc();
+    let markers = elastic_events(&before, &clip).unwrap();
+    let false_source = markers[1].source;
+    let pcm = soundcraft_mix::render_range(&before, clip.range(), 512);
+    engine.execute("clip.edit_elastic_event", &json!({"clip":clip.id,"source":false_source})).unwrap();
+    let (bytes, _) = io::session_bundle(engine.session()).unwrap();
+    let mut reopened = Engine::default();
+    io::open_session_bytes(&mut reopened, "Suppressed transient", &bytes).unwrap();
+    let first = elastic_events(reopened.session(), &clip).unwrap();
+    assert_eq!(first.iter().map(|m| m.source).collect::<Vec<_>>(), [markers[0].source, markers[2].source]);
+    assert_eq!(reopened.execute("clip.analyze_elastic_events", &json!({"clip":clip.id})).unwrap()["count"], 2);
+    let found = elastic_events(reopened.session(), &clip).unwrap();
+    assert_eq!(found.iter().map(|m| m.source).collect::<Vec<_>>(), [markers[0].source, markers[2].source]);
+    assert_eq!(soundcraft_mix::render_range(reopened.session(), clip.range(), 512), pcm);
+    reopened.execute("clip.edit_elastic_event", &json!({"clip":clip.id,"at":false_source+clip.start})).unwrap();
+    assert!(elastic_events(reopened.session(), &clip).unwrap().iter().any(|marker| marker.source == false_source));
+}

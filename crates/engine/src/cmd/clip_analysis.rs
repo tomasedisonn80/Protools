@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use soundcraft_model::{Clip, ClipContent, ClipId, Session, SourceId};
 use soundcraft_time::{Samples, to_samples};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const ANALYZE: &str = "clip.analyze_elastic_events";
 const EDIT: &str = "clip.edit_elastic_event";
@@ -26,6 +26,8 @@ struct Analysis {
     confidence: BTreeMap<Samples, f32>,
     #[serde(default)]
     threshold: f32,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    suppressed: BTreeSet<Samples>,
 }
 
 fn key(id: ClipId) -> String {
@@ -46,6 +48,8 @@ fn read(s: &Session, id: ClipId, source: SourceId) -> Option<Analysis> {
         && analysis.markers.first().is_none_or(|first| *first >= 0)
         && analysis.markers.is_sorted_by(|a, b| a < b)
         && (0.0..=1.0).contains(&analysis.threshold)
+        && analysis.suppressed.len() <= MAX_MARKERS
+        && analysis.suppressed.iter().all(|position| *position >= 0)
         && analysis.confidence.len() <= analysis.markers.len()
         && analysis.confidence.iter().all(|(marker, score)| analysis.markers.binary_search(marker).is_ok() && (0.0..=1.0).contains(score)))
     .then_some(analysis)
@@ -155,20 +159,27 @@ pub(super) fn analyze(e: &mut Engine, p: &Value) -> Result<Value> {
         })
         .collect();
     let events = soundcraft_dsp::offline::detect_transient_events(&channels, analysis_rate, 0.5);
+    let previous = read(e.session(), id, source);
+    let threshold = previous.as_ref().map_or(0.0, |analysis| analysis.threshold);
+    let mut manual = BTreeSet::new();
+    let mut suppressed = BTreeSet::new();
+    if let Some(previous) = previous {
+        manual.extend(previous.markers.into_iter().filter(|marker| !previous.confidence.contains_key(marker)));
+        suppressed = previous.suppressed;
+    }
     let mut confidence = BTreeMap::<Samples, f32>::new();
     for event in events {
         let edge = (analysis_rate * 0.005) as usize;
         let sample = start + event.sample.saturating_sub(padding) * factor;
         if event.sample.saturating_add(edge) >= padding && sample < end {
-            confidence.entry(sample as Samples).and_modify(|score| *score = score.max(event.confidence)).or_insert(event.confidence);
-        }
-        if confidence.len() == MAX_MARKERS {
-            break;
+            let address = sample as Samples;
+            if !manual.contains(&address) && !suppressed.contains(&address) && confidence.len() + manual.len() < MAX_MARKERS {
+                confidence.entry(address).and_modify(|score| *score = score.max(event.confidence)).or_insert(event.confidence);
+            }
         }
     }
-    let markers = confidence.keys().copied().collect();
-    let threshold = elastic_event_threshold(e.session(), clip).unwrap_or(0.0);
-    let analysis = Analysis { source, sample_rate: rate as u32, markers, confidence, threshold };
+    let markers = manual.into_iter().chain(confidence.keys().copied()).collect::<BTreeSet<_>>().into_iter().collect();
+    let analysis = Analysis { source, sample_rate: rate as u32, markers, confidence, threshold, suppressed };
     save(e.session_mut(), id, &analysis, ANALYZE)?;
     Ok(json!({"count": analysis.markers.len()}))
 }
@@ -182,17 +193,20 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = clip.id;
     let mut analysis = read(e.session(), id, source).ok_or_else(|| bad(EDIT, "analyze the clip before editing its events"))?;
     let mut confidence = None;
+    let mut removed = None;
     if let Some(marker) = p.get("source") {
         let marker = marker.as_i64().ok_or_else(|| bad(EDIT, "`source` must be a source sample address"))?;
         let index = analysis.markers.binary_search(&marker).map_err(|_| bad(EDIT, "the analysis event was not found"))?;
         analysis.markers.remove(index);
         confidence = analysis.confidence.remove(&marker);
+        removed = Some(marker);
     }
     if let Some(at) = position_param(e, EDIT, p, "at")? {
         if !clip.range().contains(at) {
             return Err(bad(EDIT, "place the analysis event inside the clip"));
         }
         let marker = offset.saturating_add(to_samples((at - clip.start) as f64 / ratio(clip)));
+        analysis.suppressed.remove(&marker);
         match analysis.markers.binary_search(&marker) {
             Ok(_) if p.get("source").is_some() => return Err(bad(EDIT, "another analysis event already occupies that sample")),
             Ok(_) => {}
@@ -204,7 +218,12 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
                 }
             }
         }
-    } else if p.get("source").is_none() {
+    } else if let Some(marker) = removed {
+        if analysis.suppressed.len() == MAX_MARKERS && !analysis.suppressed.contains(&marker) {
+            return Err(bad(EDIT, "the clip analysis has reached its suppression limit"));
+        }
+        analysis.suppressed.insert(marker);
+    } else {
         return Err(bad(EDIT, "choose an event to remove or a timeline position to add"));
     }
     save(e.session_mut(), id, &analysis, EDIT)?;
