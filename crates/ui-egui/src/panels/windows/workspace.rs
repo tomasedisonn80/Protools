@@ -46,7 +46,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
     egui::Window::new(crate::localization::text("Workspace"))
         .id(egui::Id::unique("Workspace"))
         .open(&mut open)
-        .default_size(vec2(460.0, 420.0))
+        .default_size(vec2(460.0, 460.0))
         .show(ctx, |ui| {
             let mut dir = choose_folder(app, ui);
             if !cfg!(target_arch = "wasm32")
