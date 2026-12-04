@@ -71,7 +71,9 @@ pub fn specs() -> Vec<CommandSpec> {
             locate(e, at.max(0))
         }),
         cmd!(noundo "transport.deck_locate", "Cue External Deck", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion", always, deck_locate),
+        cmd!(noundo "transport.deck_preroll", "Cue Deck Before Edit", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion and applies local and deck preroll", always, deck_preroll),
         cmd!(noundo "transport.deck_status", "External Deck Status", [], None, "{}", always, |e, _| Ok(json!(e.deck_status()))),
+        cmd!(noundo "setup.deck_servo_preroll", "Deck Servo Preroll", [], None, "{device: absolute serial device path, frames?: nonnegative integer} — get or set the deck's extra preroll", always, deck_servo_preroll),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
     ]
 }
@@ -162,86 +164,65 @@ fn locate(e: &mut Engine, at: i64) -> Result<Value> {
 
 fn deck_locate(e: &mut Engine, params: &Value) -> Result<Value> {
     const ID: &str = "transport.deck_locate";
-    let device = params
+    let device = deck_device(ID, params)?;
+    let s = e.session();
+    let at = position_param(e, ID, params, "at")?.unwrap_or(s.edit.selection.start);
+    let frame = s.frame_rate.frames_at(at.saturating_add(s.timecode_start), s.sample_rate);
+    let requested = queue_deck_cue(e, ID, device, frame)?;
+    Ok(json!({"state":"pending", "requested":requested}))
+}
+
+fn deck_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "transport.deck_preroll";
+    let device = deck_device(ID, params)?;
+    let s = e.session();
+    let edit_at = position_param(e, ID, params, "at")?.unwrap_or(s.edit.selection.start);
+    let local = if s.edit.pre_post_roll { s.edit.pre_roll.max(0) } else { 0 };
+    let servo = e.deck_servo_preroll(device);
+    let before_edit = edit_at.saturating_add(s.timecode_start).saturating_sub(local);
+    let frame = s.frame_rate.frames_at(before_edit, s.sample_rate).saturating_sub(i64::from(servo));
+    let requested = queue_deck_cue(e, ID, device, frame)?;
+    Ok(json!({"state":"pending", "requested":requested, "edit_at":edit_at, "local_preroll_samples":local, "deck_preroll_frames":servo}))
+}
+
+fn deck_servo_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "setup.deck_servo_preroll";
+    let device = deck_device(ID, params)?;
+    if let Some(frames) = params.get("frames") {
+        let frames = frames.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| bad(ID, "frames must be a nonnegative integer"))?;
+        e.deck.set_servo_preroll(device, frames);
+    }
+    Ok(json!({"frames":e.deck_servo_preroll(device)}))
+}
+
+fn deck_device<'a>(id: &str, params: &'a Value) -> Result<&'a Path> {
+    params
         .get("device")
         .and_then(Value::as_str)
         .map(Path::new)
         .filter(|path| path.is_absolute())
-        .ok_or_else(|| bad(ID, "choose an absolute serial device path"))?;
-    let s = e.session();
-    let at = position_param(e, ID, params, "at")?.unwrap_or(s.edit.selection.start);
-    let label = Timecode::from_samples(at.saturating_add(s.timecode_start), s.frame_rate, s.sample_rate);
-    if label.negative || label.hours >= 24 {
-        return Err(bad(ID, "cue timecode must lie within one day"));
-    }
-    let requested = label.format(s.frame_rate);
-    e.deck.cue(device.to_owned(), requested.clone(), s.frame_rate)?;
-    Ok(json!({"state":"pending", "requested":requested}))
+        .ok_or_else(|| bad(id, "choose an absolute serial device path"))
 }
+
+fn queue_deck_cue(e: &mut Engine, id: &str, device: &Path, frame: i64) -> Result<String> {
+    let rate = e.session().frame_rate;
+    let label = Timecode::from_frames(frame, rate);
+    if label.negative || label.hours >= 24 {
+        return Err(bad(id, "cue timecode must lie within one day"));
+    }
+    let requested = label.format(rate);
+    e.deck.cue(device.to_owned(), requested.clone(), rate)?;
+    Ok(requested)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod deck_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use soundcraft_model::SessionPosition;
     use soundcraft_time::TimeFormat;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn serial_deck_cue_requires_ack_and_reports_the_returned_position_without_recording() {
-        use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
-        use std::fs::{File, OpenOptions};
-        use std::io::{BufRead, BufReader, Write};
-        use std::thread;
-        use std::time::{Duration, Instant};
-
-        let mut e = Engine::default();
-        e.session_mut().frame_rate = soundcraft_time::FrameRate::Fps25;
-        e.session_mut().timecode_start = 48_000;
-        let selection = soundcraft_time::Range::new(96_000, 120_000);
-        e.session_mut().edit.selection = selection;
-        let local = e.transport;
-        for (wire, expected) in [
-            ("ACK\nPOSITION 00:00:03:01\n", json!({"state":"cued","acknowledged":true,"requested":"00:00:03:00","position":"00:00:03:01"})),
-            ("POSITION 00:00:03:01\n", json!({"state":"failed","acknowledged":false,"requested":"00:00:03:00","reason":"invalid_reply"})),
-        ] {
-            // A fresh host PTY and a separate deck implementation with literal wire messages.
-            let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
-            grantpt(&master).unwrap();
-            unlockpt(&master).unwrap();
-            let name = ptsname(&master, Vec::new()).unwrap().into_string().unwrap();
-            let slave = OpenOptions::new().read(true).write(true).open(&name).unwrap();
-            let (sent, bytes) = std::sync::mpsc::sync_channel(1);
-            let join = thread::spawn(move || {
-                let mut deck = BufReader::new(File::from(master));
-                let mut command = String::new();
-                deck.read_line(&mut command).unwrap();
-                deck.get_mut().write_all(wire.as_bytes()).unwrap();
-                sent.send(command).unwrap();
-                // Keep the emulated deck open until the controller receives the result.
-                deck
-            });
-            let accepted = e.execute("transport.deck_locate", &json!({"device":name})).unwrap();
-            assert_eq!(accepted, json!({"state":"pending","requested":"00:00:03:00"}));
-            assert_eq!(bytes.recv_timeout(Duration::from_secs(10)).unwrap(), "CUE 00:00:03:00\n");
-            let deadline = Instant::now() + Duration::from_secs(10);
-            let result = loop {
-                let reply = e.execute("transport.deck_status", &json!({})).unwrap();
-                if reply["state"] != "pending" {
-                    break reply;
-                }
-                assert!(Instant::now() < deadline);
-                thread::sleep(Duration::from_millis(2));
-            };
-            assert_eq!(result, expected);
-            assert_eq!(e.session().edit.selection, selection);
-            assert_eq!(e.transport, local);
-            assert!(e.transport_requests.is_empty());
-            drop(join.join().unwrap());
-            drop(slave);
-        }
-        e.execute("transport.locate", &json!({"at":24_000})).unwrap();
-        assert_eq!(e.transport_requests, [TransportRequest::Locate(24_000)]);
-    }
 
     #[test]
     fn a_saved_two_bar_step_preserves_the_beat_across_a_tempo_change() {

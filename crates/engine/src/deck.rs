@@ -2,7 +2,8 @@
 
 use serde::Serialize;
 use soundcraft_time::FrameRate;
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
@@ -61,9 +62,22 @@ impl DeckFailure {
 pub(crate) struct DeckControl {
     status: DeckStatus,
     reply: Option<Receiver<DeckStatus>>,
+    servo_preroll: BTreeMap<PathBuf, u32>,
 }
 
 impl DeckControl {
+    pub(crate) fn servo_preroll(&self, device: &Path) -> u32 {
+        self.servo_preroll.get(device).copied().unwrap_or(0)
+    }
+
+    pub(crate) fn set_servo_preroll(&mut self, device: &Path, frames: u32) {
+        if frames == 0 {
+            self.servo_preroll.remove(device);
+        } else {
+            self.servo_preroll.insert(device.to_owned(), frames);
+        }
+    }
+
     pub(crate) fn status(&mut self) -> &DeckStatus {
         if let Some(reply) = &self.reply {
             match reply.try_recv() {

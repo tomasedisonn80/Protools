@@ -13,6 +13,20 @@ Poll `transport.deck_status` on the same running engine for completion. A reply
 includes the requested label and, on success, the confirmed deck position. A
 failed reply records whether the device acknowledged the cue before the failure.
 
+## Cue before an edit
+
+Set **Deck servo preroll (frames)** for the selected device and select **Cue deck
+before edit**. The cue applies the local preroll, when
+enabled, and the configured number of extra servo frames. Each serial device
+path has its own setting for the running application. The edit range and the
+local preroll setting stay in place.
+
+Use `setup.deck_servo_preroll` with `device` and `frames` to set the offset,
+then call `transport.deck_preroll` with `device` and an optional `at` edit
+position. Omitting `frames` reads the device setting. The reply reports the
+original edit position, local preroll in samples, deck preroll in frames, and
+resulting cue label. The deck receives the same locate-only wire command.
+
 ## Wire protocol
 
 This protocol defines a SoundCraft deck adapter or emulator. A bridge for

@@ -339,6 +339,10 @@ impl Engine {
         self.deck.status()
     }
 
+    pub fn deck_servo_preroll(&self, device: &std::path::Path) -> u32 {
+        self.deck.servo_preroll(device)
+    }
+
     pub fn session_arc(&self) -> Arc<Session> {
         Arc::clone(&self.doc)
     }
