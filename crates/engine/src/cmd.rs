@@ -93,7 +93,7 @@ pub(crate) use clip::{prepare_elastic_clip, warp_original};
 pub use clip_gain_nudge::point_selected as clip_gain_point_selected;
 pub(crate) use clip_groups::composite_span as clip_group_span;
 pub use clip_groups::gain::{ClipGroupGain, selected as selected_clip_group_gain};
-pub use clip_analysis::{ELASTIC_ANALYSIS_VIEW, ElasticEvent, elastic_events};
+pub use clip_analysis::{ELASTIC_ANALYSIS_VIEW, ElasticEvent, elastic_event_threshold, elastic_events};
 pub use clip_groups::members as clip_group_members;
 pub use clip_groups::trim::is_member as is_clip_group_trim_member;
 pub(crate) use clip_groups::trim::retained_sources as trimmed_group_sources;

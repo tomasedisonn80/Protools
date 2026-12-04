@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use soundcraft_model::{Clip, ClipContent, ClipId, Session, SourceId};
 use soundcraft_time::{Samples, to_samples};
+use std::collections::BTreeMap;
 
 const ANALYZE: &str = "clip.analyze_elastic_events";
 const EDIT: &str = "clip.edit_elastic_event";
 const QUERY: &str = "clip.elastic_events";
+const THRESHOLD: &str = "clip.elastic_event_confidence";
 pub(super) const FLAG_PREFIX: &str = "elastic.analysis.";
 pub const ELASTIC_ANALYSIS_VIEW: &str = "elastic_analysis";
 const MAX_MARKERS: usize = 8192;
@@ -20,6 +22,10 @@ struct Analysis {
     source: SourceId,
     sample_rate: u32,
     markers: Vec<Samples>,
+    #[serde(default)]
+    confidence: BTreeMap<Samples, f32>,
+    #[serde(default)]
+    threshold: f32,
 }
 
 fn key(id: ClipId) -> String {
@@ -38,7 +44,10 @@ fn read(s: &Session, id: ClipId, source: SourceId) -> Option<Analysis> {
         && analysis.sample_rate == s.sample_rate.hz()
         && analysis.markers.len() <= MAX_MARKERS
         && analysis.markers.first().is_none_or(|first| *first >= 0)
-        && analysis.markers.is_sorted_by(|a, b| a < b))
+        && analysis.markers.is_sorted_by(|a, b| a < b)
+        && (0.0..=1.0).contains(&analysis.threshold)
+        && analysis.confidence.len() <= analysis.markers.len()
+        && analysis.confidence.iter().all(|(marker, score)| analysis.markers.binary_search(marker).is_ok() && (0.0..=1.0).contains(score)))
     .then_some(analysis)
 }
 
@@ -62,20 +71,47 @@ pub struct ElasticEvent {
     pub source: Samples,
     /// Position on the current edit timeline.
     pub at: Samples,
+    /// Present for detected events. Manual and legacy markers remain visible.
+    pub confidence: Option<f32>,
 }
 
 pub fn elastic_events(s: &Session, clip: &Clip) -> Option<Vec<ElasticEvent>> {
     let ClipContent::Audio { source, offset } = clip.content else { return None };
     let analysis = read(s, clip.id, source)?;
+    let Analysis { confidence, threshold, markers, .. } = analysis;
     Some(
-        analysis
-            .markers
+        markers
             .into_iter()
             .filter(|marker| *marker >= offset)
-            .map(|marker| ElasticEvent { source: marker, at: clip.start.saturating_add(to_samples((marker - offset) as f64 * ratio(clip))) })
+            .filter_map(|marker| {
+                let confidence = confidence.get(&marker).copied();
+                if confidence.is_some_and(|score| score < threshold) {
+                    return None;
+                }
+                Some(ElasticEvent { source: marker, at: clip.start.saturating_add(to_samples((marker - offset) as f64 * ratio(clip))), confidence })
+            })
             .filter(|event| clip.range().contains(event.at))
             .collect(),
     )
+}
+
+pub fn elastic_event_threshold(s: &Session, clip: &Clip) -> Option<f32> {
+    read(s, clip.id, clip.source()?).map(|analysis| analysis.threshold)
+}
+
+pub(super) fn threshold(e: &mut Engine, p: &Value) -> Result<Value> {
+    let clip = selected(e, p, THRESHOLD)?;
+    let source = clip.source().ok_or_else(|| bad(THRESHOLD, "select one audio clip"))?;
+    let id = clip.id;
+    let mut analysis = read(e.session(), id, source).ok_or_else(|| bad(THRESHOLD, "analyze the clip before filtering events"))?;
+    let threshold = p
+        .get("threshold")
+        .and_then(Value::as_f64)
+        .filter(|value| (0.0..=1.0).contains(value))
+        .ok_or_else(|| bad(THRESHOLD, "choose a confidence threshold from 0 to 1"))?;
+    analysis.threshold = threshold as f32;
+    save(e.session_mut(), id, &analysis, THRESHOLD)?;
+    Ok(json!({"threshold": analysis.threshold}))
 }
 
 fn selected<'a>(e: &'a Engine, p: &Value, command: &str) -> Result<&'a Clip> {
@@ -86,7 +122,7 @@ fn selected<'a>(e: &'a Engine, p: &Value, command: &str) -> Result<&'a Clip> {
 
 pub(super) fn query(e: &mut Engine, p: &Value) -> Result<Value> {
     let clip = selected(e, p, QUERY)?;
-    Ok(json!({"events": elastic_events(e.session(), clip)}))
+    Ok(json!({"events": elastic_events(e.session(), clip), "threshold": elastic_event_threshold(e.session(), clip)}))
 }
 
 pub(super) fn analyze(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -118,17 +154,21 @@ pub(super) fn analyze(e: &mut Engine, p: &Value) -> Result<Value> {
                 .collect()
         })
         .collect();
-    let mut markers: Vec<_> = soundcraft_dsp::offline::detect_transients(&channels, analysis_rate, 0.5)
-        .into_iter()
-        .filter(|at| at.saturating_add((analysis_rate * 0.005) as usize) >= padding)
-        .map(|at| start + at.saturating_sub(padding) * factor)
-        .filter(|at| *at < end)
-        .map(|at| at as Samples)
-        .take(MAX_MARKERS)
-        .collect();
-    markers.sort_unstable();
-    markers.dedup();
-    let analysis = Analysis { source, sample_rate: rate as u32, markers };
+    let events = soundcraft_dsp::offline::detect_transient_events(&channels, analysis_rate, 0.5);
+    let mut confidence = BTreeMap::<Samples, f32>::new();
+    for event in events {
+        let edge = (analysis_rate * 0.005) as usize;
+        let sample = start + event.sample.saturating_sub(padding) * factor;
+        if event.sample.saturating_add(edge) >= padding && sample < end {
+            confidence.entry(sample as Samples).and_modify(|score| *score = score.max(event.confidence)).or_insert(event.confidence);
+        }
+        if confidence.len() == MAX_MARKERS {
+            break;
+        }
+    }
+    let markers = confidence.keys().copied().collect();
+    let threshold = elastic_event_threshold(e.session(), clip).unwrap_or(0.0);
+    let analysis = Analysis { source, sample_rate: rate as u32, markers, confidence, threshold };
     save(e.session_mut(), id, &analysis, ANALYZE)?;
     Ok(json!({"count": analysis.markers.len()}))
 }
@@ -141,10 +181,12 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
     let ClipContent::Audio { source, offset } = clip.content else { return Err(bad(EDIT, "select one audio clip to analyze")) };
     let id = clip.id;
     let mut analysis = read(e.session(), id, source).ok_or_else(|| bad(EDIT, "analyze the clip before editing its events"))?;
+    let mut confidence = None;
     if let Some(marker) = p.get("source") {
         let marker = marker.as_i64().ok_or_else(|| bad(EDIT, "`source` must be a source sample address"))?;
         let index = analysis.markers.binary_search(&marker).map_err(|_| bad(EDIT, "the analysis event was not found"))?;
         analysis.markers.remove(index);
+        confidence = analysis.confidence.remove(&marker);
     }
     if let Some(at) = position_param(e, EDIT, p, "at")? {
         if !clip.range().contains(at) {
@@ -156,6 +198,9 @@ pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
                 return Err(bad(EDIT, "the clip analysis has reached its marker limit"));
             }
             analysis.markers.insert(index, marker);
+            if let Some(score) = confidence {
+                analysis.confidence.insert(marker, score);
+            }
         }
     } else if p.get("source").is_none() {
         return Err(bad(EDIT, "choose an event to remove or a timeline position to add"));

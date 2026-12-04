@@ -202,6 +202,15 @@ pub fn specs() -> Vec<CommandSpec> {
             super::clip_analysis::edit
         ),
         cmd!(
+            "clip.elastic_event_confidence",
+            "Set Elastic Event Confidence",
+            [],
+            None,
+            "{clip?, threshold: 0..1}",
+            always,
+            super::clip_analysis::threshold
+        ),
+        cmd!(
             query "clip.elastic_events", "Read Elastic Events", [], None, "{clip?}", always,
             super::clip_analysis::query
         ),

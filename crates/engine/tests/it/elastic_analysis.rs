@@ -54,3 +54,54 @@ fn detected_elastic_events_follow_source_onsets_and_remain_editable_without_reti
     assert!(e.undo());
     assert_eq!(e.session(), stored.as_ref());
 }
+
+#[test]
+fn confidence_hides_weak_onsets_without_discarding_manual_markers_or_changing_audio() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Confidence"));
+    let mut samples = vec![0.0; 56_000];
+    let mut noise = 0x1234_5678_u32;
+    let expected = [(4800, 0.8), (19_200, 0.015), (35_700, 0.8)];
+    for (at, peak) in expected {
+        for i in 0..560 {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            samples[at + i] = (noise as i32 as f32 / i32::MAX as f32) * peak * (1.0 - i as f32 / 560.0);
+        }
+    }
+    let source = io::add_source(
+        &mut s,
+        "Strong and weak attacks",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Confidence test", source, 0, 1000, 50_000);
+    let id = clip.id;
+    place_clip(&mut s, track, clip.clone());
+    let mut e = Engine::new(s);
+    let params = json!({"clip": id});
+    e.execute("clip.analyze_elastic_events", &params).unwrap();
+    let initial = elastic_events(e.session(), &clip).unwrap();
+    assert_eq!(initial.len(), expected.len());
+    for (event, (sample, _)) in initial.iter().zip(expected) {
+        assert!(event.source.abs_diff(sample as i64) < 120);
+    }
+    let scores = initial.iter().map(|event| event.confidence.unwrap()).collect::<Vec<_>>();
+    assert!(scores[0] > 0.6 && scores[1] < 0.6 && scores[2] > 0.6, "{scores:?}");
+    e.execute("clip.edit_elastic_event", &json!({"clip": id, "at": 45_000})).unwrap();
+    let before = e.session_arc();
+    let pcm = soundcraft_mix::render_range(&before, clip.range(), 512);
+    e.execute("clip.elastic_event_confidence", &json!({"clip": id, "threshold": 0.6})).unwrap();
+    let filtered = elastic_events(e.session(), &clip).unwrap();
+    assert_eq!(filtered.iter().map(|event| event.source).collect::<Vec<_>>(), [initial[0].source, initial[2].source, 44_000]);
+    assert_eq!(filtered.last().unwrap().confidence, None);
+    assert!(soundcraft_mix::render_range(e.session(), clip.range(), 512) == pcm);
+    assert_eq!(e.session().sources, before.sources);
+    let (bytes, _) = io::session_bundle(e.session()).unwrap();
+    let mut reopened = Engine::default();
+    io::open_session_bytes(&mut reopened, "Confidence reopened", &bytes).unwrap();
+    assert_eq!(reopened.execute("clip.elastic_events", &params).unwrap(), e.execute("clip.elastic_events", &params).unwrap());
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+    assert_eq!(elastic_events(e.session(), &clip).unwrap().len(), 4);
+}
