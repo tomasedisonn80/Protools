@@ -104,6 +104,14 @@ The `track` parameter accepts a track ID or name. An explicit destination must h
 
 To extract audio later, use **Extract Movie Audio at Clip** in the picture clip's context menu or the Clip List. The new audio clip starts at the picture's current timeline position and uses its current source offset and duration. `video.extract_audio` accepts a `clip` ID and an optional destination audio `track`. The destination must have room for the extracted clip.
 
+**File › Bounce Movie** renders the main picture track and main mix to a MOV with Motion JPEG picture and 16-bit PCM audio. It uses the Edit selection, aligned to whole session frames. With an insertion point, it uses the full picture range. **Include timecode track** writes the session's timecode rate and first delivery frame to a separate movie track. The desktop dialog uses the same progress and cancellation controls as Bounce Mix.
+
+```sh
+soundcraft-cli app --port $P file.bounce_movie '{"path":"/media/Delivery.mov","start":6000,"end":18000,"timecode":true}'
+```
+
+The result includes the delivered range, picture frame count, audio sample count, and first timecode frame. Pass `replace:true` to replace an existing delivery.
+
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
 `{"steps": n}`. Use `--system-theme light|dark|none` to supply the initial OS appearance, and

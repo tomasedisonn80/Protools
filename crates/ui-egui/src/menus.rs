@@ -303,6 +303,7 @@ pub fn tree() -> Vec<MenuNode> {
         }
         insert_path(&mut roots, line);
     }
+    insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
     insert_path(&mut roots, "Edit > Clear Front Layer");
     insert_path(&mut roots, "Edit > Nudge Clip Content Left");

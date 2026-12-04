@@ -26,7 +26,7 @@ mod movie;
 pub mod synth;
 
 pub use craft_media::{bitstream, isobmff};
-pub use craft_video::{h264::decode as h264, prores};
+pub use craft_video::{h264::decode as h264, mjpeg, prores};
 
 pub use isobmff::ByteSource;
 pub use movie::{Frame, FrameSchedule, Movie, MovieInfo, SharedSource, fit_size};

@@ -180,6 +180,10 @@ pub enum Dialog {
         dither: bool,
     },
     BounceResults(Vec<BounceFileReport>),
+    BounceMovie {
+        path: String,
+        timecode: bool,
+    },
     RenameTrack {
         id: TrackId,
         name: String,
@@ -560,6 +564,7 @@ impl Dialogs {
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
             Dialog::BounceResults(_) => "bounce_results",
+            Dialog::BounceMovie { .. } => "bounce_movie",
             Dialog::RenameTrack { .. } => "rename_track",
             Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "rename_alternate_playlist",
             Dialog::EditAlternatePlaylist { rename: None, .. } => "delete_alternate_playlist",
@@ -846,6 +851,7 @@ impl Dialogs {
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
+            "file.bounce_movie" => Dialog::BounceMovie { path: bounce_dialog_path(e, "mov"), timecode: true },
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
@@ -1142,6 +1148,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "file.export_aaf"
             | "file.export_omf"
             | "file.export_session_text"
+            | "file.bounce_movie"
     );
     let extensions: &[&str] = if cmd == "file.import_omf" { &["omf"] } else { &[] };
     // Import Audio picks several files at once; every other open dialog takes one.
@@ -1189,7 +1196,11 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         Some(Err(e)) => app.ui.status = crate::localization::error_text(&e.to_string()),
         None => {}
     }
-    let file = if cmd == "file.export_session_text" { std::path::PathBuf::from(path.as_str()) } else { soundcraft_engine::io::session_file(path) };
+    let file = if matches!(cmd, "file.export_session_text" | "file.bounce_movie") {
+        std::path::PathBuf::from(path.as_str())
+    } else {
+        soundcraft_engine::io::session_file(path)
+    };
     let replaces = soundcraft_engine::file_access::check_write(&file).is_ok() && soundcraft_engine::io::replaces(&app.engine, cmd, &file);
     if replaces {
         ui.label(crate::localized_format!("“{}” already exists. Do you want to replace it?", file.file_name().unwrap_or_default().to_string_lossy()));
@@ -1204,6 +1215,8 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "Replace"
     } else if cmd == "file.export_session_text" {
         "Export Report"
+    } else if cmd == "file.bounce_movie" {
+        "Bounce"
     } else {
         "OK"
     };
@@ -1578,6 +1591,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::ImportSessionData { .. } => "Import Session Data",
         Dialog::Bounce { .. } => "Bounce Mix",
         Dialog::BounceResults(_) => "Bounce Results",
+        Dialog::BounceMovie { .. } => "Bounce Movie",
         Dialog::RenameTrack { .. } => "Rename Track",
         Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "Rename Alternate Playlist",
         Dialog::EditAlternatePlaylist { rename: None, .. } => "Delete Alternate Playlist",
@@ -1687,6 +1701,13 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     bounce_params = bounce_form(app, ui, dialog, enter);
                 }
                 Dialog::BounceResults(files) => keep = !bounce_sources::show_results(ui, files, enter),
+                Dialog::BounceMovie { path, timecode } => {
+                    ui.checkbox(timecode, crate::localization::text("Include timecode track"));
+                    action = path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
+                        params["timecode"] = json!(timecode);
+                        (cmd, params)
+                    });
+                }
                 Dialog::RenameTrack { id, name } => {
                     name_field(ui, name);
                     if buttons(ui, "OK", enter) {
@@ -2342,6 +2363,8 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
     if cmd == "file.import_audio" {
         // Decoded in the background so a long file doesn't freeze the app (#597).
         crate::import::start(app, params);
+    } else if cmd == "file.bounce_movie" {
+        crate::bounce::start_movie(app, &params);
     } else {
         match run_then(app, cmd, params) {
             Ok(v) if cmd == "file.export_clips" => {
@@ -3118,6 +3141,59 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounce_movie_dialog_renders_the_selected_picture_with_timecode() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-bounce-movie-dialog").unwrap());
+        let input = dir.0.join("Source.mp4");
+        let output = dir.0.join("Selected.mov");
+        std::fs::write(&input, soundcraft_video::synth::h264_mp4(8, 2).unwrap()).unwrap();
+        let picked = output.clone();
+        let mut engine = Engine::default();
+        engine.session_mut().frame_rate = soundcraft_time::FrameRate::Fps24;
+        engine.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+        engine.execute("edit.select", &json!({"start":4_000,"end":10_000})).unwrap();
+        let services = crate::Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.bounce_movie", "File > Bounce Movie...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                |ui, app| {
+                    crate::bounce::step(app, ui.ctx());
+                    show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Include timecode track");
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Bounce").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(12);
+        assert!(output.is_file(), "{}", h.state().ui.status);
+        let bytes = std::fs::read(&output).unwrap();
+        let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
+        assert!(movie.tracks.iter().any(|track| matches!(
+            track.codec(),
+            Some(soundcraft_video::isobmff::CodecConfig::Timecode(tc)) if tc.start_frame == Some(2)
+        )));
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

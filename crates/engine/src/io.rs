@@ -21,6 +21,7 @@ mod import;
 mod midi;
 mod midi_take;
 mod missing_plugins;
+mod movie_delivery;
 pub(crate) mod native_source;
 mod pcm_depth;
 mod picture_copy;
@@ -55,6 +56,7 @@ pub use midi_take::{
 };
 pub(crate) use missing_plugins::export_missing_plugins;
 pub use missing_plugins::{MissingPlugin, missing_plugins};
+pub use movie_delivery::{DeliveredMovie, MovieBounce};
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
@@ -975,6 +977,14 @@ enum Out {
     Memory(std::io::Cursor<Vec<u8>>),
 }
 
+struct MoviePart(PathBuf);
+
+impl Drop for MoviePart {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 impl Out {
     fn create(part: &Path) -> std::io::Result<Out> {
         if cfg!(target_arch = "wasm32") {
@@ -1002,6 +1012,21 @@ impl Out {
                 Ok(bytes.len() as u64)
             }
         }
+    }
+
+    fn complete_new(self, part: &Path, path: &Path) -> Result<u64> {
+        let Self::File(out) = self else { return self.complete(part, path) };
+        crate::file_access::check_write(part).map_err(EngineError::Io)?;
+        crate::file_access::check_write(path).map_err(EngineError::Io)?;
+        let result = (|| {
+            let file = out.into_inner().map_err(std::io::IntoInnerError::into_error)?;
+            file.sync_all()?;
+            let bytes = file.metadata()?.len();
+            // Publish the complete staged file atomically without replacing a competing delivery.
+            std::fs::hard_link(part, path)?;
+            Ok::<_, std::io::Error>(bytes)
+        })();
+        result.map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))
     }
 }
 
@@ -1897,7 +1922,7 @@ pub fn replaces(e: &Engine, command: &str, file: &Path) -> bool {
         "session.save" | "session.save_as" | "session.save_copy" => {
             file.exists() && !e.path.as_deref().is_some_and(|own| same_path(Path::new(own), file))
         }
-        "session.save_template" | "file.export_selected_tracks_as_session" | "file.export_session_text" => file.exists(),
+        "session.save_template" | "file.export_selected_tracks_as_session" | "file.export_session_text" | "file.bounce_movie" => file.exists(),
         _ => false,
     }
 }

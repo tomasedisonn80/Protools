@@ -103,7 +103,7 @@ pub use bounce_presets::{BouncePreset, bounce_preset_names};
 pub use bounce_sources::{
     BounceBatch, BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, bounce_batch_job, usable_bounce_source_names,
 };
-pub use file::bounce_job;
+pub use file::{bounce_job, movie_bounce_job};
 
 pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;

@@ -6,11 +6,18 @@ use crate::import::{BounceImport, start_bounced, with_launch_access};
 use crate::theme::{Tokens, bold};
 use serde_json::Value;
 use soundcraft_engine::cmd::{BounceBatch, BounceFileOutcome, bounce_batch_job};
-use soundcraft_engine::{Result, file_access, io::Bounce};
+use soundcraft_engine::{Result, file_access, io::{Bounce, Bounced, MovieBounce}};
 
 enum Delivery {
     Single(Box<Bounce>),
     Batch(Box<BounceBatch>),
+    Movie(Box<MovieBounce>),
+}
+
+enum Done {
+    Audio(Bounced),
+    Batch,
+    Movie,
 }
 
 /// The bounce together with the document and file scope that launched it.
@@ -25,6 +32,7 @@ impl RunningBounce {
         match &self.job {
             Delivery::Single(job) => job.path(),
             Delivery::Batch(job) => job.path(),
+            Delivery::Movie(job) => job.path(),
         }
     }
 
@@ -32,6 +40,7 @@ impl RunningBounce {
         match &self.job {
             Delivery::Single(job) => job.range(),
             Delivery::Batch(job) => job.range(),
+            Delivery::Movie(job) => job.range(),
         }
     }
 
@@ -39,12 +48,21 @@ impl RunningBounce {
         match &self.job {
             Delivery::Single(job) => job.progress(),
             Delivery::Batch(job) => job.progress(),
+            Delivery::Movie(job) => job.progress(),
         }
     }
 }
 
-/// Starts the bounce `file.bounce_mix` runs for `params`; [`step`] renders it.
+/// Starts the bounce `file.bounce_mix` runs for `params`.
 pub fn start(app: &mut SoundApp, params: &Value) {
+    start_job(app, params, false);
+}
+
+pub fn start_movie(app: &mut SoundApp, params: &Value) {
+    start_job(app, params, true);
+}
+
+fn start_job(app: &mut SoundApp, params: &Value, movie: bool) {
     if app.bounce.is_some() {
         app.ui.status = crate::localization::text("A bounce is already running").into();
         return;
@@ -52,6 +70,9 @@ pub fn start(app: &mut SoundApp, params: &Value) {
     // Third-party plugins keep state the session can't see: store it first.
     app.capture_plugin_states();
     let prepare = || -> Result<Delivery> {
+        if movie {
+            return soundcraft_engine::cmd::movie_bounce_job(&app.engine, params).map(|job| Delivery::Movie(Box::new(job)));
+        }
         match bounce_batch_job(&app.engine, params)? {
             Some(job) => Ok(Delivery::Batch(Box::new(job))),
             None => soundcraft_engine::cmd::bounce_job(&app.engine, params).map(|job| Delivery::Single(Box::new(job))),
@@ -60,44 +81,45 @@ pub fn start(app: &mut SoundApp, params: &Value) {
     match prepare() {
         Ok(job) => {
             let launch = BounceImport { document: app.doc_epoch, roots: file_access::current() };
-            let import_back = !cfg!(target_arch = "wasm32") && params.get("import_back").and_then(Value::as_bool).unwrap_or(false);
+            let import_back = !movie && !cfg!(target_arch = "wasm32") && params.get("import_back").and_then(Value::as_bool).unwrap_or(false);
             app.bounce = Some(RunningBounce { job, launch, import_back });
         }
         Err(e) => app.ui.status = crate::localization::error_text(&e.to_string()),
     }
 }
 
-/// Renders the running bounce for a moment. Called from `logic`, which eframe keeps calling while
-/// the window is hidden as long as a repaint is requested, so a bounce doesn't pause then.
+/// Render one slice while the progress window remains responsive.
 pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
-    let Some(RunningBounce { job, launch, import_back }) = app.bounce.take() else { return };
-    let mut job = match job {
-        Delivery::Single(job) => job,
-        Delivery::Batch(mut job) => {
-            if with_launch_access(launch.roots.as_ref(), || job.step(slice())) {
-                report_batch(app, *job, launch, import_back);
-            } else {
-                app.bounce = Some(RunningBounce { job: Delivery::Batch(job), launch, import_back });
-                ctx.request_repaint();
-            }
-            return;
-        }
-    };
-    match with_launch_access(launch.roots.as_ref(), || job.step(slice())) {
+    let Some(mut bounce) = app.bounce.take() else { return };
+    let completion = with_launch_access(bounce.launch.roots.as_ref(), || match &mut bounce.job {
+        Delivery::Single(job) => job.step(slice()).map(|done| done.map(Done::Audio)),
+        Delivery::Batch(job) => Ok(job.step(slice()).then_some(Done::Batch)),
+        Delivery::Movie(job) => job.step(slice()).map(|done| done.map(|_| Done::Movie)),
+    });
+    match completion {
         Ok(None) => {
-            app.bounce = Some(RunningBounce { job: Delivery::Single(job), launch, import_back });
+            app.bounce = Some(bounce);
             ctx.request_repaint();
         }
-        Ok(Some(done)) => {
+        Ok(Some(Done::Audio(done))) => {
             app.ui.status = crate::localized_format!(
                 "Bounced {} (peak {:.1} dBFS, {:.1} LUFS)",
-                job.path().file_name().unwrap_or_default().to_string_lossy(),
+                bounce.path().file_name().unwrap_or_default().to_string_lossy(),
                 done.peak_db,
                 done.lufs
             );
-            if import_back {
-                start_bounced(app, job.path(), job.range().start, launch);
+            if bounce.import_back {
+                start_bounced(app, bounce.path(), bounce.range().start, bounce.launch.clone());
             }
+        }
+        Ok(Some(Done::Batch)) => {
+            if let Delivery::Batch(job) = bounce.job {
+                report_batch(app, *job, bounce.launch, bounce.import_back);
+            }
+        }
+        Ok(Some(Done::Movie)) => {
+            let name = bounce.path().file_name().unwrap_or_default().to_string_lossy();
+            app.ui.status = crate::localized_format!("Bounced movie {name}", name = name);
         }
         Err(e) => app.ui.status = crate::localization::error_text(&e.to_string()),
     }
@@ -162,7 +184,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     });
     if cancel && let Some(RunningBounce { job, launch, .. }) = app.bounce.take() {
         match job {
-            Delivery::Single(_) => app.ui.status = crate::localization::text("Bounce cancelled").into(),
+            Delivery::Single(_) | Delivery::Movie(_) => app.ui.status = crate::localization::text("Bounce cancelled").into(),
             Delivery::Batch(job) => report_batch(app, *job, launch, false),
         }
     }
