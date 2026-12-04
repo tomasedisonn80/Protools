@@ -1879,6 +1879,10 @@ automation	trim	微调
 	Duration: {seconds:.2} s	时长：{seconds:.2} 秒
 	Showing the first {seconds:.2} s of audio.	显示音频的前 {seconds:.2} 秒。
 	Waveform preview	波形预览
+	Filename match	文件名匹配
+	Phrase	短语
+	Any term	任一词语
+	All terms	所有词语
 	Find Missing Audio…	查找缺失的音频…
 	Find Missing Audio	查找缺失的音频
 	Search folder	搜索文件夹

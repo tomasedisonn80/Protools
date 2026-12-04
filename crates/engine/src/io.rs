@@ -66,8 +66,9 @@ pub(crate) use session::{
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 pub use workspace::{
-    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceMatches, decode_workspace_preview,
+    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceMatches, WorkspaceTextMatch, decode_workspace_preview,
     inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, search_track_presets, search_workspace, search_workspace_audio,
+    search_workspace_filtered,
 };
 
 pub(crate) const TRACK_PRESET_FORMAT: &str = "soundcraft-track-preset";

@@ -153,6 +153,8 @@ fn show_preset_search(app: &mut SoundApp, ui: &mut egui::Ui, dir: &str) {
 }
 
 fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
+    use soundcraft_engine::io::WorkspaceTextMatch;
+
     let search = &mut app.workspace_search;
     let filter_changed = !search.presets
         && ui
@@ -164,10 +166,20 @@ fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str) {
                 stereo || rate.changed()
             })
             .inner;
+    let text_match_changed = !search.presets
+        && ui
+            .horizontal_wrapped(|ui| {
+                ui.label(text("Filename match"));
+                let phrase = ui.radio_value(&mut search.text_match, WorkspaceTextMatch::Phrase, text("Phrase")).changed();
+                let any = ui.radio_value(&mut search.text_match, WorkspaceTextMatch::Any, text("Any term")).changed();
+                let all = ui.radio_value(&mut search.text_match, WorkspaceTextMatch::All, text("All terms")).changed();
+                phrase || any || all
+            })
+            .inner;
     ui.horizontal(|ui| {
         let label = ui.label(text(if search.presets { "Search preset tags" } else { "Search filenames" }));
         let field = ui.add(egui::TextEdit::singleline(&mut search.query).desired_width(210.0)).labelled_by(label.id);
-        search.update(root, field.changed() || filter_changed, ui.ctx());
+        search.update(root, field.changed() || filter_changed || text_match_changed, ui.ctx());
         if search.busy() && ui.button(text("Cancel Search")).clicked() {
             search.cancel();
         }

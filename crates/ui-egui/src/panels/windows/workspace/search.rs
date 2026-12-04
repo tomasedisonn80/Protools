@@ -1,6 +1,6 @@
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
-use soundcraft_engine::io::{WorkspaceAudioFilter, WorkspaceMatches, search_track_presets, search_workspace, search_workspace_audio};
+use soundcraft_engine::io::{WorkspaceAudioFilter, WorkspaceMatches, WorkspaceTextMatch, search_track_presets, search_workspace_filtered};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,6 +13,7 @@ type Completion = Result<Option<WorkspaceMatches>, String>;
 #[derive(Default)]
 pub(crate) struct WorkspaceSearch {
     pub(super) query: String,
+    pub(super) text_match: WorkspaceTextMatch,
     pub(super) root: String,
     pub(super) result: Option<Result<WorkspaceMatches, String>>,
     pub(super) presets: bool,
@@ -28,6 +29,7 @@ struct Request {
     generation: u64,
     folder: PathBuf,
     query: String,
+    text_match: WorkspaceTextMatch,
     presets: bool,
     audio: WorkspaceAudioFilter,
     roots: Option<Arc<AutomationRoots>>,
@@ -93,6 +95,7 @@ impl WorkspaceSearch {
             generation: self.generation,
             folder: PathBuf::from(root),
             query: self.query.trim().to_owned(),
+            text_match: self.text_match,
             presets: self.presets,
             audio: WorkspaceAudioFilter { channels: self.stereo_only.then_some(2), sample_rate },
             roots: file_access::current(),
@@ -138,7 +141,7 @@ impl WorkspaceSearch {
 }
 
 fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { generation, folder, query, presets, audio, roots } = request;
+    let Request { generation, folder, query, text_match, presets, audio, roots } = request;
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (tx, result) = channel();
@@ -147,10 +150,8 @@ fn start_worker(request: Request, ctx: egui::Context) -> std::io::Result<Worker>
             let canceled = || stop.load(Ordering::Relaxed);
             let result = if presets {
                 search_track_presets(&folder, &query, canceled)
-            } else if audio.active() {
-                search_workspace_audio(&folder, &query, audio, canceled)
             } else {
-                search_workspace(&folder, &query, canceled)
+                search_workspace_filtered(&folder, &query, text_match, audio, canceled)
             };
             result.map_err(|error| error.to_string())
         };

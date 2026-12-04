@@ -167,6 +167,52 @@ fn wait_for_workspace(h: &mut Harness<'_, SoundApp>, ready: impl Fn(&Harness<'_,
     }
 }
 
+#[test]
+fn workspace_combines_filename_terms_using_any_or_all_within_the_selected_folder() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Terms").unwrap();
+    let library = root.join("Chosen");
+    std::fs::create_dir_all(library.join("Takes")).unwrap();
+    for name in ["Kick.wav", "Hat.wav", "Takes/Hat and Kick.wav", "Strings.wav"] {
+        write_workspace_audio(&library.join(name), vec![0.125; 96]);
+    }
+    write_workspace_audio(&root.join("Kick Hat outside.wav"), vec![0.25; 96]);
+    let mut h = browse_workspace(&library);
+    h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
+    h.run_steps(2);
+    h.event(egui::Event::Text("kIcK HAT".into()));
+    wait_for_workspace(&mut h, |h| h.query_by_label("No matching media files.").is_some());
+
+    let both = Path::new("Takes").join("Hat and Kick.wav");
+    let both = both.to_str().unwrap();
+    h.get_by_role_and_label(Role::RadioButton, "Any term").click_accesskit();
+    wait_for_workspace(&mut h, |h| h.query_by_label(both).is_some());
+    h.get_by_label("Kick.wav");
+    h.get_by_label("Hat.wav");
+    assert!(h.query_by_label("Strings.wav").is_none());
+    assert!(h.query_by_label("Kick Hat outside.wav").is_none());
+
+    h.get_by_role_and_label(Role::RadioButton, "All terms").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    wait_for_workspace(&mut h, |h| h.query_by_label(both).is_some() && h.query_by_label("Kick.wav").is_none());
+    assert!(h.query_by_label("Hat.wav").is_none());
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Search filenames").value().as_deref(), Some("kIcK HAT"));
+
+    let scope = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    let result = confine(Some(&scope), || {
+        h.state_mut().engine.execute("workspace.search", &json!({"root": library, "query": "kIcK HAT", "text_match": "all"}))
+    })
+    .unwrap();
+    assert_eq!(result["paths"], json!([library.join(both)]));
+    assert!(
+        confine(Some(&scope), || h.state_mut().engine.execute("workspace.search", &json!({"root": root, "query": "kIcK HAT", "text_match": "any"})))
+            .is_err()
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
     let rect = h.query_by_role_and_label(Role::Slider, "Waveform preview")?.rect();
     let columns = h.output().shapes.iter().filter_map(|shape| match &shape.shape {

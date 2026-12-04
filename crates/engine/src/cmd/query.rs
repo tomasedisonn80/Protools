@@ -43,7 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
             output["duration_beats"] = json!(inspection.duration_beats());
             Ok(output)
         }),
-        cmd!(query "workspace.search", "Search Workspace", [], None, "{root, query?, by?: filename|preset_tag, audio?: {channels?, sample_rate?}} — audio filters apply to filenames", always, |_, p| {
+        cmd!(query "workspace.search", "Search Workspace", [], None, "{root, query?, by?: filename|preset_tag, text_match?: phrase|any|all, audio?: {channels?, sample_rate?}} — term and audio filters apply to filenames", always, |_, p| {
             let root = str_param(p, "root").filter(|root| !root.is_empty()).ok_or_else(|| bad("workspace.search", "`root` required"))?;
             let root = std::path::Path::new(root);
             let query = p.get("query").map(|value| value.as_str().ok_or_else(|| bad("workspace.search", "`query` must be text"))).transpose()?.unwrap_or("");
@@ -52,10 +52,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 .map(|audio| serde_json::from_value(audio.clone()).map_err(|error| bad("workspace.search", format!("invalid audio filter ({error})"))))
                 .transpose()?
                 .unwrap_or_default();
+            let mode = p.get("text_match").map(|value| serde_json::from_value(value.clone())
+                .map_err(|_| bad("workspace.search", "`text_match` must be phrase, any or all"))).transpose()?.unwrap_or_default();
             let matches = match p.get("by").map(Value::as_str) {
-                None | Some(Some("filename")) => crate::io::search_workspace_audio(root, query, audio, || false),
-                Some(Some("preset_tag")) if !audio.active() => crate::io::search_track_presets(root, query, || false),
-                Some(Some("preset_tag")) => return Err(bad("workspace.search", "audio filters apply to filename searches")),
+                None | Some(Some("filename")) => crate::io::search_workspace_filtered(root, query, mode, audio, || false),
+                Some(Some("preset_tag")) if !audio.active() && p.get("text_match").is_none() => crate::io::search_track_presets(root, query, || false),
+                Some(Some("preset_tag")) => return Err(bad("workspace.search", "term and audio filters apply to filename searches")),
                 _ => return Err(bad("workspace.search", "`by` must be filename or preset_tag")),
             }?;
             serde_json::to_value(matches).map_err(|error| crate::EngineError::Io(error.to_string()))

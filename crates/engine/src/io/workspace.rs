@@ -41,15 +41,43 @@ pub struct WorkspaceMatches {
     pub limited: bool,
 }
 
+/// How the filename field combines its search terms.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceTextMatch {
+    #[default]
+    Phrase,
+    Any,
+    All,
+}
+
+struct TextQuery {
+    text: String,
+    mode: WorkspaceTextMatch,
+}
+
+impl TextQuery {
+    fn new(text: &str, mode: WorkspaceTextMatch) -> Self {
+        Self { text: text.trim().to_lowercase(), mode }
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        if self.text.is_empty() {
+            return true;
+        }
+        match self.mode {
+            WorkspaceTextMatch::Phrase => name.contains(&self.text),
+            WorkspaceTextMatch::Any => self.text.split_whitespace().any(|term| name.contains(term)),
+            WorkspaceTextMatch::All => self.text.split_whitespace().all(|term| name.contains(term)),
+        }
+    }
+}
+
 /// Search media and session filenames beneath `root`, ignoring case and retaining at most 1,000 hits.
 /// `None` means the caller canceled, so any partial results should be discarded.
 pub fn search_workspace(root: &Path, query: &str, canceled: impl Fn() -> bool) -> Result<Option<WorkspaceMatches>> {
-    if query.trim().is_empty() {
-        return Err(EngineError::BadParams("workspace.search".into(), "enter a filename to search for".into()));
-    }
-    let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
-    let query = query.trim().to_lowercase();
-    walk(&root, canceled, workspace_children, |path| media_matches(path, &query).map(EntryMatch::from))
+    search_workspace_filtered(root, query, WorkspaceTextMatch::Phrase, WorkspaceAudioFilter::default(), canceled)
 }
 
 /// Search audio headers without decoding audio blocks. Results with unknown properties are
@@ -60,19 +88,31 @@ pub fn search_workspace_audio(
     filter: WorkspaceAudioFilter,
     canceled: impl Fn() -> bool,
 ) -> Result<Option<WorkspaceMatches>> {
-    if !filter.active() {
-        return search_workspace(root, query, canceled);
+    search_workspace_filtered(root, query, WorkspaceTextMatch::Phrase, filter, canceled)
+}
+
+/// Match a filename phrase or combine whitespace-separated terms with optional audio properties.
+pub fn search_workspace_filtered(
+    root: &Path,
+    query: &str,
+    mode: WorkspaceTextMatch,
+    filter: WorkspaceAudioFilter,
+    canceled: impl Fn() -> bool,
+) -> Result<Option<WorkspaceMatches>> {
+    let query = TextQuery::new(query, mode);
+    if query.text.is_empty() && !filter.active() {
+        return Err(EngineError::BadParams("workspace.search".into(), "enter a filename to search for".into()));
     }
     if filter.channels == Some(0) || filter.sample_rate == Some(0) {
         return Err(EngineError::BadParams("workspace.search".into(), "audio properties must be positive integers".into()));
     }
     let root = std::path::absolute(root).map_err(|error| EngineError::Io(error.to_string()))?;
-    let query = query.trim().to_lowercase();
     let mut probes = 0;
     walk(&root, canceled, workspace_children, |path| {
-        if !craft_audio::DECODE_EXTENSIONS.contains(&extension(path).as_str())
-            || !path.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains(&query)
-        {
+        if !filter.active() {
+            return media_matches(path, &query).map(EntryMatch::from);
+        }
+        if !craft_audio::DECODE_EXTENSIONS.contains(&extension(path).as_str()) || !query.matches(path) {
             return Ok(EntryMatch::Excluded);
         }
         crate::file_access::check_read(path).map_err(EngineError::Io)?;
@@ -197,8 +237,8 @@ where
     Ok(Some(report))
 }
 
-fn media_matches(path: &Path, query: &str) -> Result<bool> {
-    if !is_workspace_media(path) || !path.file_name().unwrap_or_default().to_string_lossy().to_lowercase().contains(query) {
+fn media_matches(path: &Path, query: &TextQuery) -> Result<bool> {
+    if !is_workspace_media(path) || !query.matches(path) {
         return Ok(false);
     }
     crate::file_access::check_read(path).map_err(EngineError::Io)?;
@@ -362,7 +402,7 @@ mod tests {
             |path| {
                 if path.ends_with("Unavailable") { Err(EngineError::Io("permission denied".into())) } else { workspace_children(path) }
             },
-            |path| media_matches(path, "harp").map(super::EntryMatch::from),
+            |path| media_matches(path, &super::TextQuery::new("harp", super::WorkspaceTextMatch::Phrase)).map(super::EntryMatch::from),
         )
         .unwrap()
         .unwrap();
@@ -380,7 +420,8 @@ mod tests {
         let children = |_: &Path| {
             Ok((0..MAX_MATCHES + 2).map(move |i| Ok(WorkspaceEntry { path: root.join(format!("Tone {i}.wav")), directory: false, file: true })))
         };
-        let matches = |path: &Path| media_matches(path, "tone").map(super::EntryMatch::from);
+        let matches =
+            |path: &Path| media_matches(path, &super::TextQuery::new("tone", super::WorkspaceTextMatch::Phrase)).map(super::EntryMatch::from);
         let report = walk(root, || false, children, matches).unwrap().unwrap();
         assert_eq!(report.paths.len(), MAX_MATCHES);
         assert!(report.limited);

@@ -26,6 +26,8 @@ The same module synthesizes a sine tone, transients and a repeating click loop i
 Workspace waveform and source tempo tests. The generated files are written only to test folders.
 For cue audition, the same module generates two pulses with opposite polarity to verify which
 part of the source reached the output.
+Filename search cases generate small constant-amplitude WAV files with different names and
+locations using the same Rust test module and license.
 
 `crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with
 `craft-audio` to test missing-media discovery, verification and playback. These test files are
