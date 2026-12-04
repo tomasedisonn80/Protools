@@ -136,13 +136,18 @@ pub fn specs() -> Vec<CommandSpec> {
             "Video...",
             ["File", "Import"],
             Some("Cmd+Ctrl+I"),
-            "{path, at?} — adds a Video track clip for the movie's picture (H.264, ProRes, Motion JPEG) and imports its audio onto a new track",
+            "{path, at?, track?: video track ID or name, import_audio?: true} — places the picture on the specified or an automatic Video track and optionally imports movie audio onto a new track",
             always,
             |e, p| {
                 let path = str_param(p, "path").ok_or_else(|| bad("file.import_video", "`path` required"))?.to_string();
                 let at = position_param(e, "file.import_video", p, "at")?.unwrap_or(0).max(0);
+                let track = track_param(e, "file.import_video", p, "track")?;
+                let import_audio = match p.get("import_audio") {
+                    None => true,
+                    Some(value) => value.as_bool().ok_or_else(|| bad("file.import_video", "`import_audio` must be a boolean"))?,
+                };
                 let bytes = crate::io::read_file(&path)?;
-                crate::io::import_video_bytes(e, &path, bytes, at)
+                crate::io::import_video_with_options(e, &path, bytes, at, track, import_audio)
             }
         ),
         cmd!(

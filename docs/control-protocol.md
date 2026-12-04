@@ -80,6 +80,14 @@ soundcraft-cli app --port $P ui.screenshot '{"path":"/tmp/shot.png"}'
 soundcraft-cli app --port $P ui.menu.invoke '{"path":"Track > New..."}'
 ```
 
+In **File › Import › Video**, choose an existing **Destination video track** and clear **Include movie audio** to place only the picture. The control channel supports the same settings.
+
+```sh
+soundcraft-cli app --port $P file.import_video '{"path":"/media/picture.mov","track":"Picture Alternate","at":48000,"import_audio":false}'
+```
+
+The `track` parameter accepts a track ID or name. An explicit destination must have room at the chosen position. Omit `track` for automatic placement. Movie audio is imported by default.
+
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
 `{"steps": n}`. Use `--system-theme light|dark|none` to supply the initial OS appearance, and

@@ -4,7 +4,7 @@
 //! are muxed with the bundled MP4/MOV writer.
 
 use crate::bitstream::{BitWriter, escape_rbsp};
-use crate::isobmff::{AvcConfig, Brand, FourCc, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use crate::isobmff::{AvcConfig, Brand, FourCc, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
 use crate::{Result, VideoError};
 use std::io::Cursor;
 
@@ -171,14 +171,34 @@ pub fn prores_mov(n: usize) -> Result<Vec<u8>> {
 
 /// A MOV with `n` Motion JPEG frames (32x24) at 10 fps; frame i is grey level 30 i.
 pub fn mjpeg_mov(n: usize) -> Result<Vec<u8>> {
+    write_mjpeg_mov(n, false)
+}
+
+/// A synthetic Motion JPEG fixture with a non-silent mono PCM soundtrack of the same duration.
+pub fn mjpeg_pcm_mov(n: usize) -> Result<Vec<u8>> {
+    write_mjpeg_mov(n, true)
+}
+
+fn write_mjpeg_mov(n: usize, with_audio: bool) -> Result<Vec<u8>> {
     let (w, h) = (32u32, 24u32);
     let mut mw = Mp4Writer::new(Cursor::new(Vec::new()), WriterOptions::new(Brand::Mov)).map_err(err)?;
     let t = mw.add_track(TrackConfig::new(SampleEntry::jpeg(w as u16, h as u16), 10)).map_err(err)?;
+    let audio = if with_audio {
+        let pcm = PcmConfig { bits: 16, float: false, big_endian: false, signed: true, channels: 1, sample_rate: 8_000.0 };
+        let track = mw.add_track(TrackConfig::new(SampleEntry::pcm(pcm), 8_000)).map_err(err)?;
+        let samples: Vec<u8> = (0..800).flat_map(|i| (i as i16 % 40 * 600 - 12_000).to_le_bytes()).collect();
+        Some((track, samples))
+    } else {
+        None
+    };
     let encoder = craft_video::mjpeg::Encoder::new(craft_video::mjpeg::EncoderConfig { quality: 95, ..Default::default() }).map_err(err)?;
     for i in 0..n.min(10_000) {
         let pixels = vec![(30 * (i % 9)) as u8; (w * h * 3) as usize];
         let jpg = encoder.encode(w, h, 3, &pixels).map_err(err)?;
         mw.write_sample(t, WriteSample { data: &jpg, duration: 1, composition_offset: 0, is_sync: true }).map_err(err)?;
+        if let Some((track, samples)) = &audio {
+            mw.write_sample(*track, WriteSample { data: samples, duration: 800, composition_offset: 0, is_sync: true }).map_err(err)?;
+        }
     }
     Ok(mw.finish().map_err(err)?.into_inner())
 }

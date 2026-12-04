@@ -197,6 +197,11 @@ pub enum Dialog {
         path: String,
         key: String,
     },
+    ImportVideo {
+        path: String,
+        destination: Option<TrackId>,
+        import_audio: bool,
+    },
     ExportAaf {
         title: String,
         path: String,
@@ -544,6 +549,7 @@ impl Dialogs {
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } => "path",
+            Dialog::ImportVideo { .. } => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
             Dialog::DisableElastic(_) => "disable_elastic",
@@ -809,6 +815,7 @@ impl Dialogs {
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
+            "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
@@ -1548,6 +1555,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SourceProperties(_) => "Audio Source Properties",
         Dialog::ElasticProperties(_) => "Elastic Properties",
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::Number { title, .. } => title.as_str(),
+        Dialog::ImportVideo { .. } => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
         Dialog::DisableElastic(_) => "Disable Elastic Audio",
@@ -1706,6 +1714,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::DisableElastic(track) => (keep, action) = elastic_timing::show(ui, *track),
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
+                }
+                Dialog::ImportVideo { path, destination, import_audio } => {
+                    action = import_video_form(app, ui, path, destination, import_audio, enter);
                 }
                 Dialog::ExportAaf { path, render_fades, .. } => {
                     action = aaf_export_form(app, ui, path, render_fades, enter);
@@ -2079,6 +2090,53 @@ fn relink_audio_form(
     })
 }
 
+fn import_video_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    path: &mut String,
+    destination: &mut Option<TrackId>,
+    import_audio: &mut bool,
+    enter: bool,
+) -> Option<DialogCommand> {
+    let text = crate::localization::text;
+    ui.horizontal(|ui| {
+        let label = ui.label(text("Video file"));
+        ui.add(egui::TextEdit::singleline(path).desired_width(300.0)).labelled_by(label.id);
+        if let Some(pick) = &app.services.pick_open
+            && ui.button(text("Browse…")).clicked()
+            && let Some(file) = pick("file.import_video", &["mov", "mp4", "m4v"])
+        {
+            match unicode(&file) {
+                Ok(file) => *path = file.to_owned(),
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+    });
+
+    let s = app.engine.session();
+    let auto = text("Automatic");
+    let selected = match destination {
+        Some(id) => s.track(*id).map_or_else(|| text("Track unavailable").to_owned(), |track| track.name.clone()),
+        None => auto.to_string(),
+    };
+    egui::ComboBox::from_label(text("Destination video track")).selected_text(selected).show_ui(ui, |ui| {
+        ui.selectable_value(destination, None, auto);
+        for track in s.tracks.iter().filter(|track| track.kind == soundcraft_model::TrackKind::Video) {
+            ui.selectable_value(destination, Some(track.id), &track.name);
+        }
+    });
+    crate::widgets::checkbox(ui, import_audio, text("Include movie audio"));
+    let ready = !path.trim().is_empty() && destination.is_none_or(|id| s.track(id).is_some());
+    if buttons_enabled(ui, "Import", enter, ready) {
+        let mut params = json!({"path": path, "import_audio": import_audio});
+        if let Some(id) = destination {
+            params["track"] = json!(id);
+        }
+        return Some(("file.import_video".into(), params));
+    }
+    None
+}
+
 fn score_paper_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
     let text = crate::localization::text;
     let paper_name = |size| {
@@ -2289,6 +2347,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::SessionCredits(_)
                         | Dialog::SaveSessionTemplate { .. }
                         | Dialog::SaveSessionCopy { .. }
+                        | Dialog::ImportVideo { .. }
                         | Dialog::SessionText(_)
                         | Dialog::CreateSendReturn { .. }
                         | Dialog::MissingPlugins { .. }
@@ -2934,6 +2993,54 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_import_dialog_uses_the_chosen_track_and_audio_setting() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, TrackKind};
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let fixture = Fixture(std::env::temp_dir().join(format!("sc-video-import-dialog-{}.mov", std::process::id())));
+        std::fs::write(&fixture.0, soundcraft_video::synth::mjpeg_pcm_mov(4).unwrap()).unwrap();
+        let picked = fixture.0.clone();
+        let mut engine = Engine::default();
+        let first = engine.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("First picture"));
+        let second = engine.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("Second picture"));
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_video", "File > Import > Video...");
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Destination video track").click();
+        h.run_steps(2);
+        h.get_by_label("Second picture").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Include movie audio").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Import").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+
+        assert!(h.state().dialogs.open_name().is_none());
+        let s = h.state().engine.session();
+        assert_eq!(s.tracks.len(), 2);
+        assert!(s.track(first).unwrap().clips().is_empty());
+        assert!(s.track(second).unwrap().clips()[0].video_source().is_some());
+    }
 
     #[test]
     fn session_setup_can_change_the_stereo_pan_depth() {

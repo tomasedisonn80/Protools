@@ -191,4 +191,44 @@ mod tests {
         assert_eq!(e4.session().tracks.len(), before);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    #[test]
+    fn movie_import_can_keep_only_picture_and_use_a_second_video_track() {
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let movie = Fixture(std::env::temp_dir().join(format!("sc-picture-only-import-{}.mov", std::process::id())));
+        std::fs::write(&movie.0, soundcraft_video::synth::mjpeg_pcm_mov(4).unwrap()).unwrap();
+
+        let mut default = Engine::default();
+        let result = default.execute("file.import_video", &json!({"path": movie.0})).unwrap();
+        assert!(result["video"]["info"]["has_audio"].as_bool().unwrap());
+        assert!(default.session().tracks.iter().any(|track| track.kind == TrackKind::Audio), "{result}");
+
+        let mut e = Engine::default();
+        let first = e.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("First picture"));
+        let second = e.session_mut().add_track(TrackKind::Video, ChannelFormat::Mono, Some("Second picture"));
+        let at = 48_000;
+        let result = e.execute("file.import_video", &json!({"path": movie.0, "at": at, "track": "Second picture", "import_audio": false})).unwrap();
+        assert_eq!(result["video"]["track"], second.0);
+        assert!(result["audio"].is_null() && result["audio_error"].is_null(), "{result}");
+        assert_eq!(e.session().tracks.len(), 2);
+        assert!(e.session().track(first).unwrap().clips().is_empty());
+        let clips = e.session().track(second).unwrap().clips();
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].start, at);
+        assert!(clips[0].video_source().is_some());
+
+        // An occupied destination is rejected before the default audio import can add a track.
+        assert!(e.execute("file.import_video", &json!({"path": movie.0, "at": at, "track": second.0})).is_err());
+        assert_eq!(e.session().tracks.len(), 2);
+        assert_eq!(e.session().videos.len(), 1);
+        assert_eq!(e.session().track(second).unwrap().clips().len(), 1);
+        e.execute("edit.undo", &json!({})).unwrap();
+        assert!(e.session().videos.is_empty());
+        assert!(e.session().track(second).unwrap().clips().is_empty());
+    }
 }
