@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 mod clip_eq;
 mod color_palette;
+mod deck;
 mod disk_usage;
 mod layout_transfer;
 mod loudness;
@@ -1627,6 +1628,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         ui.separator();
         midi_timecode_input(app, ui);
         midi_timecode_output(app, ui);
+        ui.collapsing(crate::localization::text("External deck"), |ui| deck::show(app, ui));
     });
     if refresh {
         audio_systems(ctx, true);

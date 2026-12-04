@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod catalog_more;
 pub mod clip_group_file;
 pub mod cmd;
+pub mod deck;
 pub mod demo;
 mod dirty;
 pub mod edit;
@@ -234,6 +235,7 @@ pub struct Engine {
     automation_capture: Arc<[CapturedAutomation]>,
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
+    deck: deck::DeckControl,
     /// Command journal (id, params) for macro recording / agents. Ring buffer: capped at
     /// [`MAX_JOURNAL_ENTRIES`] entries of up to [`MAX_JOURNAL_ENTRY_BYTES`] params each.
     pub journal: std::collections::VecDeque<(String, Value)>,
@@ -288,6 +290,7 @@ impl Engine {
             automation_capture: Arc::default(),
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),
+            deck: deck::DeckControl::default(),
             journal: std::collections::VecDeque::new(),
             path: None,
             revision: 1,
@@ -330,6 +333,10 @@ impl Engine {
 
     pub fn session(&self) -> &Session {
         &self.doc
+    }
+
+    pub fn deck_status(&mut self) -> &deck::DeckStatus {
+        self.deck.status()
     }
 
     pub fn session_arc(&self) -> Arc<Session> {
