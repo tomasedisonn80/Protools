@@ -36,7 +36,7 @@ pub fn set_input(session: &mut Session, address: u16, bus: BusId) {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PositionUpdate {
     pub address: u16,
-    pub sample: soundcraft_time::Samples,
+    pub sample: crate::soundcraft_time::Samples,
     pub position: [f32; 3],
 }
 
