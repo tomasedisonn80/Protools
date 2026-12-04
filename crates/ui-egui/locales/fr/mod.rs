@@ -1726,7 +1726,15 @@ macro_rules! error_templates {
         fn error_translation(source: &str) -> Option<&'static str> {
             match source {
                 $($source => Some($translation),)*
-                _ => None,
+                "Copy Object Position Automation" => "Copier l’automation de position de l’objet",
+        "Left–Right" => "Gauche–droite",
+        "Front–Back" => "Avant–arrière",
+        "Height" => "Hauteur",
+        "Select Parameter" => "Choisir un paramètre",
+        "Copying replaces the destination curves." => "La copie remplace les courbes de destination.",
+        "Copy to Track" => "Copier vers la piste",
+        "Copy to Plug-in" => "Copier vers le plug-in",
+        _ => None,
             }
         }
 

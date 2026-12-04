@@ -15,12 +15,16 @@ mod renderer_inputs;
 mod renderer_motion;
 mod spatial_cluster;
 mod trajectory;
+mod transfer;
+
+pub(crate) use transfer::can_map;
 
 pub fn specs() -> Vec<CommandSpec> {
     let mut commands = vec![
         spatial_cluster::spec(),
         object_presentation::spec(),
         trajectory::spec(),
+        transfer::spec(),
         divergence::spec(),
         glide::spec(),
         height_commit::spec(),

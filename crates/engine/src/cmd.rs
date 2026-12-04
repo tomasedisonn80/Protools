@@ -21,9 +21,9 @@ mod bounce_presets;
 mod bounce_sources;
 mod clap;
 mod clip;
+mod clip_analysis;
 mod clip_effect_presets;
 mod clip_gain_nudge;
-mod clip_analysis;
 mod clip_groups;
 mod clip_list;
 mod clip_more;
@@ -74,6 +74,9 @@ mod track_more;
 mod transcript;
 mod transport;
 pub(crate) use surround::set_main_format;
+pub fn object_transfer_parameter(parameter: &soundcraft_dsp::ParamInfo) -> bool {
+    surround::can_map(parameter)
+}
 pub use transport::{MAX_MONITOR_START_FADE_MS, monitor_start_fade_ms};
 pub use transport::{dynamic_playback_range, dynamic_playback_start, midi_machine_control_online, serial_deck_online};
 mod video;
@@ -90,10 +93,10 @@ pub(crate) use clip::loop_resize::convert_copy_rate as convert_loop_copy_rate;
 pub(crate) use clip::loop_resize::original as loop_template_source;
 pub use clip::loop_resize::{is_loop_period_edge, is_loop_resize_edge, loop_move_clips};
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
+pub use clip_analysis::{ELASTIC_ANALYSIS_VIEW, ElasticEvent, elastic_event_threshold, elastic_events};
 pub use clip_gain_nudge::point_selected as clip_gain_point_selected;
 pub(crate) use clip_groups::composite_span as clip_group_span;
 pub use clip_groups::gain::{ClipGroupGain, selected as selected_clip_group_gain};
-pub use clip_analysis::{ELASTIC_ANALYSIS_VIEW, ElasticEvent, elastic_event_threshold, elastic_events};
 pub use clip_groups::members as clip_group_members;
 pub use clip_groups::trim::is_member as is_clip_group_trim_member;
 pub(crate) use clip_groups::trim::retained_sources as trimmed_group_sources;

@@ -2898,3 +2898,11 @@ edit	{} — {} (rating {}/5)	{} — {}（评分 {}/5）
 	Event Confidence	事件置信度
 	The cache folder is unavailable.	缓存文件夹不可用。
 	Cache location unavailable: {error}	缓存位置不可用：{error}
+	Copy Object Position Automation	复制对象位置自动化
+	Left–Right	左–右
+	Front–Back	前–后
+	Height	高度
+	Select Parameter	选择参数
+	Copying replaces the destination curves.	复制会替换目标曲线。
+	Copy to Track	复制到轨道
+	Copy to Plug-in	复制到插件
