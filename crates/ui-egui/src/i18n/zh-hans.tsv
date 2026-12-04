@@ -2007,3 +2007,10 @@ automation	trim	微调
 	Preview Bypass	试听旁通
 	Resize Alternate Playlist Lane	调整备用播放列表轨道高度
 	Lane height for {}	{}的轨道高度
+	Loudness Meter	响度表
+	Read Loudness	读取响度
+	Reset Loudness	重置响度
+	No live mix is available.	没有可用的实时混音。
+	Short-term	短时
+	Integrated	综合
+	True Peak	真峰值

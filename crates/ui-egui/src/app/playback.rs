@@ -1589,6 +1589,7 @@ impl SoundApp {
                     self.waiting_for_midi_note = false;
                     if let Some(p) = &self.player {
                         p.stop();
+                        p.reset_loudness();
                         p.set_recording(false);
                         p.set_speed(1.0);
                         p.locate(self.engine.transport.position);

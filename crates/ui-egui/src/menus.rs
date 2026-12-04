@@ -27,6 +27,9 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.narrow_mix", "Narrow Mix", "View > Narrow Mix", Some("Cmd+Alt+M")),
     ("window.session_info", "Session Info", "", None),
     ("window.audio_health", "Session Audio Health", "", None),
+    ("window.loudness", "Loudness Meter", "", None),
+    ("meter.loudness", "Read Loudness", "", None),
+    ("meter.loudness_reset", "Reset Loudness", "", None),
     ("window.about", "About SoundCraft", "", None),
     ("window.close", "Close Window", "Window > Close Window", Some("Cmd+W")),
     ("window.hide_floating", "Hide All Floating Windows", "Window > Hide All Floating Windows", Some("Cmd+Ctrl+W")),
@@ -405,6 +408,10 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                 }
                                 if root.path == "Window" {
                                     ui.separator();
+                                    if ui.button(crate::localization::text("Loudness Meter")).clicked() {
+                                        let _ = app.run("window.loudness", json!({"value": true}));
+                                        ui.close();
+                                    }
                                     let mut separate = app.ui.mix_separate;
                                     if ui
                                         .checkbox(&mut separate, crate::localization::text("Mix in Separate Window"))
@@ -857,6 +864,16 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.audio_health_report = None;
             toggle(&mut app.ui.show_audio_health)
         }
+        "window.loudness" => toggle(&mut app.ui.show_loudness),
+        "meter.loudness" | "meter.loudness_reset" => {
+            let Some(player) = &app.player else {
+                return Some(Err(crate::localization::text("No live mix is available.").into()));
+            };
+            if id == "meter.loudness_reset" {
+                player.reset_loudness();
+            }
+            json!(player.loudness())
+        }
         "window.about" => toggle(&mut app.ui.show_about),
         "window.midi_editor" | "window.midi_front" => {
             let was_open = app.ui.show_midi_editor;
@@ -960,6 +977,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.ui.show_undo_history = false;
             app.ui.show_session_info = false;
             app.ui.show_audio_health = false;
+            app.ui.show_loudness = false;
             app.ui.show_preferences = false;
             app.preferences.discard_draft();
             app.ui.show_automation = false;

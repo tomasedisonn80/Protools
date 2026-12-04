@@ -55,6 +55,8 @@ pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 
 mod audition;
 mod callback;
+mod loudness;
+pub use loudness::LoudnessReading;
 mod scrub;
 mod stream;
 
@@ -182,6 +184,8 @@ struct Shared {
     meters: Mutex<MeterSnapshot>,
     file_preview: scrub::ScrubOutput,
     offline_preview: scrub::OfflineAudition,
+    loudness: Mutex<(u64, LoudnessReading)>,
+    loudness_reset: std::sync::atomic::AtomicU64,
 }
 
 impl Default for Shared {
@@ -196,6 +200,8 @@ impl Default for Shared {
             meters: Mutex::new(MeterSnapshot::default()),
             file_preview: scrub::ScrubOutput::default(),
             offline_preview: scrub::OfflineAudition::default(),
+            loudness: Mutex::default(),
+            loudness_reset: std::sync::atomic::AtomicU64::new(0),
         }
     }
 }
@@ -773,6 +779,17 @@ impl Player {
     /// place (for inspection; the UI takes them instead).
     pub fn meters(&self) -> MeterSnapshot {
         self.shared.meters.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Latest main-output loudness. Polling never clears the measurement.
+    pub fn loudness(&self) -> LoudnessReading {
+        let reading = self.shared.loudness.lock().unwrap_or_else(PoisonError::into_inner);
+        if reading.0 == self.shared.loudness_reset.load(Ordering::Relaxed) { reading.1 } else { LoudnessReading::default() }
+    }
+
+    /// Start a new measurement without moving the transport.
+    pub fn reset_loudness(&self) {
+        self.shared.loudness_reset.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Take the meters accumulated since the last call into reusable UI storage and start a new

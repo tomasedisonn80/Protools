@@ -13,6 +13,7 @@ use std::sync::Arc;
 mod clip_eq;
 mod color_palette;
 mod disk_usage;
+mod loudness;
 mod transcript;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
@@ -21,6 +22,7 @@ pub(crate) use workspace::{WorkspacePreview, WorkspaceSearch, reveal_source_fold
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audio_health(app, ctx);
+    loudness::show(app, ctx);
     automation(app, ctx);
     color_palette::show(app, ctx);
     disk_usage::show(app, ctx);

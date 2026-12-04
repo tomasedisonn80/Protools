@@ -263,6 +263,7 @@ pub(crate) struct AudioState {
     /// Meters of blocks rendered while the UI held the shared snapshot (`try_lock` failed), so
     /// their peaks reach it with the next block instead of being lost.
     pub(crate) unsent: MeterSnapshot,
+    loudness: super::loudness::Measurement,
     /// Deleted tracks still to drop from the shared snapshot (it was locked when they went).
     forget_shared: Vec<TrackId>,
 }
@@ -302,6 +303,7 @@ impl AudioState {
             rx,
             shared,
             mix: new_engine(sr),
+            loudness: super::loudness::Measurement::new(sr, session.main_format()),
             session,
             pos: 0,
             playing: false,
@@ -394,6 +396,7 @@ impl AudioState {
                 }
                 Cmd::Session(s, instances) => {
                     changed = true;
+                    self.loudness.configure(s.sample_rate.as_f64() as f32, s.main_format());
                     if self.audition.as_ref().is_some_and(|audition| !audition.survives(&self.session, &s)) {
                         self.audition = None;
                     }
@@ -817,6 +820,7 @@ impl AudioState {
         self.mix.audition = self.note_audition.block(n, self.session.sample_rate.hz());
         self.mix.recording = self.recording;
         self.mix.render(&self.session, self.pos, n, &mut self.pending);
+        self.loudness.process(&self.pending, n);
         self.send_garbage();
         self.pending_len = n;
         self.publish_meters(n);
@@ -853,7 +857,9 @@ impl AudioState {
 
     /// Fill an interleaved device buffer.
     pub(crate) fn fill(&mut self, out: &mut [f32], channels: usize) {
+        self.loudness.sync_reset(self.shared.loudness_reset.load(Ordering::Relaxed));
         self.fill_session(out, channels);
+        self.loudness.publish(&self.shared);
         if self.audition.as_mut().is_some_and(|audition| !audition.mix(&self.session, self.device_rate, out, channels)) {
             self.audition = None;
         }
