@@ -59,15 +59,25 @@ fn surround_pan(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "mix.surround_pan";
     let tracks = tracks_required(e, id, p)?;
     let clear = bool_or(p, "clear", false);
+    let finite = |key| p.get(key).and_then(Value::as_f64).is_some_and(f64::is_finite);
+    let changes_space = ["x", "y", "z", "divergence", "center"].into_iter().any(finite);
     let s = e.session_mut();
     let mut out = Vec::new();
     for t in tracks {
+        let flag = soundcraft_model::surround_lfe_only_flag(t);
+        let was_lfe_only = s.edit.flag(&flag);
         let Some(tr) = s.track_mut(t) else { continue };
         if matches!(tr.kind, TrackKind::Master | TrackKind::Vca) {
             continue;
         }
-        tr.mixer.surround = if clear { None } else { Some(apply_fields(current(&tr.mixer), p)) };
+        let lfe_only = !clear && !changes_space && (was_lfe_only || (tr.mixer.surround.is_none() && finite("lfe_db")));
+        let mut base = current(&tr.mixer);
+        if lfe_only {
+            base.center = 0.0;
+        }
+        tr.mixer.surround = (!clear).then(|| apply_fields(base, p));
         out.push(json!({"track": t, "surround": tr.mixer.surround}));
+        s.edit.set_flag(&flag, lfe_only);
     }
     Ok(json!({"tracks": out}))
 }

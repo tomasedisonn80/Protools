@@ -888,6 +888,7 @@ impl MixEngine {
             Some(StripDelay { reported: strip.reported_latency, compensation: strip.key_program_delay + strip.align.len + strip.out_extra.len });
         let src_fmt = strip_format(t, strip.buf.len());
         let inactive_sends = self.route_settings.sends(t.id);
+        let lfe_only = self.route_settings.surround_lfe_only(t.id);
         for (i, snd) in t.mixer.sends.iter().enumerate() {
             let Some(snd) = snd else { continue };
             if strip.muted || inactive_sends.get(i).copied().unwrap_or_default() {
@@ -918,7 +919,7 @@ impl MixEngine {
             }
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
             let stereo = if src.len() == 1 { [snd.pan, 0.0] } else { [-1.0, 1.0] };
-            let surround = snd.surround.as_ref().or(if snd.follow_main_pan { t.mixer.surround.as_ref() } else { None });
+            let surround = snd.surround.as_ref().or(if snd.follow_main_pan && !lfe_only { t.mixer.surround.as_ref() } else { None });
             let m = build_matrix(src_fmt, src.len(), dst.fmt, dst.buf.len(), &PanSpec { stereo, surround }, law);
             if let Some(mute) = mute {
                 send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
@@ -960,9 +961,12 @@ impl MixEngine {
             let (at, end) = pan_segment(t, pos, start, frames, automation_suspended);
             let spec = PanSpec {
                 stereo: [pan_at(t, 0, at, automation_suspended), pan_at(t, 1, at, automation_suspended)],
-                surround: t.mixer.surround.as_ref(),
+                surround: if lfe_only { None } else { t.mixer.surround.as_ref() },
             };
-            let m = build_matrix(src_fmt, src.len(), dst_fmt, dst.len(), &spec, law);
+            let mut m = build_matrix(src_fmt, src.len(), dst_fmt, dst.len(), &spec, law);
+            if lfe_only && let Some(pan) = t.mixer.surround {
+                pan::add_lfe(&mut m, dst_fmt, dst.len(), src.len(), pan.lfe_db);
+            }
             apply_matrix_span(src, start..end, dst, &m, 1.0);
             start = end;
         }

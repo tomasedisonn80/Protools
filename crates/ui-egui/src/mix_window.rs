@@ -248,10 +248,10 @@ fn panner_speakers(fmt: ChannelFormat) -> Vec<PannerSpeaker> {
 const SURROUND_LEVEL_HEIGHT: f32 = 18.0;
 
 fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: ChannelFormat, size: f32, location: &str) {
-    let pan = track
-        .mixer
-        .surround
-        .unwrap_or_else(|| SurroundPan::from_stereo(if track.mixer.pan.len() == 1 { track.mixer.pan.first().copied().unwrap_or(0.0) } else { 0.0 }));
+    let pan = track.mixer.surround.unwrap_or_else(|| {
+        let pan = if track.mixer.pan.len() == 1 { track.mixer.pan.first().copied().unwrap_or(0.0) } else { 0.0 };
+        SurroundPan { center: 0.0, ..SurroundPan::from_stereo(pan) }
+    });
     let id = track.id;
     let name = &track.name;
     let label = crate::localized_format!("Surround position for {name}, {location}", name = name, location = location);

@@ -8,6 +8,7 @@ pub(crate) struct RouteSettings {
     sends: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
     inputs: HashSet<TrackId>,
     outputs: HashSet<TrackId>,
+    surround_lfe_only: HashSet<TrackId>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
 }
 
@@ -21,6 +22,8 @@ impl RouteSettings {
         self.inputs.extend(soundcraft_model::inactive_inputs(&s.edit));
         self.outputs.clear();
         self.outputs.extend(soundcraft_model::inactive_outputs(&s.edit));
+        self.surround_lfe_only.clear();
+        self.surround_lfe_only.extend(soundcraft_model::surround_lfe_only_tracks(&s.edit));
         self.keys.clear();
         for (track, slot, bus) in sidechain::insert_keys(&s.edit) {
             if s.track(track).is_some_and(|t| {
@@ -53,6 +56,10 @@ impl RouteSettings {
 
     pub(crate) fn input(&self, track: TrackId) -> bool {
         self.inputs.contains(&track)
+    }
+
+    pub(crate) fn surround_lfe_only(&self, track: TrackId) -> bool {
+        self.surround_lfe_only.contains(&track)
     }
 }
 
@@ -95,6 +102,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     }
     "inactive_outputs".hash(&mut h);
     for track in soundcraft_model::inactive_outputs(&s.edit) {
+        track.hash(&mut h);
+    }
+    "surround_lfe_only".hash(&mut h);
+    for track in soundcraft_model::surround_lfe_only_tracks(&s.edit) {
         track.hash(&mut h);
     }
     "ignored_reported_delays".hash(&mut h);

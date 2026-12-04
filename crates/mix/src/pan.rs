@@ -194,17 +194,24 @@ fn ambisonic_dest(l: &Link<'_>, src_amb: bool) -> Matrix {
 /// A surround-panned mono or stereo source into a speaker layout, plus its LFE send.
 fn surround_into_layout(m: &mut Matrix, l: &Link<'_>, layout: &[SpeakerPos], sp: &SurroundPan) {
     let (ns, nd) = (l.ns, l.nd);
-    let dst_sp = l.dst_fmt.speakers();
     let mut g = [0.0f32; MAX_CHANNELS];
     for s in 0..ns {
         soundcraft_dsp::pan::surround_gains(layout, &surround_params(sp, spread_dx(ns, s)), &mut g);
         for (d, gd) in g.iter().enumerate().take(nd) {
             add_gain(m, s, d, *gd);
         }
-        if let Some(lfe) = dst_sp.iter().position(|x| *x == Speaker::Lfe).filter(|i| *i < nd)
-            && sp.lfe_db > -143.9
-        {
-            add_gain(m, s, lfe, db_to_gain(sp.lfe_db.min(12.0)) / ns as f32);
+    }
+    add_lfe(m, l.dst_fmt, nd, ns, sp.lfe_db);
+}
+
+pub(crate) fn add_lfe(m: &mut Matrix, format: ChannelFormat, destinations: usize, sources: usize, db: f32) {
+    if let Some(channel) = format.speakers().iter().position(|speaker| *speaker == Speaker::Lfe).filter(|&index| index < destinations)
+        && db > -143.9
+        && sources > 0
+    {
+        let gain = db_to_gain(db.min(12.0)) / sources as f32;
+        for source in 0..sources {
+            add_gain(m, source, channel, gain);
         }
     }
 }
