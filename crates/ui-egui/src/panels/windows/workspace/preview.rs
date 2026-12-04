@@ -24,6 +24,7 @@ pub(crate) struct WorkspacePreview {
 
 struct Request {
     path: PathBuf,
+    start_seconds: f64,
     device_rate: u32,
     roots: Option<Arc<AutomationRoots>>,
 }
@@ -77,7 +78,8 @@ impl WorkspacePreview {
     fn play(&mut self, player: &Player) {
         let Some(path) = self.selected.clone() else { return };
         self.stop(Some(player));
-        self.pending = Some(Request { path, device_rate: player.device_rate, roots: file_access::current() });
+        self.pending =
+            Some(Request { path, start_seconds: self.inspection.start_seconds(), device_rate: player.device_rate, roots: file_access::current() });
     }
 
     fn loading(&self) -> bool {
@@ -91,7 +93,7 @@ impl WorkspacePreview {
         ui.horizontal_wrapped(|ui| {
             let preview = ui
                 .add_enabled(player.is_some() && audio_selected, egui::Button::new(text("Play Preview")))
-                .on_hover_text(text("Play the beginning of the selected audio file."))
+                .on_hover_text(text("Play the selected audio file from the waveform start position."))
                 .on_disabled_hover_text(text("Select an audio file and enable an audio output device."));
             if preview.clicked()
                 && let Some(player) = player
@@ -115,9 +117,12 @@ impl WorkspacePreview {
         }
     }
 
-    pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui, cache: Option<&Path>) {
+    pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui, cache: Option<&Path>, player: Option<&Player>) {
         if let Some(path) = self.selected.as_deref().filter(|path| is_audio(path)) {
-            egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path, cache));
+            let audition = egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path, cache)).inner;
+            if audition && let Some(player) = player.filter(|player| !player.silent) {
+                self.play(player);
+            }
         } else {
             self.inspection.clear();
         }
@@ -172,7 +177,7 @@ fn is_audio(path: &Path) -> bool {
 }
 
 fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { path, device_rate, roots } = request;
+    let Request { path, start_seconds, device_rate, roots } = request;
     let file = path.clone();
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
@@ -183,8 +188,18 @@ fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
             Some(roots) => file_access::confine(Some(roots), decode),
             None => file_access::unconfined(decode),
         };
-        let result =
-            decoded.map(|audio| audio.filter(|_| !stop.load(Ordering::Relaxed)).map(|audio| Player::prepare_file_preview(&audio, device_rate)));
+        let result = decoded.map(|audio| {
+            audio.filter(|_| !stop.load(Ordering::Relaxed)).map(|mut audio| {
+                let start = (start_seconds * f64::from(audio.sample_rate)).round() as usize;
+                let start = start.min(audio.frames().saturating_sub(1));
+                if start > 0 {
+                    for channel in &mut audio.channels {
+                        drop(channel.drain(..start.min(channel.len())));
+                    }
+                }
+                Player::prepare_file_preview(&audio, device_rate)
+            })
+        });
         let _ = send.send(result);
         ctx.request_repaint();
     })?;

@@ -168,14 +168,83 @@ fn wait_for_workspace(h: &mut Harness<'_, SoundApp>, ready: impl Fn(&Harness<'_,
 }
 
 fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
-    let rect = h.query_by_role_and_label(Role::Canvas, "Waveform preview")?.rect();
+    let rect = h.query_by_role_and_label(Role::Slider, "Waveform preview")?.rect();
     let columns = h.output().shapes.iter().filter_map(|shape| match &shape.shape {
-        egui::Shape::LineSegment { points, .. } if rect.contains_rect(shape.clip_rect) && points.iter().all(|point| rect.contains(*point)) => {
+        egui::Shape::LineSegment { points, .. }
+            if rect.contains_rect(shape.clip_rect) && points.iter().all(|point| rect.contains(*point)) && points[0].x > rect.left() =>
+        {
             Some((points[0].y - points[1].y).abs())
         }
         _ => None,
     });
     Some(columns.collect())
+}
+
+#[test]
+fn workspace_auditions_after_the_first_waveform_transient_without_moving_project_transport() {
+    use soundcraft_playback::Player;
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Cued-Audio").unwrap();
+    let path = library.join("Two Transients.wav");
+    let mut samples = vec![0.0; 9_600];
+    samples[900..1_060].fill(-0.65);
+    samples[5_500..5_760].fill(0.55);
+    write_workspace_audio(&path, samples);
+    let original_audio = std::fs::read(&path).unwrap();
+
+    let mut h = browse_workspace(&library);
+    let app = h.state_mut();
+    app.run("track.new", json!({"name": "Project track"})).unwrap();
+    app.run("edit.select", json!({"start": 9_600, "end": 14_400})).unwrap();
+    let before = app.engine.session().to_json().unwrap();
+    let position = app.position();
+    let transport = app.engine.transport.position;
+    let undo = app.engine.undo_history().len();
+    let (player, mut render) = Player::callback_fixture(app.engine.session_arc());
+    app.player = Some(player);
+
+    let waveform = "Waveform preview";
+    let status = "Previewing Two Transients.wav";
+    h.get_by_label("🔊 Two Transients.wav").click_accesskit();
+    wait_for_workspace(&mut h, |h| h.query_by_role_and_label(Role::Slider, waveform).is_some());
+    h.run_steps(3);
+    let waveform_rect = h.get_by_role_and_label(Role::Slider, waveform).rect();
+    let at = egui::pos2(waveform_rect.left() + 0.45 * waveform_rect.width(), waveform_rect.center().y);
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    wait_for_workspace(&mut h, |h| h.query_by_label(status).is_some());
+    let selected = h.get_by_role_and_label(Role::Slider, waveform).accesskit_node().numeric_value().unwrap();
+    assert!((0.08..0.10).contains(&selected));
+    let mut output = [0.0; 4_096];
+    render(&mut output);
+    assert!(output.iter().any(|sample| *sample > 0.20), "the later transient must be audible");
+    assert!(output.iter().all(|sample| *sample >= -0.01), "the earlier negative transient must be skipped");
+
+    h.get_by_role_and_label(Role::Button, "Stop Preview").click_accesskit();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Slider, waveform).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let moved = h.get_by_role_and_label(Role::Slider, waveform).accesskit_node().numeric_value().unwrap();
+    assert!(moved > selected);
+    h.key_press(egui::Key::Enter);
+    wait_for_workspace(&mut h, |h| h.query_by_label(status).is_some());
+    render(&mut output);
+    assert!(output.iter().any(|sample| *sample > 0.20));
+    assert!(output.iter().all(|sample| *sample >= -0.01));
+
+    let app = h.state();
+    assert_eq!(app.engine.session().to_json().unwrap(), before);
+    assert_eq!(app.engine.undo_history().len(), undo);
+    assert_eq!(app.position(), position);
+    assert_eq!(app.engine.transport.position, transport);
+    assert!(!app.is_playing());
+    assert_eq!(std::fs::read(&path).unwrap(), original_audio);
+    std::fs::remove_dir_all(library).unwrap();
 }
 
 #[test]

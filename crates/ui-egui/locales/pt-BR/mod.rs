@@ -142,6 +142,12 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Duration: {seconds:.2} s" => "Duração: {seconds:.2} s",
         "Showing the first {seconds:.2} s of audio." => "Exibindo os primeiros {seconds:.2} s de áudio.",
         "Waveform preview" => "Prévia da forma de onda",
+        "Click the waveform to audition there. Arrow keys move the start, and Enter auditions it." => {
+            "Clique na forma de onda para ouvir desse ponto. As setas movem o início, e Enter inicia a escuta."
+        }
+        "Play the selected audio file from the waveform start position." => {
+            "Reproduzir o arquivo de áudio selecionado a partir do início marcado na forma de onda."
+        }
         "Clear Analysis" => "Limpar análise",
         "Reading waveform…" => "Lendo a forma de onda…",
         "Source duration is unavailable." => "A duração da fonte não está disponível.",

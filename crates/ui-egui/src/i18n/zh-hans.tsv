@@ -1868,6 +1868,8 @@ automation	trim	微调
 	Duration: {seconds:.2} s	时长：{seconds:.2} 秒
 	Showing the first {seconds:.2} s of audio.	显示音频的前 {seconds:.2} 秒。
 	Waveform preview	波形预览
+	Click the waveform to audition there. Arrow keys move the start, and Enter auditions it.	单击波形可从该处试听。方向键移动起点，按 Enter 键开始试听。
+	Play the selected audio file from the waveform start position.	从波形标记的起点播放选中的音频文件。
 	Clear Analysis	清除分析
 	Reading waveform…	正在读取波形…
 	Source duration is unavailable.	无法获取源时长。

@@ -1,5 +1,6 @@
 use crate::localization::{error_text, text};
-use egui::{Pos2, Sense, Stroke, vec2};
+use egui::accesskit::{Action, ActionData};
+use egui::{EventFilter, Key, Modifiers, Pos2, Sense, Stroke, vec2};
 use soundcraft_engine::file_access;
 use soundcraft_engine::io::{WorkspaceAudioInspection, WorkspaceFileVersion, inspect_cached_workspace_waveform, inspect_workspace_audio};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,7 @@ pub(super) struct Inspector {
     report: Option<WorkspaceAudioInspection>,
     error: Option<String>,
     analyzed_tempo: bool,
+    start_seconds: f64,
     queued: Option<bool>,
     worker: Option<Worker>,
 }
@@ -41,17 +43,22 @@ impl Inspector {
         self.report = None;
         self.error = None;
         self.analyzed_tempo = false;
+        self.start_seconds = 0.0;
         self.queued = None;
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, path: &Path, cache: Option<&Path>) {
+    pub(super) fn start_seconds(&self) -> f64 {
+        self.start_seconds
+    }
+
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, path: &Path, cache: Option<&Path>) -> bool {
         let version = match WorkspaceFileVersion::read(path) {
             Ok(version) => version,
             Err(error) => {
                 self.clear();
                 self.finish();
                 ui.label(error_text(&error.to_string()));
-                return;
+                return false;
             }
         };
         if !self.selected.as_ref().is_some_and(|(selected, current)| selected == path && *current == version) {
@@ -60,9 +67,7 @@ impl Inspector {
             self.queued = Some(false);
         }
         self.poll(ui.ctx(), cache);
-        if let Some(report) = &self.report {
-            draw_waveform(ui, report);
-        }
+        let audition = self.report.as_ref().is_some_and(|report| draw_waveform(ui, report, &mut self.start_seconds));
         let running = self.worker.as_ref().filter(|worker| !worker.canceled.load(Ordering::Relaxed));
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(running.is_none() && self.queued.is_none(), egui::Button::new(text("Analyze Source Tempo"))).clicked() {
@@ -94,6 +99,7 @@ impl Inspector {
             let status = ui.label(text("Not enough regular transients to estimate a source tempo."));
             announce(ui, status.id);
         }
+        audition
     }
 
     fn poll(&mut self, ctx: &egui::Context, cache: Option<&Path>) {
@@ -160,10 +166,13 @@ fn announce(ui: &egui::Ui, id: egui::Id) {
     ui.ctx().accesskit_node_builder(id, |node| node.set_live(egui::accesskit::Live::Polite));
 }
 
-fn draw_waveform(ui: &mut egui::Ui, report: &WorkspaceAudioInspection) {
+fn draw_waveform(ui: &mut egui::Ui, report: &WorkspaceAudioInspection, start: &mut f64) -> bool {
     ui.label(text("Waveform preview"));
     let size = vec2(ui.available_width(), ui.spacing().interact_size.y * 2.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let last = report.preview_frames.saturating_sub(1) as f64 / f64::from(report.sample_rate);
+    let step = (last / 100.0).max(1.0 / f64::from(report.sample_rate));
+    *start = waveform_start(ui, &response, *start, last, step);
     let color = ui.visuals().strong_text_color();
     let stroke = Stroke::new(1.0, color);
     let painter = ui.painter_at(rect);
@@ -171,6 +180,11 @@ fn draw_waveform(ui: &mut egui::Ui, report: &WorkspaceAudioInspection) {
         let x = rect.left() + (column as f32 + 0.5) / report.waveform.len() as f32 * rect.width();
         let y = |value| rect.center().y - value * rect.height() * 0.5;
         painter.line_segment([Pos2::new(x, y(high)), Pos2::new(x, y(low))], stroke);
+    }
+    let cursor = rect.left() + if last > 0.0 { (*start / last) as f32 * rect.width() } else { 0.0 };
+    painter.vline(cursor, rect.y_range(), ui.visuals().selection.stroke);
+    if response.has_focus() {
+        painter.rect_stroke(rect, 0.0, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
     }
     let duration = match (report.bpm, report.duration_beats(), report.duration_seconds()) {
         (Some(bpm), Some(beats), _) => {
@@ -180,16 +194,58 @@ fn draw_waveform(ui: &mut egui::Ui, report: &WorkspaceAudioInspection) {
         (_, _, Some(seconds)) => crate::localized_format!("Duration: {seconds:.2} s", seconds = seconds),
         _ => text("Source duration is unavailable.").to_owned(),
     };
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), *start, text("Waveform preview")));
     ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::Canvas);
-        node.set_label(text("Waveform preview"));
         node.set_description(&duration);
         node.set_bounds(egui::accesskit::Rect { x0: rect.min.x.into(), y0: rect.min.y.into(), x1: rect.max.x.into(), y1: rect.max.y.into() });
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(last);
+        node.set_numeric_value_step(step);
+        node.add_action(Action::SetValue);
+        if *start < last {
+            node.add_action(Action::Increment);
+        }
+        if *start > 0.0 {
+            node.add_action(Action::Decrement);
+        }
     });
+    let audition = response.clicked();
+    response.on_hover_text(text("Click the waveform to audition there. Arrow keys move the start, and Enter auditions it."));
     let caption = ui.label(duration);
     announce(ui, caption.id);
     if report.source_frames.is_none_or(|frames| frames > report.preview_frames as u64) {
         let seconds = report.preview_frames as f64 / f64::from(report.sample_rate);
         ui.small(crate::localized_format!("Showing the first {seconds:.2} s of audio.", seconds = seconds));
     }
+    audition
+}
+
+fn waveform_start(ui: &egui::Ui, response: &egui::Response, start: f64, last: f64, step: f64) -> f64 {
+    let filter = EventFilter { horizontal_arrows: true, ..Default::default() };
+    if response.clicked_by(egui::PointerButton::Primary)
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        ui.memory_mut(|memory| memory.request_focus_with_filter(response.id, filter));
+        return f64::from(egui::remap_clamp(at.x, response.rect.x_range(), 0.0..=1.0)) * last;
+    }
+    let focused = response.has_focus();
+    if focused {
+        ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, filter));
+    }
+    ui.input_mut(|input| {
+        if let Some(value) = input.accesskit_action_requests(response.id, Action::SetValue).find_map(|request| match request.data {
+            Some(ActionData::NumericValue(value)) if value.is_finite() => Some(value),
+            _ => None,
+        }) {
+            return value.clamp(0.0, last);
+        }
+        let mut steps = input.num_accesskit_action_requests(response.id, Action::Increment) as f64
+            - input.num_accesskit_action_requests(response.id, Action::Decrement) as f64;
+        if focused {
+            let right = i32::from(input.consume_key(Modifiers::NONE, Key::ArrowRight));
+            let left = i32::from(input.consume_key(Modifiers::NONE, Key::ArrowLeft));
+            steps += f64::from(right - left);
+        }
+        (start + steps * step).clamp(0.0, last)
+    })
 }
