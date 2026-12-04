@@ -76,6 +76,30 @@ impl ReduceVisualEffects {
     }
 }
 
+/// How the audio insert chooser groups the same installed effect catalog.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginMenuOrganization {
+    #[default]
+    Format,
+    Category,
+    Manufacturer,
+    CategoryAndManufacturer,
+}
+
+impl PluginMenuOrganization {
+    const ALL: [Self; 4] = [Self::Format, Self::Category, Self::Manufacturer, Self::CategoryAndManufacturer];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Format => "Format",
+            Self::Category => "Category",
+            Self::Manufacturer => "Manufacturer",
+            Self::CategoryAndManufacturer => "Category & Manufacturer",
+        }
+    }
+}
+
 /// Unit used to display and enter delay compensation without changing sample-based storage.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -346,6 +370,7 @@ struct PreferencesDraft {
     english_automatic_names: bool,
     edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
+    plugin_menu_organization: PluginMenuOrganization,
     default_eq: Option<&'static str>,
     default_dynamics: Option<&'static str>,
     absolute_group_pan: bool,
@@ -393,6 +418,7 @@ struct PreferencesDraft {
     english_automatic_names_edited: bool,
     edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
+    plugin_menu_organization_edited: bool,
     default_eq_edited: bool,
     default_dynamics_edited: bool,
     absolute_group_pan_edited: bool,
@@ -451,6 +477,7 @@ impl PreferencesDraft {
             english_automatic_names: app.ui.english_automatic_names,
             edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
+            plugin_menu_organization: app.ui.plugin_menu_organization,
             default_eq: default_effect(app.ui.default_eq.as_deref(), soundcraft_dsp::Category::Eq).map(|effect| effect.id),
             default_dynamics: default_effect(app.ui.default_dynamics.as_deref(), soundcraft_dsp::Category::Dynamics).map(|effect| effect.id),
             absolute_group_pan: app.ui.absolute_group_pan,
@@ -498,6 +525,7 @@ impl PreferencesDraft {
             english_automatic_names_edited: false,
             edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
+            plugin_menu_organization_edited: false,
             default_eq_edited: false,
             default_dynamics_edited: false,
             absolute_group_pan_edited: false,
@@ -616,6 +644,9 @@ impl PreferencesDraft {
         if !self.absolute_group_pan_edited {
             self.absolute_group_pan = live.absolute_group_pan;
         }
+        if !self.plugin_menu_organization_edited {
+            self.plugin_menu_organization = live.plugin_menu_organization;
+        }
         if !self.default_eq_edited {
             self.default_eq = default_effect(live.default_eq.as_deref(), soundcraft_dsp::Category::Eq).map(|effect| effect.id);
         }
@@ -726,6 +757,7 @@ impl PreferencesDraft {
         self.absolute_group_pan_edited |= self.absolute_group_pan != before.absolute_group_pan;
         self.delay_time_mode_edited |= self.delay_time_mode != before.delay_time_mode;
         self.sends_default_edited |= self.sends_default != before.sends_default;
+        self.plugin_menu_organization_edited |= self.plugin_menu_organization != before.plugin_menu_organization;
         self.default_eq_edited |= self.default_eq != before.default_eq;
         self.default_dynamics_edited |= self.default_dynamics != before.default_dynamics;
         self.last_zoom_scale_edited |= self.zoom_toggle.last_scale != before.zoom_toggle.last_scale;
@@ -823,6 +855,7 @@ enum Control {
     ConvertImportedWavToBwf,
     EditFollowsClipList,
     SendsDefault,
+    PluginMenuOrganization,
     DefaultEq,
     DefaultDynamics,
     AbsoluteGroupPan,
@@ -866,6 +899,7 @@ impl Control {
             | Self::ChoiceOptions(label, _, _)
             | Self::Value(label, _)
             | Self::Radios(label, _) => label,
+            Self::PluginMenuOrganization => "Organize Plugin Menus By",
             Self::DefaultEq => "Default EQ",
             Self::DefaultDynamics => "Default Dynamics",
             Self::Theme => "UI Theme",
@@ -938,6 +972,10 @@ impl Control {
                 let modes = ReduceVisualEffects::ALL.map(|mode| both(mode.label())).join(" ");
                 format!("{} {modes}", both(self.label()))
             }
+            Self::PluginMenuOrganization => {
+                let modes = PluginMenuOrganization::ALL.map(|mode| both(mode.label())).join(" ");
+                format!("{} {modes}", both(self.label()))
+            }
             Self::SendsDefault => {
                 let levels = SendsDefault::ALL.map(|level| both(level.label())).join(" ");
                 format!("{} {levels}", both(self.label()))
@@ -991,7 +1029,7 @@ const DISPLAY: &[Section] = &[
             Control::FunctionTooltips,
             Control::DetailedTooltips,
             Control::EditLength,
-            Control::Choice("Organize Plugin Menus By", "Category & Manufacturer"),
+            Control::PluginMenuOrganization,
             Control::Choice("Organize Track I/O Menus By", "Type"),
             Control::Check("Auto-Switch Input Language"),
             Control::Choice("Language", "English"),
@@ -1607,6 +1645,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run(
                 "ui.set",
                 json!({
+                    "plugin_menu_organization": draft.plugin_menu_organization,
                     "default_eq": draft.default_eq,
                     "default_dynamics": draft.default_dynamics,
                     "after_write": draft.after_write,
@@ -1893,6 +1932,15 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                     ui.selectable_value(&mut draft.delay_time_mode, mode, label(mode.label()));
                 }
             });
+        }
+        Control::PluginMenuOrganization => {
+            egui::ComboBox::new(id, label(control.label()))
+                .selected_text(label(draft.plugin_menu_organization.label()))
+                .show_ui(ui, |ui| {
+                    for mode in PluginMenuOrganization::ALL {
+                        ui.selectable_value(&mut draft.plugin_menu_organization, mode, label(mode.label()));
+                    }
+                });
         }
         Control::DefaultEq => effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Eq, &mut draft.default_eq),
         Control::DefaultDynamics => {
@@ -2285,6 +2333,23 @@ mod tests {
             },
             app,
         )
+    }
+
+    #[test]
+    fn plugin_menu_grouping_is_committed_as_a_desktop_preference() {
+        let mut h = preferences_harness(egui::vec2(1_400.0, 1_050.0));
+        h.state_mut().preferences.search = "Organize Plugin Menus By".into();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Organize Plugin Menus By").click();
+        h.run_steps(2);
+        h.get_by_label("Category & Manufacturer").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.plugin_menu_organization, PluginMenuOrganization::Format);
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert!(h.state_mut().take_recent_changed());
+        let reopened: crate::UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+        assert_eq!(reopened.plugin_menu_organization, PluginMenuOrganization::CategoryAndManufacturer);
     }
 
     #[test]

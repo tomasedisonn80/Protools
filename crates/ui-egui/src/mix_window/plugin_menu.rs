@@ -1,4 +1,7 @@
 use super::{Color32, Rect, SoundApp, TrackId, Ui, json, pos2, vec2};
+use crate::preferences::PluginMenuOrganization;
+
+mod organization;
 
 /// An insert's menu: a search field that takes typing at once, then (until something is typed)
 /// Bypass and removal and the plugins by category and format.
@@ -77,6 +80,12 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
     }
     if let Some(plugin) = favorites_menu(app, ui, false) {
         pick_insert(app, ui, id, slot, &plugin);
+        return;
+    }
+    if app.ui.plugin_menu_organization != PluginMenuOrganization::Format {
+        if let Some(plugin) = organization::insert_catalog_menu(app, ui) {
+            pick_insert(app, ui, id, slot, &plugin);
+        }
         return;
     }
     let mut cats: Vec<soundcraft_dsp::Category> = Vec::new();
