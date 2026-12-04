@@ -298,11 +298,7 @@ fn commit_render(
         }
     }
     if copy_groups {
-        for group in &mut s.groups {
-            if let Some(index) = group.members.iter().position(|member| *member == t) {
-                group.members.insert(index + 1, nt);
-            }
-        }
+        copy_commit_group_memberships(s, t, nt);
     }
     if let Some(ntr) = s.track_mut(nt) {
         ntr.ticks_timebase = ticks_timebase;
@@ -341,6 +337,14 @@ fn validate_commit_audio(audio: &[Vec<f32>], format: ChannelFormat, range: Range
         return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
     }
     Ok(())
+}
+
+fn copy_commit_group_memberships(session: &mut Session, source: TrackId, committed: TrackId) {
+    for group in &mut session.groups {
+        if let Some(index) = group.members.iter().position(|member| *member == source) {
+            group.members.insert(index + 1, committed);
+        }
+    }
 }
 
 fn carry_unrendered_routing(s: &mut Session, source: TrackId, committed: TrackId, source_kind: TrackKind, baked: bool) {
