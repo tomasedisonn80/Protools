@@ -5,7 +5,7 @@ pub const LFO_DIVISIONS: &[&str] = &["1/1", "1/2", "1/4", "1/8", "1/8 triplet", 
 pub const LFO_RESTART: &[&str] = &["Free Running", "Per Note"];
 
 /// A cycle's duration in quarter notes for each musical subdivision offered in the editor.
-const QUARTERS: [f64; 7] = [4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0];
+pub(super) const QUARTERS: [f64; 7] = [4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0];
 
 pub(super) struct ModLfo {
     clock: Lfo,

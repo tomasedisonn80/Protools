@@ -175,3 +175,69 @@ fn synth_lfo_pitch_follows_host_subdivision_and_restarts_at_authored_note_phase(
         assert!(frequency(&free[7_150..7_950]) < 245.0);
     }
 }
+
+#[test]
+fn synth_arpeggiator_follows_played_order_gate_and_release_at_host_tempo() {
+    let (mut harness, track) = synth();
+    for (param, value) in [("cutoff", 16000.0), ("amp_release", 1.0)] {
+        harness.state_mut().engine.execute("mix.instrument_param", &json!({"track":track,"param":param,"value":value})).unwrap();
+    }
+    harness.state_mut().engine.execute("event.tempo", &json!({"at":0,"bpm":120})).unwrap();
+    harness.run_steps(2);
+    harness.get_by_label("Arpeggiator").click();
+    harness.run_steps(2);
+    choose(&mut harness, "Arpeggiator Order", "As Played");
+    choose(&mut harness, "Arpeggiator Subdivision", "1/16");
+    harness.get_by_role_and_label(Role::SpinButton, "Arpeggiator Gate (%)").set_value_accesskit(25.0);
+    harness.run_steps(2);
+
+    let render = |session: &Session, block: usize| {
+        let mut mix = MixEngine::new(session.sample_rate.hz() as f32, block);
+        let mut output = vec![vec![0.0; block]; 2];
+        let mut pcm = Vec::new();
+        let events = [(197, 0x90, 67), (197, 0x90, 60), (197, 0x90, 64), (19_100, 0x80, 67), (19_100, 0x80, 60), (19_100, 0x80, 64)];
+        let mut position = 0;
+        while position < 28_000 {
+            let count = block.min(28_000 - position);
+            for (frame, status, note) in events {
+                if (position..position + count).contains(&frame) {
+                    mix.midi.push(LiveMidi { offset: (frame - position) as u32, port: 0, status, data1: note, data2: 127 });
+                }
+            }
+            mix.render(session, position as i64, count, &mut output);
+            mix.midi.clear();
+            pcm.extend_from_slice(&output[0][..count]);
+            position += count;
+        }
+        pcm
+    };
+    let ordinary = render(harness.state().engine.session(), 127);
+    // Disabled arpeggiation plays all three held notes together in the would-be gate gap.
+    let held = &ordinary[2_000..5_500];
+    for expected in [261.63, 329.63, 392.0] {
+        let (sin, cos) = held.iter().enumerate().fold((0.0, 0.0), |(sin, cos), (frame, &sample)| {
+            let (s, c) = (std::f32::consts::TAU * expected * frame as f32 / 48_000.0).sin_cos();
+            (sin + s * sample, cos + c * sample)
+        });
+        assert!(sin.hypot(cos) / held.len() as f32 > 0.03);
+    }
+
+    harness.get_by_role_and_label(Role::CheckBox, "Enable Arpeggiator").click();
+    harness.run_steps(2);
+    for block in [127, 997] {
+        let arp = render(harness.state().engine.session(), block);
+        assert!(arp[..197].iter().all(|&value| value == 0.0));
+        // At 120 BPM a sixteenth note is 6,000 frames. The 25% gate ends 1,500 frames later.
+        for (step, expected) in [392.0, 261.63, 329.63, 392.0].into_iter().enumerate() {
+            let start = 197 + step * 6_000;
+            assert!((frequency(&arp[start + 150..start + 850]) - expected).abs() < 2.0);
+            if step < 3 {
+                let gate_end = start + 1_500;
+                assert!(rms(&arp[gate_end - 180..gate_end]) > 0.04);
+                assert!(rms(&arp[gate_end + 120..start + 5_500]) < 0.000_01);
+            }
+        }
+        assert!(rms(&arp[18_800..19_100]) > 0.04);
+        assert!(rms(&arp[19_250..]) < 0.000_01);
+    }
+}

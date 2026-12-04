@@ -126,6 +126,7 @@ pub(super) fn plugin_windows(app: &mut SoundApp, ctx: &egui::Context) {
                 let synth = instrument && ins.plugin == super::synth_modulation::INSTRUMENT;
                 if synth {
                     super::synth_modulation::draw(app, ui, tid, &ins);
+                    super::synth_modulation::draw_arpeggiator(app, ui, tid, &ins);
                 }
                 if instrument && ins.plugin == crate::sampler_window::SAMPLER {
                     crate::sampler_window::sample_strip(app, ui, tid, &ins);

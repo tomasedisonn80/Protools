@@ -2,11 +2,13 @@
 //! filter (TPT form) with its own ADSR, amp ADSR, optional glide.
 
 use crate::osc::{Osc, Waveform};
-use crate::params::{Params, choice, lin, log, param_plumbing};
+use crate::params::{Params, choice, lin, log, param_plumbing, toggle};
 use crate::util::{Lfo, Smoother, frames_in, ms_to_samples, note_hz, sane_channels, sane_sr, sort_events};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Transport, Unit, db_to_gain};
 
+mod arpeggiator;
 mod mod_lfo;
+pub use arpeggiator::ARP_ORDERS;
 mod mod_matrix;
 pub use mod_lfo::{LFO_DIVISIONS, LFO_MODES, LFO_RESTART};
 pub use mod_matrix::{MOD_DESTINATIONS, MOD_SLOTS, MOD_SOURCES};
@@ -127,8 +129,12 @@ const LFO_MODE: usize = LFO_RATE + 1;
 const LFO_DIVISION: usize = LFO_RATE + 2;
 const LFO_RESTART_MODE: usize = LFO_RATE + 3;
 const LFO_PHASE: usize = LFO_RATE + 4;
+const ARP_ENABLE: usize = LFO_PHASE + 1;
+const ARP_ORDER: usize = LFO_PHASE + 2;
+const ARP_DIVISION: usize = LFO_PHASE + 3;
+const ARP_GATE: usize = LFO_PHASE + 4;
 
-static SYNTH_PARAMS: [ParamInfo; LFO_PHASE + 1] = [
+static SYNTH_PARAMS: [ParamInfo; ARP_GATE + 1] = [
     choice("osc1_wave", "Osc 1", WAVES, 0),
     choice("osc2_wave", "Osc 2", WAVES, 0),
     lin("osc2_semitones", "Osc 2 Pitch", -24.0, 24.0, 0.0, Unit::Semitones),
@@ -166,6 +172,10 @@ static SYNTH_PARAMS: [ParamInfo; LFO_PHASE + 1] = [
     choice("lfo_division", "LFO Subdivision", LFO_DIVISIONS, 2),
     choice("lfo_restart", "LFO Restart", LFO_RESTART, 0),
     lin("lfo_phase", "LFO Start Phase", 0.0, 360.0, 0.0, Unit::None),
+    toggle("arp_enable", "Enable Arpeggiator", false),
+    choice("arp_order", "Arpeggiator Order", ARP_ORDERS, 0),
+    choice("arp_division", "Arpeggiator Subdivision", LFO_DIVISIONS, 3),
+    lin("arp_gate", "Arpeggiator Gate", 1.0, 100.0, 50.0, Unit::Percent),
 ];
 
 pub static SYNTH_INFO: PluginInfo = PluginInfo {
@@ -368,6 +378,7 @@ pub struct SubtractiveSynth {
     bend: f32,
     expression: [Expression; 16],
     matrix: mod_matrix::Matrix,
+    arp: arpeggiator::Arpeggiator,
     mod_lfo: mod_lfo::ModLfo,
 }
 
@@ -400,6 +411,7 @@ impl SubtractiveSynth {
             bend: 1.0,
             expression: Default::default(),
             matrix: mod_matrix::Matrix::default(),
+            arp: arpeggiator::Arpeggiator::new(),
             mod_lfo: mod_lfo::ModLfo::new(),
         };
         s.update();
@@ -418,6 +430,9 @@ impl SubtractiveSynth {
         self.matrix.update(&self.p, MOD_FIRST);
         let division = (self.p.choice(LFO_MODE) == 1).then(|| self.p.choice(LFO_DIVISION));
         self.mod_lfo.configure(v(LFO_RATE), division, self.p.choice(LFO_RESTART_MODE) == 1, v(LFO_PHASE), sr);
+        if self.arp.configure(self.p.on(ARP_ENABLE), self.p.choice(ARP_ORDER), self.p.choice(ARP_DIVISION), v(ARP_GATE), sr) {
+            self.release_channel(0);
+        }
     }
 
     fn start_note(&mut self, channel: u8, note: u8, vel: u8) {
@@ -485,6 +500,41 @@ impl SubtractiveSynth {
         }
     }
 
+    fn receive_note(&mut self, channel: u8, note: u8, velocity: u8) {
+        if self.arp.enabled {
+            self.arp.receive(channel, note.min(127), velocity.min(127));
+        } else if velocity == 0 {
+            self.stop_note(channel, note);
+        } else {
+            self.start_note(channel, note, velocity);
+        }
+    }
+
+    fn release_channel(&mut self, channel: u8) {
+        self.arp.release_channel(channel);
+        for voice in self.voices.iter_mut().filter(|voice| channel == 0 || voice.channel == channel) {
+            voice.held = false;
+            voice.sustained = false;
+            voice.amp.gate_off();
+            voice.filt.gate_off();
+        }
+    }
+
+    fn play_arpeggio(&mut self) {
+        let step = self.arp.advance();
+        if let Some(key) = step.off {
+            for voice in self.voices.iter_mut().filter(|voice| voice.held && voice.channel == key.channel && voice.note == key.note) {
+                // The generated gate is independent of the player’s sustain pedal.
+                voice.held = false;
+                voice.amp.gate_off();
+                voice.filt.gate_off();
+            }
+        }
+        if let Some(key) = step.on {
+            self.start_note(key.channel, key.note, key.velocity);
+        }
+    }
+
     fn sustaining(&self, channel: u8) -> bool {
         self.sustain || self.expression[0].sustain || self.expression[usize::from(channel)].sustain
     }
@@ -511,21 +561,14 @@ impl SubtractiveSynth {
         let channel = status & 0x0F;
         let expression = &mut self.expression[usize::from(channel)];
         match (status & 0xF0, d1) {
-            (0x80, _) => self.stop_note(channel, d1),
-            (0x90, _) => self.start_note(channel, d1, d2),
+            (0x80, _) => self.receive_note(channel, d1, 0),
+            (0x90, _) => self.receive_note(channel, d1, d2),
             (0xB0, 64) => {
                 expression.sustain = d2 >= 64;
                 self.release_sustained();
             }
             (0xB0, 74) => expression.timbre = 2f32.powf((f32::from(d2) - 64.0) / 32.0),
-            (0xB0, 120 | 123) => {
-                for v in self.voices.iter_mut().filter(|voice| channel == 0 || voice.channel == channel) {
-                    v.held = false;
-                    v.sustained = false;
-                    v.amp.gate_off();
-                    v.filt.gate_off();
-                }
-            }
+            (0xB0, 120 | 123) => self.release_channel(channel),
             (0xB0, 121) => {
                 *expression = Expression::default();
                 self.release_sustained();
@@ -542,17 +585,10 @@ impl SubtractiveSynth {
 
     fn apply(&mut self, kind: EventKind) {
         match kind {
-            EventKind::On(n, v) => self.start_note(0, n, v),
+            EventKind::On(n, v) => self.receive_note(0, n, v),
             EventKind::DrumHit(..) => {}
-            EventKind::Off(n) => self.stop_note(0, n),
-            EventKind::AllOff => {
-                for v in &mut self.voices {
-                    v.held = false;
-                    v.sustained = false;
-                    v.amp.gate_off();
-                    v.filt.gate_off();
-                }
-            }
+            EventKind::Off(n) => self.receive_note(0, n, 0),
+            EventKind::AllOff => self.release_channel(0),
             EventKind::Sustain(on) => self.set_sustain(on),
             EventKind::Bend(ratio) => self.bend = ratio,
             EventKind::Expression(message) => self.apply_expression(message),
@@ -632,10 +668,14 @@ impl Plugin for SubtractiveSynth {
         self.bend = 1.0;
         self.expression = Default::default();
         self.mod_lfo.reset();
+        self.arp.reset();
     }
 
     fn set_transport(&mut self, transport: &Transport) {
         self.mod_lfo.transport(transport, self.sr);
+        if self.arp.enabled {
+            self.arp.transport(transport, self.sr);
+        }
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
@@ -660,6 +700,9 @@ impl Plugin for SubtractiveSynth {
                 let kind = e.kind;
                 self.apply(kind);
                 next += 1;
+            }
+            if self.arp.enabled {
+                self.play_arpeggio();
             }
             let y = self.render_sample(filter_type) * self.level.next();
             for b in io.iter_mut().take(ch) {

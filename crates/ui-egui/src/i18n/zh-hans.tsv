@@ -2784,3 +2784,9 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Move {column} right	向右移动 {column}
 	Timecode freewheel	时间码续行
 	Presets	预设
+	Arpeggiator	琶音器
+	Enable Arpeggiator	启用琶音器
+	Arpeggiator Order	琶音顺序
+	Arpeggiator Subdivision	琶音节拍细分
+	Arpeggiator Gate (%)	琶音门限时长 (%)
+	As Played	按演奏顺序

@@ -1,14 +1,14 @@
 use crate::{SoundApp, localization::text};
 use egui::{Role, Ui, WidgetInfo};
 use serde_json::json;
-use soundcraft_dsp::plugins::synth::{LFO_DIVISIONS, LFO_MODES, LFO_RESTART, MOD_DESTINATIONS, MOD_SLOTS, MOD_SOURCES, SYNTH_INFO};
+use soundcraft_dsp::plugins::synth::{ARP_ORDERS, LFO_DIVISIONS, LFO_MODES, LFO_RESTART, MOD_DESTINATIONS, MOD_SLOTS, MOD_SOURCES, SYNTH_INFO};
 use soundcraft_model::{Insert, TrackId};
 
 pub(super) const INSTRUMENT: &str = "subtractive_synth";
 const COMMAND: &str = "mix.instrument_param";
 
 pub(super) fn owns(parameter: &str) -> bool {
-    parameter.starts_with("lfo_") || MOD_SLOTS.iter().flatten().any(|&id| id == parameter)
+    parameter.starts_with("lfo_") || parameter.starts_with("arp_") || MOD_SLOTS.iter().flatten().any(|&id| id == parameter)
 }
 
 pub(super) fn draw(app: &mut SoundApp, ui: &mut Ui, track: TrackId, insert: &Insert) {
@@ -33,6 +33,28 @@ pub(super) fn draw(app: &mut SoundApp, ui: &mut Ui, track: TrackId, insert: &Ins
                 }
             });
         }
+    });
+}
+
+pub(super) fn draw_arpeggiator(app: &mut SoundApp, ui: &mut Ui, track: TrackId, insert: &Insert) {
+    egui::CollapsingHeader::new(text("Arpeggiator")).show(ui, |ui| {
+        let mut enabled = parameter(insert, "arp_enable") >= 0.5;
+        if ui.checkbox(&mut enabled, text("Enable Arpeggiator")).changed() {
+            let _ = app.run(COMMAND, json!({"track":track,"param":"arp_enable","value":u8::from(enabled)}));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if let Some(value) = choice(ui, insert, "arp_order", text("Arpeggiator Order"), ARP_ORDERS) {
+                let _ = app.run(COMMAND, json!({"track":track,"param":"arp_order","value":value}));
+            }
+            if let Some(value) = choice(ui, insert, "arp_division", text("Arpeggiator Subdivision"), LFO_DIVISIONS) {
+                let _ = app.run(COMMAND, json!({"track":track,"param":"arp_division","value":value}));
+            }
+            let label = ui.label(text("Arpeggiator Gate (%)"));
+            let mut gate = parameter(insert, "arp_gate");
+            if ui.add(egui::DragValue::new(&mut gate).range(1.0..=100.0)).labelled_by(label.id).changed() {
+                let _ = app.run(COMMAND, json!({"track":track,"param":"arp_gate","value":gate}));
+            }
+        });
     });
 }
 
