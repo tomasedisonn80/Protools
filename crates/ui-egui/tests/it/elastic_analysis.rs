@@ -126,20 +126,26 @@ fn dragging_an_analysis_event_changes_one_source_position_and_undo_restores_it()
 }
 
 fn drag_event(h: &mut Harness<SoundApp>, from: Samples, to: Samples) {
+    drag_with_modifiers(h, from, to, Modifiers::NONE);
+}
+
+fn drag_with_modifiers(h: &mut Harness<SoundApp>, from: Samples, to: Samples, modifiers: Modifiers) {
+    h.input_mut().modifiers = modifiers;
     let before = h.state().engine.session_arc();
     let from = point(h, from);
     let to = point(h, to);
     h.event(Event::PointerMoved(from));
     h.step();
-    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton { pos: from, button: PointerButton::Primary, pressed: true, modifiers });
     h.step();
     h.event(Event::PointerMoved(from.lerp(to, 0.5)));
     h.step();
     h.event(Event::PointerMoved(to));
     h.step();
     assert_eq!(h.state().engine.session(), before.as_ref());
-    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    h.event(Event::PointerButton { pos: to, button: PointerButton::Primary, pressed: false, modifiers });
     h.run_steps(3);
+    h.input_mut().modifiers = Modifiers::NONE;
 }
 
 #[test]
@@ -184,6 +190,27 @@ fn an_analysis_event_can_be_promoted_and_dragged_as_a_warp_anchor() {
     assert_eq!((after[1].source, after[1].at), (detected[1].source, detected[1].at));
     assert!(h.state_mut().engine.undo());
     assert_eq!(h.state().engine.session(), promoted.as_ref());
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session(), before.as_ref());
+}
+
+#[test]
+fn alt_dragging_an_event_warps_only_the_selected_time_range() {
+    let (mut h, clip) = harness();
+    menu(&mut h, 7500, "Analyze Elastic Events");
+    let track = h.state().engine.session().find_clip(clip.id).unwrap().0;
+    h.state_mut().run("edit.tool", json!({"tool":"grabber"})).unwrap();
+    h.state_mut().run("edit.select", json!({"track":track,"start":3500,"end":10_000})).unwrap();
+    h.run_steps(2);
+    let before = h.state().engine.session_arc();
+    let detected = elastic_events(&before, &clip).unwrap();
+    drag_with_modifiers(&mut h, detected[0].at, 7500, Modifiers::ALT);
+    let s = h.state().engine.session();
+    let current = s.find_clip(clip.id).unwrap().1;
+    let map = soundcraft_engine::cmd::warp_map(s, current).unwrap();
+    assert_eq!(map.anchors.iter().map(|pin| pin.target).collect::<Vec<_>>(), [3500, 7500, 10_000]);
+    assert_eq!(elastic_events(s, current).unwrap()[1].at, detected[1].at);
+    assert_eq!(s.edit.selection, before.edit.selection);
     assert!(h.state_mut().engine.undo());
     assert_eq!(h.state().engine.session(), before.as_ref());
 }

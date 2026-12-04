@@ -266,6 +266,15 @@ pub fn specs() -> Vec<CommandSpec> {
             super::clip_warp::analysis::promote
         ),
         cmd!(
+            "clip.warp_selection",
+            "Warp Within Selection",
+            [],
+            None,
+            "{clip?, source: original clip-relative event sample, target: position inside the time selection}",
+            has_selection,
+            super::clip_warp::interior::range
+        ),
+        cmd!(
             "clip.warp_interior",
             "Move Warp Anchor",
             [],

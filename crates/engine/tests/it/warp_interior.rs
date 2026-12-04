@@ -111,3 +111,47 @@ fn promoting_one_source_event_keeps_analysis_markers_separate_when_the_anchor_is
     assert!(e.undo());
     assert_eq!(e.session(), before.as_ref());
 }
+
+#[test]
+fn selected_range_warp_pins_its_implicit_boundaries_and_preserves_pcm_outside() {
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Range warp"));
+    let mut pcm = vec![0.0; 10_000];
+    for (sample, peak) in [(500, 0.3), (1900, 0.4), (3300, 0.9), (4700, 0.6), (7000, 0.2)] {
+        pcm[sample] = peak;
+    }
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![pcm] };
+    let source = io::add_source(&mut s, "Range Warp impulses", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Range Warp", source, 0, 1000, 8000);
+    let id = clip.id;
+    place_clip(&mut s, track, clip.clone());
+    let mut e = Engine::new(s);
+    e.execute("clip.warp_anchors", &json!({"clip":id,"anchors":[3300]})).unwrap();
+    e.execute("edit.select", &json!({"track":track,"start":2400,"end":7200})).unwrap();
+    let before = e.session_arc();
+    let read = |s: &Session| soundcraft_mix::render_clips(s, track, clip.range()).remove(0);
+    let original = read(&before);
+    assert!(e.execute("clip.warp_selection", &json!({"clip":id,"source":3300,"target":7200})).is_err());
+    assert_eq!(e.session(), before.as_ref());
+
+    e.execute("clip.warp_selection", &json!({"clip":id,"source":3300,"target":5000})).unwrap();
+    let s = e.session();
+    let current = s.find_clip(id).unwrap().1;
+    let map = warp_map(s, current).unwrap();
+    assert_eq!(map.anchors.iter().map(|pin| (pin.source, pin.target)).collect::<Vec<_>>(), [(1400, 2400), (3300, 5000), (6200, 7200)]);
+    assert_eq!(current.range(), clip.range());
+    assert_eq!(s.edit.selection, before.edit.selection);
+    let changed = read(s);
+    assert_eq!(&changed[..=1400], &original[..=1400]);
+    assert_eq!(&changed[6200..], &original[6200..]);
+    assert_eq!(changed[4000], 0.9);
+    assert_eq!(changed[3300], 0.0);
+    let (bytes, _) = io::session_bundle(s).unwrap();
+    let mut reopened = Engine::default();
+    io::open_session_bytes(&mut reopened, "Bounded Warp", &bytes).unwrap();
+    let reopened_clip = reopened.session().find_clip(id).unwrap().1;
+    assert_eq!(warp_map(reopened.session(), reopened_clip).unwrap().anchors[0].target, 2400);
+    assert_eq!(read(reopened.session()), changed);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+}

@@ -22,7 +22,7 @@ fn draw_marker(painter: &egui::Painter, lane: Rect, x: f32, stroke: Stroke, kind
             EditKind::Analysis => {
                 painter.line_segment([pos2(x - 3.0, lane.top() + 3.0), pos2(x + 3.0, lane.top() + 3.0)], stroke);
             }
-            EditKind::Warp => {
+            EditKind::Warp | EditKind::Range => {
                 let top = lane.top() + 2.0;
                 let points = vec![pos2(x, top), pos2(x + 4.0, top + 4.0), pos2(x, top + 8.0), pos2(x - 4.0, top + 4.0)];
                 painter.add(egui::Shape::convex_polygon(points, stroke.color, Stroke::NONE));
@@ -84,6 +84,7 @@ pub(super) fn menu(app: &mut SoundApp, ui: &mut Ui, id: soundcraft_model::ClipId
 enum EditKind {
     Analysis,
     Warp,
+    Range,
 }
 
 #[derive(Clone, Copy)]
@@ -103,16 +104,25 @@ pub(super) fn handle_drag(app: &mut SoundApp, ui: &Ui, response: &egui::Response
         && app.gesture.is_none()
         && matches!(s.edit.tool, Tool::Smart | Tool::Grabber)
         && let Some(pointer) = ui.input(|i| i.pointer.press_origin())
-        && let Some(drag) = drag_target(&s, track, timeline, pointer.x)
+        && let Some(mut drag) = drag_target(&s, track, timeline, pointer.x)
     {
+        if ui.input(|i| i.modifiers.alt)
+            && let Some(source) = range_source(&s, track, drag)
+        {
+            drag.source = source;
+            drag.kind = EditKind::Range;
+        }
         ui.data_mut(|data| data.insert_temp(key, drag));
     }
     let Some(drag) = ui.data(|data| data.get_temp::<EventDrag>(key)) else {
         if matches!(s.edit.tool, Tool::Smart | Tool::Grabber)
             && let Some(pointer) = response.hover_pos()
-            && drag_target(&s, track, timeline, pointer.x).is_some()
+            && let Some(drag) = drag_target(&s, track, timeline, pointer.x)
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            if range_source(&s, track, drag).is_some() {
+                egui::Tooltip::for_widget(response).show(|ui| ui.label(crate::localization::text("Alt-drag to warp within the time selection")));
+            }
             return true;
         }
         return false;
@@ -132,6 +142,7 @@ pub(super) fn handle_drag(app: &mut SoundApp, ui: &Ui, response: &egui::Response
                 let (command, params) = match drag.kind {
                     EditKind::Analysis => ("clip.edit_elastic_event", json!({"clip": drag.clip, "source": drag.source, "at": at})),
                     EditKind::Warp => ("clip.warp_interior", json!({"clip": drag.clip, "source": drag.source, "target": at})),
+                    EditKind::Range => ("clip.warp_selection", json!({"clip": drag.clip, "source": drag.source, "target": at})),
                 };
                 let _ = app.run(command, params);
             }
@@ -140,13 +151,30 @@ pub(super) fn handle_drag(app: &mut SoundApp, ui: &Ui, response: &egui::Response
             let t = Tokens::current();
             let color = match drag.kind {
                 EditKind::Analysis => t.accent,
-                EditKind::Warp => t.meter_yellow,
+                EditKind::Warp | EditKind::Range => t.meter_yellow,
             };
             draw_marker(&painter, lane, x_of(&s, timeline, at), Stroke::new(2.0, color), drag.kind);
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
     }
     true
+}
+
+fn range_source(s: &Session, track: &Track, drag: EventDrag) -> Option<Samples> {
+    let range = s.edit.selection;
+    let clip = track.clips().iter().find(|clip| clip.id == drag.clip)?;
+    if !s.edit.selected_tracks.contains(&track.id)
+        || range.start <= clip.start
+        || range.end >= clip.end()
+        || drag.at <= range.start
+        || drag.at >= range.end
+    {
+        return None;
+    }
+    match drag.kind {
+        EditKind::Analysis => drag.source.checked_sub(warp_map(s, clip).ok()?.source_offset),
+        EditKind::Warp | EditKind::Range => Some(drag.source),
+    }
 }
 
 fn drag_target(s: &Session, track: &Track, timeline: Rect, x: f32) -> Option<EventDrag> {
