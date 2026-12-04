@@ -490,6 +490,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Route as an immersive object or to the bed" => "Rotear como objeto imersivo ou para a camada base",
         "Sample rate" => "Taxa de amostragem",
         "Sample Rate" => "Taxa de amostragem",
+        "Choose a sample rate supported by this format." => "Escolha uma taxa de amostragem compatível com este formato.",
+        "Session rate ({} Hz)" => "Taxa da sessão ({} Hz)",
         "Stereo only" => "Somente estéreo",
         "Sample rate (Hz)" => "Taxa de amostragem (Hz)",
         "Any" => "Qualquer",

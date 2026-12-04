@@ -4,7 +4,7 @@ use super::{
     tracks_param, tracks_required,
 };
 
-use crate::io::{BounceFoldDown, BounceSpan};
+use crate::io::{BounceFoldDown, BounceOutput, BounceSpan};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{BusId, Session, SourceId, TrackId, TrackKind};
@@ -160,7 +160,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames)}", always, bounce),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -614,13 +614,18 @@ fn fold_down_param(p: &Value, id: &str) -> Result<BounceFoldDown> {
 
 fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
     let job = bounce_job(e, p)?;
-    let (path, seconds) = (job.path().to_string_lossy().into_owned(), e.session().sample_rate.seconds(job.range().len()));
+    let path = job.path().to_string_lossy().into_owned();
+    let sample_rate = job.output_sample_rate();
+    let frames = job.output_frames();
+    let seconds = frames as f64 / sample_rate.as_f64();
     let span = job.span();
     let done = job.run()?;
     let mut result = json!({
         "path": path,
         "bytes": done.bytes,
         "seconds": seconds,
+        "sample_rate": sample_rate.hz(),
+        "frames": frames,
         "peak_db": done.peak_db,
         "lufs": done.lufs,
         "true_peak_db": done.true_peak_db,
@@ -651,6 +656,17 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
         let supported = craft_audio::ENCODE_EXTENSIONS.join(", ");
         bad("file.bounce_mix", format!("cannot write `{format_name}` files (supported: {supported})"))
     })?;
+    let rate = match p.get("sample_rate") {
+        None => e.session().sample_rate,
+        Some(value) => value
+            .as_u64()
+            .and_then(|hz| u32::try_from(hz).ok())
+            .and_then(|hz| SampleRate::new(hz).ok())
+            .ok_or_else(|| bad("file.bounce_mix", "`sample_rate` must be an integer from 8000 to 768000 Hz"))?,
+    };
+    if format.sample_rates().is_some_and(|rates| !rates.contains(&rate.hz())) {
+        return Err(bad("file.bounce_mix", format!("{} does not support {} Hz", format.container().name(), rate.hz())));
+    }
     let bit_depth = match p.get("bit_depth").map(|b| b.to_string().trim_matches('"').to_string()).as_deref() {
         Some("16") => craft_audio::BitDepth::Int16,
         Some("32") | Some("32f") => craft_audio::BitDepth::Float32,
@@ -665,7 +681,8 @@ pub fn bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
     };
     let bus = bounce_bus(e, p)?;
     let destination = super::bounce_destination::destination(e, path, format.extension())?;
-    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, span, &opts, bus, normalize, fold);
+    let output = BounceOutput { options: &opts, sample_rate: rate };
+    let start = || crate::io::Bounce::new_with_fold(e.session_arc(), &destination.path, span, output, bus, normalize, fold);
     match destination.project.as_ref() {
         Some((root, folder)) => crate::io::with_project_bounce_folder(root, std::path::Path::new(folder), start),
         None => start(),

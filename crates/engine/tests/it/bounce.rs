@@ -8,6 +8,58 @@ use soundcraft_time::Range;
 use std::path::PathBuf;
 
 #[test]
+fn bounce_changes_delivery_rate_without_changing_duration_pitch_or_timecode() {
+    use serde_json::json;
+    use soundcraft_model::{ChannelFormat, Clip, TrackKind};
+
+    let dir = scratch("bounce-delivery-rate");
+    let mut engine = soundcraft_engine::Engine::default();
+    let session = engine.session_mut();
+    session.timecode_start = 48_000 * 9;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Tone"));
+    let signal: Vec<f32> = (0..48_000).map(|i| (std::f64::consts::TAU * 440.0 * f64::from(i) / 48_000.0).sin() as f32 * 0.5).collect();
+    let source = soundcraft_engine::io::add_source(
+        session,
+        "Generated tone",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![signal] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Tone", source, 0, 101, 48_000);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    let range = Range::new(101, 48_101);
+    let source_mix = soundcraft_mix::render_range(engine.session(), range, 1024);
+    let expected = soundcraft_dsp::offline::resample(&source_mix, 48_000, 44_100);
+    for normalize in [false, true] {
+        let path = dir.join(if normalize { "Normalized.wav" } else { "Mix.wav" });
+        let result = engine
+            .execute(
+                "file.bounce_mix",
+                &json!({"path": path, "sample_rate": 44100, "start": range.start, "end": range.end, "bit_depth": "32f", "normalize": normalize}),
+            )
+            .unwrap();
+        assert_eq!(result["sample_rate"], 44_100);
+        assert_eq!(result["frames"], 44_100);
+        let bytes = std::fs::read(&path).unwrap();
+        let (info, audio) = craft_audio::decode(&bytes, Some("wav")).unwrap();
+        assert_eq!((info.sample_rate, info.frames, audio.frames()), (44_100, 44_100, 44_100));
+        assert_eq!(info.bwf.unwrap().time_reference, 9 * 44_100 + 93);
+        let cycles = audio.channels[0].windows(2).filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0).count();
+        assert!(cycles.abs_diff(440) <= 1, "decoded {cycles} cycles in one second");
+        if normalize {
+            assert!((audio.peak() - soundcraft_dsp::db_to_gain(-0.1)).abs() < 1e-6);
+        } else {
+            assert_eq!(audio.channels, expected);
+        }
+    }
+    assert_eq!(engine.session().sample_rate.hz(), 48_000);
+    let rejected = dir.join("Unsupported.mp3");
+    assert!(engine.execute("file.bounce_mix", &json!({"path": rejected, "sample_rate": 96000})).is_err());
+    assert!(!rejected.exists() && !dir.join("Unsupported.mp3.part").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn float_bounce_preserves_headroom_and_reports_the_written_levels() {
     let mut e = soundcraft_engine::Engine::default();
     let sr = e.session().sample_rate.hz();

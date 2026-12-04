@@ -221,17 +221,21 @@ impl SincTable {
 /// Resamples one channel to exactly `out_len` samples, where output sample `n` is read at input
 /// time `n / ratio`.
 fn resample_channel(x: &[f32], ratio: f64, out_len: usize, table: &SincTable) -> Vec<f32> {
-    let len = x.len() as i64;
+    resample_window(x, 0, ratio, 0, out_len, table)
+}
+
+fn resample_window(x: &[f32], input_start: i64, ratio: f64, output_start: u64, out_len: usize, table: &SincTable) -> Vec<f32> {
+    let input_end = input_start + x.len() as i64;
     let hw = table.half_width;
     (0..out_len)
         .map(|n| {
-            let t = n as f64 / ratio;
-            let lo = (t - hw).ceil().max(0.0) as i64;
-            let hi = ((t + hw).floor() as i64).min(len - 1);
+            let t = (output_start + n as u64) as f64 / ratio;
+            let lo = ((t - hw).ceil() as i64).max(input_start);
+            let hi = ((t + hw).floor() as i64).min(input_end - 1);
             let mut acc = 0.0f32;
             let mut j = lo;
             while j <= hi {
-                if let Some(&v) = x.get(j as usize) {
+                if let Some(&v) = x.get((j - input_start) as usize) {
                     acc += v * table.at(t - j as f64);
                 }
                 j += 1;
@@ -295,13 +299,17 @@ impl Polyphase {
     }
 
     fn run(&self, x: &[f32], out_len: usize) -> Vec<f32> {
+        self.window(x, 0, 0, out_len)
+    }
+
+    fn window(&self, x: &[f32], input_start: i64, output_start: u64, out_len: usize) -> Vec<f32> {
         let len = x.len() as i64;
         let mut out = Vec::with_capacity(out_len);
-        for n in 0..out_len as u64 {
+        for n in output_start..output_start + out_len as u64 {
             let Some(pos) = n.checked_mul(self.step) else { break };
             let (i, p) = ((pos / self.phases) as i64, (pos % self.phases) as usize);
             let w = self.weights.get(p * self.taps..(p + 1) * self.taps).unwrap_or_default();
-            let start = i + self.first;
+            let start = i + self.first - input_start;
             let acc = match usize::try_from(start).ok().and_then(|s| x.get(s..s + self.taps)) {
                 // Inside the signal: a plain dot product.
                 Some(xs) => xs.iter().zip(w).fold(0.0f32, |a, (v, k)| a + v * k),
@@ -353,6 +361,92 @@ pub fn resample(ch: &[Vec<f32>], from: u32, to: u32) -> Vec<Vec<f32>> {
             }
         })
         .collect()
+}
+
+/// Streaming windowed-sinc rate conversion with continuous phase and bounded lookahead.
+/// Each input block is appended once. The end of a stream is padded with silence for the
+/// final kernel taps, as in [`resample`]. Memory depends on the block size and filter width.
+pub struct StreamingResample {
+    from: u32,
+    to: u32,
+    table: SincTable,
+    bank: Option<Polyphase>,
+    guard: i64,
+    input: Vec<Vec<f32>>,
+    input_start: i64,
+    input_end: i64,
+    output_end: u64,
+}
+
+impl StreamingResample {
+    /// Returns `None` when the rates are equal or zero. This stream is for offline processing.
+    pub fn new(from: u32, to: u32, channels: usize) -> Option<Self> {
+        if from == 0 || to == 0 || from == to {
+            return None;
+        }
+        let ratio = f64::from(to) / f64::from(from);
+        let table = SincTable::new(if ratio < 1.0 { ratio * 0.94 } else { 0.97 });
+        let bank = Polyphase::new(from, to, &table);
+        let guard = table.half_width.ceil() as i64 + 2;
+        Some(Self { from, to, table, bank, guard, input: vec![Vec::new(); channels], input_start: 0, input_end: 0, output_end: 0 })
+    }
+
+    pub fn push(&mut self, block: &[Vec<f32>], frames: usize) -> Vec<Vec<f32>> {
+        for (index, channel) in self.input.iter_mut().enumerate() {
+            let end = channel.len().saturating_add(frames);
+            if let Some(src) = block.get(index) {
+                channel.extend(src.iter().take(frames));
+            }
+            channel.resize(end, 0.0);
+        }
+        self.input_end = self.input_end.saturating_add(frames as i64);
+        let ready = (self.input_end - self.guard).max(0) as u64;
+        let output_end = (u128::from(ready) * u128::from(self.to) / u128::from(self.from)) as u64;
+        self.output(output_end)
+    }
+
+    pub fn finish(&mut self) -> Vec<Vec<f32>> {
+        self.output(resampled_frames(self.input_end as u64, self.from, self.to))
+    }
+
+    pub fn reset(&mut self) {
+        self.input.iter_mut().for_each(Vec::clear);
+        self.input_start = 0;
+        self.input_end = 0;
+        self.output_end = 0;
+    }
+
+    fn output(&mut self, end: u64) -> Vec<Vec<f32>> {
+        let count = end.saturating_sub(self.output_end) as usize;
+        let ratio = f64::from(self.to) / f64::from(self.from);
+        let result = self
+            .input
+            .iter()
+            .map(|channel| match &self.bank {
+                Some(bank) => bank.window(channel, self.input_start, self.output_end, count),
+                None => resample_window(channel, self.input_start, ratio, self.output_end, count, &self.table),
+            })
+            .collect();
+        self.output_end = end;
+        let next_input = (u128::from(end) * u128::from(self.from) / u128::from(self.to)) as i64;
+        let discard_until = (next_input - self.guard).clamp(self.input_start, self.input_end);
+        let discard = (discard_until - self.input_start) as usize;
+        for channel in &mut self.input {
+            channel.drain(..discard);
+        }
+        self.input_start = discard_until;
+        result
+    }
+}
+
+/// Length of a delivered stream in output frames, rounded to the nearest frame.
+pub fn resampled_frames(input: u64, from: u32, to: u32) -> u64 {
+    if input == 0 || from == 0 || to == 0 || from == to {
+        return input;
+    }
+    let divisor = u128::from(from);
+    let rounded = (u128::from(input) * u128::from(to) + divisor / 2) / divisor;
+    u64::try_from(rounded.max(1)).unwrap_or(u64::MAX)
 }
 
 // ---------------------------------------------------------------------------------------------

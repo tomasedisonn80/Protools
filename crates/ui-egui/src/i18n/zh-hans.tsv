@@ -1784,6 +1784,8 @@ automation	trim	微调
 	Letter	Letter
 	Manual delay offset for {} in milliseconds	{} 的手动延迟偏移（毫秒）
 	Pad to picture frames	填充到画面帧边界
+	Choose a sample rate supported by this format.	请选择此格式支持的采样率。
+	Session rate ({} Hz)	会话采样率（{} Hz）
 	Playback grid (ticks)	播放网格（刻度）
 	Playback quantize	播放量化
 	Portrait	纵向

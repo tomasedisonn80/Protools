@@ -287,6 +287,33 @@ fn a_successful_bounce_imports_the_delivery_at_its_original_start() {
 }
 
 #[test]
+fn bounce_dialog_writes_audio_at_the_selected_output_rate() {
+    let dir = scratch("bounce-dialog-rate");
+    let path = dir.join("Delivery.wav");
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("session.new", json!({})).unwrap();
+    let session = app.engine.session_mut();
+    add_bounce_signal(session, "Generated signal", 0.5, Route::Main);
+    session.edit.selection = soundcraft_time::Range::new(0, 2400);
+    assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+    let Some(Dialog::Bounce { path: draft, .. }) = &mut app.dialogs.open else { panic!("Bounce Mix should be open") };
+    *draft = path.to_string_lossy().into_owned();
+    h.run_steps(3);
+    h.get_by_label("Sample Rate").click();
+    h.run_steps(3);
+    h.get_by_label("44100 Hz").click();
+    h.run_steps(3);
+    h.get_by_label("Bounce").click();
+    h.run_steps(3);
+    finish_bounce(&mut h);
+    let audio = craft_audio::probe(&std::fs::read(&path).unwrap(), Some("wav")).unwrap();
+    assert_eq!((audio.sample_rate, audio.frames), (44_100, 2205));
+    assert_eq!(h.state().engine.session().sample_rate.hz(), 48_000);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn bounce_mix_browses_to_mp3_and_delivers_the_selected_stereo_audio() {
     let dir = scratch("bounce-mp3");
     let path = dir.join("Client Mix.mp3");

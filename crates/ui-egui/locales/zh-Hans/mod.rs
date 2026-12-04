@@ -1304,6 +1304,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Safe" => "已保护",
         "Same-pitch overlap gap (ticks)" => "同音高重叠间隔（刻度）",
         "Sample Rate" => "采样率",
+        "Choose a sample rate supported by this format." => "请选择此格式支持的采样率。",
+        "Session rate ({} Hz)" => "会话采样率（{} Hz）",
         "Sample rate" => "采样率",
         "Sample rate (Hz)" => "采样率 (Hz)",
         "Samples" => "采样",

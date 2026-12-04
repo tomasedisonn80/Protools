@@ -166,6 +166,7 @@ pub enum Dialog {
         source: Option<BusId>,
         format: EncodeFormat,
         bit_depth: String,
+        sample_rate: Option<u32>,
         sum_mono: bool,
         pad_to_frame: bool,
         import_back: bool,
@@ -745,6 +746,7 @@ impl Dialogs {
             source,
             format: EncodeFormat::Wav,
             bit_depth: "24".into(),
+            sample_rate: None,
             sum_mono: false,
             pad_to_frame: false,
             import_back: false,
@@ -2720,7 +2722,9 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
-    let Dialog::Bounce { path, default_folder, source, format, bit_depth, sum_mono, pad_to_frame, import_back, normalize, dither } = dialog else {
+    let Dialog::Bounce { path, default_folder, source, format, bit_depth, sample_rate, sum_mono, pad_to_frame, import_back, normalize, dither } =
+        dialog
+    else {
         return None;
     };
     bounce_file_row(app, ui, path, format);
@@ -2743,6 +2747,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             });
         });
     });
+    let valid_rate = bounce_rate_form(ui, app.engine.session().sample_rate, *format, sample_rate);
     crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
         .on_hover_text(crate::localization::text("Averages left and right into one channel. Surround sources are folded to stereo first."));
     crate::widgets::checkbox(ui, pad_to_frame, crate::localization::text("Pad to picture frames"))
@@ -2763,9 +2768,12 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             .small()
             .color(Tokens::current().text_dim),
     );
-    if buttons_enabled(ui, "Bounce", enter, have_source) {
+    if buttons_enabled(ui, "Bounce", enter, have_source && valid_rate) {
         let p = bounce_path(path, *format);
         let mut params = json!({"path": p.to_string_lossy(), "format": format.extension(), "bit_depth": bit_depth, "normalize": normalize, "dither": *dither && bit_depth.as_str() != "32f"});
+        if let Some(rate) = sample_rate {
+            params["sample_rate"] = json!(rate);
+        }
         if let Some(bus) = source {
             params["source"] = json!(bus.0);
         }
@@ -2781,6 +2789,29 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         return Some(params);
     }
     None
+}
+
+fn bounce_rate_form(ui: &mut egui::Ui, session_rate: soundcraft_time::SampleRate, format: EncodeFormat, chosen: &mut Option<u32>) -> bool {
+    const PCM_RATES: &[u32] = &[8_000, 16_000, 22_050, 24_000, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000];
+    let source = session_rate.hz();
+    let allowed = |rate| soundcraft_time::SampleRate::new(rate).is_ok() && format.sample_rates().is_none_or(|rates| rates.contains(&rate));
+    let session_label = crate::localized_format!("Session rate ({} Hz)", source);
+    let selected = chosen.map_or_else(|| session_label.clone(), |rate| format!("{rate} Hz"));
+    egui::ComboBox::from_label(crate::localization::text("Sample Rate")).selected_text(selected).show_ui(ui, |ui| {
+        if allowed(source) {
+            ui.selectable_value(chosen, None, session_label);
+        }
+        for &rate in format.sample_rates().unwrap_or(PCM_RATES) {
+            if soundcraft_time::SampleRate::new(rate).is_ok() {
+                ui.selectable_value(chosen, Some(rate), format!("{rate} Hz"));
+            }
+        }
+    });
+    let valid = allowed(chosen.unwrap_or(source));
+    if !valid {
+        ui.label(crate::localization::text("Choose a sample rate supported by this format."));
+    }
+    valid
 }
 
 fn bounce_source_form(ui: &mut egui::Ui, session: &Session, source: &mut Option<BusId>) -> bool {
