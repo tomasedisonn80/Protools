@@ -51,3 +51,60 @@ fn range_group_moves_partial_audio_and_trailing_silence_after_reopen() {
     assert!(opened.undo());
     assert_eq!(opened.session(), before.as_ref());
 }
+
+#[test]
+fn nested_groups_move_together_and_ungroup_one_level_at_a_time_after_reopen() {
+    let mut s = Session { bit_depth: BitDepthSetting::Float32, ..Default::default() };
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Nested group edit"));
+    let buffer = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.4; 256]] };
+    let source = io::add_source(&mut s, "Generated group tone", buffer, None, FileFormat::Wav);
+    let starts = [800, 1250, 2450, 3550];
+    let ids = starts.map(|at| {
+        let clip = Clip::audio(s.new_clip_id(), "Group member", source, 0, at, 256);
+        let id = clip.id;
+        place_clip(&mut s, track, clip);
+        id
+    });
+    s.edit.selected_tracks = vec![track];
+    let mut e = Engine::new(s);
+    let a = e.execute("clip.group", &json!({"clips": ids[..2]})).unwrap()["group"].as_u64().unwrap();
+    let b = e.execute("clip.group", &json!({"clips": ids[2..]})).unwrap()["group"].as_u64().unwrap();
+    let before_nest = e.session_arc();
+    let parent = e.execute("clip.group", &json!({"clips": [ids[1], ids[3]]})).unwrap()["group"].as_u64().unwrap();
+    assert_ne!(parent, a);
+    assert_ne!(parent, b);
+    assert!(e.undo());
+    assert_eq!(e.session(), before_nest.as_ref());
+    assert!(e.redo());
+
+    e.execute("edit.move_clips", &json!({"clip": ids[3], "by": 4200})).unwrap();
+    let before = e.session_arc();
+    let before_split = Range::new(5000, 8006);
+    let expected = soundcraft_mix::render_clips(&before, track, before_split);
+    for (id, start) in ids.into_iter().zip(starts) {
+        assert_eq!(before.find_clip(id).unwrap().1.start, start + 4200);
+    }
+    let (bytes, _) = io::session_bundle(&before).unwrap();
+    let mut e = Engine::default();
+    io::open_session_bytes(&mut e, "Nested groups with their edited positions", &bytes).unwrap();
+    assert_eq!(soundcraft_engine::cmd::clip_group_members(e.session(), &[ids[1]]).len(), 4);
+    e.execute("clip.ungroup", &json!({"clips": [ids[1]]})).unwrap();
+    for (id, group) in ids.into_iter().zip([a, a, b, b]) {
+        assert_eq!(e.session().find_clip(id).unwrap().1.group, Some(group));
+    }
+    assert!(soundcraft_mix::render_clips(e.session(), track, before_split) == expected);
+    assert_eq!(soundcraft_engine::cmd::clip_group_members(e.session(), &[ids[1]]).len(), 2);
+    assert!(e.undo());
+    assert_eq!(soundcraft_engine::cmd::clip_group_members(e.session(), &[ids[1]]).len(), 4);
+    assert!(e.redo());
+
+    for (range, keep) in [(ids[..2].to_vec(), (ids[3], Some(b))), (ids[2..].to_vec(), (ids[1], None))] {
+        e.execute("edit.select", &json!({"clips": range})).unwrap();
+        e.execute("clip.ungroup", &json!({})).unwrap();
+        for id in range {
+            assert_eq!(e.session().find_clip(id).unwrap().1.group, None);
+        }
+        assert_eq!(e.session().find_clip(keep.0).unwrap().1.group, keep.1);
+    }
+    assert!(soundcraft_mix::render_clips(e.session(), track, before_split) == expected);
+}

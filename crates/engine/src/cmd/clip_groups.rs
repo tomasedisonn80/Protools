@@ -4,39 +4,77 @@ use crate::{Engine, Result, edit};
 use serde_json::{Value, json};
 use soundcraft_model::{Clip, ClipId, Session, TrackId};
 use soundcraft_time::{Range, Samples};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const GROUP: &str = "clip.group";
 const MOVE: &str = "edit.move_clips";
 const BOUNDS: &str = "clip.group_bounds.";
+const PARENT: &str = "clip.group_parent.";
+
+#[derive(Default)]
+struct Hierarchy {
+    parents: BTreeMap<u64, u64>,
+}
+
+impl Hierarchy {
+    fn read(s: &Session) -> Self {
+        let parents = s
+            .edit
+            .flags
+            .range(PARENT.to_owned()..)
+            .map_while(|flag| flag.strip_prefix(PARENT))
+            .filter_map(|flag| {
+                let (child, parent) = flag.split_once('=')?;
+                let (child, parent) = (child.parse::<u64>().ok()?, parent.parse::<u64>().ok()?);
+                // A parent is always created after its children. Ignore cycles and corrupt links.
+                (parent > child).then_some((child, parent))
+            })
+            .collect();
+        Self { parents }
+    }
+
+    fn lineage(&self, group: u64) -> impl Iterator<Item = u64> + '_ {
+        std::iter::successors(Some(group), |id| self.parents.get(id).copied())
+    }
+
+    fn root(&self, group: u64) -> u64 {
+        self.lineage(group).last().unwrap_or(group)
+    }
+}
+
+fn parent_key(group: u64) -> String {
+    format!("{PARENT}{group}")
+}
 
 fn key(group: u64) -> String {
     format!("{BOUNDS}{group}")
 }
 
-fn track_members<'a>(s: &'a Session, groups: &'a BTreeSet<u64>) -> impl Iterator<Item = (TrackId, &'a Clip)> + 'a {
+fn track_members<'a>(s: &'a Session, hierarchy: &'a Hierarchy, groups: &'a BTreeSet<u64>) -> impl Iterator<Item = (TrackId, &'a Clip)> + 'a {
     s.tracks
         .iter()
         .flat_map(|track| track.clips().iter().map(move |clip| (track.id, clip)))
-        .filter(|(_, clip)| clip.group.is_some_and(|group| groups.contains(&group)))
+        .filter(|(_, clip)| clip.group.is_some_and(|group| hierarchy.lineage(group).any(|ancestor| groups.contains(&ancestor))))
 }
 
-fn selected(s: &Session, ids: &[ClipId]) -> BTreeSet<u64> {
-    ids.iter().filter_map(|id| s.find_clip(*id)?.1.group).collect()
+fn selected(s: &Session, hierarchy: &Hierarchy, ids: &[ClipId]) -> BTreeSet<u64> {
+    ids.iter().filter_map(|id| s.find_clip(*id)?.1.group).map(|group| hierarchy.root(group)).collect()
 }
 
 /// Expand an edit of any member to the rest of its group on the active playlists.
 pub fn members(s: &Session, ids: &[ClipId]) -> Vec<ClipId> {
-    let groups = selected(s, ids);
+    let hierarchy = Hierarchy::read(s);
+    let groups = selected(s, &hierarchy, ids);
     let mut expanded = ids.to_vec();
     let mut seen: HashSet<_> = ids.iter().copied().collect();
-    expanded.extend(track_members(s, &groups).map(|(_, clip)| clip.id).filter(|id| seen.insert(*id)));
+    expanded.extend(track_members(s, &hierarchy, &groups).map(|(_, clip)| clip.id).filter(|id| seen.insert(*id)));
     expanded
 }
 
 pub(super) fn move_members(s: &Session, ids: &[ClipId]) -> Result<Vec<ClipId>> {
-    let groups = selected(s, ids);
-    if track_members(s, &groups).any(|(_, clip)| edit::locked(clip)) {
+    let hierarchy = Hierarchy::read(s);
+    let groups = selected(s, &hierarchy, ids);
+    if track_members(s, &hierarchy, &groups).any(|(_, clip)| edit::locked(clip)) {
         return Err(bad(MOVE, "unlock the clip group members before moving the group"));
     }
     Ok(members(s, ids))
@@ -53,8 +91,19 @@ pub(super) fn make(e: &mut Engine, p: &Value) -> Result<Value> {
     if ids.len() < 2 || ids.iter().any(|id| e.session().find_clip(*id).is_none()) {
         return Err(bad(GROUP, "select two or more clips or a range with audio or notes"));
     }
+    let s = e.session();
+    let hierarchy = Hierarchy::read(s);
+    let children = selected(s, &hierarchy, &ids);
+    let ungrouped: Vec<_> = ids.into_iter().filter(|id| s.find_clip(*id).is_some_and(|(_, clip)| clip.group.is_none())).collect();
+    if children.len() + ungrouped.len() < 2 {
+        return Err(bad(GROUP, "select two or more distinct clips or groups to group together"));
+    }
     let s = e.session_mut();
-    let group = mark(s, &ids);
+    let group = mark(s, &ungrouped);
+    let value = group.to_string();
+    for child in children {
+        more_util::set_text(&mut s.edit, &parent_key(child), Some(&value));
+    }
     Ok(json!({"group": group}))
 }
 
@@ -77,6 +126,9 @@ fn make_range(e: &mut Engine, p: &Value, span: Range) -> Result<Value> {
     let clips = tracks.iter().filter_map(|track| s.track(*track)).flat_map(|track| track.clips()).filter(|clip| clip.range().overlaps(&span));
     if clips.clone().any(edit::locked) {
         return Err(bad(GROUP, "unlock the clips in the selected range before grouping"));
+    }
+    if clips.clone().any(|clip| clip.group.is_some()) {
+        return Err(bad(GROUP, "select whole groups to nest them, or ungroup before grouping a partial range"));
     }
     if clips.count() == 0 {
         return Err(bad(GROUP, "select a range containing at least part of a clip"));
@@ -111,34 +163,54 @@ fn extent(s: &Session, ids: &[ClipId]) -> Option<Range> {
     enclosing(ids.iter().filter_map(|id| s.find_clip(*id).map(|(_, clip)| clip.range())))
 }
 
-fn bounds(s: &Session, group: u64) -> Option<Range> {
+fn bounds(s: &Session, hierarchy: &Hierarchy, group: u64) -> Option<Range> {
     let text = more_util::text(&s.edit, &key(group))?;
     let (head, tail) = text.split_once(',')?;
     let (head, tail) = (head.parse::<Samples>().ok()?.max(0), tail.parse::<Samples>().ok()?.max(0));
     let groups = BTreeSet::from([group]);
-    let content = enclosing(track_members(s, &groups).map(|(_, clip)| clip.range()))?;
+    let content = enclosing(track_members(s, hierarchy, &groups).map(|(_, clip)| clip.range()))?;
     Some(Range::new(content.start.saturating_sub(head), content.end.saturating_add(tail)))
 }
 
 pub(super) fn move_spans(s: &Session, ids: &[ClipId]) -> Vec<(TrackId, Range)> {
-    selected(s, ids)
+    let hierarchy = Hierarchy::read(s);
+    let groups: BTreeSet<_> = ids.iter().filter_map(|id| s.find_clip(*id)?.1.group).flat_map(|group| hierarchy.lineage(group)).collect();
+    groups
         .into_iter()
-        .filter_map(|group| bounds(s, group).map(|span| (group, span)))
+        .filter_map(|group| bounds(s, &hierarchy, group).map(|span| (group, span)))
         .flat_map(|(group, span)| {
-            s.tracks.iter().filter(move |track| track.clips().iter().any(|clip| clip.group == Some(group))).map(move |track| (track.id, span))
+            s.tracks
+                .iter()
+                .filter(|track| track.clips().iter().any(|clip| clip.group.is_some_and(|leaf| hierarchy.lineage(leaf).any(|id| id == group))))
+                .map(move |track| (track.id, span))
+                .collect::<Vec<_>>()
         })
         .collect()
 }
 
 pub(super) fn ungroup(e: &mut Engine, p: &Value) -> Result<Value> {
-    let mut ids = clip_ids_param(e, p);
     let session = e.session();
-    let groups = selected(session, &ids);
+    let hierarchy = Hierarchy::read(session);
+    let mut ids = clip_ids_param(e, p);
+    let groups = selected(session, &hierarchy, &ids);
+    // Keep the registered command's explicit per-member removal for legacy flat groups.
     let explicit_clips = p.get("clip").is_some() || p.get("clips").is_some();
-    let dissolve: BTreeSet<_> =
-        groups.into_iter().filter(|group| !explicit_clips || more_util::text(&session.edit, &key(*group)).is_some()).collect();
-    ids.extend(track_members(session, &dissolve).map(|(_, clip)| clip.id));
+    let dissolve: BTreeSet<_> = groups
+        .into_iter()
+        .filter(|group| !explicit_clips || hierarchy.parents.values().any(|p| p == group) || more_util::text(&session.edit, &key(*group)).is_some())
+        .collect();
+    ids.retain(|id| session.find_clip(*id).is_some_and(|(_, clip)| clip.group.is_some_and(|group| hierarchy.root(group) == group)));
+    ids.extend(
+        track_members(session, &hierarchy, &dissolve)
+            .filter(|(_, clip)| clip.group.is_some_and(|group| dissolve.contains(&group)))
+            .map(|(_, clip)| clip.id),
+    );
     let s = e.session_mut();
+    for (child, parent) in hierarchy.parents {
+        if dissolve.contains(&parent) {
+            more_util::set_text(&mut s.edit, &parent_key(child), None);
+        }
+    }
     for group in dissolve {
         more_util::set_text(&mut s.edit, &key(group), None);
     }
@@ -152,7 +224,7 @@ pub(super) fn ungroup(e: &mut Engine, p: &Value) -> Result<Value> {
 
 pub(super) fn ungroup_all(e: &mut Engine, _: &Value) -> Result<Value> {
     let s = e.session_mut();
-    s.edit.flags.retain(|flag| !flag.starts_with(BOUNDS));
+    s.edit.flags.retain(|flag| !flag.starts_with(BOUNDS) && !flag.starts_with(PARENT));
     for track in &mut s.tracks {
         for playlist in &mut track.playlists {
             for clip in &mut playlist.clips {
