@@ -8,6 +8,8 @@ use egui::{Align2, Color32, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos
 use serde_json::json;
 use soundcraft_model::{Insert, TrackId};
 
+mod macros;
+
 /// The built-in Sampler's plugin id.
 pub const SAMPLER: &str = "sampler";
 
@@ -130,6 +132,7 @@ impl SoundApp {
 
 /// The sample strip and its buttons, shown above the Sampler's parameters.
 pub fn sample_strip(app: &mut SoundApp, ui: &mut Ui, tid: TrackId, ins: &Insert) {
+    macros::draw(app, ui, tid, ins);
     let t = Tokens::current();
     let s = app.engine.session();
     let source = ins.sample.and_then(|id| s.source(id)).cloned();

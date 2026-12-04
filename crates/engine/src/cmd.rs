@@ -49,6 +49,7 @@ mod plugin_state;
 mod query;
 mod room_tone;
 pub(crate) mod sampler;
+pub mod sampler_macro;
 mod setup_more;
 pub use setup_more::{
     ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_machine_control_output,
@@ -243,6 +244,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(plugin_state::specs());
         v.extend(instrument::specs());
         v.extend(sampler::specs());
+        v.extend(sampler_macro::specs());
         v.extend(drum_samples::specs());
         v.extend(drum_pattern::specs());
         v.extend(drum_pattern_export::specs());

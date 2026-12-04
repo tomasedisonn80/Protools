@@ -47,6 +47,10 @@ fn step(h: &mut Harness<'_, SoundApp>) {
 fn harness() -> (Harness<'static, SoundApp>, TrackId) {
     let engine = soundcraft_engine::demo::demo_engine();
     let keys = engine.session().tracks.iter().find(|t| t.name == "Keys").unwrap().id;
+    (sampler_harness(engine, keys), keys)
+}
+
+fn sampler_harness(engine: soundcraft_engine::Engine, keys: TrackId) -> Harness<'static, SoundApp> {
     let mut app = SoundApp::new(engine, None, Services::default());
     app.ui.plugin_windows.push((keys, soundcraft_mix::INSTRUMENT_SLOT));
     let mut h =
@@ -61,7 +65,7 @@ fn harness() -> (Harness<'static, SoundApp>, TrackId) {
     for _ in 0..6 {
         step(&mut h);
     }
-    (h, keys)
+    h
 }
 
 fn instrument(h: &Harness<'_, SoundApp>, t: TrackId) -> soundcraft_model::Insert {
@@ -302,4 +306,65 @@ fn drum_pad_solo_in_the_instrument_window_preserves_existing_mute_settings() {
     assert_eq!(render(&h), muted);
     assert_eq!(instrument(&h, track).params.get("pad_mute"), Some(&2.0));
     assert_eq!(instrument(&h, track).params.get("pad_solo"), Some(&0.0));
+}
+
+#[test]
+fn sampler_macro_recalls_two_authored_ranges_and_drives_their_parameters() {
+    use egui::accesskit::Role;
+    use serde_json::json;
+    use soundcraft_mix::{LiveMidi, MixEngine};
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-sampler-macro").unwrap();
+    let sample = root.join("Original tone.wav");
+    std::fs::write(&sample, wav(0.5)).unwrap();
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("track.new", &json!({"kind":"instrument","format":"stereo","name":"Macro"})).unwrap();
+    let keys = engine.session().track_by_name("Macro").unwrap().id;
+    engine.execute("mix.sampler_load", &json!({"track":keys,"path":sample})).unwrap();
+    let mut h = sampler_harness(engine, keys);
+    h.get_by_label("Sampler Macro").click();
+    h.run_steps(2);
+    for (name, start, end) in [("Attack", 16.0, 256.0), ("Level", -24.0, 0.0)] {
+        h.get_by_role_and_label(Role::Button, "Add Macro Destination").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, name).click();
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::SpinButton, &format!("At 0% for {name}")).set_value_accesskit(start);
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::SpinButton, &format!("At 100% for {name}")).set_value_accesskit(end);
+        h.run_steps(2);
+    }
+    h.get_by_role_and_label(Role::SpinButton, "Macro Position (%)").set_value_accesskit(50.0);
+    h.run_steps(2);
+    let snapshot = instrument(&h, keys);
+    assert!((snapshot.params["attack"] - 64.0).abs() < 0.000_1);
+    assert!((snapshot.params["level"] + 12.0).abs() < 0.000_1);
+
+    let path = root.join("Macro.scraft");
+    h.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    h.state_mut().engine.execute("session.open", &json!({"path":path})).unwrap();
+    h.state_mut().engine.execute("mix.record_arm", &json!({"track":keys,"value":true})).unwrap();
+    h.run_steps(2);
+    assert_eq!(instrument(&h, keys).params, snapshot.params);
+
+    let amplitude = |session: &soundcraft_model::Session| {
+        let mut mix = MixEngine::new(48_000.0, 1024);
+        mix.monitor_only = true;
+        mix.midi.push(LiveMidi { offset: 0, port: 0, status: 0x90, data1: 60, data2: 127 });
+        let mut output = vec![vec![0.0; 1024]; 2];
+        for block in 0..12 {
+            mix.render(session, block * 1024, 1024, &mut output);
+            mix.midi.clear();
+        }
+        output[0].iter().map(|sample| sample.abs()).fold(0.0, f32::max)
+    };
+    let quieter = amplitude(h.state().engine.session());
+    h.get_by_role_and_label(Role::SpinButton, "Macro Position (%)").set_value_accesskit(75.0);
+    h.run_steps(2);
+    let edited = instrument(&h, keys);
+    assert!((edited.params["attack"] - 128.0).abs() < 0.000_2);
+    assert!((edited.params["level"] + 6.0).abs() < 0.000_1);
+    let louder = amplitude(h.state().engine.session());
+    assert!(quieter > 0.01 && (louder / quieter - 10.0f32.powf(6.0 / 20.0)).abs() < 0.001, "PCM peaks {quieter} and {louder}");
+    std::fs::remove_dir_all(root).unwrap();
 }

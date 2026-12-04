@@ -986,9 +986,13 @@ pub(crate) fn apply_params(
 
 /// Sends each stored param (as mapped by `value`) to the plugin when it changed since last time.
 fn apply_values(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, mut value: impl FnMut(&str, f32) -> f32) {
-    if ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID {
+    let drums = ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID;
+    if drums {
         slot.plugin.set_drum_delay_sends(&soundcraft_model::drum_samples::drum_delay_sends(ins));
-        // Drum media shares the serialized map. Visit only the instrument's actual controls.
+    }
+    if drums || ins.plugin == "sampler" {
+        // Instrument media and macro assignments share the serialized parameter map.
+        // Visit only the actual DSP controls.
         let params = slot.plugin.info().params;
         if slot.applied.len() != params.len() {
             slot.applied = vec![f32::NAN; params.len()];
