@@ -9,6 +9,7 @@ pub mod formant;
 pub mod freq_shifter;
 pub mod harmonic;
 pub mod modulation;
+pub mod multiband;
 pub mod pitch;
 pub mod reverb;
 pub mod sampler;
@@ -23,6 +24,7 @@ pub(crate) static REGISTRY: &[&PluginInfo] = &[
     &eq::EQ1_INFO,
     &eq::EQ7_INFO,
     &dynamics::COMP_INFO,
+    &multiband::INFO,
     &dynamics::GATE_INFO,
     &dynamics::DEESS_INFO,
     &dynamics::MAX_INFO,
@@ -62,6 +64,7 @@ pub(crate) fn instantiate(id: &str) -> Option<Box<dyn Plugin>> {
         "eq_1band" => Box::new(eq::Eq1::new()),
         "eq_7band" => Box::new(eq::Eq7::new()),
         "compressor" => Box::new(dynamics::Compressor::new()),
+        "multiband_compressor" => Box::new(multiband::MultibandCompressor::new()),
         "expander_gate" => Box::new(dynamics::ExpanderGate::new()),
         "de_esser" => Box::new(dynamics::DeEsser::new()),
         "maximizer" => Box::new(dynamics::Maximizer::new()),
