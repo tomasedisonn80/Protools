@@ -466,8 +466,15 @@ fn is_regular_read_entry(path: &Path) -> bool {
 
 fn write_entry_exists(path: &Path) -> Result<bool> {
     let parent = path.parent().ok_or_else(|| EngineError::Io(format!("{}: no parent folder", path.display())))?;
+    let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
     crate::file_access::check_write(parent).map_err(EngineError::Io)?;
     Ok(std::fs::symlink_metadata(path).is_ok())
+}
+
+fn discard_bounce_part(path: &Path) {
+    if crate::file_access::check_write(path).is_ok() {
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 fn create_dir_new(path: &Path) -> Result<io::Result<()>> {

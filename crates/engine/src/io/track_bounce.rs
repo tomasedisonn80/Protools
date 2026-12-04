@@ -78,7 +78,7 @@ fn check_destination(e: &Engine, path: &Path, replace: bool) -> Result<()> {
         return Ok(());
     }
     let work = path.with_file_name(format!("{}.part", name.to_string_lossy()));
-    if work.exists() {
+    if super::write_entry_exists(&work)? {
         return Err(EngineError::Io(format!("{}: a bounce work file already exists", work.display())));
     }
     let document = e.path.as_deref().map(Path::new);
@@ -97,7 +97,7 @@ fn check_destination(e: &Engine, path: &Path, replace: bool) -> Result<()> {
     if project_file || source_file {
         return Err(EngineError::Io(format!("{}: choose a destination outside the current session's source files", path.display())));
     }
-    if !replace && path.exists() {
+    if !replace && super::write_entry_exists(path)? {
         return Err(EngineError::Io(format!("{}: the file already exists; confirm replacement or choose another path", path.display())));
     }
     Ok(())

@@ -26,7 +26,7 @@ struct PartFile {
 }
 
 impl PartFile {
-    fn open(path: &Path, options: &EncodeOptions, rate: u32, channels: u16, frames: u64) -> Result<Self> {
+    fn start(path: &Path, options: &EncodeOptions, rate: u32, channels: u16, frames: u64) -> Result<Self> {
         let name = path.file_name().map_or_else(|| "bounce".into(), |name| name.to_string_lossy().into_owned());
         let part = path.with_file_name(format!("{name}.part"));
         crate::file_access::check_write(path).map_err(EngineError::Io)?;
@@ -59,7 +59,7 @@ impl Drop for PartFile {
     fn drop(&mut self) {
         drop(self.encoder.take());
         if let Some(part) = self.part.take() {
-            let _ = std::fs::remove_file(part);
+            super::discard_bounce_part(&part);
         }
     }
 }
@@ -75,7 +75,7 @@ pub(super) struct BounceSink {
 
 impl BounceSink {
     pub fn open(path: &Path, options: &EncodeOptions, rate: u32, channels: u16, frames: u64) -> Self {
-        let writer = Some(PartFile::open(path, options, rate, channels, frames));
+        let writer = Some(PartFile::start(path, options, rate, channels, frames));
         Self { path: path.into(), rate, frames, writer, peak: 0.0, meter: LoudnessMeter::new(rate as f32, usize::from(channels)) }
     }
 
