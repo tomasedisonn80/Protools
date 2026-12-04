@@ -2929,6 +2929,48 @@ fn dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_un
 }
 
 #[test]
+fn dragging_a_clip_within_its_alternate_lane_keeps_the_comp_and_survives_reopen() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Playlist};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    let s = engine.session_mut();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Take fixture"));
+    let signal = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; 24_000]] };
+    let source = soundcraft_engine::io::add_source(s, "Generated audio", signal, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Alternate take", source, 3_000, 16_000, 9_000);
+    let main = Clip::audio(s.new_clip_id(), "Main take", source, 0, 800, 2_000);
+    let take = s.track_mut(track).unwrap();
+    take.view = "playlists".into();
+    take.playlists[0].clips.push(main.clone());
+    take.playlists.push(Playlist { name: "Alternate".into(), clips: vec![clip.clone()] });
+    let before = engine.session_arc();
+    let undo = engine.undo_history().len();
+    let mut h = harness_with(engine);
+    let tl = timeline(&h);
+    let y = row(&h, 0).top() + before.track(track).unwrap().height.points() + LANE_H * 0.5;
+    let from = pos2(x_of(&before, tl, 18_000), y);
+    let to = pos2(x_of(&before, tl, 32_000), y);
+    let start = clip.start + sample_at(&before, tl, to.x) - sample_at(&before, tl, from.x);
+    drag(&mut h, from, to);
+    let engine = &mut h.state_mut().engine;
+    let moved = Clip { start, ..clip };
+    let check = |session: &Session| {
+        let take = session.track(track).unwrap();
+        assert_eq!(take.active_playlist, 0);
+        assert_eq!(take.clips(), [main.clone()]);
+        assert_eq!(take.playlists[1].clips, [moved.clone()]);
+    };
+    check(engine.session());
+    assert_eq!(engine.undo_history().len(), undo + 1);
+    let (bytes, _) = soundcraft_engine::io::session_bundle(engine.session()).unwrap();
+    assert!(engine.undo());
+    assert_eq!(engine.session().tracks, before.tracks);
+    soundcraft_engine::io::open_session_bytes(engine, "Take.scraftz", &bytes).unwrap();
+    check(engine.session());
+}
+
+#[test]
 fn alternate_playlist_lanes_draw_only_the_clips_on_screen() {
     let mut h = harness(1);
     let tl = timeline(&h);

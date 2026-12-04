@@ -1691,6 +1691,23 @@ mod tests {
     }
 
     #[test]
+    fn the_instrument_monitoring_menu_saves_the_follow_selection_choice() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        let path = "Options > Monitor MIDI on Selected Instrument";
+        let command = command_for_path(path, &ui_aliases()).unwrap();
+        assert_eq!(item_state(&app, path, Some(&command)), (true, false));
+        invoke_menu(&mut app, &command, path);
+        assert_eq!(item_state(&app, path, Some(&command)), (true, true));
+        let (bytes, _) = soundcraft_engine::io::session_bundle(app.engine.session()).unwrap();
+        let mut reopened = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        soundcraft_engine::io::open_session_bytes(&mut reopened.engine, "Monitoring.scraftz", &bytes).unwrap();
+        assert_eq!(item_state(&reopened, path, Some(&command)), (true, true));
+        invoke_menu(&mut reopened, &command, path);
+        assert_eq!(item_state(&reopened, path, Some(&command)), (true, false));
+        assert!(reopened.engine.undo_history().is_empty());
+    }
+
+    #[test]
     fn analog_saturation_menus_activate_processing_and_reveal_its_controls() {
         let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
         let view = "View > Mix Window Views > HEAT";

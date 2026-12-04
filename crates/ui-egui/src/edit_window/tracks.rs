@@ -251,7 +251,7 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
                 let _ = app.run("track.playlist_promote", json!({"track": track.id.0, "playlist": i, "start": a, "end": b}));
             }
         }
-        resp.on_hover_text(crate::localization::text("Click a take to promote it or drag a clip to another alternate lane"));
+        resp.on_hover_text(crate::localization::text("Click a take to promote it. Drag a clip within or between alternate lanes to move it."));
         y += LANE_H;
     }
 }
