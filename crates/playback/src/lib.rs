@@ -307,7 +307,8 @@ impl Player {
     /// stopped asking for audio while playing.
     pub fn trouble(&self) -> Option<OutputTrouble> {
         #[cfg(not(target_arch = "wasm32"))]
-        let stalled = {
+        // A manually stepped callback fixture has no device driving its heartbeat.
+        let stalled = self._stream.is_some() && {
             let playing = self.shared.playing.load(Ordering::Relaxed) && !self.silent;
             stalled(&mut self.watch.lock().unwrap_or_else(PoisonError::into_inner), self.fault.beats.load(Ordering::Relaxed), playing)
         };
