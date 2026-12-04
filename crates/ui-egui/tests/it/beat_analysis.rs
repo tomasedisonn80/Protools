@@ -2,14 +2,12 @@ use egui::{accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
-use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackId, TrackKind};
 use soundcraft_ui_egui::{Services, SoundApp};
 
-fn audio_analysis_harness(audio: Vec<f32>) -> Harness<'static, SoundApp> {
+fn add_audio_fixture(session: &mut Session, name: &str, audio: Vec<f32>) -> TrackId {
     let length = audio.len() as i64;
-    let mut app = SoundApp::new(Engine::default(), None, Services::default());
-    let session = app.engine.session_mut();
-    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Analysis fixture"));
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
     let source = soundcraft_engine::io::add_source(
         session,
         "Generated hits",
@@ -19,7 +17,18 @@ fn audio_analysis_harness(audio: Vec<f32>) -> Harness<'static, SoundApp> {
     );
     let clip = Clip::audio(session.new_clip_id(), "Generated hits", source, 0, 0, length);
     session.track_mut(track).unwrap().playlists[0].clips.push(clip);
+    track
+}
+
+fn audio_analysis_harness(audio: Vec<f32>) -> Harness<'static, SoundApp> {
+    let length = audio.len() as i64;
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    let track = add_audio_fixture(app.engine.session_mut(), "Analysis fixture", audio);
     app.run("edit.select", json!({"tracks": [track.0], "start": 0, "end": length})).unwrap();
+    beat_harness(app)
+}
+
+fn beat_harness(mut app: SoundApp) -> Harness<'static, SoundApp> {
     app.run("window.beat_detective", json!({"value": true})).unwrap();
     let mut harness =
         Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1120.0, 840.0)).build_ui_state(
@@ -218,4 +227,66 @@ fn beat_separation_places_a_twenty_millisecond_lead_in_and_keeps_the_attack_as_a
     assert!(std::sync::Arc::ptr_eq(original.pool.get(source).unwrap(), session.pool.get(source).unwrap()));
     harness.state_mut().run("edit.undo", json!({})).unwrap();
     assert_eq!(harness.state().engine.session().tracks[0].clips().len(), 1);
+}
+
+#[test]
+fn approved_kick_and_snare_triggers_merge_an_overhead_duplicate_and_reopen_without_analysis() {
+    use soundcraft_model::BeatAnchors;
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    let session = app.engine.session_mut();
+    let fixture = |sample, pitch| {
+        let mut audio = vec![0.0; 72_000];
+        sine_burst(&mut audio, sample, pitch);
+        audio
+    };
+    let kick = add_audio_fixture(session, "Kick", fixture(24_000, 140.0));
+    let snare = add_audio_fixture(session, "Snare", fixture(48_000, 740.0));
+    let overhead = add_audio_fixture(session, "Overhead", fixture(24_120, 850.0));
+    let mut harness = beat_harness(app);
+    harness.get_by_role_and_label(Role::CheckBox, "Trigger Collections").click();
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::TextInput, "Trigger collection name").focus();
+    harness.run_steps(2);
+    harness.event(egui::Event::Text("Drum Session".into()));
+    harness.run_steps(2);
+
+    let mut original_hits = Vec::new();
+    for (track, expected, duplicate) in [(kick, 1, 0), (snare, 2, 0), (overhead, 2, 1)] {
+        harness.state_mut().run("edit.select", json!({"tracks":[track.0], "start":0, "end":72_000})).unwrap();
+        harness.run_steps(2);
+        let result = analyze(&mut harness);
+        assert_eq!(result["count"], 1);
+        original_hits.push(result["beats"][0].as_i64().unwrap());
+        harness.get_by_role_and_label(Role::Button, "Collect Approved Triggers").click();
+        harness.run_steps(2);
+        harness.get_by_label(format!("Saved {expected} triggers · {duplicate} duplicates combined"));
+    }
+    let (bundle, _) = soundcraft_engine::io::session_bundle(harness.state().engine.session()).unwrap();
+    let mut reopened = Engine::default();
+    soundcraft_engine::io::open_session_bytes(&mut reopened, "Collected.scraftz", &bundle).unwrap();
+    let stored = reopened.execute("event.trigger_collection", &json!({"action":"load", "name":"Drum Session"})).unwrap();
+    assert_eq!(stored["triggers"].as_array().unwrap().len(), 2);
+    assert_eq!(stored["triggers"][0]["tracks"], json!([kick.0, overhead.0]));
+    assert_eq!(stored["triggers"][1]["tracks"], json!([snare.0]));
+    assert_eq!(stored["triggers"][0]["sample"], original_hits[0]);
+    assert_eq!(stored["triggers"][1]["sample"], original_hits[1]);
+    let mut reopened = beat_harness(SoundApp::new(reopened, None, Services::default()));
+    reopened.get_by_role_and_label(Role::CheckBox, "Trigger Collections").click();
+    reopened.run_steps(2);
+    reopened.get_by_role_and_label(Role::ComboBox, "Saved Trigger Collections").click();
+    reopened.run_steps(2);
+    reopened.get_by_label("Drum Session").click();
+    reopened.run_steps(2);
+    reopened.get_by_role_and_label(Role::Button, "Load Trigger Collection").click();
+    reopened.run_steps(2);
+    reopened.get_by_label("Loaded 2 saved triggers");
+    reopened.get_by_label("Timeline triggers: 2");
+    assert!(reopened.state().ops.beat_result.is_empty());
+    reopened.get_by_role_and_label(Role::CheckBox, "Edit Trigger Assignments").click();
+    reopened.run_steps(2);
+    reopened.get_by_role_and_label(Role::Button, "Generate Tempo Map").click();
+    reopened.run_steps(2);
+    let recovered = reopened.state().engine.session().beat_anchors();
+    assert_eq!(recovered.iter().map(|anchor| anchor.sample).collect::<Vec<_>>(), original_hits[..2]);
+    assert!(reopened.state().engine.session().markers.is_empty());
 }

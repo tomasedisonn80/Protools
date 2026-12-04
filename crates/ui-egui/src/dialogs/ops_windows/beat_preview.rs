@@ -1,5 +1,6 @@
 use crate::{SoundApp, localization};
 use serde_json::{Value, json};
+use soundcraft_engine::cmd::{BeatTrigger, BeatTriggerCollection};
 use soundcraft_model::{Session, TrackId};
 use soundcraft_time::{MAX_POSITION, Range, Samples};
 
@@ -25,7 +26,7 @@ impl TriggerDetail {
 pub(super) struct BeatPreview {
     document: u64,
     selection: Range,
-    tracks: Vec<TrackId>,
+    selection_tracks: Option<Vec<TrackId>>,
     cues: Vec<Cue>,
 }
 
@@ -36,6 +37,7 @@ struct Cue {
     approved: bool,
     bar: i64,
     beat: i64,
+    tracks: Option<Vec<TrackId>>,
 }
 
 impl BeatPreview {
@@ -55,18 +57,44 @@ impl BeatPreview {
                 if approved {
                     approved_beat = Some((bar, beat));
                 }
-                Cue { sample, on_beat, approved, bar, beat }
+                Cue { sample, on_beat, approved, bar, beat, tracks: None }
             })
             .collect();
-        Some(Self { document, selection, tracks: session.edit.selected_tracks.iter().copied().collect(), cues })
+        Some(Self { document, selection, selection_tracks: Some(session.edit.selected_tracks.clone()), cues })
     }
 
-    fn matches(&self, app: &SoundApp) -> bool {
+    pub(super) fn from_collection(document: u64, collection: BeatTriggerCollection) -> Self {
+        let cues = collection
+            .triggers
+            .into_iter()
+            .map(|trigger| {
+                let BeatTrigger { sample, bar, beat, tracks } = trigger;
+                Cue { sample, on_beat: true, approved: true, bar, beat, tracks: Some(tracks) }
+            })
+            .collect();
+        Self { document, selection: collection.range, selection_tracks: None, cues }
+    }
+
+    pub(super) fn collection(&self) -> BeatTriggerCollection {
+        let triggers = self
+            .cues
+            .iter()
+            .filter(|cue| cue.approved)
+            .map(|cue| BeatTrigger {
+                sample: cue.sample,
+                bar: cue.bar,
+                beat: cue.beat,
+                tracks: cue.tracks.as_ref().or(self.selection_tracks.as_ref()).cloned().unwrap_or_default(),
+            })
+            .collect();
+        BeatTriggerCollection { range: self.selection, triggers }
+    }
+
+    pub(super) fn matches(&self, app: &SoundApp) -> bool {
         let edit = &app.engine.session().edit;
         app.ui.show_beat_detective
             && self.document == app.doc_epoch
-            && self.selection == edit.selection
-            && self.tracks.iter().eq(edit.selected_tracks.iter())
+            && self.selection_tracks.as_ref().is_none_or(|tracks| self.selection == edit.selection && *tracks == edit.selected_tracks)
     }
 }
 

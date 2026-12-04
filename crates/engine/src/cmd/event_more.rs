@@ -17,6 +17,8 @@ use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Ses
 use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap};
 
 mod source_meter;
+mod trigger_collections;
+pub use trigger_collections::{BeatTrigger, BeatTriggerCollection, beat_trigger_collection_names};
 mod trigger_map;
 mod trigger_separation;
 
@@ -148,6 +150,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, frequency_band?: full|low|high, source_meter?: {numerator, denominator, bars}, separate?: false, pre_hit_ms?: 0..1000, set_tempo?: false}",
             has_range,
             beat_detective
+        ),
+        cmd!(
+            "event.trigger_collection",
+            "Beat Trigger Collection",
+            [],
+            None,
+            "{action?: list|load|append, name?, start?, end?, duplicate_ms?: 15, triggers?: [{sample, bar, beat, tracks}]}",
+            always,
+            trigger_collections::command
         ),
         cmd!(
             "event.tempo_map_from_triggers",

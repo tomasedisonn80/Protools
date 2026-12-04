@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use soundcraft_engine::cmd::{GrooveSettings, MAX_GROOVE_COMMENT, MidiChordTrigger, groove_infos};
 use soundcraft_engine::io::TransientBand;
 
+mod beat_collections;
 mod beat_preview;
 
 pub(crate) use beat_preview::timeline_triggers;
@@ -34,6 +35,8 @@ pub struct OpsState {
     beat_edit_assignments: bool,
     #[serde(skip)]
     beat_map_status: String,
+    #[serde(skip)]
+    beat_collections: beat_collections::CollectionForm,
     pub tempo_curve: String,
     pub tempo_start: f64,
     pub tempo_end: f64,
@@ -119,6 +122,7 @@ impl Default for OpsState {
             beat_preview: None,
             beat_edit_assignments: false,
             beat_map_status: String::new(),
+            beat_collections: beat_collections::CollectionForm::default(),
             tempo_curve: "linear".into(),
             tempo_start: 100.0,
             tempo_end: 120.0,
@@ -244,6 +248,7 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             });
             beat_preview::show(app, ui);
+            beat_collections::show(app, ui);
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(crate::localization::text("Identify Beat: selection is"));

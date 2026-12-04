@@ -2339,3 +2339,12 @@ automation	trim	微调
 	No preset audition is running	未在试听预置
 	Select a plug-in insert	选择一个插件插入槽
 	Save two compatible presets to audition them in sequence	保存两个兼容的预置以依次试听
+	Beat Trigger Collection	节拍触发点集合
+	Trigger Collections	触发点集合
+	Trigger collection name	触发点集合名称
+	Collect Approved Triggers	收集已批准的触发点
+	Saved {} triggers · {} duplicates combined	已保存 {} 个触发点 · 合并了 {} 个重复项
+	Load Trigger Collection	载入触发点集合
+	Loaded {} saved triggers	已载入 {} 个保存的触发点
+	Saved Trigger Collections	已保存的触发点集合
+	Choose Collection	选择集合
