@@ -134,6 +134,9 @@ pub struct DecodedImport {
     production: Option<super::FieldRecorderMetadata>,
     pub(crate) loop_timing: Option<LoopTiming>,
     pub(crate) quality: ResampleQuality,
+    pub(crate) depth_conversion: Option<(soundcraft_model::BitDepthSetting, bool)>,
+    input_bits: u16,
+    bwf: Option<craft_audio::BwfInfo>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -167,6 +170,32 @@ impl DecodedImport {
     /// Frames at the session rate it was decoded for.
     pub fn frames(&self) -> usize {
         self.audio.frames()
+    }
+
+    /// Applies the selected storage precision to the session-rate audio once, before placing it.
+    pub fn convert_depth(&mut self, depth: soundcraft_model::BitDepthSetting, dither: bool) {
+        use super::pcm_depth::CommitPrecision;
+        use soundcraft_dsp::Plugin;
+
+        let precision = super::import_depth::precision(depth);
+        self.depth_conversion = Some((depth, dither));
+        if precision == CommitPrecision::Float32 {
+            return;
+        }
+        let mut buffer = match Arc::get_mut(&mut self.audio) {
+            Some(audio) => std::mem::take(&mut audio.buffer.channels),
+            None => self.audio.buffer.channels.clone(),
+        };
+        if dither && (self.input_bits > precision.bits() || self.info.native_rate != self.rate) {
+            let mut plugin = soundcraft_dsp::plugins::utility::Dither::new();
+            let frames = buffer[0].len();
+            plugin.prepare(self.rate as f32, frames, buffer.len());
+            plugin.set_param("bits", if precision == CommitPrecision::Int24 { 2.0 } else { 0.0 });
+            plugin.process(&mut buffer, frames);
+        } else {
+            precision.apply(&mut buffer);
+        }
+        self.audio = Arc::new(SourceAudio::new(AudioBuffer { sample_rate: self.rate, channels: buffer }));
     }
 
     pub(crate) fn preserves_native(&self) -> bool {
@@ -204,6 +233,9 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
             production: None,
             loop_timing: None,
             quality,
+            depth_conversion: None,
+            input_bits: 32,
+            bwf: None,
         });
     }
     let bytes =
@@ -211,7 +243,17 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
     let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("Audio");
     let (info, audio) = decode_import_bytes_with_quality(name, &bytes, rate, preserve_native, quality)?;
     let native_digest = preserve_native.then(|| super::native_source::fingerprint(&bytes));
-    let native_depth = native_digest.as_ref().and_then(|_| super::pcm_depth::read(&bytes, FileFormat::of(&info)));
+    let pcm_depth = super::pcm_depth::read(&bytes, FileFormat::of(&info));
+    let input_bits = pcm_depth.map_or_else(
+        || match info.sample_format {
+            craft_audio::SampleFormat::Int8 => 8,
+            craft_audio::SampleFormat::Int16 => 16,
+            craft_audio::SampleFormat::Int24 => 24,
+            _ => 32,
+        },
+        |depth| depth.valid,
+    );
+    let native_depth = pcm_depth.filter(|_| preserve_native);
     let production = super::field_recorder::parse_wave(&bytes, audio.buffer.num_channels());
     let loop_timing = declared_wave_loop_timing(&bytes);
     Ok(DecodedImport {
@@ -224,6 +266,9 @@ pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, 
         production,
         loop_timing,
         quality,
+        depth_conversion: None,
+        input_bits,
+        bwf: info.bwf,
     })
 }
 
@@ -346,6 +391,7 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
         None
     };
     let details = ImportSourceDetails {
+        conversion: d.depth_conversion.map(|(depth, _)| super::import_depth::Storage { depth: super::import_depth::precision(depth), bwf: d.bwf }),
         path: source_path.as_deref().or(path),
         native_digest: d.native_digest.as_deref(),
         depth: d.native_depth,
@@ -357,6 +403,7 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
 
 #[derive(Default)]
 struct ImportSourceDetails<'a> {
+    conversion: Option<super::import_depth::Storage>,
     path: Option<&'a str>,
     native_digest: Option<&'a str>,
     depth: Option<super::pcm_depth::Depth>,
@@ -412,6 +459,9 @@ fn place_import(
     }
     if let (Some(stamp), Some(sx)) = (info.time_reference, s.sources.last_mut()) {
         sx.time_reference = stamp_at_rate(stamp, file_rate, session_rate);
+    }
+    if let Some(conversion) = details.conversion {
+        super::import_depth::store(s, src, &conversion)?;
     }
     let track = match target {
         Some(t) => t,

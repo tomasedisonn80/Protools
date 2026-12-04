@@ -7,7 +7,7 @@ const PREFIX: &str = "source.native.pcm.";
 
 const COMMIT_PREFIX: &str = "source.commit.precision.";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub(crate) enum CommitPrecision {
     Int16,
     Int24,
@@ -29,6 +29,14 @@ impl CommitPrecision {
             Self::Int16 => BitDepth::Int16,
             Self::Int24 => BitDepth::Int24,
             Self::Float32 => BitDepth::Float32,
+        }
+    }
+
+    pub(super) fn bits(self) -> u16 {
+        match self {
+            Self::Int16 => 16,
+            Self::Int24 => 24,
+            Self::Float32 => 32,
         }
     }
 
@@ -68,7 +76,7 @@ impl CommitPrecision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Depth {
     storage: u16,
-    valid: u16,
+    pub(super) valid: u16,
     float: bool,
 }
 

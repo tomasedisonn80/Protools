@@ -110,6 +110,7 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         crate::io::native_source::remove(s, *source);
         crate::io::field_recorder::remove(s, *source);
         crate::io::import_bwf::remove(s, *source);
+        crate::io::import_depth::remove(s, *source);
         soundcraft_model::source_timestamp::set_source_user_timestamp(s, *source, None);
     }
     // The room tone plays one of the removed files: nothing is left for it to play.

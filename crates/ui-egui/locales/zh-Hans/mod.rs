@@ -467,6 +467,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Control Surface Channel" => "控制台 MIDI 通道",
         "Control Surface Source" => "控制台输入源",
         "Controlled by MIDI surface" => "由 MIDI 控制台控制",
+        "Convert to session bit depth" => "转换为会话位深度",
         "Convert Aux to Routing Folder" => "将辅助轨转换为路由文件夹",
         "Convert Clip Gain to Volume Automation" => "将片段增益转换为音量自动化",
         "Convert Imported WAV Files to Broadcast Wave" => "将导入的 WAV 文件转换为广播波形",

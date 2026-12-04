@@ -60,6 +60,12 @@ The desktop Open Session dialog can open a safe-named copy in a new recovery fol
 
 **Convert Imported WAV Files to Broadcast Wave** in Processing preferences writes managed copies of ordinary PCM WAV imports with a version 1 `bext` chunk at save. The copy uses the session's normal managed WAV precision and sample rate. For an input without a broadcast time reference, the converted file records zero.
 
+Desktop Import Audio can convert managed media to the session bit depth. At the same
+sample rate, widening integer PCM preserves its sample values. Reducing precision
+to integer PCM applies TPDF dither once before placement. The saved managed audio
+uses that selected depth and keeps the supported Broadcast Wave metadata fields.
+The preserve-original choice continues to copy intact compatible files byte for byte.
+
 ## MIDI and notation
 
 | Format | Pro Tools | Read | Write | Tests / notes |

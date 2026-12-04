@@ -275,6 +275,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Constant..." => "Constant...",
         "Continuous" => "Continu",
         "Contributors" => "Contributeurs",
+        "Convert to session bit depth" => "Convertir à la résolution de la session",
         "Convert Aux to Routing Folder" => "Convertir l'aux en dossier de routage",
         "Convert Clip Gain to Volume Automation" => "Convertir le gain de clip en automation de volume",
         "Convert Volume Automation to Clip Gain" => "Convertir l'automation de volume en gain de clip",

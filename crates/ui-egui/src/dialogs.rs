@@ -541,6 +541,7 @@ pub struct Dialogs {
     preserve_native_audio: bool,
     recover_media_names: bool,
     recovery_folder: String,
+    convert_import_bit_depth: bool,
     audio_resample_quality: soundcraft_engine::io::ResampleQuality,
     reference_clip_group_media: bool,
     clip_group_list_only: bool,
@@ -854,6 +855,7 @@ impl Dialogs {
         }
         if id == "file.import_audio" {
             self.preserve_native_audio = false;
+            self.convert_import_bit_depth = false;
             self.audio_resample_quality = Default::default();
             self.adopt_loop_tempo = false;
             self.conform_loop_tempo = false;
@@ -2758,6 +2760,9 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         if app.dialogs.preserve_native_audio {
             ui.label(crate::localization::text("Use files at the session sample rate and keep them available until you save the session."));
         }
+        ui.add_enabled_ui(!app.dialogs.preserve_native_audio, |ui| {
+            crate::widgets::checkbox(ui, &mut app.dialogs.convert_import_bit_depth, crate::localization::text("Convert to session bit depth"));
+        });
     }
     if importing {
         crate::widgets::checkbox(ui, &mut app.dialogs.conform_loop_tempo, crate::localization::text("Conform tagged loops to session tempo"));
@@ -2783,6 +2788,8 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         }
         if importing && app.dialogs.preserve_native_audio {
             params["preserve_native"] = json!(true);
+        } else if importing && app.dialogs.convert_import_bit_depth {
+            params["convert_bit_depth"] = json!(true);
         }
         if importing {
             params["resample_quality"] = json!(app.dialogs.audio_resample_quality.id());

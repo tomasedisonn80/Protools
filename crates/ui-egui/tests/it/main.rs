@@ -32,6 +32,7 @@ mod hide_floating;
 mod idle;
 mod import_browse;
 mod import_bwf;
+mod import_depth;
 mod key_families;
 mod long_menu_scroll;
 mod marker_rename;

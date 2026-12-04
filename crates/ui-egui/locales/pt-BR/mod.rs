@@ -936,6 +936,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Clear Latch Primes" => "Limpar preparações de Latch",
         "Clear Punch" => "Limpar ponto de entrada",
         "Color notes by velocity" => "Colorir notas pela velocidade",
+        "Convert to session bit depth" => "Converter para a profundidade de bits da sessão",
         "Convert audio files" => "Converter arquivos de áudio",
         "Copying pan requires a mono track sending to a stereo bus." => {
             "Copiar o panorama requer uma pista mono com envio para um barramento estéreo."

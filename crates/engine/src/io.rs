@@ -23,6 +23,7 @@ pub(crate) mod field_recorder;
 pub(crate) mod freeze;
 mod import;
 pub(crate) mod import_bwf;
+pub(crate) mod import_depth;
 mod midi;
 mod midi_take;
 mod missing_plugins;
@@ -1410,6 +1411,7 @@ struct PendingAudio {
     format: craft_audio::EncodeFormat,
     compatible_source: Option<PathBuf>,
     bwf_time: Option<u64>,
+    import_bwf: Option<craft_audio::BwfInfo>,
     precision: Option<CommitPrecision>,
     folder: PathBuf,
     sources: Vec<usize>,
@@ -1501,6 +1503,7 @@ fn divergent_source_paths(session: &Session) -> Vec<bool> {
 fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, pictures: bool) {
     native_source::clear(session);
     CommitPrecision::clear(session);
+    import_depth::clear(session);
     session.bit_depth = match encoding.bit_depth {
         craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
         craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
@@ -1562,6 +1565,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     let from = s.folder.clone();
     let precision: HashMap<_, _> = s.sources.iter().filter_map(|src| CommitPrecision::get(&s, src.id).map(|depth| (src.id, depth))).collect();
+    let import_depths: HashMap<_, _> =
+        s.sources.iter().filter_map(|src| import_depth::get(session, src.id).map(|storage| (src.id, storage))).collect();
     let same_dir = from.as_deref().is_some_and(|f| same_path(f, &dir));
     let shared_paths = divergent_source_paths(&s);
     // Files for audio in this save: sources playing the same audio share one. The files still to
@@ -1631,8 +1636,15 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
         let bwf_time = (encode_format == EncodeFormat::Wav && import_bwf::marked(session, src.id)).then_some(src.time_reference);
+        let imported = import_depths.get(&src.id);
+        let import_bwf = if encode_format == EncodeFormat::Wav {
+            imported.and_then(|storage| storage.bwf.clone()).map(|bwf| bwf.with_time_reference(src.time_reference))
+        } else {
+            None
+        };
         let compatible_source = if options.preserve_compatible
             && bwf_time.is_none()
+            && imported.is_none()
             && !convert
             && native_source::extension(src.format).is_some()
             && !options.rebuilt_audio.contains(&src.id)
@@ -1642,8 +1654,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         } else {
             None
         };
-        let precision = precision.get(&src.id).copied();
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, folder, recovery_stem);
+        let precision = precision.get(&src.id).copied().or_else(|| imported.filter(|_| !convert).map(|storage| storage.depth));
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, import_bwf.as_ref().map(|_| src.id), folder, recovery_stem);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -1683,6 +1695,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             format: encode_format,
             compatible_source,
             bwf_time,
+            import_bwf,
             precision,
             folder: folder.to_owned(),
             sources: vec![i],
@@ -1780,6 +1793,9 @@ fn write_interleaved_audio(
         } else {
             let depth = item.precision.map_or(encoding.bit_depth, CommitPrecision::bit_depth);
             let mut opts = encoding.clone().with_format(item.format).with_bit_depth(depth);
+            if let Some(bwf) = item.import_bwf {
+                opts.bwf.get_or_insert(bwf);
+            }
             if let Some(time_reference) = item.bwf_time {
                 opts.bwf.get_or_insert_with(|| import_bwf::metadata(time_reference));
             }

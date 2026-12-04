@@ -1615,6 +1615,7 @@ automation	trim	微调
 	Preserve audio source folders	保留音频源文件夹
 	Preserve track folders	保留轨道文件夹
 	Import mode	导入模式
+	Convert to session bit depth	转换为会话位深度
 	Preserve original WAV or AIFF	保留原始 WAV 或 AIFF
 	Saved a copy with {frames} audio frames removed	已保存副本，移除了 {frames} 帧音频
 	Trim handles (ms)	裁剪预留（毫秒）
