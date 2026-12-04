@@ -229,6 +229,7 @@ pub struct UiState {
     pub midi_clip_double_click_separate: bool,
     pub midi_controller_pencil_ms: u16,
     pub new_tracks_tick_timebase: bool,
+    pub new_audio_tracks_elastic: String,
     pub new_playlists_at_top: bool,
     pub show_target_playlists_after_send: bool,
     /// Create a routed Click track when starting a session (Preferences › MIDI).
@@ -400,6 +401,7 @@ impl Default for UiState {
             midi_clip_double_click_separate: false,
             midi_controller_pencil_ms: 30,
             new_tracks_tick_timebase: false,
+            new_audio_tracks_elastic: "none".into(),
             new_playlists_at_top: false,
             show_target_playlists_after_send: false,
             auto_click_track: false,

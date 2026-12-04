@@ -292,8 +292,8 @@ impl SoundApp {
                 params.entry("create_click_track").or_insert(Value::Bool(true));
             }
         }
-        if id == "track.new" && self.ui.new_tracks_tick_timebase {
-            apply_track_timebase_defaults(params);
+        if matches!(id, "track.new" | "track.new_from_last") && (self.ui.new_tracks_tick_timebase || self.ui.new_audio_tracks_elastic != "none") {
+            apply_track_defaults(params, id == "track.new" && self.ui.new_tracks_tick_timebase, &self.ui.new_audio_tracks_elastic);
         }
         if matches!(id, "track.playlist_new" | "track.playlist_duplicate")
             && self.ui.new_playlists_at_top
@@ -312,25 +312,29 @@ impl SoundApp {
     }
 }
 
-fn apply_track_timebase_defaults(params: &mut Value) {
+fn apply_track_defaults(params: &mut Value, ticks: bool, elastic: &str) {
     if params.is_null() {
         *params = serde_json::json!({});
     }
     if let Some(rows) = params.get_mut("rows") {
         if let Some(rows) = rows.as_array_mut() {
             for row in rows {
-                default_track_row_timebase(row);
+                default_track_row(row, ticks, elastic);
             }
         }
     } else {
-        default_track_row_timebase(params);
+        default_track_row(params, ticks, elastic);
     }
 }
 
-fn default_track_row_timebase(row: &mut Value) {
-    if let Some(params) = row.as_object_mut()
-        && params.get("kind").and_then(Value::as_str).and_then(soundcraft_model::TrackKind::from_id) != Some(soundcraft_model::TrackKind::Video)
-    {
+fn default_track_row(row: &mut Value, ticks: bool, elastic: &str) {
+    use soundcraft_model::TrackKind;
+    let Some(params) = row.as_object_mut() else { return };
+    let kind = params.get("kind").and_then(Value::as_str).and_then(TrackKind::from_id).unwrap_or(TrackKind::Audio);
+    if ticks && kind != TrackKind::Video {
         params.entry("timebase").or_insert_with(|| Value::from("ticks"));
+    }
+    if kind == TrackKind::Audio && elastic != "none" && soundcraft_engine::feature_names::ELASTIC_ALGORITHMS.contains(&elastic) {
+        params.entry("elastic").or_insert_with(|| Value::from(elastic));
     }
 }

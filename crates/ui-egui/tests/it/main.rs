@@ -31,6 +31,7 @@ mod edit_modes;
 mod edit_window_headers;
 mod external_midi_monitor;
 mod elastic_copy;
+mod elastic_track_default;
 mod focused_dialog_buttons;
 mod folder_overview;
 mod group_dialog;

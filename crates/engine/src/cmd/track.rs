@@ -23,7 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New...",
             ["Track"],
             Some("Cmd+Shift+N"),
-            "{count?: 1, format?: mono|stereo|5.1…, kind?: audio|aux|master|midi|instrument|vca|folder, name?, timebase?: samples|ticks, instrument?: plugin id, rows?: [objects with the same fields] (1–128 tracks total)}",
+            "{count?: 1, format?: mono|stereo|5.1…, kind?: audio|aux|master|midi|instrument|vca|folder, name?, timebase?: samples|ticks, elastic?: none|polyphonic|rhythmic|monophonic|varispeed|x-form (audio only), instrument?: plugin id, rows?: [objects with the same fields] (1–128 tracks total)}",
             always,
             new_track
         ),
@@ -430,7 +430,11 @@ fn new_from_last(e: &mut Engine, p: &Value) -> Result<Value> {
     let (kind, format, ticks) = e.last_track_settings.unwrap_or((TrackKind::Audio, ChannelFormat::Mono, false));
     let kind = if bool_or(p, "audio", false) { TrackKind::Audio } else { kind };
     let timebase = if ticks { "ticks" } else { "samples" };
-    new_track(e, &json!({"kind": kind.id(), "format": format.label(), "timebase": timebase}))
+    let mut request = json!({"kind": kind.id(), "format": format.label(), "timebase": timebase});
+    if let Some(algorithm) = p.get("elastic") {
+        request["elastic"] = algorithm.clone();
+    }
+    new_track(e, &request)
 }
 
 /// All rows run inside one command, so failures roll back and Undo covers the whole creation.
@@ -452,6 +456,15 @@ fn new_track_row(e: &mut Engine, p: &Value) -> Result<Vec<TrackId>> {
     let name = str_param(p, "name").map(str::to_string);
     let ticks = str_param(p, "timebase").map(|t| t == "ticks");
     let instrument = str_param(p, "instrument").map(str::to_string);
+    let elastic = if let (TrackKind::Audio, Some(value)) = (kind, p.get("elastic")) {
+        let algorithm = value
+            .as_str()
+            .filter(|id| crate::feature_names::ELASTIC_ALGORITHMS.contains(id))
+            .ok_or_else(|| bad("track.new", "choose a supported Elastic Audio algorithm"))?;
+        (algorithm != "none").then_some(algorithm)
+    } else {
+        None
+    };
     let s = e.session_mut();
     let mut ids = Vec::new();
     for _ in 0..count {
@@ -461,6 +474,7 @@ fn new_track_row(e: &mut Engine, p: &Value) -> Result<Vec<TrackId>> {
             if let Some(tb) = ticks {
                 t.ticks_timebase = tb;
             }
+            t.elastic = elastic.map(str::to_owned);
             if kind == TrackKind::Instrument {
                 t.instrument = Some(soundcraft_model::Insert::new(instrument.clone().unwrap_or_else(|| "subtractive_synth".into())));
             }

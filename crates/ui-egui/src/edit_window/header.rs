@@ -531,7 +531,7 @@ fn field_row(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, head_bg
                     ui.painter().with_clip_rect(field).text(
                         pos2(field.min.x + 14.0, field.center().y),
                         Align2::LEFT_CENTER,
-                        soundcraft_engine::feature_names::display_label(alg),
+                        crate::localization::text(soundcraft_engine::feature_names::elastic_label(alg)),
                         bold(10.0),
                         t.text,
                     );
@@ -543,9 +543,9 @@ fn field_row(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, head_bg
 }
 
 fn elastic_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
-    for alg in ["none", "polyphonic", "rhythmic", "monophonic", "varispeed", "x-form"] {
+    for alg in soundcraft_engine::feature_names::ELASTIC_ALGORITHMS {
         let current = track.elastic.as_deref().unwrap_or("none") == alg;
-        if ui.selectable_label(current, soundcraft_engine::feature_names::display_label(alg)).clicked() {
+        if ui.selectable_label(current, crate::localization::text(soundcraft_engine::feature_names::elastic_label(alg))).clicked() {
             if alg == "none" && soundcraft_engine::edit::track_needs_elastic_resolution(app.engine.session(), track) {
                 app.dialogs.open_disable_elastic(track.id);
             } else {

@@ -1029,6 +1029,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
     st.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
     st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+    st.new_audio_tracks_elastic = app.ui.new_audio_tracks_elastic.clone();
     st.new_playlists_at_top = app.ui.new_playlists_at_top;
     st.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
     st.auto_click_track = app.ui.auto_click_track;

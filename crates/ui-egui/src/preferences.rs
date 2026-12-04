@@ -342,6 +342,10 @@ impl Default for CheckpointPreferences {
 }
 
 /// Values edited in the window before the user applies or cancels them.
+fn default_track_elastic(app: &SoundApp) -> &'static str {
+    soundcraft_engine::feature_names::ELASTIC_ALGORITHMS.into_iter().find(|id| *id == app.ui.new_audio_tracks_elastic).unwrap_or("none")
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PreferencesDraft {
     can_save_logs: bool,
@@ -362,6 +366,7 @@ struct PreferencesDraft {
     global_midi_playback_offset: i64,
     clip_auto_fade_ms: f64,
     new_tracks_tick_timebase: bool,
+    new_audio_tracks_elastic: &'static str,
     new_playlists_at_top: bool,
     show_target_playlists_after_send: bool,
     auto_click_track: bool,
@@ -412,6 +417,7 @@ struct PreferencesDraft {
     global_midi_playback_offset_edited: bool,
     clip_auto_fade_edited: bool,
     new_tracks_tick_timebase_edited: bool,
+    new_audio_tracks_elastic_edited: bool,
     new_playlists_at_top_edited: bool,
     show_target_playlists_after_send_edited: bool,
     auto_click_track_edited: bool,
@@ -473,6 +479,7 @@ impl PreferencesDraft {
             global_midi_playback_offset: soundcraft_mix::global_midi_playback_offset(app.engine.session()),
             clip_auto_fade_ms: soundcraft_mix::automatic_clip_fade_ms(app.engine.session()),
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
+            new_audio_tracks_elastic: default_track_elastic(app),
             new_playlists_at_top: app.ui.new_playlists_at_top,
             show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
             auto_click_track: app.ui.auto_click_track,
@@ -523,6 +530,7 @@ impl PreferencesDraft {
             global_midi_playback_offset_edited: false,
             clip_auto_fade_edited: false,
             new_tracks_tick_timebase_edited: false,
+            new_audio_tracks_elastic_edited: false,
             new_playlists_at_top_edited: false,
             show_target_playlists_after_send_edited: false,
             auto_click_track_edited: false,
@@ -615,6 +623,9 @@ impl PreferencesDraft {
         }
         if !self.new_tracks_tick_timebase_edited {
             self.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+        }
+        if !self.new_audio_tracks_elastic_edited {
+            self.new_audio_tracks_elastic = default_track_elastic(app);
         }
         if !self.new_playlists_at_top_edited {
             self.new_playlists_at_top = app.ui.new_playlists_at_top;
@@ -761,6 +772,7 @@ impl PreferencesDraft {
         self.midi_merge_release_edited |= self.midi_merge_release != before.midi_merge_release;
         self.midi_clip_double_click_separate_edited |= self.midi_clip_double_click_separate != before.midi_clip_double_click_separate;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
+        self.new_audio_tracks_elastic_edited |= self.new_audio_tracks_elastic != before.new_audio_tracks_elastic;
         self.new_playlists_at_top_edited |= self.new_playlists_at_top != before.new_playlists_at_top;
         self.show_target_playlists_after_send_edited |= self.show_target_playlists_after_send != before.show_target_playlists_after_send;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
@@ -864,6 +876,7 @@ enum Control {
     MidiMergeRelease,
     GlobalMidiPlaybackOffset,
     NewTracksTickTimebase,
+    NewAudioTracksElastic,
     NewPlaylistsAtTop,
     ShowTargetPlaylistsAfterSend,
     AutoClickTrack,
@@ -938,6 +951,7 @@ impl Control {
             Self::MidiMergeRelease => "MIDI Merge Release Mode",
             Self::GlobalMidiPlaybackOffset => "Global MIDI Playback Offset",
             Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
+            Self::NewAudioTracksElastic => "Elastic Audio for New Audio Tracks",
             Self::NewPlaylistsAtTop => "Add New Playlists",
             Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
             Self::AutoClickTrack => "Create a click track in new sessions",
@@ -1202,6 +1216,7 @@ const EDITING: &[Section] = &[
         title: "Tracks",
         controls: &[
             Control::NewTracksTickTimebase,
+            Control::NewAudioTracksElastic,
             Control::Check("Suppress Name Dialog when Creating New Playlists"),
             Control::ShowTargetPlaylistsAfterSend,
             Control::NewPlaylistsAtTop,
@@ -1639,6 +1654,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 app.recent_changed = true;
             }
             let _ = app.run("ui.new_tracks_tick_timebase", json!({"value": draft.new_tracks_tick_timebase}));
+            let _ = app.run("ui.new_audio_tracks_elastic", json!({"algorithm": draft.new_audio_tracks_elastic}));
             let _ = app.run("ui.new_playlists_at_top", json!({"value": draft.new_playlists_at_top}));
             if app.ui.show_target_playlists_after_send != draft.show_target_playlists_after_send {
                 app.ui.show_target_playlists_after_send = draft.show_target_playlists_after_send;
@@ -1942,6 +1958,14 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::NewTracksTickTimebase => {
             ui.checkbox(&mut draft.new_tracks_tick_timebase, label(control.label()));
+        }
+        Control::NewAudioTracksElastic => {
+            use soundcraft_engine::feature_names::{ELASTIC_ALGORITHMS, elastic_label};
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(elastic_label(draft.new_audio_tracks_elastic))).show_ui(ui, |ui| {
+                for algorithm in ELASTIC_ALGORITHMS {
+                    ui.selectable_value(&mut draft.new_audio_tracks_elastic, algorithm, label(elastic_label(algorithm)));
+                }
+            });
         }
         Control::NewPlaylistsAtTop => {
             let current = if draft.new_playlists_at_top { "At Top" } else { "At Bottom" };
