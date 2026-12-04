@@ -36,8 +36,9 @@ fn audio_analysis_harness(audio: Vec<f32>) -> Harness<'static, SoundApp> {
 fn sine_burst(audio: &mut [f32], at: usize, frequency: f32) {
     for (index, sample) in audio[at..][..4_800].iter_mut().enumerate() {
         let phase = index as f32 * frequency * std::f32::consts::TAU / 48_000.0;
-        let rise = (index as f32 / 240.0).min(1.0);
-        let fall = ((4_800 - index) as f32 / 2_400.0).min(1.0);
+        let ramp = |shape: f32| (1.0 - (shape.clamp(0.0, 1.0) * std::f32::consts::PI).cos()) * 0.5;
+        let rise = ramp(index as f32 / 240.0);
+        let fall = ramp((4_800 - index) as f32 / 2_400.0);
         *sample = phase.sin() * rise * fall * 0.85;
     }
 }
