@@ -67,14 +67,7 @@ impl SoundApp {
             params["gesture"] = Value::Bool(false);
         }
         if id == "mix.automation_mode" {
-            if self.ui.trim_coalesce == crate::preferences::TrimCoalesce::ExitTrim
-                && let Some(params) = params.as_object_mut()
-            {
-                params.entry("coalesce_trim_on_exit").or_insert(Value::Bool(true));
-            }
-            if params["coalesce_trim_on_exit"] == true {
-                self.finish_trim_before_mode_change(&params);
-            }
+            self.apply_trim_mode_change(&mut params);
         }
         let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         // Capture the preference in the command so recovery uses the naming policy from the edit.
@@ -157,6 +150,17 @@ impl SoundApp {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn apply_trim_mode_change(&mut self, params: &mut Value) {
+        if self.ui.trim_coalesce == crate::preferences::TrimCoalesce::ExitTrim
+            && let Some(params) = params.as_object_mut()
+        {
+            params.entry("coalesce_trim_on_exit").or_insert(Value::Bool(true));
+        }
+        if params["coalesce_trim_on_exit"] == true {
+            self.finish_trim_before_mode_change(params);
         }
     }
 
