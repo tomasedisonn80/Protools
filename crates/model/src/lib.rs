@@ -129,8 +129,14 @@ pub fn volume_trim_lane(track: &Track) -> Option<&AutomationLane> {
     track.automation.iter().find(|lane| matches!(&lane.param, AutoParam::Plugin { slot: u8::MAX, param } if param == "trim"))
 }
 
+pub const VOLUME_COMPOSITE_VIEW: &str = "volume_composite";
+
+pub fn track_has_volume_trim(track: &Track) -> bool {
+    !matches!(track.kind, TrackKind::Video | TrackKind::Folder | TrackKind::Vca)
+}
+
 pub fn volume_trim_fader(track: &Track) -> bool {
-    track.mixer.automation_mode == AutomationMode::Trim && !matches!(track.kind, TrackKind::Video | TrackKind::Folder | TrackKind::Vca)
+    track.mixer.automation_mode == AutomationMode::Trim && track_has_volume_trim(track)
 }
 
 pub fn volume_trim_writes(edit: &EditState, track: &Track) -> bool {
@@ -207,6 +213,9 @@ pub const INSERT_PARAM_GROUP_ATTRIBUTES: [&str; INSERT_SLOTS] = [
 
 /// The automation drawn in the track's edit lane. Aux, Master and VCA show volume by default.
 pub fn shown_automation(track: &Track) -> Option<AutoParam> {
+    if track.view == VOLUME_COMPOSITE_VIEW {
+        return None;
+    }
     AutoParam::parse(&track.view).or_else(|| matches!(track.kind, TrackKind::Master | TrackKind::Aux | TrackKind::Vca).then_some(AutoParam::Volume))
 }
 

@@ -3548,3 +3548,27 @@ fn changing_clip_transpose_while_a_note_sounds_releases_its_old_pitch() {
         assert_eq!(played_audio, expected_audio, "different sounding notes at sample {start}");
     }
 }
+
+#[test]
+fn volume_composite_matches_render_across_separate_breakpoints_and_the_fader_limit() {
+    let frames = 1024;
+    let (mut session, track) = session_with_dc(0.25, frames);
+    let reference = render_range(&session, Range::new(0, frames as i64), 63);
+    let target = session.track_mut(track).unwrap();
+    let base = target.lane_mut(&AutoParam::Volume);
+    base.set_point(0, -18.0);
+    base.set_point(760, 8.0);
+    let trim = target.lane_mut(&soundcraft_model::volume_trim_param());
+    trim.set_point(0, -3.0);
+    trim.set_point(312, 10.0);
+    trim.set_point(916, 4.0);
+    let readings = FaderAutomation::new(session.track(track).unwrap(), &session.edit);
+    assert_eq!(readings.next_breakpoint(0), Some(312));
+    assert_eq!(readings.next_breakpoint(312), Some(760));
+    assert!(readings.at(760).base_db + readings.at(760).trim_db > readings.at(760).effective_db);
+    let rendered = render_range(&session, Range::new(0, frames as i64), 63);
+    for (at, (&raw, &filtered)) in reference[0].iter().zip(&rendered[0]).enumerate() {
+        let expected = raw * readings.at(at as i64).gain;
+        assert!((expected - filtered).abs() < 1e-5, "sample {at}: {expected} vs {filtered}");
+    }
+}

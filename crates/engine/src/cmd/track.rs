@@ -142,7 +142,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("track.height_down", "Decrease Track Height", [], Some("Ctrl+Down"), "{tracks?} — one preset shorter", has_selection, |e, p| {
             height_step(e, p, false)
         }),
-        cmd!("track.view", "Track View", [], None, "{tracks?, view: waveform|blocks|notes|volume|pan|mute|<automation id>}", has_selection, view),
+        cmd!(
+            "track.view",
+            "Track View",
+            [],
+            None,
+            "{tracks?, view: waveform|blocks|notes|volume|pan|mute|volume_composite|<automation id>}",
+            has_selection,
+            view
+        ),
         cmd!("track.hide", "Hide Track", [], None, "{tracks?, hidden?: bool}", has_selection, |e, p| flag(
             e,
             p,
@@ -1313,10 +1321,14 @@ fn height_step(e: &mut Engine, p: &Value, taller: bool) -> Result<Value> {
 fn view(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "track.view", p)?;
     let v = str_param(p, "view").ok_or_else(|| bad("track.view", "`view` required"))?.to_string();
-    let ok = matches!(v.as_str(), "waveform" | "blocks" | "notes" | "regions" | "clip_gain" | "playlists")
+    use soundcraft_model::{VOLUME_COMPOSITE_VIEW, track_has_volume_trim};
+    let ok = matches!(v.as_str(), "waveform" | "blocks" | "notes" | "regions" | "clip_gain" | "playlists" | VOLUME_COMPOSITE_VIEW)
         || soundcraft_model::AutoParam::parse(&v).is_some();
     if !ok {
         return Err(bad("track.view", format!("unknown view `{v}`")));
+    }
+    if v == VOLUME_COMPOSITE_VIEW && tracks.iter().any(|&id| !e.session().track(id).is_some_and(track_has_volume_trim)) {
+        return Err(bad("track.view", "choose tracks with volume trim"));
     }
     let s = e.session_mut();
     for t in &tracks {

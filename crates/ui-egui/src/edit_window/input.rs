@@ -558,6 +558,34 @@ pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, l
     }
 }
 
+/// The computed lane supports timeline selection through the normal insertion and range
+/// gestures, with no breakpoint, clip, or drop targets.
+pub(super) fn composite_interaction(app: &mut SoundApp, ui: &Ui, track: &Track, lane: Rect, tl: Rect, value: String) {
+    let id = ui.scope_id().with(("volume_composite", track.id.0));
+    let response = ui.interact(lane, id, Sense::click_and_drag()).on_hover_text(&value);
+    response.widget_info(|| {
+        let name = crate::localized_format!("Volume Composite for {}", track.name);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), name);
+        info.current_text_value = Some(value.clone());
+        info
+    });
+    ui.ctx().accesskit_node_builder(id, |node| node.set_read_only());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    let session = app.engine.session_arc();
+    let sample = |p: Pos2| sample_at(&session, tl, p.x).max(0);
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+    {
+        app.gesture = Some(Gesture::Select { track: track.id, anchor: snap(&session, sample(origin)), tracks: vec![track.id] });
+    } else if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        place_insertion(app, ui, &session, track.id, sample(pos), ui.input(|input| input.modifiers.shift));
+    }
+}
+
 fn place_insertion(app: &mut SoundApp, ui: &Ui, s: &Session, track: TrackId, at: Samples, extend: bool) {
     let at = snap(s, at);
     let sel = s.edit.selection;

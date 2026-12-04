@@ -59,10 +59,49 @@ pub(crate) fn volume_level<'a>(t: &'a Track, edit: &soundcraft_model::EditState)
 }
 
 /// A stored relative fader offset in dB.
-pub(crate) fn trim_level(t: &Track, suspended: bool) -> Level<'_> {
+fn trim_level(t: &Track, suspended: bool) -> Level<'_> {
     soundcraft_model::volume_trim_lane(t)
         .filter(|lane| !suspended && !lane.points.is_empty())
         .map_or(Level::Fixed(0.0), |lane| Level::Lane(lane, 0.0))
+}
+
+/// The base fader and its relative trim as read by the mixer. The result is the track's
+/// fader gain before VCA offsets, mute, panning, and output routing.
+#[derive(Clone, Copy)]
+pub struct FaderAutomation<'a> {
+    pub(crate) levels: [Level<'a>; 2],
+    pub(crate) max_db: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct FaderAutomationSample {
+    pub base_db: f32,
+    pub trim_db: f32,
+    pub effective_db: f32,
+    pub gain: f32,
+}
+
+impl<'a> FaderAutomation<'a> {
+    pub fn new(track: &'a Track, edit: &soundcraft_model::EditState) -> Self {
+        let levels = [volume_level(track, edit), trim_level(track, edit.flag(soundcraft_model::AUTOMATION_SUSPENDED))];
+        let max_db = if track.kind == soundcraft_model::TrackKind::Master { 200.0 } else { 12.0 };
+        Self { levels, max_db }
+    }
+
+    pub fn at(&self, pos: Samples) -> FaderAutomationSample {
+        let [base_db, trim_db] = self.levels.map(|level| level.at(pos));
+        let db = base_db + trim_db;
+        let effective_db = if db.is_nan() { MIN_DB } else { db.clamp(MIN_DB, self.max_db) };
+        FaderAutomationSample { base_db, trim_db, effective_db, gain: gain(db, self.max_db) }
+    }
+
+    pub fn max_db(&self) -> f32 {
+        self.max_db
+    }
+
+    pub fn next_breakpoint(&self, pos: Samples) -> Option<Samples> {
+        self.levels.iter().filter_map(|level| level.next_point(pos)).min()
+    }
 }
 
 /// Calls `f(i, j, d0, d1)` for each stretch `i..=j` of the block at `pos` over which the sum of

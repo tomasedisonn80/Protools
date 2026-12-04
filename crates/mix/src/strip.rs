@@ -1,4 +1,4 @@
-use super::automation::{Level, apply_gain, transport_at, trim_level, volume_level};
+use super::automation::{FaderAutomation, Level, apply_gain, transport_at, volume_level};
 use super::clips::{ClipFx, clip_fx_params, render_clip};
 use super::instances::{
     INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_convolution, create_instance_for, insert_media, is_third_party, prepare_off_thread,
@@ -594,11 +594,12 @@ fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, 
 /// Fader gain (volume, trim and VCA automation), read at every sample of the block.
 fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let Block { pos, frames, .. } = blk;
-    let trim = trim_level(t, blk.automation_suspended);
+    let fader = FaderAutomation::new(t, edit);
+    let [base, trim] = fader.levels;
     // VCA master: its fader offsets the member's, and its mute mutes the member.
     let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, edit));
-    let levels = if strip.muted { [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)] } else { [volume_level(t, edit), trim, vca_level] };
-    apply_gain(&levels, pos, frames, 12.0, &mut strip.buf);
+    let levels = if strip.muted { [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)] } else { [base, trim, vca_level] };
+    apply_gain(&levels, pos, frames, fader.max_db, &mut strip.buf);
 }
 
 /// Track mute gates the audio and its pre-fader tap without splitting processor blocks.

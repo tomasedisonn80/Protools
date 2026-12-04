@@ -345,6 +345,10 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| insert_adjacent_point(e, p, "automation.insert_next_value", true)
         ),
         cmd!(
+            query "automation.volume_composite", "Read Volume Composite", [], None,
+            "{tracks?, at?} — reads base, trim, and resulting fader gain", has_selection, volume_composite
+        ),
+        cmd!(
             "automation.write_volume_trim_point",
             "Write Volume Trim Point",
             [],
@@ -1390,6 +1394,26 @@ fn insert_adjacent_point(e: &mut Engine, p: &Value, id: &str, next: bool) -> Res
         }
     }
     Ok(json!({"at": at, "points": points.len()}))
+}
+
+fn volume_composite(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.volume_composite";
+    let tracks = tracks_required(e, id, p)?;
+    let session = e.session();
+    let at = position_param(e, id, p, "at")?.unwrap_or(session.edit.selection.start);
+    let mut values = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let track = session
+            .track(track)
+            .filter(|track| soundcraft_model::track_has_volume_trim(track))
+            .ok_or_else(|| bad(id, "choose tracks with volume trim"))?;
+        let sample = soundcraft_mix::FaderAutomation::new(track, &session.edit).at(at);
+        values.push(json!({
+            "track": track.id, "base_db": sample.base_db, "trim_db": sample.trim_db,
+            "effective_db": sample.effective_db, "gain": sample.gain,
+        }));
+    }
+    Ok(json!({"at": at, "tracks": values}))
 }
 
 /// Join one trim gesture sample to its predecessor. Anchors keep the untouched timeline on the

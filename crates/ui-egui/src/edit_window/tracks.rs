@@ -1,15 +1,15 @@
-use super::automation::{draw_automation, draw_pencil_pattern};
+use super::automation::{draw_automation, draw_pencil_pattern, draw_volume_composite};
 use super::clips::{ClipLane, GridLines, clip_cuts, draw_clip, draw_live_take, draw_strip_silence};
 use super::drag::drag_snap_excluding;
 use super::header::{header_column, track_header};
-use super::input::lane_interaction;
+use super::input::{composite_interaction, lane_interaction};
 use super::layout::{Column, HEADER_W, LANE_H, STRIP_W, lane_rect, sample_at, x_of};
 use super::{
     Align2, AutoParam, ClipId, Range, Rect, Samples, Sense, Session, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind,
     Ui, json, ops, pos2, regular, rgb, vec2,
 };
 
-use soundcraft_model::TrackPitch;
+use soundcraft_model::{TrackPitch, VOLUME_COMPOSITE_VIEW, track_has_volume_trim};
 
 pub(super) fn in_edit_window(s: &Session, t: &Track) -> bool {
     ops::shown(s, t)
@@ -74,8 +74,16 @@ pub(crate) fn click_track(app: &mut SoundApp, id: TrackId, mods: egui::Modifiers
 
 // ---- track rows ------------------------------------------------------------------------------
 
-/// Draw one track with grid positions shared by all lanes in the current frame.
-pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect, tl: Rect, cols: &[Column], grid: &GridLines) {
+pub(super) struct TrackRows<'a> {
+    pub tl: Rect,
+    pub cols: &'a [Column],
+    pub grid: &'a GridLines,
+    pub monitored: Option<&'a Session>,
+}
+
+/// Draw one track with grid and automation playback values shared across lanes in this frame.
+pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect, rows: &TrackRows<'_>) {
+    let TrackRows { tl, cols, grid, monitored } = *rows;
     let t = Tokens::current();
     let s = app.engine.session_arc();
     let Some(track) = s.track(id) else { return };
@@ -106,13 +114,14 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     }
     let view = Range::new(sample_at(&s, tl, tl.min.x), sample_at(&s, tl, tl.max.x));
     let auto_view = AutoParam::parse(&track.view);
+    let composite = track.view == VOLUME_COMPOSITE_VIEW;
     let sorted = track.clips().is_sorted_by_key(|c| c.start);
     let cut_of = clip_cuts(track.clips());
     for clip in track.clips() {
         if !clip.range().overlaps(&view) {
             continue;
         }
-        draw_clip(&ClipLane { app, painter: &painter, s: &s, track, sorted, tl, lane }, clip, cut_of(clip), auto_view.is_some());
+        draw_clip(&ClipLane { app, painter: &painter, s: &s, track, sorted, tl, lane }, clip, cut_of(clip), composite || auto_view.is_some());
     }
     if track.is_folder() && !track.folder_open {
         draw_folder_overview(ui, &painter, &s, track, lane, tl, view);
@@ -122,18 +131,20 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     if s.edit.grid_lines {
         grid.draw(&painter, lane);
     }
-    if let Some(p) = &auto_view {
-        draw_automation(&painter, &s, track, p, tl, lane);
-    }
-    if track.kind == TrackKind::Master || track.kind == TrackKind::Aux || track.kind == TrackKind::Vca {
-        let p = auto_view.clone().unwrap_or(AutoParam::Volume);
-        draw_automation(&painter, &s, track, &p, tl, lane);
-    }
-    if let Some(super::Gesture::PencilPattern(pattern)) = &app.gesture
-        && pattern.track == track.id
-        && !pattern.points.is_empty()
-    {
-        draw_pencil_pattern(&painter, &s, track, pattern, tl, lane);
+    if !composite {
+        if let Some(p) = &auto_view {
+            draw_automation(&painter, &s, track, p, tl, lane);
+        }
+        if track.kind == TrackKind::Master || track.kind == TrackKind::Aux || track.kind == TrackKind::Vca {
+            let p = auto_view.unwrap_or(AutoParam::Volume);
+            draw_automation(&painter, &s, track, &p, tl, lane);
+        }
+        if let Some(super::Gesture::PencilPattern(pattern)) = &app.gesture
+            && pattern.track == track.id
+            && !pattern.points.is_empty()
+        {
+            draw_pencil_pattern(&painter, &s, track, pattern, tl, lane);
+        }
     }
     // Selection highlight on this track.
     let sel = s.edit.selection;
@@ -148,7 +159,15 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     if let Some((_, ranges)) = strip.iter().find(|(t, _)| *t == id) {
         draw_strip_silence(&painter, &s, tl, lane, ranges);
     }
-    lane_interaction(app, ui, track, lane, tl);
+    if composite {
+        // The live monitor contains the active trim while the fader is being ridden.
+        let playback = monitored.unwrap_or(&s);
+        let live_track = playback.track(id).unwrap_or(track);
+        let value = draw_volume_composite(&painter, playback, live_track, tl, lane, app.position());
+        composite_interaction(app, ui, track, lane, tl, value);
+    } else {
+        lane_interaction(app, ui, track, lane, tl);
+    }
     if track.view == "playlists" {
         playlist_lanes(app, ui, track, row, main_h, tl);
     }
@@ -273,6 +292,9 @@ fn playlist_audition_control(app: &mut SoundApp, ui: &mut Ui, track: &Track, pla
 }
 
 pub(super) fn view_label(track: &Track, view: &str, label: Option<&str>, compact: bool) -> String {
+    if view == VOLUME_COMPOSITE_VIEW {
+        return crate::localization::text("Volume Composite").to_owned();
+    }
     let param = AutoParam::parse(view);
     let label = label.map_or_else(|| param.as_ref().map_or_else(|| view.to_string(), AutoParam::label), str::to_string);
     let label = crate::localization::text(&label);
@@ -292,6 +314,9 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
         opts.extend(["waveform", "blocks", "clip_gain", "playlists"]);
     }
     opts.extend(["volume", "pan", "mute"]);
+    if track_has_volume_trim(track) {
+        opts.push(VOLUME_COMPOSITE_VIEW);
+    }
     for o in opts {
         if ui.selectable_label(track.view == o, view_label(track, o, None, false)).clicked() {
             let _ = app.run("track.view", json!({"track": id, "view": o}));

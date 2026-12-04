@@ -4258,3 +4258,40 @@ fn marker_lane_tint_starts_and_stops_at_its_own_visible_markers() {
         }
     }
 }
+
+#[test]
+fn volume_composite_view_exposes_three_read_only_levels() {
+    use egui_kittest::kittest::NodeT;
+    use soundcraft_model::{VOLUME_COMPOSITE_VIEW, VOLUME_TRIM_PARAM_ID};
+
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    let track = engine.session().track_by_name("Kick").unwrap().id;
+    for (param, at, db) in [("volume", 0, -12.0), ("volume", 2400, -18.0), (VOLUME_TRIM_PARAM_ID, 0, 6.0), (VOLUME_TRIM_PARAM_ID, 1200, -6.0)] {
+        engine.execute("automation.set_point", &json!({"track": track, "param": param, "at": at, "value": db})).unwrap();
+    }
+    engine.execute("edit.select", &json!({"track": track, "start": 0, "end": 0})).unwrap();
+    let original = engine.session().track(track).unwrap().automation.clone();
+    let mut h = harness_with(engine);
+    h.get_by_role_and_label(Role::ComboBox, "Track view for Kick").click();
+    h.run_steps(2);
+    h.get_by_label("Volume Composite").click();
+    h.run_steps(2);
+
+    let current = h.state().engine.session().track(track).unwrap();
+    assert_eq!(current.view, VOLUME_COMPOSITE_VIEW);
+    assert_eq!(current.automation, original);
+    let graph = h.get_by_role_and_label(Role::Group, "Volume Composite for Kick");
+    assert_eq!(graph.value().as_deref(), Some("Base -12.0 dB · Trim 6.0 dB · Effective -6.0 dB"));
+    assert!(graph.accesskit_node().is_read_only());
+
+    let queried = h.state_mut().run("automation.volume_composite", json!({"track": track, "at": 1200})).unwrap();
+    let values = &queried["tracks"][0];
+    assert_eq!(values["base_db"], -15.0);
+    assert_eq!(values["trim_db"], -6.0);
+    assert_eq!(values["effective_db"], -21.0);
+
+    h.state_mut().run("edit.tool", json!({"tool": "pencil"})).unwrap();
+    h.get_by_role_and_label(Role::Group, "Volume Composite for Kick").click();
+    h.run_steps(2);
+    assert_eq!(h.state().engine.session().track(track).unwrap().automation, original);
+}

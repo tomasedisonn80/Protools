@@ -199,13 +199,19 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
             }
         }
     }
+    let monitored = marker_session
+        .tracks
+        .iter()
+        .any(|track| track.view == soundcraft_model::VOLUME_COMPOSITE_VIEW && in_edit_window(&marker_session, track))
+        .then(|| app.playback_session());
+    let rows = tracks::TrackRows { tl, cols: &cols, grid: &grid, monitored: monitored.as_deref() };
     for (id, r) in app.edit_layout.rows.clone() {
         let row = rect(r);
         if row.max.y >= clip_rect.min.y && row.min.y <= clip_rect.max.y {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row));
             child.set_clip_rect(clip_rect);
             let track = TrackId(id);
-            track_row(app, &mut child, track, row, tl, &cols, &grid);
+            track_row(app, &mut child, track, row, &rows);
             if let Some(markers) = track_markers.get(&track) {
                 draw_track_markers(app, &mut child, &marker_session, row, tl, markers);
             }
