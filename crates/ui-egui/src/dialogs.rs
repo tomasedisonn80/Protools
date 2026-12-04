@@ -132,6 +132,7 @@ pub enum Dialog {
     ClipGroupGain(clip_group_gain::GroupGain),
     NumberMarkers(marker_numbering::NumberMarkers),
     BatchTrackRename(batch_track_rename::BatchTrackRename),
+    SessionLauncher,
     NewSession {
         name: String,
         sample_rate: u32,
@@ -659,6 +660,7 @@ impl Dialogs {
             Dialog::SharedProjectVersions(_) => "shared_project_versions",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::DeleteFolderTracks(_) => "delete_folder_tracks",
+            Dialog::SessionLauncher => "session_launcher",
             Dialog::NewSession { .. } => "new_session",
             Dialog::SaveSessionTemplate { .. } => "save_session_template",
             Dialog::SaveSessionCopy { .. } => "save_session_copy",
@@ -1906,6 +1908,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::NewTracks(_) => "New Tracks",
         Dialog::DuplicateTracks(_) => "Duplicate Tracks",
         Dialog::DeleteFolderTracks(_) => "Delete Folder Tracks",
+        Dialog::SessionLauncher => "Session Launcher",
         Dialog::NewSession { .. } => "New Session",
         Dialog::SaveSessionTemplate { .. } => "Save Session Template",
         Dialog::SaveSessionCopy { .. } => "Save Session Copy",
@@ -2025,6 +2028,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::DeleteFolderTracks(tracks) => {
                     draw_delete_folder_tracks(ui, tracks, &mut keep, &mut action);
                 }
+                Dialog::SessionLauncher => keep = session_launcher_form(app, ui),
                 dialog @ Dialog::NewSession { .. } => {
                     action = new_session_form(app, ui, dialog, enter);
                 }
@@ -3321,6 +3325,21 @@ fn new_tracks_form(app: &mut SoundApp, ui: &mut egui::Ui, tracks: &mut new_track
     tracks.set_naming_language(language);
     tracks.set_default_timebase(app.ui.new_tracks_tick_timebase);
     tracks.show(app, ui, enter)
+}
+
+fn session_launcher_form(app: &mut SoundApp, ui: &mut egui::Ui) -> bool {
+    let text = crate::localization::text;
+    ui.set_min_width(240.0);
+    ui.vertical_centered_justified(|ui| {
+        if ui.button(text("New Session…")).clicked() {
+            !app.dialogs.open_for_command(&app.engine, "session.new")
+        } else if ui.button(text("Open Session…")).clicked() {
+            !app.dialogs.open_for_command(&app.engine, "session.open")
+        } else {
+            !ui.button(text("Close")).clicked()
+        }
+    })
+    .inner
 }
 
 fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {

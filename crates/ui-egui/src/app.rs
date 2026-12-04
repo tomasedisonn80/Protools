@@ -34,6 +34,13 @@ impl SoundApp {
         self.system_fonts = on;
     }
 
+    /// Offer the session launcher after desktop preferences have loaded.
+    pub fn show_session_launcher_on_startup(&mut self, opening_document: bool) {
+        if self.ui.launcher_at_startup && !opening_document && self.engine.path.is_none() {
+            self.dialogs.set(crate::dialogs::Dialog::SessionLauncher);
+        }
+    }
+
     /// Build an app around an engine and optional player, initialising UI, recording, autosave, control and
     /// synthetic-input state.
     pub fn new(engine: Engine, player: Option<Player>, services: Services) -> Self {

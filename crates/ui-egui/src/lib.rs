@@ -131,6 +131,10 @@ pub struct WorkspaceAssetRatings(std::collections::BTreeMap<std::path::PathBuf, 
 pub struct UiState {
     /// File › Open Recent, newest first (see `recent`).
     pub recent_sessions: Vec<String>,
+    /// Show the session launcher when the desktop starts without a document.
+    pub launcher_at_startup: bool,
+    /// Show the session launcher after a successful Close Session.
+    pub launcher_after_close: bool,
     /// Stable catalog IDs favorited in the insert and instrument choosers.
     pub favorite_plugins: std::collections::BTreeSet<String>,
     /// Default user presets by catalog ID, applied to newly created inserts.
@@ -339,6 +343,8 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             recent_sessions: Vec::new(),
+            launcher_at_startup: false,
+            launcher_after_close: false,
             favorite_plugins: Default::default(),
             insert_default_presets: Default::default(),
             default_eq: None,

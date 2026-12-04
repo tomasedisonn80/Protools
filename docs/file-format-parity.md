@@ -244,6 +244,13 @@ saving. Blank sessions take the profile's path order and hardware assignments.
 Saved templates and the demo add compatible profile paths while retaining
 their existing routing. Leave the field blank to use the session defaults.
 
+## Session launcher
+
+Display preferences independently control the session launcher's startup and
+after-close behavior. A startup file argument opens directly. From the
+launcher, **New Session** opens the normal creation form and **Open Session**
+chooses an existing session file.
+
 ## Revision history
 
 | Date | Change | Summary |

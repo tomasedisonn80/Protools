@@ -46,7 +46,8 @@ impl SoundApp {
         if matches!(
             self.dialogs.open,
             Some(
-                crate::dialogs::Dialog::SessionCredits(_)
+                crate::dialogs::Dialog::SessionLauncher
+                    | crate::dialogs::Dialog::SessionCredits(_)
                     | crate::dialogs::Dialog::RecoverRecording(_)
                     | crate::dialogs::Dialog::MissingAudioFinder(_)
             )

@@ -100,6 +100,7 @@ mod scroll_into_view;
 mod sd2_import;
 mod send_window;
 mod session_folder_import;
+mod session_launcher;
 mod session_lifecycle;
 mod session_report;
 mod session_view_focus;

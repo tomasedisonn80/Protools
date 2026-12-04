@@ -123,6 +123,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.new_playlists_at_top", "Add New Playlists", "", None),
     ("ui.auto_click_track", "Create a click track in new sessions", "", None),
     ("ui.session_checkpoints", "Session Checkpoints", "", None),
+    ("ui.session_launcher", "Session Launcher", "", None),
     ("ui.score_entry", "Score Entry Defaults", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
     ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
@@ -925,6 +926,16 @@ fn wants_dialog(id: &str) -> bool {
     DIALOG_COMMANDS.contains(&id) || id == "file.score_setup" || crate::dialogs::takes_path(id)
 }
 
+fn set_session_launcher(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
+    let setting = |name, previous| p.get(name).map_or(Ok(previous), |value| value.as_bool().ok_or_else(|| format!("{name} must be true or false")));
+    let startup = setting("startup", app.ui.launcher_at_startup)?;
+    let after_close = setting("after_close", app.ui.launcher_after_close)?;
+    app.recent_changed |= (startup, after_close) != (app.ui.launcher_at_startup, app.ui.launcher_after_close);
+    app.ui.launcher_at_startup = startup;
+    app.ui.launcher_after_close = after_close;
+    Ok(json!({"startup":startup,"after_close":after_close}))
+}
+
 fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
     let mut prefs = app.ui.historical_checkpoints;
     if let Some(enabled) = p.get("enabled") {
@@ -1404,6 +1415,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({"value": app.ui.auto_click_track})
         }
         "ui.session_checkpoints" => return Some(set_session_checkpoints(app, p)),
+        "ui.session_launcher" => return Some(set_session_launcher(app, p)),
 
         "ui.sends_default" => {
             // No `level` reads the value back; a `level` that is not a string is an error, so

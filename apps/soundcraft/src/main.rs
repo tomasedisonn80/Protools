@@ -467,6 +467,7 @@ fn main() -> eframe::Result {
             {
                 app.services.at_exit = Some(Box::new(finish_at_exit));
             }
+            app.show_session_launcher_on_startup(demo || !files.is_empty());
             for f in &files {
                 dialogs::open_path(&mut app, f);
             }
