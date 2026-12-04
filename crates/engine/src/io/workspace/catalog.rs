@@ -2,7 +2,8 @@
 
 use super::WorkspaceFileVersion;
 use crate::io::{
-    audio_hash, is_workspace_media, native_source, open_checked_file, probe_audio_file, replace_with_owned_temp, write_new_session_file,
+    MediaWrites, audio_hash, canonical_path, is_workspace_media, native_source, open_checked_file, probe_audio_file, replace_with_owned_temp,
+    transfer_workspace_file, workspace_files::WorkspaceTransfer, write_new_session_file,
 };
 use crate::{EngineError, Result, file_access};
 use serde::{Deserialize, Serialize};
@@ -21,18 +22,20 @@ const MAX_COMMENT: usize = 2_048;
 const MAX_TAGS: usize = 32;
 const MAX_TAG_BYTES: usize = 64;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct WorkspaceCatalog {
     format: String,
     version: u16,
     pub name: String,
     next_id: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    portable: bool,
     pub assets: Vec<CatalogAsset>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<CatalogFolder>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct CatalogAsset {
     pub id: u64,
     pub path: PathBuf,
@@ -55,7 +58,7 @@ pub struct CatalogAudio {
     pub fingerprint: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct CatalogFolder {
     pub id: u64,
     pub name: String,
@@ -163,8 +166,15 @@ pub(crate) fn create_workspace_catalog_snapshot(path: &Path, name: &str, files: 
     if files.len().saturating_add(offline.len()) > MAX_ASSETS {
         return Err(catalog_error("The search has too many files for one catalog."));
     }
-    let mut catalog =
-        WorkspaceCatalog { format: FORMAT.into(), version: VERSION, name: name.into(), next_id: 1, assets: Vec::new(), folders: Vec::new() };
+    let mut catalog = WorkspaceCatalog {
+        format: FORMAT.into(),
+        version: VERSION,
+        name: name.into(),
+        next_id: 1,
+        portable: false,
+        assets: Vec::new(),
+        folders: Vec::new(),
+    };
     if !files.is_empty() {
         catalog.add(files, None)?;
     }
@@ -182,13 +192,13 @@ pub(crate) fn create_workspace_catalog_snapshot(path: &Path, name: &str, files: 
             }
         }
     }
-    write_new_session_file(path, &catalog.encode()?)?;
+    write_new_session_file(path, &catalog.encode(path.parent())?)?;
     Ok(catalog)
 }
 
 pub fn open_workspace_catalog(path: &Path) -> Result<WorkspaceCatalog> {
-    let (file, _) = open_checked_file(path)?;
-    Ok(read(file)?.visible())
+    let (file, path) = open_checked_file(path)?;
+    Ok(read(file, &path)?.visible())
 }
 
 pub fn edit_workspace_catalog(path: &Path, edit: CatalogEdit) -> Result<WorkspaceCatalog> {
@@ -198,9 +208,9 @@ pub fn edit_workspace_catalog(path: &Path, edit: CatalogEdit) -> Result<Workspac
     // successful replacement checks the current revision again after taking the lock.
     file.try_lock().map_err(|error| catalog_error(error.to_string()))?;
     let version = WorkspaceFileVersion::from_metadata(&file.metadata().map_err(|error| catalog_error(error.to_string()))?);
-    let mut catalog = read(&file)?;
+    let mut catalog = read(&file, &path)?;
     catalog.apply(edit)?;
-    let encoded = catalog.encode()?;
+    let encoded = catalog.encode(path.parent())?;
     if WorkspaceFileVersion::read(&path)? != version {
         return Err(catalog_error("The catalog changed. Open it again before editing."));
     }
@@ -208,14 +218,53 @@ pub fn edit_workspace_catalog(path: &Path, edit: CatalogEdit) -> Result<Workspac
     Ok(catalog.visible())
 }
 
-fn read(file: impl Read) -> Result<WorkspaceCatalog> {
+/// Make a new catalog and media folder in an explicitly selected destination tree.
+pub fn collect_workspace_catalog(path: &Path, output: &Path) -> Result<WorkspaceCatalog> {
+    let (input, path) = open_checked_file(path)?;
+    let mut catalog = read(input, &path)?;
+    let collection = output.parent().ok_or_else(|| catalog_error("Choose a collection folder."))?;
+    let root = collection.parent().ok_or_else(|| catalog_error("Choose a destination for the new collection folder."))?;
+    let collection_name = collection.file_name().ok_or_else(|| catalog_error("Name the new collection folder."))?;
+    let name = output.file_name().ok_or_else(|| catalog_error("Name the collected catalog."))?;
+    let collection = canonical_path(if root.as_os_str().is_empty() { Path::new(".") } else { root })?.join(collection_name);
+    let output = collection.join(name);
+    let media = collection.join("Media");
+    let mut created = MediaWrites::default();
+    created.mkdir(&collection, true)?;
+    created.mkdir(&media, true)?;
+    for entry in &mut catalog.assets {
+        let version = WorkspaceFileVersion::read(&entry.path)?;
+        let WorkspaceTransfer::Copied(target) = transfer_workspace_file(&entry.path, &media, true, true)? else {
+            return Err(catalog_error("The catalog asset could not be copied."));
+        };
+        created.files.push(target.clone());
+        if WorkspaceFileVersion::read(&entry.path)? != version {
+            return Err(catalog_error("A catalog asset changed during the copy."));
+        }
+        entry.audio = catalog_audio(&target)?;
+        entry.path = target;
+    }
+    catalog.portable = true;
+    write_new_session_file(&output, &catalog.encode(Some(&collection))?)?;
+    created.commit();
+    Ok(catalog.visible())
+}
+
+fn read(file: impl Read, path: &Path) -> Result<WorkspaceCatalog> {
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|error| catalog_error(error.to_string()))?;
     if bytes.len() as u64 > MAX_BYTES {
         return Err(catalog_error("The catalog exceeds the 4 MiB size limit."));
     }
-    let catalog: WorkspaceCatalog = serde_json::from_slice(&bytes).map_err(|error| catalog_error(error.to_string()))?;
+    let mut catalog: WorkspaceCatalog = serde_json::from_slice(&bytes).map_err(|error| catalog_error(error.to_string()))?;
     catalog.validate()?;
+    if let Some(folder) = path.parent() {
+        for entry in &mut catalog.assets {
+            if entry.path.is_relative() {
+                entry.path = folder.join(&entry.path);
+            }
+        }
+    }
     Ok(catalog)
 }
 
@@ -343,7 +392,7 @@ impl WorkspaceCatalog {
             || self.assets.iter().any(|entry| {
                 entry.id == 0
                     || entry.id >= self.next_id
-                    || !entry.path.is_absolute()
+                    || !(entry.path.is_absolute() || self.portable && is_relative_asset_path(&entry.path))
                     || !ids.insert(entry.id)
                     || entry.folder.is_some_and(|folder| !folders.contains_key(&folder))
                     || entry.comment.len() > MAX_COMMENT
@@ -384,14 +433,34 @@ impl WorkspaceCatalog {
         Ok(folders)
     }
 
-    fn encode(&self) -> Result<Vec<u8>> {
+    fn encode(&self, root: Option<&Path>) -> Result<Vec<u8>> {
         self.validate()?;
-        let data = serde_json::to_vec_pretty(self).map_err(|error| catalog_error(error.to_string()))?;
+        let mut portable;
+        let document = if self.portable
+            && let Some(root) = root
+        {
+            portable = self.clone();
+            for entry in &mut portable.assets {
+                if let Ok(path) = entry.path.strip_prefix(root)
+                    && is_relative_asset_path(path)
+                {
+                    entry.path = path.to_owned();
+                }
+            }
+            &portable
+        } else {
+            self
+        };
+        let data = serde_json::to_vec_pretty(document).map_err(|error| catalog_error(error.to_string()))?;
         if data.len() as u64 > MAX_BYTES {
             return Err(catalog_error("The catalog exceeds the 4 MiB size limit."));
         }
         Ok(data)
     }
+}
+
+fn is_relative_asset_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty() && path.components().all(|segment| matches!(segment, std::path::Component::Normal(_)))
 }
 
 impl CatalogAudio {

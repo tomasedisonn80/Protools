@@ -74,6 +74,13 @@ pub fn specs() -> Vec<CommandSpec> {
             let catalog = crate::io::open_workspace_catalog(std::path::Path::new(path))?;
             serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
         }),
+        cmd!(noundo "workspace.catalog_collect", "Collect Catalog Media", [], None, "{path, output} — save a catalog and its media in a new collection folder beside the chosen destination", always, |_, p| {
+            let id = "workspace.catalog_collect";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let output = str_param(p, "output").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`output` required"))?;
+            let catalog = crate::io::collect_workspace_catalog(std::path::Path::new(path), std::path::Path::new(output))?;
+            serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
+        }),
         cmd!(query "workspace.catalog_search_tags", "Find Catalog Assets by Tags", [], None, "{path, include?: comma-separated tags, exclude?: comma-separated tags}", always, |_, p| {
             let id = "workspace.catalog_search_tags";
             let arg = |key| p.get(key).map(|value| value.as_str().ok_or_else(|| bad(id, format!("`{key}` must be text")))).transpose().map(Option::unwrap_or_default);

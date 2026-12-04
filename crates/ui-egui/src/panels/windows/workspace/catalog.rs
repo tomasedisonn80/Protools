@@ -114,12 +114,39 @@ impl CatalogPane {
                     }
                     ui.close();
                 }
+                self.collect_control(ui, services, folder);
                 if ui.button(text("Close Catalog")).clicked() {
                     *self = Self::default();
                     ui.close();
                 }
             }
         });
+    }
+
+    fn collect_control(&mut self, ui: &mut egui::Ui, services: &Services, folder: &Path) {
+        let Some(pick) = &services.pick_folder else { return };
+        let Some((catalog, document)) = &self.document else { return };
+        if !ui.add_enabled(!document.assets.is_empty(), egui::Button::new(text("Collect Catalog Media…"))).clicked() {
+            return;
+        }
+        if let Some(root) = pick(folder)
+            && let Some(name) = catalog.file_stem().and_then(std::ffi::OsStr::to_str)
+            && let Some(file) = catalog.file_name()
+        {
+            let output = root.join(crate::localized_format!("{name} Collection", name = name)).join(file);
+            match crate::dialogs::unicode(&output) {
+                Ok(target) => self.start_job(
+                    ui.ctx(),
+                    "workspace.catalog_collect",
+                    catalog.clone(),
+                    json!({"output": target}),
+                    Some(output.clone()),
+                    "Catalog media collected.",
+                ),
+                Err(error) => self.notice = Some(Err(error.to_string())),
+            }
+        }
+        ui.close();
     }
 
     fn save_search_control(&mut self, ui: &mut egui::Ui, services: &Services, folder: &Path, snapshot: SearchSnapshot<'_>) {
@@ -134,7 +161,7 @@ impl CatalogPane {
             let name = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or_default();
             let snapshot = CatalogSnapshot { name, files: &results.paths, offline: &results.offline };
             match serde_json::to_value(snapshot) {
-                Ok(params) => self.start_job(ui.ctx(), "workspace.catalog_create", path, params, true, "Search saved as catalog."),
+                Ok(params) => self.start_job(ui.ctx(), "workspace.catalog_create", path.clone(), params, Some(path), "Search saved as catalog."),
                 Err(error) => self.notice = Some(Err(error.to_string())),
             }
         }
@@ -472,14 +499,13 @@ impl CatalogPane {
 
     fn begin_edit(&mut self, ctx: &egui::Context, edit: Value, success: &'static str) {
         let Some((path, _)) = &self.document else { return };
-        self.start_job(ctx, "workspace.catalog_edit", path.clone(), json!({"edit": edit}), false, success);
+        self.start_job(ctx, "workspace.catalog_edit", path.clone(), json!({"edit": edit}), None, success);
     }
 
-    fn start_job(&mut self, ctx: &egui::Context, command: &'static str, path: PathBuf, params: Value, open: bool, success: &'static str) {
+    fn start_job(&mut self, ctx: &egui::Context, command: &'static str, path: PathBuf, params: Value, open: Option<PathBuf>, success: &'static str) {
         if self.job.is_some() {
             return;
         }
-        let opened = open.then(|| path.clone());
         let ctx = ctx.clone();
         let roots = file_access::current();
         let (send, result) = channel();
@@ -493,7 +519,7 @@ impl CatalogPane {
             let _ = send.send(result);
             ctx.request_repaint();
         }) {
-            Ok(_) => self.job = Some(CatalogJob { result, success, open: opened }),
+            Ok(_) => self.job = Some(CatalogJob { result, success, open }),
             Err(error) => self.notice = Some(Err(error.to_string())),
         }
     }
@@ -566,7 +592,7 @@ mod tests {
         Engine,
         file_access::{AutomationRoots, confine},
     };
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
     fn wait_for(h: &mut Harness<'_, SoundApp>, label: &str) {
@@ -674,12 +700,17 @@ mod tests {
     }
 
     fn catalog_browser(library: &Path, catalog: &Path) -> Harness<'static, SoundApp> {
+        catalog_browser_with_destination(library, catalog, None)
+    }
+
+    fn catalog_browser_with_destination(library: &Path, catalog: &Path, destination: Option<PathBuf>) -> Harness<'static, SoundApp> {
         let path = catalog.to_owned();
         let services = Services {
             pick_open: Some(Box::new(move |purpose, _| {
                 assert_eq!(purpose, "workspace.catalog_open");
                 Some(path.clone())
             })),
+            pick_folder: destination.map(|path| Box::new(move |_: &Path| Some(path.clone())) as _),
             ..Services::default()
         };
         let mut app = SoundApp::new(Engine::default(), None, services);
@@ -823,6 +854,69 @@ mod tests {
             assert_eq!(read_catalog(), expected);
             for (path, bytes) in paths.iter().zip(originals) {
                 assert_eq!(std::fs::read(path).unwrap(), bytes);
+            }
+        });
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn workspace_collects_same_named_catalog_assets_and_reopens_the_moved_portable_catalog() {
+        let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Catalog-Collection")
+            .unwrap()
+            .canonicalize()
+            .unwrap();
+        let library = fixture.join("Library");
+        let first = library.join("Morning/Tone.wav");
+        let second = library.join("Evening/Tone.wav");
+        let documents = fixture.join("Catalogs");
+        let destination = fixture.join("Delivery");
+        let relocated = fixture.join("Moved Delivery");
+        for folder in [first.parent().unwrap(), second.parent().unwrap(), &documents, &destination] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let originals = [write_audio(&first, 0.125), write_audio(&second, -0.375)];
+        let catalog = documents.join("Tone Takes.json");
+        let output = destination.join("Tone Takes Collection/Tone Takes.json");
+        let scope = AutomationRoots::new(&[&library, &documents, &destination], &[&documents, &destination]).unwrap().unwrap();
+
+        confine(Some(&scope), || {
+            let mut engine = Engine::default();
+            engine.execute("workspace.catalog_create", &json!({"path": catalog, "name": "Tone Takes", "files": [first, second]})).unwrap();
+            let existing = std::fs::read(&catalog).unwrap();
+            let mut h = catalog_browser_with_destination(&library, &catalog, Some(destination.clone()));
+            use_catalog_action(&mut h, "Collect Catalog Media…");
+            wait_for(&mut h, "Catalog media collected.");
+            h.get_by_label("Tone.wav");
+            h.get_by_label("Tone copy.wav");
+            assert!(h.state().engine.session().sources.is_empty());
+            let original_collection = std::fs::read(&output).unwrap();
+            let stored: Value = serde_json::from_slice(&original_collection).unwrap();
+            let portable_paths: Vec<_> =
+                stored["assets"].as_array().unwrap().iter().map(|entry| PathBuf::from(entry["path"].as_str().unwrap())).collect();
+            assert_eq!(portable_paths.len(), 2);
+            assert_ne!(portable_paths[0], portable_paths[1]);
+            assert!(portable_paths.iter().all(|path| path.starts_with("Media") && path.is_relative()));
+            assert!(engine.execute("workspace.catalog_collect", &json!({"path": catalog, "output": output})).is_err());
+            assert_eq!(std::fs::read(&output).unwrap(), original_collection);
+            assert_eq!(std::fs::read(&catalog).unwrap(), existing);
+            assert_eq!(std::fs::read(&first).unwrap(), originals[0]);
+            assert_eq!(std::fs::read(&second).unwrap(), originals[1]);
+        });
+
+        std::fs::rename(&destination, &relocated).unwrap();
+        std::fs::rename(&library, fixture.join("Removed Library")).unwrap();
+        let output = relocated.join("Tone Takes Collection/Tone Takes.json");
+        let scope = AutomationRoots::new(&[&relocated], &[&relocated]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut reopened = catalog_browser(&relocated, &output);
+            wait_for(&mut reopened, "Tone Takes");
+            reopened.get_by_label("Tone.wav");
+            reopened.get_by_label("Tone copy.wav");
+            let opened = Engine::default().execute("workspace.catalog_open", &json!({"path": output})).unwrap();
+            for (entry, bytes) in opened["assets"].as_array().unwrap().iter().zip(originals) {
+                let copied = PathBuf::from(entry["path"].as_str().unwrap());
+                assert!(copied.starts_with(&relocated));
+                assert_eq!(std::fs::read(copied).unwrap(), bytes);
             }
         });
         std::fs::remove_dir_all(fixture).unwrap();
