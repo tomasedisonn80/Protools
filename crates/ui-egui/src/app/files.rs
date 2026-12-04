@@ -24,6 +24,7 @@ impl SoundApp {
         self.midi_chase_started = false;
         if let Some(inputs) = &self.midi_inputs {
             inputs.feed().timecode(None);
+            inputs.feed().take_surface_actions(None);
         }
         self.workspace_windows.stop_previews(self.player.as_ref());
         crate::dialogs::stop_fade_audition(self);

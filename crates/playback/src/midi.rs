@@ -172,7 +172,9 @@ impl MachineControl {
     }
 }
 
+mod surface;
 mod timecode;
+pub use surface::SurfaceAction;
 pub use timecode::MidiTimecode;
 
 const MAX_MACHINE_COMMANDS: usize = 64;
@@ -184,6 +186,7 @@ pub(crate) struct MidiWriters {
     held: [[u128; 16]; 64],
     machine: std::collections::VecDeque<MachineControl>,
     timecode: timecode::Input,
+    surface: surface::Input,
     wake_transport: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -266,6 +269,7 @@ impl Default for MidiFeed {
                 held: [[0; 16]; 64],
                 machine: std::collections::VecDeque::with_capacity(MAX_MACHINE_COMMANDS),
                 timecode: Default::default(),
+                surface: Default::default(),
                 wake_transport: None,
             }),
             recorded: Ring::new(RECORDED),
@@ -371,6 +375,14 @@ impl MidiFeed {
             if open.is_some_and(|o| !o.load(Ordering::Acquire)) {
                 return;
             }
+            if let Some(wake) = writers.surface.receive(port, status, event.data1, event.data2) {
+                let wake = if wake { writers.wake_transport.clone() } else { None };
+                drop(writers);
+                if let Some(wake) = wake {
+                    wake();
+                }
+                return;
+            }
             writers.update_held(port, status, event.data1, event.data2);
             let now = self.now();
             // Losses from a full queue go into the queue first, where they happened: ahead of
@@ -413,6 +425,7 @@ impl MidiFeed {
         if writers.timecode.source == Some(port) {
             writers.timecode = Default::default();
         }
+        writers.surface.disconnect(port);
         writers.clear_held(port);
         self.port_lost_at(port, self.now());
     }
@@ -425,6 +438,7 @@ impl MidiFeed {
         if writers.timecode.source == Some(port) {
             writers.timecode = Default::default();
         }
+        writers.surface.disconnect(port);
         writers.clear_held(port);
         self.port_lost_at(port, self.now());
     }
@@ -481,6 +495,12 @@ impl MidiFeed {
             writers.timecode = timecode::Input { source, ..Default::default() };
         }
         (changed, writers.timecode.latest.take())
+    }
+
+    /// Select the surface's input port and zero-based channel, then take pending actions.
+    /// Mapped messages go to the surface owner instead of musical monitoring or recording.
+    pub fn take_surface_actions(&self, route: Option<(u8, u8)>) -> Vec<SurfaceAction> {
+        self.writers.lock().unwrap_or_else(PoisonError::into_inner).surface.drain(route)
     }
 
     /// UI thread: pitches physically held on the devices and channels routed to `input`.

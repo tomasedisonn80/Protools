@@ -267,6 +267,7 @@ impl SoundApp {
         }
         // Stop the old playback before sending a replacement session to the audio thread.
         self.receive_midi_machine_control();
+        self.receive_midi_surface();
         self.receive_midi_timecode();
         self.handle_transport(dt);
         if self.engine.revision != self.last_rev {

@@ -185,3 +185,20 @@ Each entry in `skipped_edits` includes the donor track name and zero-based index
 Pass an offered recording ID as `source` and its channel index as `channel` to `clip.replace_field_recorder_channel`. The replacement leaves the guide's timeline boundaries and clip settings in place and uses the original recording clocks to align the audio. Multi-channel recordings contribute a managed mono source containing the whole selected channel, with handles available for later edits.
 
 To expand guide clips to new microphone tracks, call `clip.expand_field_recorder` with `clips` or select the guide edits first. A unique recording match is selected automatically. Pass `recordings: [{clip, source}]` to choose between eligible recordings for a guide clip. Named microphones stay on the same track across takes when the interleave order changes. Each microphone gets its own track per guide track, and an unavailable microphone leaves a gap at that edit. The original guide tracks stay intact and the expansion has one undo step.
+
+
+### MIDI control surface
+
+Use `setup.midi_surface` with a MIDI input port name in `source` and a MIDI `channel`
+from 1 to 16. Set `source` to `null` to detach it. Setup › MIDI › MIDI Control Surface
+offers the same settings.
+
+| Message on the selected port and channel | Action |
+| --- | --- |
+| Control Change 16–23 | Move the first eight faders in session track order. Values 0–127 follow the mixer fader scale. |
+| Note On 60 with nonzero velocity | Play |
+| Note On 61 with nonzero velocity | Stop |
+
+Mapped messages are consumed by the control surface. The other messages still follow
+the session's regular MIDI input routing. Read levels with `session.inspect` and read
+transport state with `engine.execute` and `transport.status`.

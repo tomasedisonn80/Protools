@@ -52,6 +52,76 @@ fn deliver_gestures(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn midi_surface_dispatches_fader_and_transport_to_the_control_channel_from_its_port_only() {
+    use soundcraft_playback::{Player, midi::MidiInputs};
+
+    let engine = soundcraft_engine::demo::demo_engine();
+    let (player, mut audio_callback) = Player::callback_fixture(engine.session_arc());
+    let mut app = SoundApp::new(engine, Some(player), Services::default());
+    let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture control panel".into(), "Unbound controller".into()]);
+    let feed = inputs.feed().clone();
+    let selected = feed.ports().assign("Fixture control panel");
+    let other = feed.ports().assign("Unbound controller");
+    app.midi_inputs = Some(inputs);
+    app.attach_midi(app.player.as_ref().unwrap());
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let (send, incoming) = channel();
+    app.control_rx = Some(incoming);
+    let query = |app: &mut SoundApp, method, params| {
+        let (request, reply) = ControlRequest::new(method, params);
+        send.send(request).unwrap();
+        drain(app, &ctx);
+        let response = reply.recv().unwrap();
+        assert_eq!(response["ok"], true, "{response}");
+        response["result"].clone()
+    };
+    let settings = query(
+        &mut app,
+        "engine.execute",
+        json!({
+            "command": "setup.midi_surface",
+            "params": {"source": "Fixture control panel", "channel": 3},
+        }),
+    );
+    assert_eq!(settings["mapping"]["fader_cc"][0], 16);
+    let inspect = |app: &mut SoundApp| query(app, "session.inspect", json!({}));
+    let transport = |app: &mut SoundApp| query(app, "engine.execute", json!({"command": "transport.status"}));
+    let original = inspect(&mut app);
+    let mut audio = [0.0; 1024];
+    let _ = frame(&mut app, &ctx, raw_input(1024.0, 768.0, 8192));
+
+    for (port, status, key, value) in [(other, 0xB2, 16, 24), (other, 0x92, 60, 100), (selected, 0x91, 60, 90), (selected, 0xB1, 16, 20)] {
+        feed.receive(port, &[status, key, value]);
+    }
+    let _ = frame(&mut app, &ctx, raw_input(1024.0, 768.0, 8192));
+    assert_eq!(inspect(&mut app)["tracks"][0]["volume_db"], original["tracks"][0]["volume_db"]);
+    assert_eq!(transport(&mut app)["playing"], false);
+
+    let before = feed.activity();
+    feed.receive(selected, &[0xB2, 16, 54]);
+    feed.receive(selected, &[0x92, 60, 95]);
+    feed.receive(selected, &[0x82, 60, 40]);
+    let _ = frame(&mut app, &ctx, raw_input(1024.0, 768.0, 8192));
+    audio_callback(&mut audio);
+    let changed = inspect(&mut app);
+    let expected = f64::from(soundcraft_model::fader_pos_to_db(54.0 / 127.0));
+    assert!((changed["tracks"][0]["volume_db"].as_f64().unwrap() - expected).abs() < 0.001);
+    assert_eq!(changed["tracks"][1]["volume_db"], original["tracks"][1]["volume_db"]);
+    assert_eq!(transport(&mut app)["playing"], true);
+    assert_eq!(feed.activity(), before, "mapped messages do not go to the performance MIDI stream");
+
+    feed.receive(other, &[0x92, 61, 90]);
+    let _ = frame(&mut app, &ctx, raw_input(1024.0, 768.0, 8192));
+    assert_eq!(transport(&mut app)["playing"], true);
+    feed.receive(selected, &[0x92, 61, 90]);
+    let _ = frame(&mut app, &ctx, raw_input(1024.0, 768.0, 8192));
+    audio_callback(&mut audio);
+    assert_eq!(transport(&mut app)["playing"], false);
+}
+
 /// Queue one screenshot request and install its receiver for [`drain`].
 fn request(app: &mut SoundApp, path: Option<&PathBuf>) -> std::sync::mpsc::Receiver<Value> {
     let (tx, rx) = channel();

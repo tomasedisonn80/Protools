@@ -264,6 +264,10 @@
 	MIDI	MIDI
 	MIDI Beat Clock output: {error}	MIDI 节拍时钟输出：{error}
 	MIDI Beat Clock...	MIDI 节拍时钟...
+	MIDI Control Surface...	MIDI 控制台…
+	Control Surface Source	控制台输入源
+	Control Surface Channel	控制台 MIDI 通道
+	CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop.	CC 16–23 控制前八个轨道推子。音符 60 和 61 分别用于播放和停止。
 	MIDI Controls	MIDI 控制
 	MIDI Editor	MIDI 编辑器
 	MIDI Editors	MIDI 编辑器

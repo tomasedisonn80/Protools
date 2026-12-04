@@ -1277,6 +1277,28 @@ fn midi_machine_control(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
 }
 
+fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (source, mut channel) = soundcraft_engine::cmd::midi_surface(app.engine.session());
+    let mut selected = source.map(str::to_owned);
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_label(crate::localization::text("Control Surface Source"))
+            .selected_text(source.unwrap_or(crate::localization::text("None")))
+            .show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+                for port in app.midi_inputs.iter().flat_map(|inputs| inputs.ports()).filter(|port| port.open) {
+                    changed |= ui.selectable_value(&mut selected, Some(port.name.clone()), &port.name).changed();
+                }
+            });
+        let label = ui.label(crate::localization::text("Control Surface Channel"));
+        changed |= ui.add(egui::DragValue::new(&mut channel).range(1..=16)).labelled_by(label.id).changed();
+    });
+    ui.label(crate::localization::text("CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop."));
+    if changed {
+        let _ = app.run("setup.midi_surface", json!({"source": selected, "channel": channel}));
+    }
+}
+
 /// The MIDI inputs of Setup › Playback Engine: every input port with a switch, and on request what
 /// arrives from it, to see that a keyboard gets through.
 fn midi_inputs(app: &mut SoundApp, ui: &mut egui::Ui) {
@@ -1567,6 +1589,8 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         ui.separator();
         ui.strong(crate::localization::text("MIDI Machine Control"));
         midi_machine_control(app, ui);
+        ui.separator();
+        midi_surface(app, ui);
         ui.separator();
         midi_timecode_input(app, ui);
         midi_timecode_output(app, ui);

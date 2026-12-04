@@ -112,6 +112,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 .collect();
             Ok(json!({"shortcuts": rows}))
         }),
+        cmd!(noundo "setup.midi_surface", "MIDI Control Surface...", ["Setup", "MIDI"], None, "{source?: port name or null, channel?: 1..16} — bind the open MIDI surface map", always, configure_midi_surface),
         cmd!(noundo "setup.midi_studio", "MIDI Studio...", ["Setup", "MIDI"], None, "{devices?: [names]} — the MIDI devices in the studio", always, |e, p| {
             let s = e.session_mut();
             if let Some(a) = p.get("devices").and_then(Value::as_array) {
@@ -405,6 +406,57 @@ fn configure_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let (source, device) = midi_machine_control(e.session());
     Ok(json!({"source": source, "device_id": device}))
+}
+
+const SURFACE_SOURCE: &str = "midi.surface.source";
+const SURFACE_CHANNEL: &str = "midi.surface.channel";
+
+pub fn midi_surface(session: &Session) -> (Option<&str>, u8) {
+    let prefix = "midi.surface.source=";
+    let edit = &session.edit;
+    let source = edit
+        .flags
+        .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+        .next()
+        .and_then(|setting| setting.strip_prefix(prefix))
+        .filter(|source| !source.is_empty());
+    (source, edit.value(SURFACE_CHANNEL, 1.0).clamp(1.0, 16.0) as u8)
+}
+
+fn configure_midi_surface(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "setup.midi_surface";
+    let source = p
+        .get("source")
+        .map(|source| {
+            if source.is_null() {
+                Ok(None)
+            } else {
+                source
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .map(Some)
+                    .ok_or_else(|| bad(command, "source must be a MIDI port name or null"))
+            }
+        })
+        .transpose()?;
+    let channel = p
+        .get("channel")
+        .map(|channel| {
+            channel.as_u64().filter(|value| (1..=16).contains(value)).ok_or_else(|| bad(command, "channel must be an integer from 1 to 16"))
+        })
+        .transpose()?;
+    if source.is_some() || channel.is_some() {
+        let edit = &mut e.session_mut().edit;
+        if let Some(source) = source {
+            set_text(edit, SURFACE_SOURCE, source);
+        }
+        if let Some(channel) = channel {
+            edit.values.insert(SURFACE_CHANNEL.into(), channel as f64);
+        }
+    }
+    let (source, channel) = midi_surface(e.session());
+    Ok(json!({"source": source, "channel": channel, "mapping": {"fader_cc": [16, 17, 18, 19, 20, 21, 22, 23], "play_note": 60, "stop_note": 61}}))
 }
 
 fn peripherals(e: &mut Engine, p: &Value) -> Result<Value> {

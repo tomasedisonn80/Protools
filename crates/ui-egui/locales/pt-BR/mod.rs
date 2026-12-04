@@ -1385,6 +1385,12 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "MIDI Timecode Source" => "Fonte de código de tempo MIDI",
         "Waiting for MIDI Timecode" => "Aguardando código de tempo MIDI",
         "MIDI Timecode synchronized" => "Código de tempo MIDI sincronizado",
+        "MIDI Control Surface..." => "Superfície de controle MIDI...",
+        "Control Surface Source" => "Fonte da superfície de controle",
+        "Control Surface Channel" => "Canal da superfície de controle",
+        "CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop." => {
+            "Os CCs 16–23 controlam os faders das primeiras oito faixas. As notas 60 e 61 iniciam e param a reprodução."
+        }
         "MIDI Machine Control" => "Controle de máquina MIDI",
         "MIDI Machine Control..." => "Controle de máquina MIDI...",
         "Machine Control Source" => "Fonte do controle de máquina",
