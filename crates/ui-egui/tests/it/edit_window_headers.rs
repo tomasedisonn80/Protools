@@ -1140,3 +1140,41 @@ fn audio_extraction_dialog_mutes_the_source_and_creates_an_audible_instrument_in
     assert_eq!(sequence.notes[0].pitch, 57);
     assert!(soundcraft_mix::render_range(session, range, 256)[0].iter().any(|sample| sample.abs() > 0.01));
 }
+
+#[test]
+fn audio_extraction_dialog_preserves_two_editable_clip_boundaries_and_the_gap() {
+    use egui::accesskit::Role;
+    use soundcraft_model::{Clip, ClipContent, TrackKind};
+    use soundcraft_time::Range;
+
+    let frames = 13_000;
+    let pcm = (0..frames).map(|frame| (std::f32::consts::TAU * 220.0 * frame as f32 / 48_000.0).sin() * 0.5).collect();
+    let (mut h, track, first, source) = elastic_harness(pcm, 4000, None);
+    let s = h.state_mut().engine.session_mut();
+    let second = Clip::audio(s.new_clip_id(), "Second source edit", source, 0, 33_000, frames);
+    let span = Range::new(4000, second.end());
+    soundcraft_engine::edit::place_clip(s, track, second.clone());
+    h.state_mut().run("edit.select", json!({"tracks": [track], "start": span.start, "end": span.end})).unwrap();
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "edit.extract_audio_as_midi", "Edit > Extract MIDI from Audio...");
+    h.run_steps(5);
+    h.get_by_role_and_label(Role::ComboBox, "Output clips").click();
+    h.run_steps(3);
+    h.get_by_label("One clip per source clip").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, "Extract MIDI").click();
+    h.run_steps(8);
+
+    let session = h.state().engine.session();
+    let destination = session.tracks.iter().find(|track| track.kind == TrackKind::Instrument).unwrap();
+    let regions = destination.clips();
+    assert_eq!(regions.len(), 2);
+    assert_eq!(regions[0].range(), Range::new(4000, 4000 + frames));
+    assert_eq!(regions[1].range(), second.range());
+    for region in regions {
+        let ClipContent::Midi { ref sequence } = region.content else { panic!("MIDI output expected") };
+        assert_eq!(sequence.notes.len(), 1);
+        assert_eq!(sequence.notes[0].pitch, 57);
+    }
+    assert!(!session.find_clip(first).unwrap().1.muted);
+    assert!(!session.find_clip(second.id).unwrap().1.muted);
+}

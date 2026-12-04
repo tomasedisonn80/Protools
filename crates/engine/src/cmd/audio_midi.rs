@@ -24,7 +24,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Extract MIDI from Audio...",
             ["Edit"],
             None,
-            "{track?, clips?, start?, end?, mode?: pitched|percussive, kind?: instrument|midi, source?: keep|mute} — create a new track aligned to the source audio",
+            "{track?, clips?, start?, end?, mode?: pitched|percussive, kind?: instrument|midi, source?: keep|mute, layout?: consolidated|individual} — create a new track aligned to the source audio",
             has_range,
             extract
         ),
@@ -102,6 +102,30 @@ fn sequence(s: &Session, r: Range, audio: Vec<Vec<f32>>, mode: Detection) -> Seq
     seq
 }
 
+#[derive(Clone, Copy)]
+enum OutputLayout {
+    Consolidated,
+    Individual,
+}
+
+impl OutputLayout {
+    fn parse(p: &Value) -> Result<Self> {
+        match p.get("layout") {
+            None => Ok(Self::Consolidated),
+            Some(value) if value.as_str() == Some("consolidated") => Ok(Self::Consolidated),
+            Some(value) if value.as_str() == Some("individual") => Ok(Self::Individual),
+            Some(_) => Err(bad(EXTRACT, "choose consolidated or individual output clips")),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Consolidated => "consolidated",
+            Self::Individual => "individual",
+        }
+    }
+}
+
 struct SourceRegion<'a> {
     clip: &'a Clip,
     range: Range,
@@ -149,18 +173,8 @@ fn extract(e: &mut Engine, p: &Value) -> Result<Value> {
     if mute && regions.iter().any(|region| crate::edit::locked(region.clip)) {
         return Err(bad(EXTRACT, "unlock the source clips before muting them, or choose Keep source clips"));
     }
-    let base = s.tempo.samples_to_ticks(range.start, s.sample_rate);
-    let mut merged = Sequence::default();
-    for region in &regions {
-        let offset = s.tempo.samples_to_ticks(region.range.start, s.sample_rate) - base;
-        let notes = region.sequence(s, source, mode)?.notes;
-        merged.notes.extend(notes.into_iter().map(|mut note| {
-            note.start += offset;
-            note
-        }));
-    }
-    merged.sort();
-    let count = merged.notes.len();
+    let layout = OutputLayout::parse(p)?;
+    let (output, count) = extract_regions(s, source, range, &regions, mode, layout)?;
     if count == 0 {
         return Err(bad(EXTRACT, "no notes detected in the source audio"));
     }
@@ -170,22 +184,67 @@ fn extract(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session_mut();
     let format = if kind == TrackKind::Instrument { ChannelFormat::Stereo } else { ChannelFormat::Mono };
     let track = s.add_track(kind, format, Some(&name));
-    let clip = s.new_clip_id();
-    if kind == TrackKind::Instrument
-        && let Some(destination) = s.track_mut(track)
-    {
-        destination.instrument = Some(Insert::new("subtractive_synth"));
+    let clips: Vec<_> =
+        output.into_iter().map(|(name, range, sequence)| Clip::midi(s.new_clip_id(), name, range.start, range.len(), sequence)).collect();
+    let ids: Vec<_> = clips.iter().map(|clip| clip.id).collect();
+    if let Some(destination) = s.track_mut(track) {
+        if kind == TrackKind::Instrument {
+            destination.instrument = Some(Insert::new("subtractive_synth"));
+        }
+        if let Some(playlist) = destination.playlist_mut() {
+            // This is a new track. Keep overlapping source boundaries rather than overwriting an
+            // earlier converted clip with a later one.
+            playlist.clips = clips;
+            playlist.sort();
+        }
     }
-    crate::edit::place_clip(s, track, Clip::midi(clip, mode.name(), range.start, range.len(), merged));
     for id in &muted {
         if let Some(clip) = s.find_clip_mut(*id) {
             clip.muted = true;
         }
     }
     s.edit.selected_tracks = vec![track];
-    s.edit.selected_clips = vec![clip];
+    s.edit.selected_clips = ids.clone();
     super::tab::set_selection(s, range);
-    Ok(json!({"track": track, "clips": [clip], "notes": count, "muted": muted}))
+    Ok(json!({"track": track, "clips": ids, "notes": count, "muted": muted, "layout": layout.id()}))
+}
+
+type MidiRegion = (String, Range, Sequence);
+
+fn extract_regions(
+    s: &Session,
+    source: TrackId,
+    range: Range,
+    regions: &[SourceRegion<'_>],
+    mode: Detection,
+    layout: OutputLayout,
+) -> Result<(Vec<MidiRegion>, usize)> {
+    let mut individual = Vec::with_capacity(regions.len());
+    let mut count = 0;
+    for region in regions {
+        let sequence = region.sequence(s, source, mode)?;
+        count += sequence.notes.len();
+        individual.push((region.clip.name.clone(), region.range, sequence));
+    }
+    let rendered = match layout {
+        OutputLayout::Individual => individual,
+        OutputLayout::Consolidated => vec![(mode.name().into(), range, merge_regions(s, range, individual))],
+    };
+    Ok((rendered, count))
+}
+
+fn merge_regions(s: &Session, range: Range, regions: Vec<MidiRegion>) -> Sequence {
+    let base = s.tempo.samples_to_ticks(range.start, s.sample_rate);
+    let mut merged = Sequence::default();
+    for (_, region, sequence) in regions {
+        let offset = s.tempo.samples_to_ticks(region.start, s.sample_rate) - base;
+        merged.notes.extend(sequence.notes.into_iter().map(|mut note| {
+            note.start += offset;
+            note
+        }));
+    }
+    merged.sort();
+    merged
 }
 
 fn extraction_selection<'a>(e: &'a Engine, p: &Value) -> Result<(TrackId, Range, Vec<SourceRegion<'a>>)> {

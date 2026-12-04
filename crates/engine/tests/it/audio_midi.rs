@@ -144,3 +144,79 @@ fn extraction_creates_an_audible_instrument_at_source_time_and_mutes_only_the_so
     assert_eq!(target.clips()[0].range(), clip.range());
     assert_eq!(keep.session().find_clip(clip.id).unwrap().1, &clip);
 }
+
+#[test]
+fn individual_and_consolidated_extraction_preserve_note_timing_and_the_gap_across_a_tempo_change() {
+    let mut s = Session::default();
+    let rate = s.sample_rate.hz();
+    s.tempo.set_tempo(960, 82.0).unwrap();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Two takes"));
+    let length = 13_000;
+    let originals: Vec<_> = [(6167, 220.0, "Low take"), (43_619, 330.0, "High take")]
+        .into_iter()
+        .map(|(start, frequency, name)| {
+            let frames = (0..length + 250).map(|frame| (std::f32::consts::TAU * frequency * frame as f32 / rate as f32).sin() * 0.43).collect();
+            let source = io::add_source(&mut s, name, craft_audio::AudioBuffer { sample_rate: rate, channels: vec![frames] }, None, FileFormat::Wav);
+            let clip = Clip::audio(s.new_clip_id(), name, source, 185, start, length);
+            soundcraft_engine::edit::place_clip(&mut s, track, clip.clone());
+            clip
+        })
+        .collect();
+    let selection = Range::new(originals[0].start + 781, originals[1].end() - 1160);
+    let get = |layout| {
+        let mut engine = Engine::new(s.clone());
+        let result = engine
+            .execute(
+                "edit.extract_audio_as_midi",
+                &json!({
+                    "track": track, "start": selection.start, "end": selection.end, "source": "mute", "layout": layout
+                }),
+            )
+            .unwrap();
+        assert_eq!(result["notes"], 2);
+        assert_eq!(result["layout"], layout);
+        let target = soundcraft_model::TrackId(result["track"].as_u64().unwrap());
+        let clips = engine.session().track(target).unwrap().clips().to_vec();
+        engine.execute("mix.instrument_param", &json!({"track": target, "param": "amp_release", "value": 20})).unwrap();
+        (engine, target, clips)
+    };
+    let (individual, target, separate) = get("individual");
+    let (consolidated, _, one) = get("consolidated");
+    assert_eq!(
+        separate.iter().map(|clip| clip.range()).collect::<Vec<_>>(),
+        [Range::new(selection.start, originals[0].end()), Range::new(originals[1].start, selection.end),]
+    );
+    assert_eq!(separate.iter().map(|clip| clip.name.as_str()).collect::<Vec<_>>(), ["Low take", "High take"]);
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].range(), selection);
+
+    let timeline = |parts: &[Clip]| {
+        parts
+            .iter()
+            .flat_map(|clip| {
+                let ClipContent::Midi { ref sequence } = clip.content else { panic!("MIDI output expected") };
+                let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+                sequence.notes.iter().map(move |note| (base + note.start, note.length, note.pitch, note.velocity))
+            })
+            .collect::<Vec<_>>()
+    };
+    let actual = timeline(&separate);
+    assert_eq!(actual, timeline(&one));
+    assert_eq!([actual[0].2, actual[1].2], [57, 64]);
+    assert_eq!(actual[1].0, s.tempo.samples_to_ticks(originals[1].start, s.sample_rate));
+
+    let each = soundcraft_mix::render_range(individual.session(), selection, 256);
+    let together = soundcraft_mix::render_range(consolidated.session(), selection, 256);
+    assert_eq!(each.iter().map(Vec::len).collect::<Vec<_>>(), together.iter().map(Vec::len).collect::<Vec<_>>());
+    let difference = each.iter().zip(&together).flat_map(|(a, b)| a.iter().zip(b)).map(|(a, b)| (a - b).abs()).fold(0.0_f32, f32::max);
+    assert!(difference < 1e-5, "rendered layouts differ by {difference}");
+    let quiet = (originals[0].end() + 9000 - selection.start) as usize..(originals[1].start - 500 - selection.start) as usize;
+    assert!(each[0][quiet].iter().all(|sample| sample.abs() < 1e-5));
+
+    let (bytes, _) = io::session_bundle(individual.session()).unwrap();
+    let mut reopened = Engine::default();
+    io::open_session_bytes(&mut reopened, "Source boundaries", &bytes).unwrap();
+    let regions = reopened.session().track(target).unwrap().clips();
+    assert_eq!(regions, separate);
+    assert_eq!(timeline(regions), actual);
+}
