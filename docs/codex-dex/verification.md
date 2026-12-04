@@ -1,12 +1,12 @@
 # Codex-Dex Linux verification
 
-Candidate `8c031051` has Linux regression evidence for **639** of the [1,000 inventoried workflows](parity.md).
-**361** inventory entries remain open.
+Candidate `a2a96803` has Linux regression evidence for **651** of the [1,000 inventoried workflows](parity.md).
+**349** inventory entries remain open.
 
-All 18 selected Linux tests passed in the latest checkpoint. Ten new workflows cover editable
-surround curves and timed pan glides, independent drum timing, pull-rate audio import, AAC bounce,
-linked fader and group behavior, and Workspace task controls. The scoped file-access guard also passed.
-The corrected route-color and CLAP return fixtures also passed. The repeat run on `5ed69603` passed all 35 selected Linux tests.
+All 24 selected Linux tests passed in the latest checkpoint. Twelve new workflows cover renderer input
+routing and independent bed and object monitoring, editable surround height, picture replacement and
+drag and drop, clip loop editing, independent drum lane timing, and Workspace copy batches and priority.
+The scoped file-access guard passed.
 
 The full native Linux desktop and CLI build at `33333272` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -77,6 +77,7 @@ simulated devices.
 | DX-086 | Audition an alternate playlist while preserving the active comp | `alternate_playlist_lane_audition_keeps_other_tracks_audible_and_stop_restores_the_comp` |
 | DX-087 | Edit a clip directly in an alternate playlist lane | `dragging_a_clip_within_its_alternate_lane_keeps_the_comp_and_survives_reopen` |
 | DX-088 | Filter alternate playlist lanes to takes that intersect the edit selection | `alternate_lanes_can_follow_the_current_edit_range_without_editing_contents` |
+| DX-092 | Route a source as an individually addressable audio object | `two_addressed_objects_render_separate_dry_pcm_and_reopen_on_the_same_inputs` · `renderer_object_output_selector_routes_two_tracks_to_distinct_inputs` |
 | DX-101 | Recall favorite media folders | `workspace_favorite_folders_survive_restart_and_an_unavailable_favorite` |
 | DX-102 | Build a media catalog combining files from multiple roots | `workspace_catalog_round_trips_references_from_two_roots_and_removes_only_the_entry` |
 | DX-104 | Filter media by technical properties | `workspace_combines_audio_properties_and_reports_unknown_metadata_separately` · `the_workspace_combines_stereo_and_sample_rate_and_labels_unavailable_metadata` |
@@ -260,6 +261,8 @@ simulated devices.
 | DX-378 | Give two drum lanes different cycle lengths | `coprime_drum_lane_cycles_realign_without_restarting_at_bars_or_tempo_changes` |
 | DX-379 | Swing one drum pattern lane independently | `lane_swing_moves_only_offbeats_and_preserves_pattern_cells_and_locate_phase` |
 | DX-380 | Advance or delay an entire drum lane relative to its grid | `signed_lane_offset_advances_and_delays_hits_without_reprogramming_steps` |
+| DX-381 | Use an independent subdivision rate for each drum lane | `independent_lane_subdivisions_keep_eighths_and_triplets_on_host_time` |
+| DX-382 | Play a drum pattern row in a specified direction | `drum_lane_direction_changes_sparse_step_order_without_repeating_endpoints` |
 | DX-395 | Balance early reflections independently of the reverb tail | `early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently` |
 | DX-399 | Read momentary, short-term and integrated loudness while mixing | `live_main_output_tracks_loudness_windows_across_a_level_change_and_reset` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
 | DX-400 | Inspect a rolling graph of loudness and true peak | `loudness_history_retains_only_its_latest_minute_in_sample_order` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
@@ -445,6 +448,8 @@ simulated devices.
 | DX-699 | Control session playback and browser preview separately from the keyboard | `workspace_keyboard_routes_preview_and_project_playback_independently_from_text_input` |
 | DX-700 | Pause and resume an individual background media job | `task_manager_pauses_one_copy_allows_another_to_finish_and_resumes_the_same_output` |
 | DX-701 | Explain why a background media job failed from Task Manager | `task_manager_retains_the_missing_source_reason_while_an_unrelated_media_copy_completes` |
+| DX-703 | Inspect grouped background tasks and their individual file progress | `task_manager_groups_two_media_batches_with_live_progress_and_distinct_file_results` |
+| DX-704 | Run a higher-priority media task before resuming background indexing | `workspace_priority_copy_finishes_before_the_running_index_resumes_and_publishes` |
 | DX-705 | Show task activity and failures from the edit toolbar | `edit_toolbar_reports_idle_active_and_failed_copies_and_opens_their_task_manager` |
 | DX-706 | Retrieve results beyond the Workspace display limit | `workspace_announces_the_full_count_and_pages_to_media_beyond_two_thousand_entries` |
 | DX-707 | Rate external media assets before importing them | `workspace_ratings_persist_on_external_files_and_distinguish_them_before_import` |
@@ -492,7 +497,9 @@ simulated devices.
 | DX-750 | Extract percussive MIDI hits using onset and level rather than pitched tracking | `percussive_extraction_copies_broadband_hits_with_timing_velocity_and_no_stereo_cancellation` · `edit_copy_special_percussion_as_midi_is_reachable_and_pastes_velocity_ordered_hits` |
 | DX-751 | Choose whether audio-to-MIDI extraction preserves clip boundaries | `individual_and_consolidated_extraction_preserve_note_timing_and_the_gap_across_a_tempo_change` · `audio_extraction_dialog_preserves_two_editable_clip_boundaries_and_the_gap` |
 | DX-756 | Identify clips that peak beyond full scale during elastic rendering | `elastic_render_overs_warn_only_on_the_affected_clip_and_clear_after_rerender` |
+| DX-758 | Move a loop as a unit from any of its repetitions | `moving_from_a_middle_repetition_shifts_the_whole_loop_and_preserves_pcm` · `grabbing_a_middle_loop_repetition_moves_every_repeat_as_one_edit` |
 | DX-759 | Resize a loop from its outer edge by adding or removing repetitions | `resizing_a_loop_preserves_its_period_and_partial_pcm_across_undo_and_reopen` · `trimming_the_outer_loop_edge_adds_and_removes_partial_repetitions_in_one_undo` |
+| DX-760 | Change the length of one loop unit while keeping the loop's outer span | `trimming_the_first_loop_unit_refills_four_seconds_and_keeps_the_last_partial_repeat` · `trimming_the_first_repetition_repeats_the_shorter_unit_inside_the_original_loop_span` |
 | DX-766 | Switch each selected track to its next or previous playlist | `shift_arrow_cycles_each_edit_track_from_its_own_playlist` |
 | DX-767 | Transfer a clip between compatible alternate playlist lanes on different tracks | `alternate_transfer_preserves_clip_identity_and_rejects_incompatible_or_active_lanes` · `dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once` |
 | DX-768 | Hide and reveal individual alternate lanes from the Track List | `track_list_can_hide_and_reveal_one_alternate_playlist_lane` |
@@ -501,6 +508,8 @@ simulated devices.
 | DX-777 | Warn when the video rate and session timecode rate differ | `frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering` · `matching_the_timecode_rate_clears_the_warning_and_keeps_the_picture` |
 | DX-780 | Import several picture clips with a chosen gap between them | `batch_picture_import_preserves_order_and_exact_gaps_in_one_undo` · `video_import_dialog_accepts_multiple_files_and_a_keyboard_entered_gap` |
 | DX-781 | Place picture at its embedded movie timecode during import | `embedded_movie_timecode_maps_source_frames_to_an_exact_project_sample` · `video_import_dialog_switches_between_embedded_timecode_and_an_explicit_position` |
+| DX-782 | Replace the active picture playlist during import while retaining alternate edits | `replacing_picture_changes_only_the_active_playlist_and_undo_restores_the_cut` · `video_import_dialog_can_replace_a_chosen_active_playlist` |
+| DX-783 | Place imported picture assets again directly from the clip list | `dragging_a_picture_file_from_the_clip_list_places_the_same_movie_on_a_video_track` |
 | DX-784 | Hide video entries from the clip list while keeping audio and MIDI visible | `hiding_video_clip_list_rows_keeps_audio_midi_and_timeline_content` |
 | DX-785 | Align picture range selections and pasted video edits to complete frames | `a_picture_lane_drag_and_the_regular_paste_menu_align_to_frames` · `picture_selection_and_paste_use_frames_while_audio_remains_sample_precise` |
 | DX-786 | Keep synchronized audio and video aligned when a paste snaps to a picture frame | `mixed_picture_and_audio_drag_selection_pastes_with_an_accessible_shift_notice` · `mixed_paste_reports_one_shift_for_picture_and_reference_audio_and_refuses_incomplete_edits` |
@@ -536,6 +545,9 @@ simulated devices.
 | DX-821 | Derive object height from movement using a selectable height mode | `automatic_height_follows_a_horizontal_path_and_retains_manual_elevation` · `output_window_switches_between_manual_and_position_derived_height` |
 | DX-822 | Restrict an object's presentation to a selected speaker zone | `an_object_stays_in_the_selected_front_speaker_zone_after_moving_to_the_rear` · `output_controls_expand_the_object_marker_without_moving_its_center` · `changing_a_playing_objects_zone_updates_the_existing_mixer_on_the_next_block` |
 | DX-823 | Set object extent independently of its position | `object_extent_spreads_signal_without_moving_the_center_and_survives_reopen` · `output_controls_expand_the_object_marker_without_moving_its_center` |
+| DX-824 | Calculate and commit editable height automation from existing horizontal pan curves | `committing_automatic_height_matches_multichannel_pcm_and_exposes_an_editable_lane` · `output_window_commits_automatic_height_to_the_editable_height_lane` |
+| DX-831 | Generate an initial set of bed and object paths for an internal renderer | `renderer_defaults_keep_their_addresses_and_do_not_repurpose_existing_bus_names` · `renderer_creates_repeatable_bed_and_object_input_paths_from_the_window` |
+| DX-832 | Mute all beds or all objects independently for monitor playback | `renderer_mutes_bed_and_object_pcm_independently_without_changing_the_document` |
 | DX-845 | Keep track timebase, input and solo-safe state after Commit | `commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_inserts_twice` · `commit_menu_retains_tick_timebase_input_and_solo_safe` |
 | DX-846 | Extend or merge committed clips based on actual insert tails | `commit_merges_bridging_tails_and_captures_the_full_reported_insert_chain` |
 | DX-847 | Choose whether Commit renders volume, mute and pan or carries them as editable automation | `commit_can_bake_or_retain_volume_pan_and_mute_automation_with_equivalent_pcm` |
