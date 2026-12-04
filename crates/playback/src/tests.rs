@@ -182,7 +182,7 @@ fn internal_clock_override_scales_pcm_and_emitted_midi_pulses_until_bypassed() {
     let ratio = 1.03125;
     for (enabled, effective) in [(true, ratio), (false, 1.0)] {
         ClockOverride { enabled, ratio }.apply(&mut session.edit);
-        commands.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+        commands.send(Cmd::fixture_session(Arc::new(session.clone()), Vec::new())).unwrap();
         if enabled {
             commands.send(Cmd::PlayLocal(PlaySpan { from: 0, end: None, looped: None }, AudioPull::Nominal, 0)).unwrap();
         } else {

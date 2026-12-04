@@ -86,7 +86,7 @@ pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Rang
         .flatten()
         .collect();
     let audio = AudioBuffer { sample_rate: rate, channels };
-    let bwf = craft_audio::BwfInfo { description: session.name.clone(), ..Default::default() }.with_time_reference(stamp);
+    let bwf = craft_audio::BwfInfo::default().with_description(session.name.clone()).with_time_reference(stamp);
     let options = EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int24).with_bwf(bwf).with_force_rf64(true);
     let mut wave = craft_audio::encode(&audio, &options).map_err(|error| EngineError::Io(error.to_string()))?;
     if wave.get(..4) != Some(b"RF64") || wave.get(12..16) != Some(b"ds64") || wave.len() < 48 {
@@ -159,7 +159,7 @@ fn render_versions(
         .ok_or_else(|| EngineError::Io("The ADM master needs a file name".into()))?;
     let opts = EncodeOptions::new(EncodeFormat::Wav)
         .with_bit_depth(BitDepth::Int24)
-        .with_bwf(craft_audio::BwfInfo { description: session.name.clone(), ..Default::default() }.with_time_reference(stamp));
+        .with_bwf(craft_audio::BwfInfo::default().with_description(session.name.clone()).with_time_reference(stamp));
     let surround = ChannelFormat::Surround51;
     crate::cmd::set_main_format(&mut scene, surround);
     let speaker_audio = soundcraft_mix::render_range(&scene, local, 1024);
