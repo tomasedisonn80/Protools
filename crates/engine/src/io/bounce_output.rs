@@ -36,7 +36,18 @@ impl PartFile {
         let mut file = Self { path: path.into(), part: Some(part), encoder: None };
         let encoder = FileEncoder::new(out, options, rate, channels).map_err(|error| io_error(&error))?;
         encoder.check_room(frames).map_err(|error| io_error(&error))?;
+        let bitrate = encoder.bitrate();
         file.encoder = Some(encoder);
+        if options.format == EncodeFormat::Aac
+            && let Some(craft_audio::RateControl::Bitrate(want)) = options.rate_control
+            && let Some(actual) = bitrate
+            && actual != want
+        {
+            return Err(io_error(&format_args!(
+                "AAC cannot encode {} kbit/s at {rate} Hz with {channels} channels. Choose another bitrate.",
+                want / 1000
+            )));
+        }
         Ok(file)
     }
 

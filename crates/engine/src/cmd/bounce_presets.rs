@@ -14,11 +14,51 @@ const PREFIX: &str = "bounce.preset=";
 const SAVE: &str = "session.bounce_preset_save";
 const RECALL: &str = "session.bounce_preset_recall";
 
+/// AAC-LC rate control for a standalone M4A bounce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AacBounceRate {
+    #[default]
+    Default,
+    Constant {
+        kbps: u32,
+    },
+    Quality {
+        percent: u8,
+    },
+}
+
+impl AacBounceRate {
+    fn is_default(&self) -> bool {
+        *self == Self::Default
+    }
+
+    pub(super) fn options(self, command: &str, format: craft_audio::EncodeFormat) -> Result<Option<craft_audio::RateControl>> {
+        use craft_audio::RateControl;
+        if self.is_default() {
+            return Ok(None);
+        }
+        if format != craft_audio::EncodeFormat::Aac {
+            return Err(bad(command, "AAC rate control requires AAC (M4A) output"));
+        }
+        match self {
+            Self::Constant { kbps } => {
+                let bps = kbps.checked_mul(1000).filter(|bps| *bps > 0).ok_or_else(|| bad(command, "invalid AAC bitrate in kbit/s"))?;
+                Ok(Some(RateControl::Bitrate(bps)))
+            }
+            Self::Quality { percent } if percent <= 100 => Ok(Some(RateControl::Quality(f32::from(percent) / 100.0))),
+            _ => Err(bad(command, "AAC quality must be between 0 and 100")),
+        }
+    }
+}
+
 /// The authored settings of a Bounce Mix dialog, independent of its path.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BouncePreset {
     pub format: String,
+    #[serde(skip_serializing_if = "AacBounceRate::is_default")]
+    pub aac_rate: AacBounceRate,
     pub source: Option<BusId>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<NamedBounceSource>,
@@ -37,6 +77,7 @@ impl Default for BouncePreset {
     fn default() -> Self {
         Self {
             format: "wav".into(),
+            aac_rate: AacBounceRate::default(),
             source: None,
             sources: Vec::new(),
             bit_depth: "24".into(),
@@ -54,6 +95,9 @@ impl Default for BouncePreset {
 impl BouncePreset {
     pub fn params(&self) -> Value {
         let mut params = json!({"format": self.format, "bit_depth": self.bit_depth, "normalize": self.normalize, "dither": self.dither && self.bit_depth != "32f", "pad_to_frame": self.pad_to_frame, "import_back": self.import_back});
+        if !self.aac_rate.is_default() {
+            params["aac_rate"] = json!(self.aac_rate);
+        }
         if !self.sources.is_empty() {
             params["sources"] = json!(self.sources);
         } else if let Some(bus) = self.source {
@@ -85,7 +129,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Save Bounce Preset",
             [],
             None,
-            "{name, settings: {format?, source?: bus ID, sources?: [{name, source: bus ID|null for main}], bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?, companion_mp3?}, replace?: false}",
+            "{name, settings: {format?, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, source?: bus ID, sources?: [{name, source: bus ID|null for main}], bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?, companion_mp3?}, replace?: false}",
             always,
             save
         ),
@@ -125,6 +169,7 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
         .filter(|format| format.is_built())
         .ok_or_else(|| bad(SAVE, "unknown or unsupported bounce format"))?;
     settings.format = format.extension().into();
+    settings.aac_rate.options(SAVE, format)?;
     if settings.companion_mp3 && !supports_companion_mp3(format) {
         return Err(bad(SAVE, "a companion MP3 needs a supported lossless output format"));
     }
@@ -179,6 +224,15 @@ pub(super) fn bounce_params(session: &Session, overrides: &Value) -> Result<Opti
     if let Some(overrides) = overrides.as_object() {
         if overrides.contains_key("source") && !overrides.contains_key("sources") {
             output.remove("sources");
+        }
+        if overrides
+            .get("format")
+            .and_then(Value::as_str)
+            .and_then(craft_audio::encode_format_for)
+            .is_some_and(|format| format != craft_audio::EncodeFormat::Aac)
+            && !overrides.contains_key("aac_rate")
+        {
+            output.remove("aac_rate");
         }
         output.extend(overrides.iter().filter(|(key, _)| key.as_str() != "preset").map(|(key, value)| (key.clone(), value.clone())));
     }

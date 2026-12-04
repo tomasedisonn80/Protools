@@ -115,7 +115,7 @@ mod panic_probe {
 pub use audiosuite::{audio_process_supports_handles, audio_process_supports_reverse};
 pub use automation_pattern::{AutomationPattern, automation_pattern_points};
 pub use bounce_destination::{bounce_folder, project_bounce_path};
-pub use bounce_presets::{BouncePreset, bounce_preset_names};
+pub use bounce_presets::{AacBounceRate, BouncePreset, bounce_preset_names};
 pub use bounce_sources::{
     BounceBatch, BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, bounce_batch_job, delivery_reports,
     supports_companion_mp3, usable_bounce_source_names,

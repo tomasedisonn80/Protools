@@ -6,7 +6,7 @@ use craft_audio::EncodeFormat;
 use egui::{Align2, vec2};
 use serde_json::{Value, json};
 use soundcraft_engine::Engine;
-use soundcraft_engine::cmd::{BounceFileReport, BouncePreset, NamedBounceSource, PresetRecall, supports_companion_mp3};
+use soundcraft_engine::cmd::{AacBounceRate, BounceFileReport, BouncePreset, NamedBounceSource, PresetRecall, supports_companion_mp3};
 use soundcraft_engine::io::StripNames;
 use soundcraft_engine::score::{ScoreEditorCredits, ScoreLengthUnit, ScoreOrientation, ScorePaper, ScorePaperSize, WrittenRhythmGrid};
 use soundcraft_model::recording::RecordingFormat;
@@ -182,6 +182,7 @@ pub enum Dialog {
         source: Option<BusId>,
         named_sources: Vec<NamedBounceSource>,
         format: EncodeFormat,
+        aac_rate: AacBounceRate,
         bit_depth: String,
         sample_rate: Option<u32>,
         preset_name: String,
@@ -831,6 +832,7 @@ impl Dialogs {
             source,
             named_sources: Vec::new(),
             format: EncodeFormat::Wav,
+            aac_rate: AacBounceRate::default(),
             bit_depth: "24".into(),
             sample_rate: None,
             preset_name: String::new(),
@@ -1307,7 +1309,11 @@ fn clip_precision_form(ui: &mut egui::Ui, format: EncodeFormat, precision: &mut 
 }
 
 fn encode_format_form(ui: &mut egui::Ui, format: &mut EncodeFormat) {
-    let label = |format: EncodeFormat| if format == EncodeFormat::Mp3 { "MP3" } else { format.container().name() };
+    let label = |format: EncodeFormat| match format {
+        EncodeFormat::Mp3 => "MP3",
+        EncodeFormat::Aac => crate::localization::text("AAC (M4A)"),
+        _ => format.container().name(),
+    };
     egui::ComboBox::from_label(crate::localization::text("Format")).selected_text(label(*format)).show_ui(ui, |ui| {
         for &choice in EncodeFormat::ALL.iter().filter(|format| format.is_built()) {
             ui.selectable_value(format, choice, label(choice));
@@ -3389,6 +3395,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         source,
         named_sources,
         format,
+        aac_rate,
         bit_depth,
         sample_rate,
         preset_name,
@@ -3409,7 +3416,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     let have_source = bounce_sources::source_controls(ui, app.engine.session(), source, named_sources);
     ui.horizontal(|ui| {
         encode_format_form(ui, format);
-        ui.add_enabled_ui(*format != EncodeFormat::Mp3, |ui| {
+        ui.add_enabled_ui(!format.is_lossy(), |ui| {
             egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(format!("{bit_depth}-bit")).show_ui(ui, |ui| {
                 for b in ["16", "24", "32f"] {
                     ui.selectable_value(bit_depth, b.to_string(), crate::localized_format!("{b}-bit", b = b));
@@ -3418,6 +3425,9 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         });
     });
     let valid_rate = output_rate_form(ui, app.engine.session().sample_rate, *format, sample_rate);
+    if *format == EncodeFormat::Aac {
+        aac_bounce_rate_form(ui, aac_rate);
+    }
     crate::widgets::checkbox(ui, sum_mono, crate::localization::text("Sum to mono"))
         .on_hover_text(crate::localization::text("Averages left and right into one channel. Surround sources are folded to stereo first."));
     crate::widgets::checkbox(ui, pad_to_frame, crate::localization::text("Pad to picture frames"))
@@ -3428,7 +3438,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             .on_hover_text(crate::localization::text("Places the delivered audio on a new track at the bounce start."));
     }
     // 32-bit float keeps every sample as it is: there is nothing to dither.
-    ui.add_enabled_ui(*format != EncodeFormat::Mp3 && bit_depth.as_str() != "32f", |ui| {
+    ui.add_enabled_ui(!format.is_lossy() && bit_depth.as_str() != "32f", |ui| {
         crate::widgets::checkbox(ui, dither, crate::localization::text("Dither (TPDF)")).on_hover_text(crate::localization::text(
             "Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers.",
         ));
@@ -3445,6 +3455,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     );
     let mut draft = BouncePreset {
         format: format.extension().into(),
+        aac_rate: if *format == EncodeFormat::Aac { *aac_rate } else { AacBounceRate::default() },
         source: *source,
         sources: named_sources.clone(),
         bit_depth: bit_depth.clone(),
@@ -3460,6 +3471,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     *source = draft.source;
     named_sources.clone_from(&draft.sources);
     *format = craft_audio::encode_format_for(&draft.format).unwrap_or(*format);
+    *aac_rate = draft.aac_rate;
     bit_depth.clone_from(&draft.bit_depth);
     *sample_rate = draft.sample_rate;
     *sum_mono = draft.sum_mono;
@@ -3475,6 +3487,41 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         return Some(params);
     }
     None
+}
+
+fn aac_bounce_rate_form(ui: &mut egui::Ui, rate: &mut AacBounceRate) {
+    use crate::localization::text;
+    let label = |mode| match mode {
+        AacBounceRate::Default => text("Encoder default"),
+        AacBounceRate::Constant { .. } => text("Constant bitrate"),
+        AacBounceRate::Quality { .. } => text("Quality-based VBR"),
+    };
+    egui::ComboBox::from_label(text("AAC Rate Control")).selected_text(label(*rate)).show_ui(ui, |ui| {
+        for choice in [AacBounceRate::Default, AacBounceRate::Constant { kbps: 128 }, AacBounceRate::Quality { percent: 60 }] {
+            let current = std::mem::discriminant(rate) == std::mem::discriminant(&choice);
+            if ui.selectable_label(current, label(choice)).clicked() && !current {
+                *rate = choice;
+            }
+        }
+    });
+    match rate {
+        AacBounceRate::Constant { kbps } => {
+            egui::ComboBox::from_label(text("AAC Bitrate")).selected_text(crate::localized_format!("{rate} kbit/s", rate = *kbps)).show_ui(
+                ui,
+                |ui| {
+                    for choice in [32, 48, 64, 80, 96, 112, 128, 160, 192, 224, 256, 288, 320, 384] {
+                        ui.selectable_value(kbps, choice, crate::localized_format!("{rate} kbit/s", rate = choice));
+                    }
+                },
+            );
+        }
+        AacBounceRate::Quality { percent } => {
+            let mut value = f64::from(*percent);
+            crate::widgets::FineSlider::new(&mut value, 0.0..=100.0).text(text("AAC Quality")).default_value(60.0).show(ui);
+            *percent = value.round() as u8;
+        }
+        AacBounceRate::Default => {}
+    }
 }
 
 fn output_rate_form(ui: &mut egui::Ui, session_rate: soundcraft_time::SampleRate, format: EncodeFormat, chosen: &mut Option<u32>) -> bool {

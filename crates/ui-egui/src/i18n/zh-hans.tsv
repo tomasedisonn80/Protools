@@ -14,6 +14,14 @@
 # extracted. Licensed MIT OR Apache-2.0, as the code. Product and technology names keep their
 # spelling. See docs/localization.md and docs/localization-zh-hans.md.
 
+	AAC (M4A)	AAC（M4A）
+	Encoder default	编码器默认
+	Constant bitrate	恒定比特率
+	Quality-based VBR	按质量使用可变比特率
+	AAC Rate Control	AAC 比特率控制
+	AAC Bitrate	AAC 比特率
+	AAC Quality	AAC 质量
+	{rate} kbit/s	{rate} kbit/s
 	1	1
 	1st Order Ambisonics	一阶环绕声
 	2	2

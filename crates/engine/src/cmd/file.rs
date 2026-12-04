@@ -238,7 +238,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
             "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, picture_codec?: mjpeg|h264, picture_bitrate?: kbit/s (H.264 target), color_space?: rec709_limited|rec709_full, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
@@ -1073,7 +1073,11 @@ pub(super) fn plan_bounce(e: &Engine, p: &Value) -> Result<(BouncePlan, super::b
         _ => craft_audio::BitDepth::Int24,
     };
     let is_mp3 = format == craft_audio::EncodeFormat::Mp3;
-    let opts = craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(!is_mp3 && bool_or(p, "dither", true));
+    let mut opts = craft_audio::EncodeOptions::new(format).with_bit_depth(bit_depth).with_dither(!format.is_lossy() && bool_or(p, "dither", true));
+    if let Some(value) = p.get("aac_rate") {
+        let rate: super::AacBounceRate = serde_json::from_value(value.clone()).map_err(|error| bad("file.bounce_mix", error.to_string()))?;
+        opts.rate_control = rate.options("file.bounce_mix", format)?;
+    }
     let normalize = bool_or(p, "normalize", false);
     let fold = match fold_down_param(p, "file.bounce_mix")? {
         crate::io::BounceFoldDown::None if is_mp3 => crate::io::BounceFoldDown::Stereo,
