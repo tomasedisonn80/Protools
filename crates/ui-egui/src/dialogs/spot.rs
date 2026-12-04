@@ -8,7 +8,7 @@ use soundcraft_engine::edit::first_movable;
 use soundcraft_model::SessionPosition;
 use soundcraft_model::source_timestamp::{clip_user_timestamp, source_user_timestamp};
 use soundcraft_model::{ClipId, Session, SourceId, TrackId};
-use soundcraft_time::{Samples, TimeFormat, format_length};
+use soundcraft_time::{FrameRate, SampleRate, Samples, TimeFormat, Timecode, format_length};
 
 #[derive(Debug, Clone)]
 pub enum Target {
@@ -34,6 +34,36 @@ pub struct Spot {
 }
 
 const FIELDS: [&str; 3] = ["Start", "Sync Point", "End"];
+const SUBFRAMES: i128 = 100;
+
+fn format_subframes(samples: Samples, rate: FrameRate, sr: SampleRate) -> String {
+    let (num, den) = rate.rational();
+    let units = i128::from(samples).abs() * i128::from(num) * SUBFRAMES / (i128::from(sr.hz()) * i128::from(den));
+    let frames = i64::try_from(units / SUBFRAMES).unwrap_or(i64::MAX);
+    let label = Timecode::from_frames(frames, rate).format(rate);
+    let sign = if samples < 0 { "-" } else { "" };
+    format!("{sign}{label}.{:02}", units % SUBFRAMES)
+}
+
+fn parse_subframes(text: &str, s: &Session) -> Option<Samples> {
+    let (label, fraction) = text.trim().rsplit_once('.')?;
+    if fraction.len() != 2 || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let mut label = Timecode::parse(label).ok()?;
+    let negative = std::mem::take(&mut label.negative);
+    let rate = s.frame_rate;
+    let frame = label.to_frames(rate);
+    if Timecode::from_frames(frame, rate) != label {
+        return None;
+    }
+    let units = i128::from(frame) * SUBFRAMES + fraction.parse::<i128>().ok()?;
+    let (num, den) = rate.rational();
+    let divisor = i128::from(num) * SUBFRAMES;
+    let position = (units * i128::from(s.sample_rate.hz()) * i128::from(den) + divisor - 1) / divisor;
+    let signed = if negative { -position } else { position };
+    i64::try_from(signed - i128::from(s.timecode_start)).ok()
+}
 
 impl Spot {
     fn new(s: &Session, target: Target, start: Samples, len: Samples, sync: Samples, stamp: Option<Samples>, user_stamp: Option<Samples>) -> Spot {
@@ -120,17 +150,27 @@ fn recorded_at(s: &Session, time_reference: u64) -> Samples {
 
 /// One editable Spot field: accept the entered position when it parses and lies in `-MAX_POSITION..=MAX_POSITION`,
 /// or show the formatted value when read-only.
-fn spot_field_row(ui: &mut Ui, s: &Session, d: &mut Spot, i: usize, label: &str) {
-    let show = |at: Samples, f: TimeFormat| s.format_timeline_position(at, f);
+fn spot_field_row(ui: &mut Ui, s: &Session, d: &mut Spot, i: usize, label: &str, subframes: bool) {
+    let show = |at: Samples| {
+        if subframes {
+            format_subframes(at.saturating_add(s.timecode_start), s.frame_rate, s.sample_rate)
+        } else {
+            s.format_timeline_position(at, d.format)
+        }
+    };
     let lab = ui.label(label);
     if d.editable(i) {
         let id = Id::unique(("spot_field", i));
         if !ui.memory(|m| m.has_focus(id)) {
-            d.text[i] = show(d.value(i), d.format);
+            d.text[i] = show(d.value(i));
         }
         let r = ui.add(TextEdit::singleline(&mut d.text[i]).id(id).font(mono(13.0)).desired_width(150.0)).labelled_by(lab.id);
         if r.changed()
-            && let Ok(v) = s.parse_timeline_position(&d.text[i], d.format)
+            && let Some(v) = if subframes && d.text[i].contains('.') {
+                parse_subframes(&d.text[i], s)
+            } else {
+                s.parse_timeline_position(&d.text[i], d.format).ok()
+            }
             && (-MAX_POSITION..=MAX_POSITION).contains(&v)
         {
             d.set(i, v);
@@ -140,7 +180,7 @@ fn spot_field_row(ui: &mut Ui, s: &Session, d: &mut Spot, i: usize, label: &str)
             select_all(ui, id, &d.text[i]);
         }
     } else {
-        ui.label(RichText::new(show(d.value(i), d.format)).font(mono(13.0)));
+        ui.label(RichText::new(show(d.value(i))).font(mono(13.0)));
     }
     ui.end_row();
 }
@@ -169,6 +209,7 @@ fn time_stamp_row(ui: &mut Ui, s: &Session, d: &mut Spot, at: Samples, kind: Sta
 
 /// The dialog's fields; the caller adds OK and Cancel.
 pub fn fields(ui: &mut Ui, s: &Session, d: &mut Spot) {
+    let preference = Id::unique("spot_timecode_subframes");
     egui::Grid::new("spot").num_columns(2).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
         let scale = ui.label(crate::localization::text("Time Scale"));
         let time_scale = egui::ComboBox::from_id_salt("spot_scale").selected_text(crate::localization::text(d.format.label())).show_ui(ui, |ui| {
@@ -178,14 +219,27 @@ pub fn fields(ui: &mut Ui, s: &Session, d: &mut Spot) {
         });
         time_scale.response.labelled_by(scale.id);
         ui.end_row();
+        let mut subframes = d.format == TimeFormat::Timecode && ui.data(|data| data.get_temp::<bool>(preference)).unwrap_or(false);
+        if d.format == TimeFormat::Timecode {
+            ui.label("");
+            if ui.checkbox(&mut subframes, crate::localization::text("Show timecode subframes")).changed() {
+                ui.data_mut(|data| data.insert_temp(preference, subframes));
+            }
+            ui.end_row();
+        }
         for (i, label) in FIELDS.into_iter().enumerate() {
             if i == 1 && matches!(d.target, Target::Trim { .. }) {
                 continue;
             }
-            spot_field_row(ui, s, d, i, label);
+            spot_field_row(ui, s, d, i, label, subframes);
         }
         ui.label(crate::localization::text("Duration"));
-        ui.label(RichText::new(format_length(d.start, d.len, d.format, s.sample_rate, &s.tempo, s.timebase_rate(d.format))).font(mono(13.0)));
+        let duration = if subframes {
+            format_subframes(d.len, s.frame_rate, s.sample_rate)
+        } else {
+            format_length(d.start, d.len, d.format, s.sample_rate, &s.tempo, s.timebase_rate(d.format))
+        };
+        ui.label(RichText::new(duration).font(mono(13.0)));
         ui.end_row();
         if let Some(at) = d.stamp {
             time_stamp_row(ui, s, d, at, StampKind::Original);
@@ -207,6 +261,58 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+    #[test]
+    fn spot_preserves_a_quarter_frame_when_reopened_and_switched_to_whole_frames() {
+        use crate::{Engine, Services, SoundApp, dialogs::Dialog};
+        let mut session = Session { frame_rate: FrameRate::Fps24, timecode_start: 48_000, ..Session::default() };
+        session.edit.main_counter = TimeFormat::Timecode;
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Framing reference"));
+        // Generated silent clip with a known timeline origin; no media is shared between tests.
+        let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; 4_096]] };
+        let source = soundcraft_engine::io::add_source(&mut session, "Framing", buffer, None, FileFormat::Wav);
+        let clip = session.new_clip_id();
+        soundcraft_engine::edit::place_clip(&mut session, track, Clip::audio(clip, "Reference", source, 0, 0, 4_096));
+        let mut app = SoundApp::new(Engine::new(session), None, Services::default());
+        let open = |app: &mut SoundApp| {
+            let spot = Spot::clips(app.engine.session(), vec![clip], None, 0).unwrap();
+            app.dialogs.set(Dialog::Spot(spot));
+        };
+        open(&mut app);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app: &mut SoundApp| crate::dialogs::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let toggle = "Show timecode subframes";
+        h.get_by_role_and_label(egui::Role::CheckBox, toggle).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::TextInput, "Start").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("00:00:01:02.25".into()));
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(3);
+        let at = |app: &SoundApp| app.engine.session().find_clip(clip).unwrap().1.start;
+        assert_eq!(at(h.state()), 4_500);
+
+        open(h.state_mut());
+        h.run_steps(3);
+        let field = |h: &Harness<'_, SoundApp>| h.get_by_role_and_label(egui::Role::TextInput, "Start").value();
+        assert_eq!(field(&h).as_deref(), Some("00:00:01:02.25"));
+        h.get_by_label(toggle).click();
+        h.run_steps(3);
+        assert_eq!(field(&h).as_deref(), Some("00:00:01:02"));
+        h.get_by_role_and_label(egui::Role::Button, "OK").click();
+        h.run_steps(3);
+        assert_eq!(at(h.state()), 4_500);
+    }
 
     #[test]
     fn spot_uses_a_reopened_user_time_stamp_without_changing_the_original_stamp() {
