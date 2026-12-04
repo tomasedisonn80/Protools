@@ -47,6 +47,46 @@ fn configure_import_rate(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"match":matches_picture_import_rate(e.session()), "rate":picture_import_rate(e.session())}))
 }
 
+const RASTER_WIDTH: &str = "video.raster.width";
+const RASTER_HEIGHT: &str = "video.raster.height";
+
+fn valid_picture_raster((width, height): (u32, u32)) -> bool {
+    (64..=1920).contains(&width) && (24..=1080).contains(&height) && width.is_multiple_of(2) && height.is_multiple_of(2)
+}
+
+/// The fixed square-pixel canvas shared by the Video window and rendered movie delivery.
+pub fn picture_raster(session: &Session) -> Option<(u32, u32)> {
+    let width = session.edit.values.get(RASTER_WIDTH).copied()?;
+    let height = session.edit.values.get(RASTER_HEIGHT).copied()?;
+    let size = (width as u32, height as u32);
+    (valid_picture_raster(size) && f64::from(size.0) == width && f64::from(size.1) == height).then_some(size)
+}
+
+fn configure_picture_raster(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "video.picture_raster";
+    let prior = picture_raster(e.session());
+    let Some(value) = p.get("size") else { return Ok(json!({"size": prior})) };
+    let size = if value.is_null() {
+        None
+    } else {
+        let size = serde_json::from_value(value.clone()).map_err(|_| bad(ID, "supply a pair of integer picture dimensions"))?;
+        if !valid_picture_raster(size) {
+            return Err(bad(ID, "use even dimensions, from 64 to 1920 wide and 24 to 1080 high"));
+        }
+        Some(size)
+    };
+    if size != prior {
+        let s = e.session_mut();
+        s.edit.values.remove(RASTER_WIDTH);
+        s.edit.values.remove(RASTER_HEIGHT);
+        if let Some((width, height)) = size {
+            s.edit.values.insert(RASTER_WIDTH.to_owned(), f64::from(width));
+            s.edit.values.insert(RASTER_HEIGHT.to_owned(), f64::from(height));
+        }
+    }
+    Ok(json!({"size":size}))
+}
+
 /// The explicitly selected picture track, if it still exists in this session.
 pub fn main_video_track(s: &Session) -> Option<TrackId> {
     s.edit
@@ -145,6 +185,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{match?: bool} — match the first registered movie's nominal frame rate, or establish it on the next picture import",
             always,
             configure_import_rate
+        ),
+        cmd!(
+            "video.picture_raster",
+            "Picture Raster",
+            [],
+            None,
+            "{size?: [width, height] | null (automatic)} — fixed Video window and rendered movie dimensions",
+            always,
+            configure_picture_raster
         ),
         cmd!(query "video.list", "Movies", [], None, "{} — lists session movies with media details, clip counts, `file_found`, and any recorded `offline` reason. \
              The top-level `online` flag reports the Video Track Online setting.", always, |e, _| {

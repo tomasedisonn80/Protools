@@ -5,7 +5,7 @@ use crate::{EngineError, Result, file_access};
 use soundcraft_model::{BusId, ChannelFormat, ClipContent, Session, SourceId, TrackId, TrackKind, VideoSource};
 use soundcraft_time::{Range, Samples};
 use soundcraft_video::isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TimecodeConfig, TrackConfig, WriteSample, WriterOptions};
-use soundcraft_video::{Frame, Movie, aac, convert::scale_rgba, fit_size};
+use soundcraft_video::{Frame, Movie, aac, fit_size};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -76,6 +76,7 @@ struct PictureDelivery {
     frame_duration: u32,
     burn_timecode: bool,
     raster: (u32, u32),
+    fixed_raster: bool,
     rgba: Vec<u8>,
     encoder: Option<PictureEncoder>,
     movie: Option<(SourceId, Movie)>,
@@ -342,7 +343,11 @@ impl PictureDelivery {
         let mut encoder = None;
         let mut source_picture = None;
         let mut raster = (0, 0);
+        let fixed_raster = crate::cmd::picture_raster(session);
         let entry = if opts.source_picture {
+            if fixed_raster.is_some() {
+                return Err(bad("clear the fixed picture raster or render the picture to use that raster"));
+            }
             if requested != first_clip.range()
                 || range != requested
                 || first_clip.source_offset() != 0
@@ -356,7 +361,7 @@ impl PictureDelivery {
         } else {
             let decoder = open_picture(source)?;
             let info = decoder.info();
-            raster = fit_size(display_width(info.width, info.pixel_aspect), info.height, 1920, 1080);
+            raster = fixed_raster.unwrap_or_else(|| fit_size(display_width(info.width, info.pixel_aspect), info.height, 1920, 1080));
             if opts.burn_timecode && (raster.0 < 64 || raster.1 < 12) {
                 let scale = 64_u32.div_ceil(raster.0).max(12_u32.div_ceil(raster.1));
                 raster = (raster.0 * scale, raster.1 * scale);
@@ -395,6 +400,7 @@ impl PictureDelivery {
             frame_duration: picture_duration,
             burn_timecode: opts.burn_timecode,
             raster,
+            fixed_raster: fixed_raster.is_some(),
             rgba: vec![0; raster.0 as usize * raster.1 as usize * 4],
             encoder,
             movie,
@@ -454,17 +460,10 @@ impl PictureDelivery {
         {
             return encoder.encode(path, self.raster, &frame.rgba, index);
         }
-        self.rgba.fill(0);
         if let Some((frame, aspect)) = frame {
-            let (w, h) = fit_size(display_width(frame.width, aspect), frame.height, width, height);
-            let (w, h) = (w as usize, h as usize);
-            let stride = width as usize * 4;
-            let left = (width as usize - w) / 2 * 4;
-            let top = (height as usize - h) / 2;
-            let pixels = scale_rgba(&frame.rgba, frame.width as usize, frame.height as usize, w, h);
-            for (src, dst) in pixels.chunks_exact(w * 4).zip(self.rgba.chunks_exact_mut(stride).skip(top)) {
-                dst[left..left + w * 4].copy_from_slice(src);
-            }
+            frame.letterbox_into(aspect, self.raster, self.fixed_raster, &mut self.rgba).map_err(|error| io_error(path, error))?;
+        } else {
+            self.rgba.fill(0);
         }
         if self.burn_timecode {
             let label = session.format_position(at, soundcraft_time::TimeFormat::Timecode);
@@ -507,6 +506,46 @@ mod tests {
     use serde_json::json;
     use soundcraft_time::FrameRate;
     use soundcraft_video::isobmff::{CodecConfig, open};
+
+    #[test]
+    fn rendered_movie_keeps_a_fixed_canvas_for_two_original_picture_sizes() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-raster").unwrap());
+        let mut engine = crate::Engine::default();
+        engine.session_mut().frame_rate = FrameRate::Fps24;
+        for (file, start, width, height) in [("Standard.mp4", 0, 4, 3), ("Wide.mp4", 8_000, 16, 9)] {
+            let path = dir.0.join(file);
+            // Original white source pictures at different aspect ratios.
+            std::fs::write(&path, soundcraft_video::synth::h264_mp4_with(4, 1, width, height, 24, &|_, _, _| [235, 128, 128]).unwrap()).unwrap();
+            engine.execute("file.import_video", &json!({"path":path,"at":start,"import_audio":false})).unwrap();
+        }
+        let sources = engine.session().videos.clone();
+        assert!(engine.execute("video.picture_raster", &json!({"size":[319,180]})).is_err());
+        let size = json!({"size":[320,180]});
+        assert_eq!(engine.execute("video.picture_raster", &size).unwrap(), size);
+        let output = dir.0.join("Fixed.mov");
+        engine.execute(COMMAND, &json!({"path":output,"start":0,"end":16_000})).unwrap();
+        let mut movie = Movie::open(std::fs::read(&output).unwrap()).unwrap();
+        assert_eq!((movie.info().width, movie.info().height, movie.info().frame_count), (320, 180, 8));
+        let standard = movie.frame(0).unwrap();
+        let wide = movie.frame(7).unwrap();
+        let luma = |frame: &Frame, x: usize| frame.rgba[(90 * 320 + x) * 4];
+        assert!(luma(&standard, 5) < 20 && luma(&standard, 160) > 220);
+        assert!(luma(&wide, 5) > 220 && luma(&wide, 160) > 220);
+        assert_eq!(engine.session().videos, sources);
+
+        let session = dir.0.join("Fixed.scraft");
+        engine.execute("session.save_as", &json!({"path":session})).unwrap();
+        let mut reopened = crate::Engine::default();
+        crate::io::open_session(&mut reopened, &session).unwrap();
+        assert_eq!(reopened.execute("video.picture_raster", &json!({})).unwrap(), size);
+        assert_eq!(reopened.execute("video.picture_raster", &json!({"size":null})).unwrap()["size"], serde_json::Value::Null);
+    }
 
     #[test]
     fn rec709_delivery_signals_and_converts_black_and_white_to_the_selected_range() {

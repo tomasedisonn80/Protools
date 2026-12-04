@@ -142,6 +142,12 @@ Turn on **Match imported picture rate** in the Video window to use the first reg
 soundcraft-cli app --port $P video.import_rate '{"match":true}'
 ```
 
+Choose a **Picture raster** in the Video window to use a fixed square-pixel canvas in the viewer and rendered movie delivery. Source pictures are fitted into the canvas with black bars where their aspect ratio differs. Choose **Automatic** to use source dimensions and enable compressed picture passthrough.
+
+```sh
+soundcraft-cli app --port $P video.picture_raster '{"size":[1280,720]}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh

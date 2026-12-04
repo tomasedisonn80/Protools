@@ -39,6 +39,44 @@ impl Frame {
             time: self.time,
         }
     }
+
+    /// Fit this frame into a square-pixel output, with opaque black bars as needed.
+    pub fn letterbox_into(&self, pixel_aspect: f64, raster: (u32, u32), upscale: bool, dst: &mut [u8]) -> Result<()> {
+        let (width, height) = raster;
+        let rgba_len = |w: u32, h: u32| (w as usize).checked_mul(h as usize)?.checked_mul(4);
+        if self.width == 0
+            || self.height == 0
+            || width == 0
+            || height == 0
+            || rgba_len(self.width, self.height) != Some(self.rgba.len())
+            || rgba_len(width, height) != Some(dst.len())
+        {
+            return Err(VideoError::Decode("wrong buffer size for the picture raster".into()));
+        }
+        let display_width = (f64::from(self.width) * pixel_aspect).round().max(1.0) as u32;
+        let (scaled_width, scaled_height) = if upscale {
+            let scale = (f64::from(width) / f64::from(display_width)).min(f64::from(height) / f64::from(self.height));
+            let w = (f64::from(display_width) * scale).round() as u32;
+            let h = (f64::from(self.height) * scale).round() as u32;
+            (w.clamp(1, width), h.clamp(1, height))
+        } else {
+            fit_size(display_width, self.height, width, height)
+        };
+        if (scaled_width, scaled_height) != raster {
+            for pixel in dst.chunks_exact_mut(4) {
+                pixel.copy_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        let (w, h) = (scaled_width as usize, scaled_height as usize);
+        let stride = width as usize * 4;
+        let left = (width as usize - w) / 2 * 4;
+        let top = (height as usize - h) / 2;
+        let pixels = scale_rgba(&self.rgba, self.width as usize, self.height as usize, w, h);
+        for (src, dst) in pixels.chunks_exact(w * 4).zip(dst.chunks_exact_mut(stride).skip(top)) {
+            dst[left..left + w * 4].copy_from_slice(src);
+        }
+        Ok(())
+    }
 }
 
 /// The size that fits `w` × `h` inside `max_w` × `max_h`, keeping the aspect ratio (≥ 1 px).
