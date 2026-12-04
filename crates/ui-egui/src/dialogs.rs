@@ -27,6 +27,7 @@ mod disk_allocation;
 mod duplicate_tracks;
 mod elastic_properties;
 mod elastic_timing;
+mod external_midi_monitor;
 mod fades;
 mod field_recorder;
 mod field_recorder_expand;
@@ -114,6 +115,7 @@ pub enum Dialog {
     MidiPatch(midi_patch::MidiPatchPicker),
     MidiProgram(midi_program::MidiProgramForm),
     ScoreHandoff(score_handoff::ScoreHandoff),
+    ExternalMidiMonitor(external_midi_monitor::ExternalMidiMonitorForm),
     DuplicateTracks(duplicate_tracks::DuplicateTracks),
     DeleteFolderTracks(Vec<TrackId>),
     BatchRename(batch_rename::BatchRename),
@@ -633,6 +635,7 @@ impl Dialogs {
             Dialog::MidiPatch(_) => "midi_patch_names",
             Dialog::MidiProgram(_) => "midi_program_output",
             Dialog::ScoreHandoff(_) => "score_handoff",
+            Dialog::ExternalMidiMonitor(_) => "external_midi_monitor",
             Dialog::DuplicateTracks(_) => "duplicate_tracks",
             Dialog::DeleteFolderTracks(_) => "delete_folder_tracks",
             Dialog::NewSession { .. } => "new_session",
@@ -951,6 +954,7 @@ impl Dialogs {
                 return true;
             }
             "track.import_presets" => Dialog::ImportPresets(import_presets::ImportPresets::default()),
+            "setup.midi_external_monitor" => Dialog::ExternalMidiMonitor(external_midi_monitor::ExternalMidiMonitorForm::new(e.session())),
             "track.midi_program_output" => {
                 let Some(track) = soundcraft_engine::cmd::midi_patch_track(e) else { return false };
                 Dialog::MidiProgram(midi_program::MidiProgramForm::new(e.session(), track))
@@ -1924,6 +1928,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::MidiPatch(_) => "MIDI Patch Names",
         Dialog::MidiProgram(_) => "MIDI Program Output",
         Dialog::ScoreHandoff(_) => "Open Score in Notation App",
+        Dialog::ExternalMidiMonitor(_) => "External MIDI Monitor",
         Dialog::Loop { .. } => "Clip Looping",
         Dialog::ScoreSetup { .. } => "Score Setup",
         Dialog::SaveChanges { then } if then.0 == "session.revert" => "Revert to Saved",
@@ -1954,6 +1959,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::MidiPatch(picker) => (keep, action) = picker.form(app, ui, enter),
                 Dialog::MidiProgram(program) => (keep, action) = program.form(app, ui, enter),
                 Dialog::ScoreHandoff(form) => keep = form.form(app, ui, enter),
+                Dialog::ExternalMidiMonitor(monitor) => (keep, action) = monitor.form(app, ui, enter),
                 Dialog::DuplicateTracks(tracks) => {
                     action = tracks.show(ui, enter).map(|params| ("track.duplicate".into(), params));
                 }

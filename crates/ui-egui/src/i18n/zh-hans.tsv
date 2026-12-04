@@ -350,6 +350,9 @@
 	MIDI Program	MIDI 程序
 	MIDI Program Output...	MIDI 程序输出...
 	MIDI Program Output	MIDI 程序输出
+	External MIDI Monitor...	外部 MIDI 监听...
+	External MIDI Monitor	外部 MIDI 监听
+	Enable External MIDI Monitor	启用外部 MIDI 监听
 	MIDI Output Port	MIDI 输出端口
 	Available MIDI Outputs	可用 MIDI 输出
 	MIDI Output Channel	MIDI 输出通道

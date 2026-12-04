@@ -82,6 +82,7 @@ impl AutomationWriteType {
 }
 
 pub mod metronome;
+mod midi_external_monitor;
 mod midi_input;
 mod midi_program;
 pub mod object_presentation;
@@ -108,6 +109,7 @@ pub use bar_numbering::{FeetFramesRate, SessionPosition, parse_timeline_duration
 pub use beat_anchors::{BeatAnchor, BeatAnchors};
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 
+pub use midi_external_monitor::{MidiExternalMonitor, midi_external_monitor, set_midi_external_monitor};
 pub use midi_input::{MidiInput, midi_thru_enabled, set_midi_thru_enabled};
 pub use midi_program::{MidiProgramOutput, midi_program_output, set_midi_program_output};
 pub use timeline_axis::{MUSICAL_TIMELINE, TimelineAxis, TimelineScale};

@@ -230,6 +230,15 @@ pub fn specs() -> Vec<CommandSpec> {
             super::midi_studio::not_recording,
             super::midi_studio::transfer::import
         ),
+        cmd!(
+            "setup.midi_external_monitor",
+            "External MIDI Monitor...",
+            ["Setup", "MIDI"],
+            None,
+            "{monitor?: {enabled, destination, channel:1..16}}",
+            always,
+            configure_external_midi_monitor
+        ),
         cmd!(noundo "setup.midi_beat_clock", "MIDI Beat Clock...", ["Setup", "MIDI"], None, "{enabled?: bool, offset?: samples, destination?: name or null}", always, |e, p| {
             let destination = p.get("destination").map(|value| {
                 if value.is_null() {
@@ -1431,4 +1440,16 @@ mod tests {
         assert!(e.session().pool.get(sample).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+fn configure_external_midi_monitor(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const COMMAND: &str = "setup.midi_external_monitor";
+    if let Some(value) = params.get("monitor") {
+        let monitor: soundcraft_model::MidiExternalMonitor =
+            serde_json::from_value(value.clone()).map_err(|error| bad(COMMAND, error.to_string()))?;
+        if !soundcraft_model::set_midi_external_monitor(engine.session_mut(), &monitor) {
+            return Err(bad(COMMAND, "choose a MIDI destination and channel 1–16"));
+        }
+    }
+    Ok(json!({"monitor": soundcraft_model::midi_external_monitor(engine.session())}))
 }

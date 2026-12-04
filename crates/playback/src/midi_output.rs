@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
 const CAPACITY: usize = 256;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Message {
     bytes: [u8; 10],
     len: u8,
@@ -16,7 +16,7 @@ impl Message {
     }
 
     pub(crate) fn channel([status, data1, data2]: [u8; 3]) -> Self {
-        let len = if status & 0xF0 == 0xC0 { 2 } else { 3 };
+        let len = if matches!(status & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
         Self { bytes: [status, data1, data2, 0, 0, 0, 0, 0, 0, 0], len }
     }
 
@@ -147,11 +147,11 @@ impl Output {
     }
 
     /// Publish a complete batch together so a full queue cannot split bank and program changes.
-    pub(crate) fn send_batch(&self, generation: u64, messages: &[Message], _at: Samples, due: u64) {
+    pub(crate) fn send_batch(&self, generation: u64, messages: &[Message], _at: Samples, due: u64) -> bool {
         let written = self.written.load(Ordering::Relaxed);
         let used = written.wrapping_sub(self.read.load(Ordering::Acquire));
         if messages.len() > CAPACITY.saturating_sub(used) {
-            return;
+            return false;
         }
         let schedule = self.schedule.load(Ordering::Relaxed);
         for (offset, message) in messages.iter().enumerate() {
@@ -166,6 +166,7 @@ impl Output {
             slot.schedule.store(schedule, Ordering::Relaxed);
         }
         self.written.store(written.wrapping_add(messages.len()), Ordering::Release);
+        true
     }
 }
 
@@ -197,7 +198,7 @@ pub(crate) fn destination_index<T>(ports: &[(String, T)], destination: &str) -> 
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod native {
-    use super::{Output, Packet, destination_index};
+    use super::{Message, Output, Packet, destination_index};
     use midir::{MidiOutput, MidiOutputPort};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -242,7 +243,7 @@ mod native {
     }
 
     impl Connection {
-        pub(super) fn open(destination: &str, output: Arc<Output>, generation: u64, stop: Option<u8>) -> Result<Self, String> {
+        pub(super) fn open(destination: &str, output: Arc<Output>, generation: u64, stop: Option<Message>) -> Result<Self, String> {
             let mut connection = connect(destination, "scheduled MIDI output")?;
             let shutdown = Arc::new(AtomicBool::new(false));
             let done = Arc::clone(&shutdown);
@@ -256,7 +257,7 @@ mod native {
         }
     }
 
-    fn run(output: &Output, generation: u64, done: &AtomicBool, stop: Option<u8>, mut send: impl FnMut(&[u8]) -> bool) {
+    fn run(output: &Output, generation: u64, done: &AtomicBool, stop: Option<Message>, mut send: impl FnMut(&[u8]) -> bool) {
         let mut pending: Option<Packet> = None;
         let mut clocked = false;
         while !done.load(Ordering::Acquire) {
@@ -277,10 +278,10 @@ mod native {
             if !send(bytes) {
                 return;
             }
-            clocked = stop.is_some_and(|stop| bytes != [stop]);
+            clocked = stop.is_some_and(|stop| bytes != stop.bytes());
         }
         if let Some(stop) = stop.filter(|_| clocked) {
-            send(&[stop]);
+            send(stop.bytes());
         }
     }
 
@@ -327,6 +328,7 @@ impl MachineControlPacket {
 #[derive(Default)]
 pub(crate) struct Device {
     destination: Option<String>,
+    stop: Option<Message>,
     pub(crate) error: Option<String>,
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     connection: Option<native::Connection>,
@@ -338,13 +340,14 @@ impl Device {
         output: &std::sync::Arc<Output>,
         destination: Option<&str>,
         offset: Samples,
-        stop: Option<u8>,
+        stop: Option<Message>,
     ) -> Result<(), String> {
-        if self.destination.as_deref() == destination {
+        if self.destination.as_deref() == destination && self.stop == stop {
             output.update_offset(offset);
             return Ok(());
         }
         self.destination = destination.map(str::to_owned);
+        self.stop = stop;
         self.error = None;
         output.configure(false, offset);
         #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]

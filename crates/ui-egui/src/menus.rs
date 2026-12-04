@@ -210,6 +210,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "track.new",
     "track.midi_patch_names",
     "track.midi_program_output",
+    "setup.midi_external_monitor",
     "track.rename_batch",
     "track.duplicate",
     "track.delete",

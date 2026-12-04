@@ -219,6 +219,7 @@ pub(crate) struct AudioState {
     note_audition: NoteAudition,
     midi: Option<Arc<midi::MidiFeed>>,
     programs: crate::program_output::Timeline,
+    external_monitor: Option<crate::external_monitor::Route>,
     initial_programs: bool,
     /// A stopped record pass whose first accepted note will start playback.
     waiting_for_midi_note: Option<WaitingForMidi>,
@@ -336,6 +337,7 @@ impl AudioState {
             note_audition: NoteAudition::default(),
             midi: None,
             programs: Default::default(),
+            external_monitor: None,
             initial_programs: false,
             waiting_for_midi_note: None,
             midi_before_wait: None,
@@ -419,9 +421,10 @@ impl AudioState {
                         self.midi_ended = Some(self.midi_ended.map_or(pass, |p| p.max(pass)));
                     }
                 }
-                Cmd::Session(s, instances, programs) => {
+                Cmd::Session(s, instances, programs, monitor) => {
                     changed = true;
                     self.programs = programs;
+                    self.replace_external_monitor(monitor);
                     self.loudness.configure(s.sample_rate.as_f64() as f32, s.main_format());
                     if self.audition.as_ref().is_some_and(|audition| !audition.survives(&self.session, &s)) {
                         self.audition = None;
@@ -541,6 +544,16 @@ impl AudioState {
         self.note_audition = NoteAudition::default();
     }
 
+    fn replace_external_monitor(&mut self, route: Option<crate::external_monitor::Route>) {
+        if let Some(current) = &mut self.external_monitor {
+            if route.as_ref().is_some_and(|route| current.matches(route)) {
+                return;
+            }
+            current.release();
+        }
+        self.external_monitor = route;
+    }
+
     /// Events of the ports in `lost` ([`midi_port_bit`]) will not be played, and any of them may
     /// have been a note-off or a pedal release. What is still queued from those ports goes too,
     /// so that no note-on from before the loss is played after the release, and the engine lets
@@ -548,6 +561,9 @@ impl AudioState {
     fn midi_lost(&mut self, lost: u64) {
         if lost == 0 {
             return;
+        }
+        if let Some(monitor) = &mut self.external_monitor {
+            monitor.release();
         }
         self.midi_pending.retain(|(_, e)| lost & midi_port_bit(e.port) == 0);
         self.midi_lost |= lost;
@@ -606,6 +622,9 @@ impl AudioState {
     /// is later than that (the port overflowed, played on and was then closed), that later loss
     /// keeps its own mark.
     fn capture_midi(&mut self, callback: i64, speed: f64, pass: Pass) {
+        if let Some(monitor) = &mut self.external_monitor {
+            monitor.flush_release();
+        }
         let Some(feed) = &self.midi else { return };
         // The loss flags first, then the time they stand for: see `MidiFeed::take_lost`.
         let mut input_lost = feed.take_lost();
@@ -647,6 +666,9 @@ impl AudioState {
         let take_frames = |since: i64| (take_now.saturating_sub(since).max(0) as f64 * per_us) as i64;
         self.midi_delay = callback;
         if input_lost != 0 {
+            if let Some(monitor) = &mut self.external_monitor {
+                monitor.release();
+            }
             // What is already waiting from those ports came before the loss.
             self.midi_pending.retain(|(_, e)| input_lost & midi_port_bit(e.port) == 0);
             self.midi_lost |= input_lost;
@@ -708,6 +730,9 @@ impl AudioState {
                     }
                     take.lost(stamp, take_age, bit);
                 }
+                if !told && let Some(monitor) = &mut self.external_monitor {
+                    monitor.release();
+                }
                 self.midi_pending.retain(|(_, p)| bit & midi_port_bit(p.port) == 0);
                 self.midi_lost |= bit;
                 if let Some(seen) = self.midi_loss_seen.get_mut(place) {
@@ -743,6 +768,9 @@ impl AudioState {
             // From before its port's loss: its release may be among what was lost.
             if input_lost & midi_port_bit(e.port) != 0 && stamp <= feed.lost_at(e.port) {
                 continue;
+            }
+            if let Some(monitor) = &mut self.external_monitor {
+                monitor.forward(e);
             }
             if self.midi_pending.len() < self.midi_pending.capacity() {
                 // Due a callback after it arrived, and not before what arrived ahead of it: the
@@ -1346,6 +1374,7 @@ pub(crate) struct Side {
     pub(crate) beat_clock: crate::midi_output::Device,
     pub(crate) timecode_output: crate::midi_output::Device,
     pub(crate) program_output: crate::program_output::Connections,
+    pub(crate) external_monitor: crate::external_monitor::Connection,
 }
 
 impl Side {
@@ -1362,6 +1391,7 @@ impl Side {
             beat_clock: Default::default(),
             timecode_output: Default::default(),
             program_output: Default::default(),
+            external_monitor: Default::default(),
         }
     }
 

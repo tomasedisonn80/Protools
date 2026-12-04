@@ -147,6 +147,11 @@ Change events in clips use that same port and channel. The dialog can start
 with the address picked by name. Program output can be disabled independently
 of the saved patch name.
 
+**Setup › MIDI › External MIDI Monitor** forwards incoming MIDI channel
+messages to a fixed output port and channel. Enable or disable it independently
+of the project’s selected, monitored and armed tracks. The chosen port and
+channel remain available when monitoring is disabled.
+
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
 | Standard MIDI File (type 0/1) | import/export | ✅ | 🟡 | Exported MIDI omits imported controllers and ignores the tracks filter (#87, #98; PR #125) |

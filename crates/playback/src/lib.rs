@@ -30,6 +30,7 @@ pub fn loops(range: Range) -> bool {
 
 pub mod beat_clock;
 pub mod devices;
+mod external_monitor;
 pub mod midi;
 mod midi_output;
 mod program_output;
@@ -150,7 +151,7 @@ pub type EditorEdit = (TrackId, usize, String, f32);
 
 enum Cmd {
     /// A new snapshot plus the third-party instances it needs (created on the UI thread).
-    Session(Arc<Session>, Vec<PreparedInstance>, program_output::Timeline),
+    Session(Arc<Session>, Vec<PreparedInstance>, program_output::Timeline, Option<external_monitor::Route>),
     /// Where the callback sends the snapshots it replaces (freeing one takes thousands of frees).
     OldSessions(SyncSender<Arc<Session>>),
     ScrubOutput(Arc<scrub::ScrubOutput>),
@@ -178,7 +179,7 @@ enum Cmd {
 #[cfg(test)]
 impl Cmd {
     fn fixture_session(session: Arc<Session>, instances: Vec<PreparedInstance>) -> Self {
-        Self::Session(session, instances, program_output::Timeline::default())
+        Self::Session(session, instances, program_output::Timeline::default(), None)
     }
 }
 
@@ -527,11 +528,11 @@ impl Player {
     /// Sends a new session snapshot to the audio thread, with freshly created (state-restored,
     /// prepared) instances of plugins that require off-thread setup. Call on the UI thread.
     pub fn update_session(&self, s: Arc<Session>) {
-        let (instances, gone, programs) = {
+        let (instances, gone, programs, monitor) = {
             let mut side = self.side();
             let (enabled, destination, offset) = beat_clock::settings(&s);
             let destination = destination.filter(|_| enabled);
-            if let Err(error) = side.beat_clock.set(&self.shared.beat_clock, destination, offset, Some(0xFC)) {
+            if let Err(error) = side.beat_clock.set(&self.shared.beat_clock, destination, offset, Some(midi_output::Message::single(0xFC))) {
                 log::warn!("MIDI Beat Clock output: {error}");
             }
             let output = timecode_output::destination(&s).filter(|_| timecode_output::supported(s.frame_rate));
@@ -539,9 +540,10 @@ impl Player {
                 log::warn!("MIDI Timecode output: {error}");
             }
             let programs = side.program_output.prepare(&s);
-            (side.prepare(&s), side.gone_tracks(&s), programs)
+            let monitor = side.external_monitor.prepare(&soundcraft_model::midi_external_monitor(&s));
+            (side.prepare(&s), side.gone_tracks(&s), programs, monitor)
         };
-        let _ = self.tx.send(Cmd::Session(s, instances, programs));
+        let _ = self.tx.send(Cmd::Session(s, instances, programs, monitor));
         if !gone.is_empty() {
             let _ = self.tx.send(Cmd::Forget(gone));
         }
@@ -630,6 +632,24 @@ impl Player {
     /// Report a failure to open the selected MIDI Timecode output.
     pub fn midi_timecode_output_error(&self) -> Option<String> {
         self.side().timecode_output.error.clone()
+    }
+
+    /// A failure to open the current external MIDI monitor destination.
+    pub fn external_midi_monitor_error(&self) -> Option<String> {
+        self.side().external_monitor.error()
+    }
+
+    /// Attach a virtual receiver through the same registration and callback queue as the native port.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn external_midi_monitor_fixture(&self, destination: &str) -> impl FnMut() -> Vec<Vec<u8>> + use<> {
+        let output = self.side().external_monitor.fixture(destination);
+        move || {
+            std::iter::from_fn(|| output.next())
+                .filter(|packet| output.selected() == Some(packet.generation))
+                .map(|packet| packet.message.bytes().to_vec())
+                .collect()
+        }
     }
 
     /// A failure to open the track's selected MIDI program destination, if any.
