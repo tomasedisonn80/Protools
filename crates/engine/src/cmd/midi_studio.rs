@@ -1,4 +1,6 @@
 //! Saved MIDI input profiles. Tracks keep a resolved hardware route for real-time processing.
+pub(super) mod transfer;
+
 use super::more_util::{set_text, text};
 use super::{bad, str_param, track_param};
 use crate::{Engine, Result};

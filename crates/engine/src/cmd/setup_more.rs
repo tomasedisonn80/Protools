@@ -216,6 +216,19 @@ pub fn specs() -> Vec<CommandSpec> {
             super::midi_studio::not_recording,
             super::midi_studio::bind
         ),
+        cmd!(
+            noundo "setup.midi_studio_export", "Export MIDI Studio...", ["Setup", "MIDI"], None,
+            "{path} — write a portable MIDI Studio configuration", always, super::midi_studio::transfer::export
+        ),
+        cmd!(
+            "setup.midi_studio_import",
+            "Import MIDI Studio...",
+            ["Setup", "MIDI"],
+            None,
+            "{path} — restore named MIDI input profiles",
+            super::midi_studio::not_recording,
+            super::midi_studio::transfer::import
+        ),
         cmd!(noundo "setup.midi_beat_clock", "MIDI Beat Clock...", ["Setup", "MIDI"], None, "{enabled?: bool, offset?: samples, destination?: name or null}", always, |e, p| {
             let destination = p.get("destination").map(|value| {
                 if value.is_null() {

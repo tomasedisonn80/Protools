@@ -117,6 +117,13 @@ retain their absolute time when written at the session rate.
 names and channel assignments. Choose a profile in a MIDI or Instrument track's
 input menu. Editing a profile updates the tracks that still use its binding.
 
+**Setup › MIDI › Export MIDI Studio** writes a versioned JSON configuration with
+each profile's alias, exact port name and channel (1–16, or null for all).
+**Import MIDI Studio** restores the profiles in another session and updates
+existing profiles with matching names. Profiles with other names remain
+available. Files with duplicate names or unsupported versions are rejected
+before changing the destination session.
+
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
 | Standard MIDI File (type 0/1) | import/export | ✅ | 🟡 | Exported MIDI omits imported controllers and ignores the tracks filter (#87, #98; PR #125) |

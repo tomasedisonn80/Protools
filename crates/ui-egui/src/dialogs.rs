@@ -1364,6 +1364,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "session.save_copy"
             | "session.save_template"
             | "track.save_preset"
+            | "setup.midi_studio_export"
             | "track.bounce"
             | "session.export_missing_plugins"
             | "file.export_mxf_audio"
@@ -1378,6 +1379,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "file.import_omf" => &["omf"],
         "file.import_clip_groups" => &["scgrp"],
         "file.import_cd_track" => &["cue"],
+        "setup.midi_studio_import" => &["json"],
         _ => &[],
     };
     // Import Audio picks several files at once; every other open dialog takes one.
@@ -1426,7 +1428,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         None => {}
     }
     let file = match cmd {
-        "file.export_session_text" | "file.bounce_movie" => std::path::PathBuf::from(path.as_str()),
+        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" => std::path::PathBuf::from(path.as_str()),
         "track.bounce" => {
             let path = std::path::PathBuf::from(path.as_str());
             if path.extension().is_none() { path.with_extension("wav") } else { path }

@@ -325,6 +325,10 @@
 	MIDI Operations Window	MIDI 操作窗口
 	MIDI Real-Time Properties	MIDI 实时属性
 	MIDI Studio...	MIDI 工作室...
+	Export MIDI Studio...	导出 MIDI 工作室...
+	Import MIDI Studio...	导入 MIDI 工作室...
+	MIDI — Export MIDI Studio	MIDI — 导出 MIDI 工作室
+	MIDI — Import MIDI Studio	MIDI — 导入 MIDI 工作室
 	MIDI Thru	MIDI 直通
 	Monitor MIDI on Selected Instrument	在所选乐器轨道上监听 MIDI
 	MIDI Track Offsets	MIDI 轨道偏移
