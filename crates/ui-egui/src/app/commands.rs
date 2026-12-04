@@ -42,7 +42,7 @@ impl SoundApp {
             self.apply_waveform_reference(&mut params);
         }
         if id.starts_with("session.save") {
-            self.engine.session_backup_limit = self.ui.historical_checkpoints.keep_backups;
+            self.prepare_session_save(id, &mut params);
         }
         if id.starts_with("session.save") || id.starts_with("file.bounce") || id == "track.save_preset" {
             // Third-party plugins keep state the session can't see: store it first.
@@ -186,6 +186,13 @@ impl SoundApp {
         });
         if let Some((track, _)) = reference {
             params.insert("track".into(), Value::from(*track));
+        }
+    }
+
+    fn prepare_session_save(&mut self, command: &str, params: &mut Value) {
+        self.engine.session_backup_limit = self.ui.historical_checkpoints.keep_backups;
+        if matches!(command, "session.save" | "session.save_as") && (params.is_null() || params.is_object()) {
+            params["window_configurations"] = json!(crate::windows::portable_configurations(&self.ui));
         }
     }
 

@@ -2187,3 +2187,10 @@ automation	trim	微调
 	Commit Routing	提交路由设置
 	Copy Sends	复制发送
 	Copy Group Membership	复制组成员关系
+	Donor configuration	来源工程配置
+	Donor session path	来源工程路径
+	Import Configuration	导入配置
+	Import from Session…	从工程导入…
+	Read Configurations	读取配置
+	The donor configuration has no name.	来源配置没有名称。
+	The session has no window configurations.	该工程没有窗口配置。

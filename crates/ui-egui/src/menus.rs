@@ -60,6 +60,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.config_new", "New Configuration", "Window > Configurations > New Configuration...", None),
     ("window.config_update", "Update Active Configuration", "Window > Configurations > Update Active Configuration", None),
     ("window.config_recall", "Recall Window Configuration", "", None),
+    ("window.config_import", "Import from Session…", "Window > Configurations > Import from Session…", None),
     ("window.layout_undo", "Undo Layout Recall", "", None),
     ("window.layout_redo", "Redo Layout Recall", "", None),
     ("window.config_auto_update", "Auto-Update Active Configuration", "Window > Configurations > Auto-Update Active Configuration", None),
@@ -1043,7 +1044,12 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({"value": false})
         }
         "window.configurations" => toggle(&mut app.ui.show_configurations),
-        "window.config_new" | "window.config_update" | "window.config_recall" | "window.layout_undo" | "window.layout_redo" => {
+        "window.config_new"
+        | "window.config_update"
+        | "window.config_recall"
+        | "window.config_import"
+        | "window.layout_undo"
+        | "window.layout_redo" => {
             return Some(crate::windows::configuration_command(app, id, p));
         }
         "window.arrange_tile_h" | "window.arrange_tile_v" => {

@@ -26,6 +26,7 @@ pub mod tap_tempo;
 pub mod tempo_draw;
 pub mod track_names;
 pub mod transcript;
+pub mod window_layouts;
 
 use serde_json::{Value, json};
 use soundcraft_model::{BeatAnchors, ChannelFormat, Clip, Session, SourceId, TrackId, TrackKind, ZoomState};

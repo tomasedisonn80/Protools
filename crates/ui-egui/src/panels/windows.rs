@@ -13,10 +13,12 @@ use std::sync::Arc;
 mod clip_eq;
 mod color_palette;
 mod disk_usage;
+mod layout_transfer;
 mod loudness;
 mod transcript;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
+pub(crate) use layout_transfer::portable_configurations;
 pub(crate) use transcript::TranscriptWindow;
 pub(crate) use workspace::{WorkspaceWindows, reveal_source_folder};
 
@@ -784,6 +786,7 @@ pub(crate) struct LayoutHistory {
     active: Option<usize>,
     undo: Vec<LayoutChange>,
     redo: Vec<LayoutChange>,
+    import: layout_transfer::Import,
 }
 
 impl LayoutHistory {
@@ -835,6 +838,7 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
 pub(crate) fn configuration_command(app: &mut SoundApp, command: &str, params: &Value) -> Result<Value, String> {
     match command {
         "window.config_new" | "window.config_update" => save_configuration(app, params, command == "window.config_update"),
+        "window.config_import" => layout_transfer::command(app, params),
         "window.config_recall" => {
             let index = params.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()).unwrap_or(usize::MAX);
             let saved = app.ui.configurations.get(index).map(|(_, saved)| saved.clone()).ok_or("select a saved window configuration")?;
@@ -957,6 +961,7 @@ fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             }
         });
+        layout_transfer::show(app, ui);
     });
     app.ui.show_configurations = open;
 }
@@ -972,7 +977,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     if scope.fields().iter().any(|&field| saved.get(field).is_none()) {
         return Err("scoped configuration is incomplete".into());
     }
-    let mut saved = saved.clone();
+    let mut saved = layout_transfer::for_recall(&app.ui, saved, scope)?;
     crate::docking::reset_old_layouts(&mut saved);
     let mut st = serde_json::from_value::<crate::UiState>(saved).map_err(|error| error.to_string())?;
     if scope != LayoutScope::All {
