@@ -1,6 +1,22 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Relative trim offset" => "Compensação de ajuste relativo",
+        "Send {} trim for {}" => "Ajuste do envio {} de {}",
+        "Extract Movie Audio at Clip" => "Extrair áudio do vídeo no clipe",
+        "Pasted audio and picture {samples} samples earlier to align to a video frame." => {
+            "Áudio e vídeo colados {samples} amostras antes para alinhar ao quadro de vídeo."
+        }
+        "Pasted audio and picture {samples} samples later to align to a video frame." => {
+            "Áudio e vídeo colados {samples} amostras depois para alinhar ao quadro de vídeo."
+        }
+        "Play an active Trim track with writing enabled for this fader." => {
+            "Reproduza uma faixa ativa no modo de ajuste com a gravação deste fader habilitada."
+        }
+        "Keep Video on top" => "Manter vídeo em primeiro plano",
+        "Video overview" => "Visão geral do vídeo",
+        "Range start (samples)" => "Início do intervalo (amostras)",
+        "Range end (samples)" => "Fim do intervalo (amostras)",
         "Volume Composite" => "Volume composto",
         "Volume Composite for {}" => "Volume composto de {}",
         "Base {} dB" => "Base {} dB",
