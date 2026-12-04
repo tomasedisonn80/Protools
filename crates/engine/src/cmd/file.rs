@@ -27,6 +27,36 @@ pub fn specs() -> Vec<CommandSpec> {
             let count = crate::io::export_missing_plugins(e.session(), path)?;
             Ok(json!({"path": path, "missing_plugins": count}))
         }),
+        cmd!(query "file.find_missing_audio", "Find Missing Audio…", ["File"], None,
+            "{roots: [folder], source?: offline source ID} — inspect only the chosen folder trees without changing the session",
+            always, |e, p| {
+                let id = "file.find_missing_audio";
+                let roots: Vec<std::path::PathBuf> = p.get("roots").and_then(|value| serde_json::from_value(value.clone()).ok())
+                    .ok_or_else(|| bad(id, "choose folders to search"))?;
+                let source = p.get("source").map(|value| value.as_u64().map(soundcraft_model::SourceId).ok_or_else(|| bad(id, "invalid audio source ID"))).transpose()?;
+                let report = crate::io::MissingAudioSearch::new(e.session(), source).scan(&roots, || false)?;
+                serde_json::to_value(report).map_err(|error| crate::EngineError::Io(error.to_string()))
+            }
+        ),
+        cmd!(
+            "file.confirm_audio_relink",
+            "Confirm Selected Audio Link",
+            [],
+            None,
+            "{source, path, fingerprint} — verify and link one explicitly chosen missing-audio candidate",
+            always,
+            |e, p| {
+                let id = "file.confirm_audio_relink";
+                let source = p
+                    .get("source")
+                    .and_then(Value::as_u64)
+                    .map(soundcraft_model::SourceId)
+                    .ok_or_else(|| bad(id, "choose an offline audio source"))?;
+                let file = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "choose an audio candidate"))?;
+                let fingerprint = str_param(p, "fingerprint").ok_or_else(|| bad(id, "search for and inspect the candidate first"))?;
+                crate::io::confirm_audio_relink(e, source, std::path::Path::new(file), fingerprint)
+            }
+        ),
         cmd!(
             "file.relink_audio_identity",
             "Relink Audio by Identity…",

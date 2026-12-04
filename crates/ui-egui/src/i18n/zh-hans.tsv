@@ -1873,6 +1873,27 @@ automation	trim	微调
 	Duration: {seconds:.2} s	时长：{seconds:.2} 秒
 	Showing the first {seconds:.2} s of audio.	显示音频的前 {seconds:.2} 秒。
 	Waveform preview	波形预览
+	Find Missing Audio…	查找缺失的音频…
+	Find Missing Audio	查找缺失的音频
+	Search folder	搜索文件夹
+	Add Folder	添加文件夹
+	Remove Folder	移除文件夹
+	Remove Folder {}	移除文件夹 {}
+	Search Folders	搜索文件夹
+	Stopping search…	正在停止搜索…
+	Searching for missing audio…	正在查找缺失的音频…
+	Missing audio search stopped unexpectedly.	缺失音频搜索意外停止。
+	{found} sources with candidates · {missing} unresolved	{found} 个来源有候选项 · {missing} 个未解决
+	Search limit reached. Choose smaller folders to check more files.	已达到搜索上限。请选择较小的文件夹以检查更多文件。
+	Sources with candidates	有候选项的来源
+	Unresolved sources	未解决的来源
+	Saved audio identity matches	与已保存的音频标识匹配
+	Compatible substitute. Original audio identity unavailable.	兼容的替代文件。原始音频标识不可用。
+	Different audio identity	音频标识不同
+	Incompatible audio properties	音频属性不兼容
+	{status} · {seconds:.2} s · {rate} Hz · {channels} ch	{status} · {seconds:.2} 秒 · {rate} Hz · {channels} 个声道
+	{status} · Duration unavailable · {rate} Hz · {channels} ch	{status} · 时长不可用 · {rate} Hz · {channels} 个声道
+	Confirm Selected Audio Link	确认所选音频链接
 	Click the waveform to audition there. Arrow keys move the start, and Enter auditions it.	单击波形可从该处试听。方向键移动起点，按 Enter 键开始试听。
 	Play the selected audio file from the waveform start position.	从波形标记的起点播放选中的音频文件。
 	Clear Analysis	清除分析

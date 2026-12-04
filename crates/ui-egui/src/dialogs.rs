@@ -31,6 +31,7 @@ mod files;
 mod group_link_presets;
 mod import_presets;
 mod marker_numbering;
+mod missing_audio;
 mod recording_recovery;
 mod session_credits;
 mod session_import_matches;
@@ -139,6 +140,7 @@ pub enum Dialog {
         plugins: Vec<soundcraft_engine::io::MissingPlugin>,
         path: String,
     },
+    MissingAudioFinder(Box<missing_audio::MissingAudioFinder>),
     RelinkAudio {
         source: SourceId,
         location: String,
@@ -496,6 +498,11 @@ pub struct Dialogs {
 }
 
 impl Dialogs {
+    pub(crate) fn open_missing_audio_finder(&mut self, e: &Engine, source: Option<SourceId>) {
+        let location = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.to_string_lossy().into_owned());
+        self.set(Dialog::MissingAudioFinder(Box::new(missing_audio::MissingAudioFinder::new(source, location))));
+    }
+
     pub(crate) fn open_field_recorder_match(&mut self, engine: &Engine, clip: ClipId) {
         self.set(Dialog::FieldRecorderMatch(field_recorder::FieldRecorderMatch::new(engine, clip)));
     }
@@ -503,6 +510,10 @@ impl Dialogs {
     pub(crate) fn open_relink_audio(&mut self, e: &Engine, source: SourceId) -> bool {
         if !soundcraft_engine::io::has_audio_identity(e.session(), source) {
             return false;
+        }
+        if !e.session().pool.contains(source) {
+            self.open_missing_audio_finder(e, Some(source));
+            return true;
         }
         let location = e.session().folder.as_ref().map_or_else(default_dir, |folder| folder.join("Audio Files").to_string_lossy().into_owned());
         self.set(Dialog::RelinkAudio { source, location, substitute: false });
@@ -538,6 +549,7 @@ impl Dialogs {
             Dialog::SessionCredits(_) => "session_credits",
             Dialog::MissingPlugins { .. } => "missing_plugins",
             Dialog::RelinkAudio { .. } => "relink_audio",
+            Dialog::MissingAudioFinder(_) => "missing_audio_finder",
             Dialog::DiskAllocation(_) => "disk_allocation",
             Dialog::RecoverRecording(_) => "recover_recording",
             Dialog::ImportSessionData { .. } => "import_session_data",
@@ -768,6 +780,10 @@ impl Dialogs {
         let home = default_dir();
         let name = e.session().name.clone();
         let d = match id {
+            "file.find_missing_audio" if !cfg!(target_arch = "wasm32") => {
+                self.open_missing_audio_finder(e, None);
+                return true;
+            }
             "clip.clear" => {
                 let ed = &e.session().edit;
                 return self.open_clear(e, ed.selected_clips.clone(), ed.selected_sources.clone());
@@ -1546,6 +1562,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SessionText(_) => "Session Info as Text...",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::MissingPlugins { .. } => "Missing Plug-ins",
+        Dialog::MissingAudioFinder(_) => "Find Missing Audio",
         Dialog::RelinkAudio { substitute: false, .. } => "Relink Audio by Identity",
         Dialog::RelinkAudio { substitute: true, .. } => "Substitute Missing Audio",
         Dialog::DiskAllocation(_) => "Disk Allocation...",
@@ -1641,6 +1658,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     missing_plugin_rows(ui, plugins);
                     action = path_prompt_form(app, ui, "session.export_missing_plugins", path, "path", enter);
                 }
+                Dialog::MissingAudioFinder(finder) => action = finder.show(app, ui),
                 Dialog::RelinkAudio { source, location, substitute } => {
                     action = relink_audio_form(app, ui, *source, location, *substitute, enter);
                 }
@@ -2327,8 +2345,11 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
             Ok(_) if cmd == "session.export_missing_plugins" => {
                 app.ui.status = crate::localization::text("Missing plug-ins report exported").to_owned();
             }
-            Ok(v) if cmd == "file.relink_audio_identity" => {
+            Ok(v) if matches!(cmd, "file.relink_audio_identity" | "file.confirm_audio_relink") => {
                 app.ui.status = crate::localized_format!("Relinked audio to {}", v["path"].as_str().unwrap_or_default());
+                if cmd == "file.confirm_audio_relink" {
+                    return true;
+                }
             }
             Ok(v) if cmd == "file.substitute_missing_audio" => {
                 app.ui.status = crate::localized_format!("Substituted audio with {}", v["path"].as_str().unwrap_or_default());
@@ -2351,6 +2372,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                         | Dialog::SessionText(_)
                         | Dialog::CreateSendReturn { .. }
                         | Dialog::MissingPlugins { .. }
+                        | Dialog::MissingAudioFinder(_)
                         | Dialog::RelinkAudio { .. }
                         | Dialog::FieldRecorderMatch(_)
                         | Dialog::FieldRecorderExpansion(_)

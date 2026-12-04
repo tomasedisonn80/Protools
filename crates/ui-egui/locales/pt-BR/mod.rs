@@ -153,6 +153,29 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Duration: {seconds:.2} s" => "Duração: {seconds:.2} s",
         "Showing the first {seconds:.2} s of audio." => "Exibindo os primeiros {seconds:.2} s de áudio.",
         "Waveform preview" => "Prévia da forma de onda",
+        "Find Missing Audio…" => "Localizar áudio ausente…",
+        "Find Missing Audio" => "Localizar áudio ausente",
+        "Search folder" => "Pasta de busca",
+        "Add Folder" => "Adicionar pasta",
+        "Remove Folder" => "Remover pasta",
+        "Remove Folder {}" => "Remover pasta {}",
+        "Search Folders" => "Buscar nas pastas",
+        "Stopping search…" => "Interrompendo busca…",
+        "Searching for missing audio…" => "Buscando áudio ausente…",
+        "Missing audio search stopped unexpectedly." => "A busca por áudio ausente foi interrompida inesperadamente.",
+        "{found} sources with candidates · {missing} unresolved" => "{found} fontes com opções · {missing} sem resolução",
+        "Search limit reached. Choose smaller folders to check more files." => {
+            "Limite de busca atingido. Escolha pastas menores para verificar mais arquivos."
+        }
+        "Sources with candidates" => "Fontes com opções",
+        "Unresolved sources" => "Fontes sem resolução",
+        "Saved audio identity matches" => "A identidade do áudio coincide com a salva",
+        "Compatible substitute. Original audio identity unavailable." => "Substituto compatível. Identidade do áudio original indisponível.",
+        "Different audio identity" => "Identidade de áudio diferente",
+        "Incompatible audio properties" => "Propriedades de áudio incompatíveis",
+        "{status} · {seconds:.2} s · {rate} Hz · {channels} ch" => "{status} · {seconds:.2} s · {rate} Hz · {channels} canais",
+        "{status} · Duration unavailable · {rate} Hz · {channels} ch" => "{status} · Duração indisponível · {rate} Hz · {channels} canais",
+        "Confirm Selected Audio Link" => "Confirmar vínculo de áudio selecionado",
         "Click the waveform to audition there. Arrow keys move the start, and Enter auditions it." => {
             "Clique na forma de onda para ouvir desse ponto. As setas movem o início, e Enter inicia a escuta."
         }

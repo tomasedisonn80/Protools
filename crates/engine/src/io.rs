@@ -33,8 +33,10 @@ pub(crate) mod split_source;
 mod strip;
 mod workspace;
 
-pub use audio_relink::{can_substitute_audio, has_audio_identity};
-pub(crate) use audio_relink::{relink_audio_identity, substitute_missing_audio};
+pub use audio_relink::{
+    AudioCandidate, AudioCandidateKind, MissingAudioReport, MissingAudioSearch, MissingAudioSource, can_substitute_audio, has_audio_identity,
+};
+pub(crate) use audio_relink::{confirm_audio_relink, relink_audio_identity, substitute_missing_audio};
 use bundle::BundleLimits;
 pub use bundle::{BUNDLE_EXTENSION, open_session_bytes, session_bundle};
 pub use collect_source::can_collect_audio_source;
@@ -339,6 +341,11 @@ pub struct AudioFileProperties {
 
 /// Inspect a checked regular audio file, without decoding samples to determine its length.
 pub fn probe_audio_file_properties(path: &Path) -> Result<AudioFileProperties> {
+    let (info, length_known) = probe_audio_file(path)?;
+    Ok(AudioFileProperties { sample_rate: info.sample_rate, channels: info.channels, frames: length_known.then_some(info.frames) })
+}
+
+fn probe_audio_file(path: &Path) -> Result<(craft_audio::AudioInfo, bool)> {
     let error = |message: &dyn std::fmt::Display| EngineError::Io(format!("{}: {message}", path.display()));
     let (file, _) = open_checked_file(path)?;
     // Some decoder fallbacks map the whole encoded file. Keep the probe within the existing
@@ -349,8 +356,7 @@ pub fn probe_audio_file_properties(path: &Path) -> Result<AudioFileProperties> {
     }
     let ext = path.extension().and_then(OsStr::to_str);
     let decoder = craft_audio::Decoder::open(input, ext, &craft_audio::DecodeOptions::default()).map_err(|err| error(&err))?;
-    let info = decoder.info();
-    Ok(AudioFileProperties { sample_rate: info.sample_rate, channels: info.channels, frames: decoder.length_known().then_some(info.frames) })
+    Ok((decoder.info().clone(), decoder.length_known()))
 }
 
 /// Read a short mono or stereo impulse response without buffering arbitrary encoded or decoded data.
@@ -453,26 +459,29 @@ fn find_identified_audio(folder: &Path, bytes: u64, sha256: &str) -> Result<Path
     let mut remaining = native_source::MAX_NATIVE_BYTES * 2;
     for candidate in candidates {
         remaining = remaining.checked_sub(bytes).ok_or_else(|| EngineError::Io("Choose a media folder with fewer same-size candidates".into()))?;
-        if audio_hash(&candidate, bytes).is_ok_and(|hash| hash == sha256) {
+        if audio_hash(&candidate, bytes, &|| false).is_ok_and(|hash| hash == sha256) {
             return Ok(candidate);
         }
     }
     Err(EngineError::Io("No file in the selected folder matches the saved audio identity".into()))
 }
 
-fn audio_hash(path: &Path, expected_bytes: u64) -> Result<String> {
+fn audio_hash(path: &Path, expected_bytes: u64, canceled: &impl Fn() -> bool) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
 
-    crate::file_access::check_read(path).map_err(EngineError::Io)?;
-    if !std::fs::symlink_metadata(path).is_ok_and(|info| info.is_file() && info.len() == expected_bytes) {
+    let (file, _) = open_checked_file(path)?;
+    if !file.metadata().is_ok_and(|info| info.len() == expected_bytes) {
         return Err(EngineError::Io(format!("{}: file changed during relink", path.display())));
     }
     let error = |err| EngineError::Io(format!("{}: {err}", path.display()));
-    let mut file = std::fs::File::open(path).map_err(error)?.take(expected_bytes + 1);
+    let mut file = file.take(expected_bytes + 1);
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 16384];
     loop {
+        if canceled() {
+            return Err(EngineError::Io("Audio search canceled".into()));
+        }
         let count = file.read(&mut buffer).map_err(error)?;
         if count == 0 {
             break;
@@ -1344,22 +1353,20 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let mut pending_split = Vec::new();
     let mut pending_native = Vec::new();
     let mut split_links = Vec::new();
-    let retain_external = !convert && !options.complete_audio && !options.preserve_compatible;
+    let retain_links = !convert && !options.complete_audio && !options.preserve_compatible;
     for (i, src) in s.sources.iter_mut().enumerate() {
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
         let external = native.contains_key(&src.id) && native_source::is_external_link(session, src.id);
-        if retain_external && external {
+        if retain_links && external {
             stored_path(&src.path, &p).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
             continue;
         }
         if !convert && let Some(digest) = native.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let file = stored_path(&src.path, &from_doc).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
-            if !external
-                && !options.complete_audio
-                && !src.unsaved
-                && let Some(path) = managed_audio_path(&file, &audio_dir)
-            {
+            let keep_offline = retain_links && !s.pool.contains(src.id);
+            let reuse_managed = !external && !options.complete_audio && !src.unsaved;
+            if let Some(path) = retained_native_link(&src.path, &file, &audio_dir, same_dir, keep_offline, reuse_managed)? {
                 src.path = path;
                 continue;
             }
@@ -1692,6 +1699,22 @@ fn split_output_names(stem: &str, extension: &str, channels: usize) -> Vec<Strin
             file.file_stem().and_then(OsStr::to_str).unwrap_or(stem).to_owned()
         })
         .collect()
+}
+
+fn retained_native_link(
+    stored: &str,
+    original: &Path,
+    audio_dir: &Path,
+    same_dir: bool,
+    keep_offline: bool,
+    reuse_managed: bool,
+) -> Result<Option<String>> {
+    // Retain an unresolved native link while the user repairs the session in stages.
+    if keep_offline {
+        let path = if same_dir { Some(stored) } else { original.to_str() };
+        return path.map(|path| Some(path.to_owned())).ok_or_else(|| EngineError::Io("The audio path must be valid Unicode".into()));
+    }
+    Ok(reuse_managed.then(|| managed_audio_path(original, audio_dir)).flatten())
 }
 
 fn managed_audio_path(path: &Path, audio_dir: &Path) -> Option<String> {

@@ -27,6 +27,10 @@ Workspace waveform and source tempo tests. The generated files are written only 
 For cue audition, the same module generates two pulses with opposite polarity to verify which
 part of the source reached the output.
 
+`crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with
+`craft-audio` to test missing-media discovery, verification and playback. These test files are
+original work by the SoundCraft contributors (MIT OR Apache-2.0) and are not bundled.
+
 The RustCrypto `sha2` 0.10.9 dependency fingerprints native media before a managed copy.
 It is maintained by RustCrypto and licensed MIT OR Apache-2.0.
 https://github.com/RustCrypto/hashes/tree/sha2-v0.10.9/sha2

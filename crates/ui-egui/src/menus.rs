@@ -200,6 +200,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "track.delete",
     "file.bounce_mix",
     "file.export_session_text",
+    "file.find_missing_audio",
     "session.new",
     "file.import_audio",
     "file.import_midi",

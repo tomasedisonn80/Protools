@@ -98,7 +98,7 @@ pub fn search_track_presets(root: &Path, tag: &str, canceled: impl Fn() -> bool)
     walk(&root, canceled, workspace_children, |path| preset_matches(path, &tag).map(EntryMatch::from))
 }
 
-enum EntryMatch {
+pub(super) enum EntryMatch {
     Excluded,
     Confirmed,
     MetadataUnavailable,
@@ -114,6 +114,18 @@ impl From<bool> for EntryMatch {
 fn walk<I>(
     root: &Path,
     canceled: impl Fn() -> bool,
+    children: impl FnMut(&Path) -> Result<I>,
+    matches: impl FnMut(&Path) -> Result<EntryMatch>,
+) -> Result<Option<WorkspaceMatches>>
+where
+    I: Iterator<Item = std::io::Result<WorkspaceEntry>>,
+{
+    walk_roots(std::iter::once(root), canceled, children, matches)
+}
+
+pub(super) fn walk_roots<'a, I>(
+    mut roots: impl Iterator<Item = &'a Path>,
+    canceled: impl Fn() -> bool,
     mut children: impl FnMut(&Path) -> Result<I>,
     mut matches: impl FnMut(&Path) -> Result<EntryMatch>,
 ) -> Result<Option<WorkspaceMatches>>
@@ -121,15 +133,17 @@ where
     I: Iterator<Item = std::io::Result<WorkspaceEntry>>,
 {
     let mut report = WorkspaceMatches { paths: Vec::new(), metadata_unavailable: Vec::new(), skipped: 0, limited: false };
-    if canceled() {
-        return Ok(None);
-    }
-    let mut stack = vec![children(root)?];
+    let mut stack: Vec<I> = Vec::new();
     let mut inspected = 0;
-    while let Some(entries) = stack.last_mut() {
+    loop {
         if canceled() {
             return Ok(None);
         }
+        let Some(entries) = stack.last_mut() else {
+            let Some(root) = roots.next() else { break };
+            stack.push(children(root)?);
+            continue;
+        };
         let Some(entry) = entries.next() else {
             stack.pop();
             continue;

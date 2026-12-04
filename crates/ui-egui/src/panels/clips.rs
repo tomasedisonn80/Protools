@@ -320,7 +320,13 @@ fn source_items(app: &mut SoundApp, ui: &mut Ui, id: u64, whole: bool) {
         }
         ui.close();
     }
-    if soundcraft_engine::io::has_audio_identity(app.engine.session(), source)
+    let offline = !app.engine.session().pool.contains(source);
+    if offline && ui.button(crate::localization::text("Find Missing Audio…")).clicked() {
+        app.dialogs.open_missing_audio_finder(&app.engine, Some(source));
+        ui.close();
+    }
+    if !offline
+        && soundcraft_engine::io::has_audio_identity(app.engine.session(), source)
         && ui.button(crate::localization::text("Relink Audio by Identity…")).clicked()
     {
         app.dialogs.open_relink_audio(&app.engine, source);
