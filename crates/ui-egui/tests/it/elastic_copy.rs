@@ -34,6 +34,11 @@ fn portable_copy_regenerates_omitted_elastic_audio_from_its_saved_warp() {
     let original_cache = original.parent().unwrap().join(&before.source(cache).unwrap().path);
     let original_cache_bytes = std::fs::read(&original_cache).unwrap();
 
+    let incompatible = dir.join("Incompatible/Incompatible.scraft");
+    let error = app.run("session.save_copy", json!({"path":incompatible,"sample_rate":96_000,"omit_elastic_renders":true})).unwrap_err();
+    assert!(error.contains("original audio format and sample rate"), "{error}");
+    assert!(!incompatible.parent().unwrap().exists());
+
     assert!(app.dialogs.open_for_command(&app.engine, "session.save_copy"));
     let Some(soundcraft_ui_egui::dialogs::Dialog::SaveSessionCopy { path, .. }) = &mut app.dialogs.open else { panic!("expected Copy Session") };
     *path = copy.to_string_lossy().into_owned();

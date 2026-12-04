@@ -84,6 +84,10 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSes
         return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
     let source = e.session();
+    let converted_rate = options.sample_rate.filter(|rate| *rate != source.sample_rate);
+    if options.omit_elastic_renders && (options.audio.is_some() || converted_rate.is_some()) {
+        return Err(EngineError::Io("Keeping the original audio format and sample rate is required to regenerate matching Elastic renders".into()));
+    }
     let mut filtered = super::range_copy::copy_filtered(source, options.range, options.active_playlists_only);
     let (compaction, rebuilt_audio) = match options.compact_handles {
         Some(handles) => {
@@ -92,20 +96,11 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSes
         }
         None => (None, Default::default()),
     };
-    let converted_rate = options.sample_rate.filter(|rate| *rate != source.sample_rate);
     if let Some(rate) = converted_rate {
         super::copy_rate::convert(filtered.get_or_insert_with(|| source.clone()), rate)?;
     }
-    let omitted_elastic_renders = if options.omit_elastic_renders {
-        if options.audio.is_some() || converted_rate.is_some() {
-            return Err(EngineError::Io(
-                "Keeping the original audio format and sample rate is required to regenerate matching Elastic renders".into(),
-            ));
-        }
-        super::elastic_copy::omit_equivalent_renders(filtered.get_or_insert_with(|| source.clone()))
-    } else {
-        0
-    };
+    let omitted_elastic_renders =
+        if options.omit_elastic_renders { super::elastic_copy::omit_equivalent_renders(filtered.get_or_insert_with(|| source.clone())) } else { 0 };
     let settings = SaveOptions {
         pictures: options.pictures
             || options.range.is_some()
