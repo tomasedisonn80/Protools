@@ -2684,3 +2684,7 @@ automation	trim	微调
 	Delay Feedback	延迟反馈
 	Delay Return	延迟返回量
 	Set Drum Pad Delay Send	设置打击垫延迟发送
+	Choose playback storage outside the transfer-only folder.	请选择传输专用文件夹之外的播放存储位置。
+	{count} · {rate} fps	{count} · {rate} 帧/秒
+	{name} Collection	{name} 合集
+	Allow playback links in {path}	允许链接 {path} 中的文件进行播放

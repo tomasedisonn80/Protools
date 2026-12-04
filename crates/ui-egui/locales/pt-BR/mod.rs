@@ -1,6 +1,11 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Choose playback storage outside the transfer-only folder." => "Escolha um local de reprodução fora da pasta exclusiva para transferências.",
+        "Delay Send (%) for Pad {note}" => "Envio de atraso (%) do pad {note}",
+        "{count} · {rate} fps" => "{count} · {rate} fps",
+        "{name} Collection" => "Coleção {name}",
+        "Allow playback links in {path}" => "Permitir vínculos de reprodução em {path}",
         "Renderer Presets" => "Predefinições do renderizador",
         "Saved Presets" => "Predefinições salvas",
         "Choose a Preset" => "Escolher uma predefinição",
