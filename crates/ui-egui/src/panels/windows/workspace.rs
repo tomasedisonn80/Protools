@@ -1,8 +1,8 @@
 use crate::{SoundApp, localization::text};
 use egui::vec2;
-use soundcraft_model::SESSION_EXTENSION;
 use std::path::{Path, PathBuf};
 
+mod directory;
 mod favorites;
 mod preview;
 mod search;
@@ -28,38 +28,6 @@ pub(crate) fn reveal_source_folder(app: &mut SoundApp, ctx: &egui::Context, sour
     favorites::clear_notice(ctx);
     ctx.data_mut(|data| data.insert_temp(egui::Id::unique("workspace_reveal"), WorkspaceReveal { path, scroll: true }));
     Ok(())
-}
-
-fn workspace_entries(dir: &str, revealed: Option<&Path>) -> Vec<(PathBuf, String, bool)> {
-    if soundcraft_engine::file_access::check_read(dir).is_err() {
-        return Vec::new();
-    }
-    // Names stay paths: a name that is not valid Unicode is shown lossily, and opening it says so.
-    let mut entries: Vec<(PathBuf, String, bool)> = std::fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let path = e.path();
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    if soundcraft_engine::file_access::check_read(&path).is_err() {
-                        return None;
-                    }
-                    if revealed == Some(path.as_path()) {
-                        return Some((path, name, false));
-                    }
-                    if name.starts_with('.') {
-                        return None;
-                    }
-                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-                    let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
-                    (is_dir || craft_audio::DECODE_EXTENSIONS.contains(&ext.as_str()) || ["mid", "midi", SESSION_EXTENSION].contains(&ext.as_str()))
-                        .then_some((path, name, is_dir))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    entries.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
-    entries
 }
 
 pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -97,42 +65,32 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     return;
                 }
             }
-            let entries = workspace_entries(&dir, reveal.as_ref().map(|target| target.path.as_path()));
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (index, (path, name, is_dir)) in entries.into_iter().enumerate() {
-                    let revealed = reveal.as_ref().is_some_and(|target| target.path == path);
-                    let selected = app.workspace_preview.selected.as_deref().map_or(revealed, |selected| selected == path.as_path());
-                    if index >= 2000 && !revealed {
-                        continue;
+            let reveal_path = reveal.as_ref().and_then(|target| (target.path.parent() == Some(Path::new(&dir))).then_some(target.path.as_path()));
+            let scroll_to_reveal = reveal_path.is_some() && reveal.as_ref().is_some_and(|target| target.scroll);
+            if let Some((entry, open)) = directory::show(ui, &dir, reveal_path, scroll_to_reveal, app.workspace_preview.selected.as_deref()) {
+                if !entry.is_dir() {
+                    app.workspace_preview.select(&entry.path);
+                    if open {
+                        open_entry(app, &entry.path);
                     }
-                    let label = if is_dir { format!("📁 {name}") } else { format!("🔊 {name}") };
-                    let r = ui.selectable_label(selected, label);
-                    if revealed && let Some(WorkspaceReveal { scroll: true, .. }) = &reveal {
-                        r.scroll_to_me(Some(egui::Align::Center));
-                        ctx.data_mut(|data| data.insert_temp(reveal_key, WorkspaceReveal { path: path.clone(), scroll: false }));
-                    }
-                    if r.clicked() && !is_dir {
-                        app.workspace_preview.select(&path);
-                    }
-                    if r.double_clicked() {
-                        if is_dir {
-                            // The folder is kept as text in the preferences.
-                            match crate::dialogs::unicode(&path) {
-                                Ok(p) => {
-                                    app.ui.workspace_dir = p.to_owned();
-                                    favorites::clear_notice(ctx);
-                                }
-                                Err(e) => app.ui.status = crate::localization::error_text(&e.to_string()),
-                            }
-                        } else {
-                            open_entry(app, &path);
+                } else if open {
+                    let folder = soundcraft_engine::file_access::check_read(&entry.path)
+                        .and_then(|()| crate::dialogs::unicode(&entry.path).map_err(|error| error.to_string()));
+                    match folder {
+                        Ok(path) => {
+                            app.ui.workspace_dir = path.to_owned();
+                            favorites::clear_notice(ctx);
                         }
+                        Err(error) => app.ui.status = crate::localization::error_text(&error),
                     }
                 }
-            });
-            ui.label(
-                egui::RichText::new(crate::localization::text("Double-click to import audio/MIDI at the insertion point or open a session.")).small(),
-            );
+            }
+            if let Some(path) = reveal_path.filter(|_| scroll_to_reveal) {
+                ctx.data_mut(|data| data.insert_temp(reveal_key, WorkspaceReveal { path: path.to_owned(), scroll: false }));
+            } else if reveal_path.is_none() {
+                ctx.data_mut(|data| data.remove::<WorkspaceReveal>(reveal_key));
+            }
+            ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
         });
     if !open {
         app.workspace_search.clear();
@@ -253,12 +211,17 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: Option<
                 continue;
             }
             let row = ui.selectable_label(selected == Some(path.as_path()), relative.to_string_lossy()).on_hover_text(path.to_string_lossy());
-            if row.clicked() || row.double_clicked() {
-                open = Some((path.clone(), row.double_clicked()));
+            let activate = row_opened(ui, &row);
+            if row.clicked() || activate {
+                open = Some((path.clone(), activate));
             }
         }
     });
     open
+}
+
+fn row_opened(ui: &egui::Ui, row: &egui::Response) -> bool {
+    row.double_clicked() || (row.has_focus() && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Enter)))
 }
 
 fn open_entry(app: &mut SoundApp, path: &Path) {

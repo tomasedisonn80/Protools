@@ -22,6 +22,8 @@ pub struct ImportState {
     busy: Option<Receiver<Result<Value, String>>>,
     pending: bool,
     report: Option<Value>,
+    focus_path: bool,
+    return_focus: Option<egui::Id>,
 }
 impl Default for ImportState {
     fn default() -> Self {
@@ -40,6 +42,8 @@ impl Default for ImportState {
             busy: None,
             pending: false,
             report: None,
+            focus_path: false,
+            return_focus: None,
         }
     }
 }
@@ -111,7 +115,10 @@ pub fn command(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
         app.aaf_import.media_dir = dir.to_string();
         app.aaf_import.invalidate();
     }
-    app.aaf_import.open = true;
+    if !app.aaf_import.open {
+        app.aaf_import.focus_path = true;
+        app.aaf_import.open = true;
+    }
     Ok(app.aaf_import.inspect())
 }
 
@@ -156,13 +163,17 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         }
     }
     if state.open {
+        if state.focus_path {
+            state.return_focus = ctx.memory(|memory| memory.focused());
+        }
         let mut open = true;
         egui::Window::new("Import Session Data — AAF").id(egui::Id::unique("import_aaf")).open(&mut open).default_size([1080.0,690.0]).min_size([850.0,560.0]).show(ctx,|ui| {
             ui.horizontal(|ui| {
-                ui.label("AAF file");
+                let label = ui.label(text("AAF file"));
                 let before=state.path.clone();
-                let edited=ui.add_enabled(state.busy.is_none(),egui::TextEdit::singleline(&mut state.path).desired_width((ui.available_width()-200.0).max(200.0))).changed();
-                if edited { state.path_edited(&before); }
+                let field=ui.add_enabled(state.busy.is_none(),egui::TextEdit::singleline(&mut state.path).desired_width((ui.available_width()-200.0).max(200.0))).labelled_by(label.id);
+                if std::mem::take(&mut state.focus_path) { field.request_focus(); }
+                if field.changed() { state.path_edited(&before); }
                 if ui.add_enabled(state.busy.is_none(),egui::Button::new("Browse…")).clicked()
                     && let Some(path)=app.services.pick_open.as_ref().and_then(|pick|pick("file.import_aaf",&["aaf"])) {
                     match crate::dialogs::unicode(&path) { Ok(p)=>state.set_path(p.to_string()), Err(e)=>state.error=Some(e.to_string()) }
@@ -207,8 +218,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     ui.add_space(8.0);
                     ui.group(|ui| {
                         ui.label(RichText::new("Media Options").strong());
-                        ui.label(text("Linked WAV files folder (if needed):"));
-                        if ui.add_enabled(state.busy.is_none(),egui::TextEdit::singleline(&mut state.media_dir).desired_width(275.0)).changed(){state.preview=None;}
+                        let label = ui.label(text("Linked WAV files folder (if needed):"));
+                        if ui.add_enabled(state.busy.is_none(),egui::TextEdit::singleline(&mut state.media_dir).desired_width(275.0)).labelled_by(label.id).changed(){state.preview=None;}
                         if ui.add_enabled(state.busy.is_none(),egui::Button::new("Choose media folder…")).clicked()
                             && let Some(dir)=app.services.pick_folder.as_ref().and_then(|pick|pick(std::path::Path::new(&state.media_dir))){
                             match crate::dialogs::unicode(&dir) { Ok(d)=>{state.media_dir=d.to_string();state.invalidate();} Err(e)=>state.error=Some(e.to_string()) }
@@ -222,7 +233,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.label(RichText::new("Timecode Mapping").strong());
                         ui.radio_value(&mut state.absolute,true,"Maintain absolute timecode");
                         ui.radio_value(&mut state.absolute,false,"Relative to session start");
-                        ui.horizontal(|ui|{ui.label("Offset (samples)");ui.add(egui::TextEdit::singleline(&mut state.offset).desired_width(110.0));});
+                        ui.horizontal(|ui|{let label = ui.label(text("Offset (samples)"));ui.add(egui::TextEdit::singleline(&mut state.offset).desired_width(110.0)).labelled_by(label.id);});
                         ui.small(format!("Destination: {} Hz • {} fps",app.engine.session().sample_rate.hz(),app.engine.session().frame_rate.label()));
                         ui.small("An empty destination adopts the source rate and timecode. No sample-rate conversion.");
                     });
@@ -234,7 +245,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.vertical(|ui| {
                     ui.set_min_width(450.0);
                     ui.horizontal(|ui|{
-                        ui.label("Tracks");ui.text_edit_singleline(&mut state.filter);
+                        let label = ui.label(text("Tracks"));ui.text_edit_singleline(&mut state.filter).labelled_by(label.id);
                         if ui.button("All").clicked(){state.selected.fill(true);}
                         if ui.button("Clear").clicked(){state.selected.fill(false);}
                     });
@@ -275,6 +286,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         if !open {
             state.open = false;
         }
+    }
+    if !state.open
+        && let Some(id) = state.return_focus.take()
+    {
+        ctx.memory_mut(|memory| memory.request_focus(id));
     }
     if let Some(report) = &state.report
         && !show_import_report(app, ctx, report)

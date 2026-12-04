@@ -49,8 +49,7 @@ impl WorkspacePreview {
     }
 
     pub(super) fn select(&mut self, path: &Path) {
-        let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or_default().to_ascii_lowercase();
-        self.selected = craft_audio::DECODE_EXTENSIONS.contains(&ext.as_str()).then(|| path.to_path_buf());
+        self.selected = Some(path.to_owned());
         self.error = None;
     }
 
@@ -80,10 +79,16 @@ impl WorkspacePreview {
 
     pub(super) fn controls(&mut self, ui: &mut egui::Ui, player: Option<&Player>) {
         let player = player.filter(|player| !player.silent);
+        let audio_selected = self
+            .selected
+            .as_deref()
+            .and_then(Path::extension)
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| craft_audio::DECODE_EXTENSIONS.iter().any(|supported| ext.eq_ignore_ascii_case(supported)));
         self.poll(player, ui.ctx());
         ui.horizontal_wrapped(|ui| {
             let preview = ui
-                .add_enabled(player.is_some() && self.selected.is_some(), egui::Button::new(text("Play Preview")))
+                .add_enabled(player.is_some() && audio_selected, egui::Button::new(text("Play Preview")))
                 .on_hover_text(text("Play the beginning of the selected audio file."))
                 .on_disabled_hover_text(text("Select an audio file and enable an audio output device."));
             if preview.clicked()

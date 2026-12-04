@@ -1,8 +1,146 @@
 use egui::accesskit::Role;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::json;
 use soundcraft_ui_egui::{Services, SoundApp};
 use std::path::Path;
+
+fn workspace_harness(app: SoundApp) -> Harness<'static, SoundApp> {
+    Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1400.0, 950.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(&ui.ctx().clone());
+            app.ui(ui);
+        },
+        app,
+    )
+}
+
+#[test]
+fn workspace_opens_a_generated_aaf_in_session_data_and_cancel_keeps_the_project() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::SampleRate;
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-AAF").unwrap();
+    let path = library.join("Field Sequence.AAF");
+    let mut sequence = Session::new("Field Sequence", SampleRate::HZ_48000);
+    let track = sequence.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Field dialogue"));
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 240]] };
+    let source = soundcraft_engine::io::add_source(&mut sequence, "Field dialogue", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(sequence.new_clip_id(), "Line 1", source, 0, 0, 240);
+    soundcraft_engine::edit::place_clip(&mut sequence, track, clip);
+    let mut exporter = soundcraft_engine::Engine::new(sequence);
+    exporter.execute("edit.select", &json!({"tracks": [track], "start": 0, "end": 240})).unwrap();
+    exporter.execute("file.export_aaf", &json!({"path": path})).unwrap();
+
+    let folder = library.clone();
+    let services = Services { pick_folder: Some(Box::new(move |_| Some(folder.clone()))), ..Services::default() };
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+    app.run("track.new", json!({"name": "Current edit"})).unwrap();
+    let original = app.engine.session().to_json().unwrap();
+    app.ui.workspace_dir = library.parent().unwrap().to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+    let mut h = workspace_harness(app);
+    h.run_steps(3);
+    h.get_by_label("Choose Folder…").click_accesskit();
+    h.run_steps(3);
+
+    let row = "📄 Field Sequence.AAF";
+    let pos = h.get_by_label(row).rect().center();
+    // Advance input time explicitly so both clicks land within the same double-click gesture.
+    let start = h.ctx.input(|input| input.time) + 1.0;
+    for (frame, pressed) in [true, false, true, false].into_iter().enumerate() {
+        h.input_mut().time = Some(start + frame as f64 / 60.0);
+        h.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    h.input_mut().time = None;
+    h.run_steps(3);
+    let field = h.get_by_role_and_label(Role::TextInput, "AAF file");
+    assert_eq!(field.value().as_deref(), path.to_str());
+    assert!(field.accesskit_node().is_focused());
+    h.get_by_label("Analyze AAF").click();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while h.query_by_label("Field dialogue (Mono)").is_none() {
+        h.step();
+        assert!(std::time::Instant::now() < until, "generated AAF was not analyzed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::TextInput, "AAF file").is_none());
+    assert_eq!(h.state().engine.session().to_json().unwrap(), original);
+
+    h.get_by_label(row).focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "AAF file").value().as_deref(), path.to_str());
+    h.get_by_role_and_label(Role::Button, "Cancel").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.get_by_label(row).accesskit_node().is_focused());
+    assert_eq!(h.state().engine.session().to_json().unwrap(), original);
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn workspace_announces_the_full_count_and_pages_to_media_beyond_two_thousand_entries() {
+    use egui::accesskit::{Live, Toggled};
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Large-Workspace").unwrap();
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 24]] };
+    let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+    // Cross the old 2,000-entry display boundary with a small, valid WAV per row.
+    let count = 2_057;
+    for index in (0..count).rev() {
+        std::fs::write(library.join(format!("Take {index:04}.wav")), &bytes).unwrap();
+    }
+    std::fs::write(library.join(".hidden.wav"), &bytes).unwrap();
+    std::fs::write(library.join("Notes.txt"), "original fixture notes").unwrap();
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.ui.workspace_dir = library.to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+    let mut h = workspace_harness(app);
+    h.run_steps(3);
+    let range = |h: &Harness<'_, SoundApp>| {
+        let label =
+            h.get_all_by_role(Role::Label).find(|node| node.value().is_some_and(|value| value.starts_with("Showing "))).expect("directory count");
+        assert_eq!(label.accesskit_node().live(), Live::Polite);
+        let range = label.value().unwrap();
+        assert!(range.ends_with(&format!(" of {count} items")));
+        range
+    };
+
+    let first = range(&h);
+    h.get_by_label("🔊 Take 0000.wav");
+    assert!(h.get_by_role_and_label(Role::Button, "Previous Page").accesskit_node().is_disabled());
+    let late = "🔊 Take 2050.wav";
+    assert!(h.query_by_label(late).is_none());
+    let mut preceding = first;
+    while h.query_by_label(late).is_none() {
+        preceding = range(&h);
+        let next = h.get_by_role_and_label(Role::Button, "Next Page");
+        assert!(!next.accesskit_node().is_disabled(), "late file never appeared");
+        next.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_ne!(range(&h), preceding, "keyboard activation advances the directory page");
+    }
+    h.get_by_label(late).click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_label(late).accesskit_node().toggled(), Some(Toggled::True));
+    assert!(h.get_by_role_and_label(Role::TextInput, "Search filenames").value().is_none_or(|value| value.is_empty()));
+    h.get_by_role_and_label(Role::Button, "Previous Page").click();
+    h.run_steps(3);
+    assert_eq!(range(&h), preceding);
+    assert!(h.query_by_label(late).is_none());
+    std::fs::remove_dir_all(library).unwrap();
+}
 
 #[test]
 fn workspace_favorite_folders_survive_restart_and_an_unavailable_favorite() {

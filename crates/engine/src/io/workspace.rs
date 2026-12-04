@@ -209,9 +209,11 @@ fn preset_matches(path: &Path, tag: &str) -> Result<bool> {
     }
 }
 
-fn is_workspace_media(path: &Path) -> bool {
+/// Whether an unfiltered Workspace file list can open this format.
+pub fn is_workspace_media(path: &Path) -> bool {
     let extension = extension(path);
-    craft_audio::DECODE_EXTENSIONS.contains(&extension.as_str()) || ["mid", "midi", soundcraft_model::SESSION_EXTENSION].contains(&extension.as_str())
+    craft_audio::DECODE_EXTENSIONS.contains(&extension.as_str())
+        || ["mid", "midi", "aaf", soundcraft_model::SESSION_EXTENSION].contains(&extension.as_str())
 }
 
 fn extension(path: &Path) -> String {
