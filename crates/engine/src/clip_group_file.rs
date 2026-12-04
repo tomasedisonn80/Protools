@@ -1,16 +1,17 @@
 //! Clip group files (`.scgrp`): clips exported from a session (Clip List › Export Clip Groups)
 //! and imported into another (File › Import › Clip Groups…).
 //!
-//! The file is JSON: clips per lane with starts relative to the group, plus the audio they play
-//! as 32-bit float WAVs in a `<name> Audio/` folder next to it.
+//! The JSON stores clips per lane with starts relative to the group. Version 1 packages 32-bit
+//! float WAVs and original movie companions. Version 2 references media within the group folder.
 
-use crate::{Engine, EngineError, Result};
+use crate::{Engine, EngineError, Result, cmd};
 use craft_audio::EncodeOptions;
 use serde::{Deserialize, Serialize};
-use soundcraft_model::FileFormat;
-use soundcraft_model::{Clip, ClipContent, ClipId, SourceId, TrackId};
-use soundcraft_time::Samples;
-use std::collections::BTreeMap;
+use serde_json::{Value, json};
+use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, Session, SourceId, TrackId, TrackKind};
+use soundcraft_model::{FileFormat, VideoSource};
+use soundcraft_time::{MAX_POSITION, Samples};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 pub const EXTENSION: &str = "scgrp";
@@ -28,10 +29,17 @@ struct GroupFile {
     lanes: Vec<Vec<Clip>>,
     /// Source id (as written) → audio file path relative to the group file.
     audio: BTreeMap<u64, String>,
+    /// Picture sources are companion movies under the same portable group folder.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pictures: BTreeMap<u64, String>,
 }
 
 /// Write the clips `ids` (grouped by track) to `path`. Returns the number of clips written.
 pub fn export(e: &Engine, ids: &[ClipId], path: &str) -> Result<usize> {
+    export_with_media_mode(e, ids, path, false)
+}
+
+pub(crate) fn export_with_media_mode(e: &Engine, ids: &[ClipId], path: &str, reference_media: bool) -> Result<usize> {
     let p = with_extension(path);
     // First, so a refused group file leaves nothing behind and is refused whatever else is wrong.
     crate::file_access::check_write(&p).map_err(EngineError::Io)?;
@@ -50,10 +58,44 @@ pub fn export(e: &Engine, ids: &[ClipId], path: &str) -> Result<usize> {
         return Err(EngineError::BadParams("file.export_clip_groups".into(), "no clips to export".into()));
     };
     let n = clips.len();
+    let picture_ids = clips.iter().filter_map(|clip| clip.video_source()).collect::<BTreeSet<_>>();
     lanes.sort_by_key(|(i, _)| *i);
     let stem = p.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Clip Group").to_string();
     let audio_dir_name = format!("{} Audio", crate::io::sanitize_name(&stem));
     let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+    let reference_directory = if dir.as_os_str().is_empty() { Path::new(".") } else { &dir };
+    let reference_root = reference_media.then(|| crate::io::canonical_path(reference_directory)).transpose()?;
+    let mut picture_sources = picture_ids
+        .into_iter()
+        .map(|id| {
+            s.video(id)
+                .filter(|source| source.offline.is_none())
+                .cloned()
+                .ok_or_else(|| cmd::bad("file.export_clip_groups", "a picture source is offline"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let picture_folder = format!("{} Pictures", crate::io::sanitize_name(&stem));
+    let session_doc = s.folder.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
+    if let Ok(output) = crate::io::canonical_path(&p) {
+        for source in &picture_sources {
+            let path = crate::io::stored_path(&source.path, &session_doc).map_err(EngineError::Io)?;
+            if crate::io::canonical_path(path).is_ok_and(|path| path == output) {
+                return Err(cmd::bad("file.export_clip_groups", "a clip group cannot replace its picture source"));
+            }
+        }
+    }
+    let mut companions = crate::io::MediaWrites::default();
+    if !picture_sources.is_empty() {
+        if let Some(root) = &reference_root {
+            for source in &mut picture_sources {
+                let path = crate::io::stored_path(&source.path, &session_doc).map_err(EngineError::Io)?;
+                source.path = relative_media_reference(path, &p, root)?;
+            }
+        } else {
+            crate::io::picture_copy::copy_picture_companions(&mut picture_sources, &session_doc, &dir, &picture_folder, false, &mut companions)?;
+        }
+    }
+    let pictures = picture_sources.into_iter().map(|source| (source.id.0, source.path)).collect();
     let mut audio = BTreeMap::new();
     let mut out_lanes = Vec::new();
     for (_, v) in lanes {
@@ -62,23 +104,65 @@ pub fn export(e: &Engine, ids: &[ClipId], path: &str) -> Result<usize> {
             c.start -= start;
             if let ClipContent::Audio { source, .. } = c.content
                 && let std::collections::btree_map::Entry::Vacant(slot) = audio.entry(source.0)
-                && let (Some(buf), Some(src)) = (s.pool.get(source), s.sources.iter().find(|x| x.id == source))
             {
-                let rel = format!("{audio_dir_name}/{}_{}.wav", crate::io::sanitize_name(&src.name), source.0);
-                crate::io::make_dir(dir.join(&audio_dir_name))?;
-                let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
-                let bytes = craft_audio::encode(&buf.buffer, &opts).map_err(|err| EngineError::Io(err.to_string()))?;
-                crate::io::write_path(dir.join(&rel), bytes)?;
-                slot.insert(rel);
+                if let Some(root) = &reference_root {
+                    slot.insert(media_reference(e, source, &p, root)?);
+                } else if let (Some(buf), Some(src)) = (s.pool.get(source), s.source(source)) {
+                    let rel = format!("{audio_dir_name}/{}_{}.wav", crate::io::sanitize_name(&src.name), source.0);
+                    crate::io::make_dir(dir.join(&audio_dir_name))?;
+                    let opts = EncodeOptions::new(craft_audio::EncodeFormat::Wav).with_bit_depth(craft_audio::BitDepth::Float32);
+                    let bytes = craft_audio::encode(&buf.buffer, &opts).map_err(|err| EngineError::Io(err.to_string()))?;
+                    crate::io::write_path(dir.join(&rel), bytes)?;
+                    slot.insert(rel);
+                }
             }
             lane.push(c);
         }
         out_lanes.push(lane);
     }
-    let file = GroupFile { format: FORMAT.into(), version: 1, sample_rate: s.sample_rate.hz(), length: end - start, lanes: out_lanes, audio };
+    let file = GroupFile {
+        format: FORMAT.into(),
+        version: if reference_media { 2 } else { 1 },
+        sample_rate: s.sample_rate.hz(),
+        length: end - start,
+        lanes: out_lanes,
+        audio,
+        pictures,
+    };
     let text = serde_json::to_string_pretty(&file).map_err(|err| EngineError::Io(err.to_string()))?;
     crate::io::write_path(&p, text)?;
+    companions.commit();
     Ok(n)
+}
+
+fn media_reference(e: &Engine, source: SourceId, group: &Path, root: &Path) -> Result<String> {
+    let file = crate::io::audio_source_file(e, source).map_err(EngineError::Io)?;
+    relative_media_reference(file, group, root)
+}
+
+fn relative_media_reference(file: PathBuf, group: &Path, root: &Path) -> Result<String> {
+    let file = crate::io::canonical_path(file)?;
+    crate::file_access::check_read(&file).map_err(EngineError::Io)?;
+    if !crate::io::file_found(&file) {
+        return Err(EngineError::Io(format!("{}: media file is missing", file.display())));
+    }
+    if crate::io::canonical_path(group).is_ok_and(|output| output == file) {
+        return Err(EngineError::Io("A clip group cannot replace a referenced media file".into()));
+    }
+    let relative = file
+        .strip_prefix(root)
+        .map_err(|_| EngineError::Io(format!("{}: save the clip group beside or above its referenced media files", file.display())))?;
+    relative
+        .components()
+        .map(|component| component.as_os_str().to_str().ok_or_else(|| EngineError::Io("The referenced media filename must be valid Unicode".into())))
+        .collect::<Result<Vec<_>>>()
+        .map(|parts| parts.join("/"))
+}
+
+struct DecodedGroupAudio {
+    path: String,
+    audio: craft_audio::AudioBuffer,
+    format: FileFormat,
 }
 
 fn decode_group_audio(
@@ -86,7 +170,7 @@ fn decode_group_audio(
     dir: &Path,
     rate: u32,
     cmd_id: &str,
-) -> Result<(Vec<(String, craft_audio::AudioBuffer)>, BTreeMap<u64, usize>)> {
+) -> Result<(Vec<DecodedGroupAudio>, BTreeMap<u64, usize>)> {
     let (mut decoded, mut index, mut file_of) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     // The folder as the file system knows it, so a link among the group's files can't lead out.
     let dir = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
@@ -109,10 +193,13 @@ fn decode_group_audio(
             Some(n) => *n,
             None => {
                 let bytes = crate::io::read_file_inside(&full, &root)?;
-                let (_, buf) = craft_audio::decode(&bytes, Some("wav")).map_err(|err| EngineError::Io(format!("{rel}: {err}")))?;
-                let buf = crate::io::at_rate(buf, rate, crate::io::MAX_IMPORT_SAMPLES)
-                    .map_err(|r| EngineError::Io(format!("{rel}: {}", r.message("too large to import"))))?;
-                decoded.push((rel.clone(), buf));
+                let extension = full.extension().and_then(std::ffi::OsStr::to_str);
+                let (info, audio) = craft_audio::decode(&bytes, extension).map_err(|err| EngineError::Io(format!("{rel}: {err}")))?;
+                let audio = crate::io::at_rate(audio, rate, crate::io::MAX_IMPORT_SAMPLES)
+                    .map_err(|reason| EngineError::Io(format!("{rel}: {}", reason.message("too large to import"))))?;
+                let absolute = std::path::absolute(&full).map_err(|error| EngineError::Io(error.to_string()))?;
+                let path = absolute.to_str().ok_or_else(|| EngineError::Io("The referenced media filename must be valid Unicode".into()))?.to_owned();
+                decoded.push(DecodedGroupAudio { path, audio, format: FileFormat::of(&info) });
                 index.insert(key, decoded.len() - 1);
                 decoded.len() - 1
             }
@@ -122,90 +209,310 @@ fn decode_group_audio(
     Ok((decoded, file_of))
 }
 
-/// Import a clip group file at `at`, one lane per track starting at `first` (new audio tracks
-/// are made when the session runs out). Returns the ids of the placed clips.
+fn decode_group_pictures(entries: &BTreeMap<u64, String>, dir: &Path) -> Result<(Vec<VideoSource>, BTreeMap<u64, usize>)> {
+    if entries.is_empty() {
+        return Ok((Vec::new(), BTreeMap::new()));
+    }
+    let root = crate::io::canonical_path(if dir.as_os_str().is_empty() { Path::new(".") } else { dir })?;
+    let mut decoded = Vec::new();
+    let mut index = BTreeMap::new();
+    let mut file_of = BTreeMap::new();
+    for (&old, rel) in entries {
+        if Path::new(rel)
+            .components()
+            .any(|component| matches!(component, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+        {
+            return Err(cmd::bad(IMPORT, format!("picture path escapes the group folder: {rel}")));
+        }
+        let path = crate::io::canonical_path(root.join(rel))?;
+        if !path.starts_with(&root) {
+            return Err(cmd::bad(IMPORT, format!("picture path escapes the group folder: {rel}")));
+        }
+        let at = if let Some(&at) = index.get(&path) {
+            at
+        } else {
+            let info = crate::io::picture_copy::read_group_picture(&path, &root)?;
+            let stored = path.to_str().ok_or_else(|| cmd::bad(IMPORT, "the picture file path must be valid Unicode"))?.to_owned();
+            let name = path.file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("Picture").to_owned();
+            let at = decoded.len();
+            decoded.push(VideoSource {
+                id: SourceId(0),
+                name,
+                path: stored,
+                width: info.width,
+                height: info.height,
+                frame_rate: info.frame_rate,
+                duration: info.duration,
+                codec: info.codec,
+                offline: None,
+            });
+            index.insert(path, at);
+            at
+        };
+        file_of.insert(old, at);
+    }
+    Ok((decoded, file_of))
+}
+
+const REUSABLE_PREFIX: &str = "session.reusable_clip_group=";
+const IMPORT: &str = "file.import_clip_groups";
+const PLACE: &str = "clip.place_reusable_group";
+const REMOVE: &str = "clip.remove_reusable_group";
+
+#[derive(Debug, Serialize, Deserialize)]
+struct GroupLane {
+    kind: TrackKind,
+    format: ChannelFormat,
+    clips: Vec<Clip>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct ReusableGroup {
+    id: u64,
+    name: String,
+    lanes: Vec<GroupLane>,
+}
+
+fn reusable_group(flag: &str) -> Option<ReusableGroup> {
+    serde_json::from_str(flag.strip_prefix(REUSABLE_PREFIX)?).ok()
+}
+
+fn reusable(session: &Session) -> impl Iterator<Item = ReusableGroup> + '_ {
+    session
+        .edit
+        .flags
+        .range(REUSABLE_PREFIX.to_string()..)
+        .take_while(|flag| flag.starts_with(REUSABLE_PREFIX))
+        .filter_map(|flag| reusable_group(flag))
+}
+
+pub(crate) fn convert_copy_rate(session: &mut Session, scale: crate::io::copy_rate::CopyRate) -> Result<()> {
+    let records: Vec<_> = session.edit.flags.iter().filter_map(|flag| reusable_group(flag).map(|group| (flag.clone(), group))).collect();
+    for (original, mut group) in records {
+        for clip in group.lanes.iter_mut().flat_map(|lane| &mut lane.clips) {
+            scale.clip(clip)?;
+        }
+        let data = serde_json::to_string(&group).map_err(|error| crate::cmd::bad("session.save_copy", error.to_string()))?;
+        session.edit.flags.remove(&original);
+        session.edit.flags.insert(format!("{REUSABLE_PREFIX}{data}"));
+    }
+    Ok(())
+}
+
+pub fn reusable_groups(session: &Session) -> impl Iterator<Item = (u64, String)> + '_ {
+    reusable(session).map(|group| (group.id, group.name))
+}
+
+pub(crate) fn reusable_sources(session: &Session) -> impl Iterator<Item = SourceId> + '_ {
+    reusable(session).flat_map(|group| group.lanes.into_iter().flat_map(|lane| lane.clips.into_iter().filter_map(|clip| clip.source())))
+}
+
+pub(crate) fn reusable_pictures(session: &Session) -> impl Iterator<Item = SourceId> + '_ {
+    reusable(session).flat_map(|group| group.lanes.into_iter().flat_map(|lane| lane.clips.into_iter().filter_map(|clip| clip.video_source())))
+}
+
+pub(crate) fn remove_for_sources(session: &mut Session, sources: &std::collections::BTreeSet<SourceId>) {
+    if !sources.is_empty() {
+        session.edit.flags.retain(|flag| {
+            reusable_group(flag).is_none_or(|group| {
+                !group.lanes.iter().flat_map(|lane| &lane.clips).any(|clip| clip.source().is_some_and(|source| sources.contains(&source)))
+            })
+        });
+    }
+}
+
+/// Import a group directly onto the timeline, retaining the existing lane assignment.
 pub fn import(e: &mut Engine, path: &str, first: Option<TrackId>, at: Samples) -> Result<Vec<ClipId>> {
-    let id = "file.import_clip_groups";
-    let text = crate::io::read_text(path)?;
-    let file: GroupFile = serde_json::from_str(&text).map_err(|err| EngineError::BadParams(id.into(), format!("not a clip group file: {err}")))?;
-    if file.format != FORMAT {
-        return Err(EngineError::BadParams(id.into(), "not a SoundCraft clip group file".into()));
+    let lanes = load_group(e.session_mut(), path)?;
+    if lanes.iter().any(|lane| lane.kind == TrackKind::Video) {
+        validate_placement(e.session(), &lanes, first, at)?;
     }
-    if file.lanes.iter().map(|l| l.len().max(1)).sum::<usize>() > MAX_CLIPS || file.audio.len() > MAX_CLIPS {
-        return Err(EngineError::BadParams(id.into(), "clip group file has too many clips".into()));
-    }
-    let dir = Path::new(path).parent().map(Path::to_path_buf).unwrap_or_default();
-    // Decode audio first so a bad file changes nothing, and each file once however many ids name it.
-    let rate = e.session().sample_rate.hz();
-    let (decoded, file_of) = decode_group_audio(&file.audio, &dir, rate, id)?;
-    let src_rate = f64::from(file.sample_rate.max(1));
+    Ok(place_lanes(e.session_mut(), lanes, first, at))
+}
+
+pub(crate) fn import_reusable(e: &mut Engine, path: &str) -> Result<Value> {
     let s = e.session_mut();
-    let ratio = f64::from(s.sample_rate.hz()) / src_rate;
+    let lanes = load_group(s, path)?;
+    validate_placement(s, &lanes, None, 0)?;
+    let name = Path::new(path).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("Clip Group");
+    let group = ReusableGroup { id: s.alloc(), name: name.chars().take(soundcraft_model::MAX_NAME_CHARS).collect(), lanes };
+    let encoded = serde_json::to_string(&group).map_err(|err| cmd::bad(IMPORT, err.to_string()))?;
+    s.edit.flags.insert(format!("{REUSABLE_PREFIX}{encoded}"));
+    Ok(json!({"group": group.id, "name": group.name}))
+}
+
+pub(crate) fn place_reusable(e: &mut Engine, params: &Value) -> Result<Value> {
+    let id = params.get("group").and_then(Value::as_u64).ok_or_else(|| cmd::bad(PLACE, "`group` id is required"))?;
+    let s = e.session();
+    let group = reusable(s).find(|group| group.id == id).ok_or_else(|| cmd::bad(PLACE, "no reusable clip group with that id"))?;
+    let first = cmd::track_param(e, PLACE, params, "track")?;
+    let at = cmd::position_param(e, PLACE, params, "at")?.unwrap_or(s.edit.selection.start).max(0);
+    validate_placement(s, &group.lanes, first, at)?;
+    let placed = place_lanes(e.session_mut(), group.lanes, first, at);
+    e.session_mut().edit.selected_clips.clone_from(&placed);
+    Ok(json!({"clips": placed}))
+}
+
+pub(crate) fn remove_reusable(e: &mut Engine, params: &Value) -> Result<Value> {
+    let id = params.get("group").and_then(Value::as_u64).ok_or_else(|| cmd::bad(REMOVE, "`group` id is required"))?;
+    if !reusable(e.session()).any(|group| group.id == id) {
+        return Err(cmd::bad(REMOVE, "no reusable clip group with that id"));
+    }
+    e.session_mut().edit.flags.retain(|flag| reusable_group(flag).is_none_or(|group| group.id != id));
+    Ok(json!({"group": id}))
+}
+
+fn load_group(s: &mut Session, path: &str) -> Result<Vec<GroupLane>> {
+    let text = crate::io::read_text(path)?;
+    let file: GroupFile = serde_json::from_str(&text).map_err(|err| cmd::bad(IMPORT, format!("not a clip group file: {err}")))?;
+    if file.format != FORMAT {
+        return Err(cmd::bad(IMPORT, "not a SoundCraft clip group file"));
+    }
+    if file.lanes.iter().map(|l| l.len().max(1)).sum::<usize>() > MAX_CLIPS || file.audio.len().saturating_add(file.pictures.len()) > MAX_CLIPS {
+        return Err(cmd::bad(IMPORT, "clip group file has too many clips"));
+    }
+    let dir = Path::new(path).parent().unwrap_or(Path::new(""));
+    let rate = s.sample_rate.hz();
+    // Decode each file once even if the group names the same audio with multiple IDs.
+    let (decoded, file_of) = decode_group_audio(&file.audio, dir, rate, IMPORT)?;
+    let (movies, picture_of) = decode_group_pictures(&file.pictures, dir)?;
+    if !file.pictures.is_empty() && file.lanes.iter().flatten().filter_map(Clip::video_source).any(|id| !picture_of.contains_key(&id.0)) {
+        return Err(cmd::bad(IMPORT, "the clip group is missing a picture source"));
+    }
+    let picture_ids: Vec<_> = movies
+        .into_iter()
+        .map(|mut movie| {
+            movie.id = SourceId(s.alloc());
+            let id = movie.id;
+            s.videos.push(movie);
+            id
+        })
+        .collect();
+    let ratio = f64::from(rate) / f64::from(file.sample_rate.max(1));
     let scale = |v: Samples| -> Samples { (v as f64 * ratio).round() as Samples };
     let sources: Vec<SourceId> = decoded
         .into_iter()
-        .map(|(rel, buf)| {
-            let name = Path::new(&rel).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("clip group").to_string();
-            crate::io::add_source(s, &name, buf, None, FileFormat::Wav)
+        .map(|decoded| {
+            let name = Path::new(&decoded.path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("clip group");
+            let source_path = (file.version == 2).then_some(decoded.path.as_str());
+            crate::io::add_source(s, name, decoded.audio, source_path, decoded.format)
         })
         .collect();
     let map: BTreeMap<u64, SourceId> = file_of.into_iter().filter_map(|(old, n)| Some((old, *sources.get(n)?))).collect();
-    let start_idx = first.and_then(|t| s.tracks.iter().position(|x| x.id == t));
-    let mut placed = Vec::new();
-    let group_id = s.alloc();
-    for (li, lane) in file.lanes.into_iter().enumerate() {
-        let audio_lane = lane.iter().any(|c| matches!(c.content, ClipContent::Audio { .. }));
-        let target = start_idx.and_then(|i| s.tracks.get(i + li)).map(|t| t.id);
-        let target = match target {
-            Some(t) => t,
-            None => {
-                let channels = lane
-                    .iter()
-                    .find_map(|c| match c.content {
-                        ClipContent::Audio { source, .. } => map.get(&source.0).and_then(|n| s.pool.get(*n)).map(|a| a.buffer.num_channels()),
-                        _ => None,
-                    })
-                    .unwrap_or(2);
-                let kind = if audio_lane { soundcraft_model::TrackKind::Audio } else { soundcraft_model::TrackKind::Midi };
-                let fmt = if channels == 1 { soundcraft_model::ChannelFormat::Mono } else { soundcraft_model::ChannelFormat::Stereo };
-                let t = s.add_track(kind, fmt, Some("Clip Group"));
-                crate::no_input::assign_first_input(s, t)
+    Ok(file
+        .lanes
+        .into_iter()
+        .map(|lane| {
+            let kind = if lane.iter().any(Clip::is_audio) {
+                TrackKind::Audio
+            } else if lane.iter().filter_map(Clip::video_source).any(|id| picture_of.contains_key(&id.0)) {
+                TrackKind::Video
+            } else {
+                TrackKind::Midi
+            };
+            let channels = lane
+                .iter()
+                .filter_map(Clip::source)
+                .find_map(|source| map.get(&source.0).and_then(|id| s.pool.get(*id)).map(|audio| audio.buffer.num_channels()))
+                .unwrap_or(2);
+            let format = if channels == 1 || kind == TrackKind::Video { ChannelFormat::Mono } else { ChannelFormat::Stereo };
+            let clips = lane
+                .into_iter()
+                .filter_map(|mut clip| {
+                    match &mut clip.content {
+                        ClipContent::Audio { source, offset } => {
+                            *source = *map.get(&source.0)?;
+                            *offset = scale(*offset);
+                        }
+                        ClipContent::Video { source, offset } => {
+                            *source = *picture_ids.get(*picture_of.get(&source.0)?)?;
+                            *offset = scale(*offset);
+                        }
+                        ClipContent::Midi { .. } => {}
+                    }
+                    clip.id = ClipId(0);
+                    clip.start = scale(clip.start.max(0));
+                    clip.length = scale(clip.length);
+                    clip.fade_in.len = scale(clip.fade_in.len);
+                    clip.fade_out.len = scale(clip.fade_out.len);
+                    clip.sync_point = scale(clip.sync_point);
+                    clip.gain_env.iter_mut().for_each(|(at, _)| *at = scale(*at));
+                    clip.group = None;
+                    clip.auto_name = None;
+                    clip.sanitize();
+                    Some(clip)
+                })
+                .collect();
+            GroupLane { kind, format, clips }
+        })
+        .collect())
+}
+
+fn validate_placement(s: &Session, lanes: &[GroupLane], first: Option<TrackId>, at: Samples) -> Result<()> {
+    if lanes.iter().all(|lane| lane.clips.is_empty()) {
+        return Err(cmd::bad(PLACE, "the clip group has no audio, MIDI or picture clips"));
+    }
+    let start = first.and_then(|id| s.tracks.iter().position(|track| track.id == id));
+    for (i, lane) in lanes.iter().enumerate() {
+        if let Some(track) = start.and_then(|start| s.tracks.get(start + i)) {
+            let fits = if lane.kind == TrackKind::Midi { track.kind.is_midi() } else { track.kind == lane.kind && track.format == lane.format };
+            if !fits {
+                return Err(cmd::bad(PLACE, format!("the clip group lane is incompatible with {}", track.name)));
             }
-        };
-        let mut prepared = Vec::new();
-        for mut c in lane {
-            if let ClipContent::Audio { source, offset } = &mut c.content {
-                let Some(n) = map.get(&source.0) else { continue };
-                *source = *n;
-                *offset = scale(*offset);
-            } else if !matches!(c.content, ClipContent::Midi { .. }) {
-                continue;
+        }
+        for clip in &lane.clips {
+            if clip.start < 0 || clip.length <= 0 || at.saturating_add(clip.end()) > MAX_POSITION {
+                return Err(cmd::bad(PLACE, "the clip group does not fit at that timeline position"));
             }
-            c.id = s.new_clip_id();
-            c.start = at.saturating_add(scale(c.start.max(0)));
-            c.length = scale(c.length);
-            c.fade_in.len = scale(c.fade_in.len);
-            c.fade_out.len = scale(c.fade_out.len);
-            c.sync_point = scale(c.sync_point);
-            c.gain_env.iter_mut().for_each(|(at, _)| *at = scale(*at));
-            c.group = Some(group_id);
-            // The file does not hold the Auto Rename schemes of the session it came from.
-            c.auto_name = None;
-            c.sanitize();
-            placed.push(c.id);
-            prepared.push(c);
-        }
-        // Clear what was already on the track first, then add the whole lane at once, so clips of
-        // the group that overlap each other (crossfades) keep their overlap.
-        for c in &prepared {
-            crate::edit::clear_range(s, target, c.range(), false);
-        }
-        if let Some(pl) = s.track_mut(target).and_then(|t| t.playlist_mut()) {
-            pl.clips.extend(prepared);
-            pl.sort();
+            if let Some(id) = clip.source()
+                && !s.source(id).is_some_and(|source| {
+                    s.pool.contains(id) && clip.source_offset() >= 0 && clip.source_offset().saturating_add(clip.length) as u64 <= source.frames
+                })
+            {
+                return Err(cmd::bad(PLACE, format!("missing audio or an invalid source range for {}", clip.name)));
+            }
+            if let Some(id) = clip.video_source()
+                && !s.video(id).is_some_and(|source| {
+                    source.offline.is_none()
+                        && crate::io::file_found(&source.path)
+                        && clip.source_offset() >= 0
+                        && clip.source_offset().saturating_add(clip.length) <= s.sample_rate.samples(source.duration)
+                })
+            {
+                return Err(cmd::bad(PLACE, format!("missing picture or an invalid source range for {}", clip.name)));
+            }
+            if clip.is_audio() != (lane.kind == TrackKind::Audio) || clip.is_video() != (lane.kind == TrackKind::Video) {
+                return Err(cmd::bad(PLACE, "a reusable lane must contain one media kind"));
+            }
         }
     }
-    Ok(placed)
+    Ok(())
+}
+
+fn place_lanes(s: &mut Session, lanes: Vec<GroupLane>, first: Option<TrackId>, at: Samples) -> Vec<ClipId> {
+    let start = first.and_then(|id| s.tracks.iter().position(|track| track.id == id));
+    let mut placed = Vec::new();
+    let group_id = s.alloc();
+    for (i, mut lane) in lanes.into_iter().enumerate() {
+        let target = start.and_then(|start| s.tracks.get(start + i)).map(|track| track.id).unwrap_or_else(|| {
+            let track = s.add_track(lane.kind, lane.format, Some("Clip Group"));
+            crate::no_input::assign_first_input(s, track)
+        });
+        // Clear existing material first, then add the whole lane so its clips can still overlap.
+        for clip in &mut lane.clips {
+            clip.id = s.new_clip_id();
+            clip.start = at.saturating_add(clip.start);
+            clip.group = Some(group_id);
+            clip.sanitize();
+            placed.push(clip.id);
+            crate::edit::clear_range(s, target, clip.range(), false);
+        }
+        if let Some(playlist) = s.track_mut(target).and_then(|track| track.playlist_mut()) {
+            playlist.clips.extend(lane.clips);
+            playlist.sort();
+        }
+    }
+    placed
 }
 
 fn with_extension(path: &str) -> PathBuf {

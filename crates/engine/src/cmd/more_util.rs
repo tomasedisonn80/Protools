@@ -53,7 +53,7 @@ pub fn set_text(edit: &mut EditState, key: &str, value: Option<&str>) {
 
 pub fn text(edit: &EditState, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
-    edit.flags.iter().find_map(|f| f.strip_prefix(&prefix).map(str::to_string))
+    edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix).map(str::to_owned)
 }
 
 /// All `values` whose key starts with `prefix`, as a JSON object (prefix stripped).
@@ -148,6 +148,33 @@ fn max_render(s: &Session) -> Samples {
 /// Render the audio a clip plays, time-stretched (pitch preserved) to `out_len` samples, into a new
 /// source. Returns `Ok(None)` for MIDI clips or missing audio.
 pub fn render_stretched(s: &mut Session, cmd: &str, c: &Clip, out_len: Samples) -> Result<Option<SourceId>> {
+    render_stretched_with(s, cmd, c, out_len, soundcraft_dsp::offline::time_stretch, 1.0)
+}
+
+/// Use the selected track algorithm where the calling command renders a clip offline.
+pub fn render_stretched_on_track(s: &mut Session, t: TrackId, cmd: &str, c: &Clip, out_len: Samples, input_gain: f32) -> Result<Option<SourceId>> {
+    let algorithm = s.track(t).and_then(|track| track.elastic.as_deref());
+    render_stretched_with(s, cmd, c, out_len, time_stretcher(algorithm), input_gain)
+}
+
+pub(super) type TimeStretcher = fn(&[Vec<f32>], f64, f32) -> Vec<Vec<f32>>;
+
+pub(super) fn time_stretcher(algorithm: Option<&str>) -> TimeStretcher {
+    match algorithm {
+        Some("rhythmic") => soundcraft_dsp::offline::stretch_rhythmic,
+        Some("monophonic") => soundcraft_dsp::offline::stretch_monophonic,
+        _ => soundcraft_dsp::offline::time_stretch,
+    }
+}
+
+fn render_stretched_with(
+    s: &mut Session,
+    cmd: &str,
+    c: &Clip,
+    out_len: Samples,
+    stretch: TimeStretcher,
+    input_gain: f32,
+) -> Result<Option<SourceId>> {
     let ClipContent::Audio { source, offset } = c.content else { return Ok(None) };
     let Some(audio) = s.pool.get(source).cloned() else { return Ok(None) };
     let max = max_render(s);
@@ -155,8 +182,8 @@ pub fn render_stretched(s: &mut Session, cmd: &str, c: &Clip, out_len: Samples) 
         let secs = max as f64 / s.sample_rate.as_f64();
         return Err(bad(cmd, format!("the target length must be between 1 sample and {secs:.0} s")));
     }
-    let stretch = if c.stretch.is_finite() && c.stretch > 0.0 { c.stretch } else { 1.0 };
-    let src_len = ((c.length as f64) / stretch).round().max(1.0);
+    let existing_ratio = if c.stretch.is_finite() && c.stretch > 0.0 { c.stretch } else { 1.0 };
+    let src_len = ((c.length as f64) / existing_ratio).round().max(1.0);
     let ratio = out_len as f64 / src_len;
     if !(0.1..=10.0).contains(&ratio) {
         return Err(bad(cmd, format!("stretch ratio {ratio:.3} is outside 0.1..10")));
@@ -176,13 +203,13 @@ pub fn render_stretched(s: &mut Session, cmd: &str, c: &Clip, out_len: Samples) 
         .channels
         .iter()
         .map(|x| {
-            let mut v: Vec<f32> = x.iter().skip(a).take(n).copied().collect();
+            let mut v: Vec<f32> = x.iter().skip(a).take(n).map(|sample| sample * input_gain).collect();
             v.resize(n, 0.0);
             v
         })
         .collect();
     let sr = s.sample_rate;
-    let mut out = soundcraft_dsp::offline::time_stretch(&ch, ratio, sr.as_f64() as f32);
+    let mut out = stretch(&ch, ratio, sr.as_f64() as f32);
     let want = usize::try_from(out_len).unwrap_or(0);
     for o in &mut out {
         o.resize(want, 0.0);

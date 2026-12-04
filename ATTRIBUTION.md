@@ -19,6 +19,46 @@ The demo session's audio (drums, bass, pad) and its MIDI parts are synthesised i
 `crates/engine/src/demo.rs` by the SoundCraft contributors (MIT OR Apache-2.0). No sample files
 are bundled.
 
+The Workspace acceptance tests generate a short mono AAF sequence with SoundCraft's exporter
+and a directory of short WAV files with `craft-audio` from constant sample values. The generators
+are in `crates/ui-egui/tests/it/workspace_search.rs` by the SoundCraft contributors (MIT OR Apache-2.0).
+The same module synthesizes a sine tone, transients and a repeating click loop in Rust for the
+Workspace waveform and source tempo tests. The generated files are written only to test folders.
+For cue audition, the same module generates two pulses with opposite polarity to verify which
+part of the source reached the output.
+Split-stereo preview fixtures encode original constant PCM channels with different levels and sample rates.
+Preview gain tests use original stereo PCM cues and a separate generated project signal.
+The loop preview fixture generates a one-second stereo cue with two distinguishable sections.
+Automatic preview cases use generated PCM cues, including temporarily missing catalog and search files.
+The shortcut fixture generates distinct PCM signals for the project and for a Workspace cue.
+The file ratings fixture generates two original PCM recordings in an external library.
+The library registration fixture generates three original PCM recordings in separate folders.
+Filename search cases generate small constant-amplitude WAV files with different names and
+locations using the same Rust test module and license.
+The metadata index test uses the same original PCM generation to verify refreshes and
+uses an intentionally truncated fixture for a file whose header cannot be read.
+Workspace file operation tests also generate their disposable WAV fixtures from constant samples.
+Metadata search fixtures use the same generated samples and encode original author and description
+values in Broadcast Wave headers.
+The multi-key sorting fixture varies source sample rate and length, with one truncated header.
+The two-catalog comment fixture generates one Broadcast Wave recording and changes its description between reads.
+The catalog tagging, bulk comment, and portable collection fixtures generate original PCM takes from constant samples.
+The Workspace transfer-only folder fixture in `crates/ui-egui/src/panels/windows/workspace/transfer_folders.rs` generates two original PCM takes (SoundCraft contributors, MIT OR Apache-2.0).
+The saved search catalog fixture in `crates/ui-egui/src/panels/windows/workspace/catalog.rs` generates original PCM takes in two directory levels (SoundCraft contributors, MIT OR Apache-2.0).
+The embedded comment editor fixture generates Broadcast Wave PCM, originator data, and an unrelated private RIFF chunk.
+The catalog reference, virtual folder, relink, offline placement, and asset favorite fixtures use generated WAV files in disposable library folders.
+
+The Task Manager acceptance fixture in `crates/ui-egui/src/media_tasks.rs` generates original
+PCM room tone, distinct copy-batch takes, a playback-deferral cue, and a generated library for the index-priority case from constant samples (SoundCraft contributors, MIT OR Apache-2.0).
+
+`crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with
+`craft-audio` to test missing-media discovery, verification and playback. These test files are
+original work by the SoundCraft contributors (MIT OR Apache-2.0) and are not bundled.
+
+The RustCrypto `sha2` 0.10.9 dependency fingerprints native media before a managed copy.
+It is maintained by RustCrypto and licensed MIT OR Apache-2.0.
+https://github.com/RustCrypto/hashes/tree/sha2-v0.10.9/sha2
+
 ## Fonts
 
 SoundCraft ships one font file, for the web build only. Everything else is the default fonts

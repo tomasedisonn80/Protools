@@ -1,5 +1,5 @@
 //! Subtractive Synth: 16-voice polyphonic, two PolyBLEP oscillators, resonant state-variable
-//! low-pass (TPT form) with its own ADSR, amp ADSR, optional glide.
+//! filter (TPT form) with its own ADSR, amp ADSR, optional glide.
 
 use crate::osc::{Osc, Waveform};
 use crate::params::{Params, choice, lin, log, param_plumbing};
@@ -11,12 +11,14 @@ pub(crate) const MAX_EVENTS: usize = 512;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum EventKind {
     On(u8, u8),
+    DrumHit(u8, u8, i8, i8),
     Off(u8),
     AllOff,
     Sustain(bool),
     /// Pitch bend as a frequency ratio.
     Bend(f32),
     ResetControllers,
+    Expression([u8; 3]),
 }
 
 /// Pitch bend range, semitones each way.
@@ -49,7 +51,16 @@ impl EventQueue {
             self.ev.push(Event { offset, kind });
             return;
         }
-        let releases = |k: &EventKind| matches!(k, EventKind::Off(_) | EventKind::AllOff | EventKind::Sustain(false));
+        let releases = |k: &EventKind| match k {
+            EventKind::Off(_) | EventKind::AllOff | EventKind::Sustain(false) => true,
+            EventKind::Expression([status, key, value]) => match status & 0xF0 {
+                0x80 => true,
+                0x90 => *value == 0,
+                0xB0 => matches!(key, 120 | 121 | 123) || (*key == 64 && *value < 64),
+                _ => false,
+            },
+            _ => false,
+        };
         if !releases(&kind) {
             log::warn!("instrument event queue full; dropping event");
             return;
@@ -85,7 +96,27 @@ fn wave(i: usize) -> Waveform {
     }
 }
 
-static SYNTH_PARAMS: [ParamInfo; 19] = [
+const FILTER_TYPE: usize = 8;
+const FILTER_TYPES: &[&str] = &["Low Pass", "High Pass", "Band Pass"];
+
+#[derive(Clone, Copy)]
+enum FilterType {
+    Low,
+    High,
+    Band,
+}
+
+impl FilterType {
+    fn from_choice(choice: usize) -> Self {
+        match choice {
+            1 => Self::High,
+            2 => Self::Band,
+            _ => Self::Low,
+        }
+    }
+}
+
+static SYNTH_PARAMS: [ParamInfo; 20] = [
     choice("osc1_wave", "Osc 1", WAVES, 0),
     choice("osc2_wave", "Osc 2", WAVES, 0),
     lin("osc2_semitones", "Osc 2 Pitch", -24.0, 24.0, 0.0, Unit::Semitones),
@@ -94,6 +125,7 @@ static SYNTH_PARAMS: [ParamInfo; 19] = [
     log("cutoff", "Cutoff", 20.0, 20000.0, 2000.0, Unit::Hz),
     lin("resonance", "Resonance", 0.0, 100.0, 20.0, Unit::Percent),
     lin("filter_env_amount", "Filter Env", -100.0, 100.0, 30.0, Unit::Percent),
+    choice("filter_type", "Filter Type", FILTER_TYPES, 0),
     log("amp_attack", "Amp Attack", 0.5, 5000.0, 5.0, Unit::Ms),
     log("amp_decay", "Amp Decay", 1.0, 5000.0, 200.0, Unit::Ms),
     lin("amp_sustain", "Amp Sustain", 0.0, 100.0, 70.0, Unit::Percent),
@@ -196,7 +228,7 @@ impl Adsr {
     }
 }
 
-/// Topology-preserving-transform state-variable low-pass.
+/// Topology-preserving-transform state-variable filter.
 #[derive(Debug, Clone, Copy, Default)]
 struct Svf {
     ic1: f32,
@@ -205,7 +237,7 @@ struct Svf {
 
 impl Svf {
     #[inline]
-    fn lowpass(&mut self, x: f32, g: f32, k: f32) -> f32 {
+    fn process(&mut self, x: f32, g: f32, k: f32, filter_type: FilterType) -> f32 {
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
         let a3 = g * a2;
@@ -214,8 +246,13 @@ impl Svf {
         let v2 = self.ic2 + a2 * self.ic1 + a3 * v3;
         self.ic1 = crate::util::flush(2.0 * v1 - self.ic1);
         self.ic2 = crate::util::flush(2.0 * v2 - self.ic2);
-        if v2.is_finite() {
-            v2
+        let y = match filter_type {
+            FilterType::Low => v2,
+            FilterType::High => x - k * v1 - v2,
+            FilterType::Band => v1,
+        };
+        if y.is_finite() {
+            y
         } else {
             *self = Svf::default();
             0.0
@@ -226,6 +263,7 @@ impl Svf {
 #[derive(Debug, Clone, Copy)]
 struct Voice {
     note: u8,
+    channel: u8,
     vel: f32,
     freq: f32,
     target: f32,
@@ -244,6 +282,7 @@ impl Voice {
     fn new(seed: u32) -> Self {
         Self {
             note: 0,
+            channel: 0,
             vel: 0.0,
             freq: 440.0,
             target: 440.0,
@@ -263,6 +302,21 @@ impl Voice {
     }
 }
 
+/// Channel 1 is the lower-zone master. The other channels carry individual voices.
+#[derive(Clone, Copy)]
+struct Expression {
+    bend: f32,
+    pressure: f32,
+    timbre: f32,
+    sustain: bool,
+}
+
+impl Default for Expression {
+    fn default() -> Self {
+        Self { bend: 1.0, pressure: 1.0, timbre: 1.0, sustain: false }
+    }
+}
+
 /// Polyphonic subtractive synthesizer.
 pub struct SubtractiveSynth {
     p: Params,
@@ -279,6 +333,7 @@ pub struct SubtractiveSynth {
     cutoff: Smoother,
     sustain: bool,
     bend: f32,
+    expression: [Expression; 16],
 }
 
 impl Default for SubtractiveSynth {
@@ -308,6 +363,7 @@ impl SubtractiveSynth {
             cutoff: Smoother::new(2000.0),
             sustain: false,
             bend: 1.0,
+            expression: Default::default(),
         };
         s.update();
         s
@@ -316,17 +372,17 @@ impl SubtractiveSynth {
     fn update(&mut self) {
         let sr = self.sr;
         let v = |i| self.p.v(i);
-        self.amp_rates = AdsrRates::new(v(8), v(9), v(10) / 100.0, v(11), sr);
-        self.filt_rates = AdsrRates::new(v(12), v(13), v(14) / 100.0, v(15), sr);
-        let glide = v(16);
+        self.amp_rates = AdsrRates::new(v(9), v(10), v(11) / 100.0, v(12), sr);
+        self.filt_rates = AdsrRates::new(v(13), v(14), v(15) / 100.0, v(16), sr);
+        let glide = v(17);
         self.glide_coef = if glide < 0.5 { 0.0 } else { crate::util::time_coef(glide / 3.0, sr) };
-        self.level.set(db_to_gain(v(18)));
+        self.level.set(db_to_gain(v(19)));
         self.cutoff.set(v(5));
     }
 
-    fn start_note(&mut self, note: u8, vel: u8) {
+    fn start_note(&mut self, channel: u8, note: u8, vel: u8) {
         if vel == 0 {
-            self.stop_note(note);
+            self.stop_note(channel, note);
             return;
         }
         self.counter += 1;
@@ -335,7 +391,7 @@ impl SubtractiveSynth {
         let idx = self
             .voices
             .iter()
-            .position(|v| v.active() && v.note == note)
+            .position(|v| v.active() && v.channel == channel && v.note == note)
             .or_else(|| self.voices.iter().position(|v| !v.active()))
             .or_else(|| {
                 self.voices
@@ -349,13 +405,14 @@ impl SubtractiveSynth {
                     .map(|(i, _)| i)
             })
             .unwrap_or(0);
-        let sens = self.p.v(17) / 100.0;
+        let sens = self.p.v(18) / 100.0;
         let glide = self.glide_coef > 0.0;
         let start = if glide { self.last_freq.unwrap_or(freq) } else { freq };
         let counter = self.counter;
         if let Some(v) = self.voices.get_mut(idx) {
             let was_active = v.active();
             v.note = note;
+            v.channel = channel;
             v.vel = (1.0 - sens) + sens * f32::from(vel.min(127)) / 127.0;
             v.target = freq;
             v.freq = if was_active && glide { v.freq } else { start };
@@ -373,9 +430,9 @@ impl SubtractiveSynth {
         self.last_freq = Some(freq);
     }
 
-    fn stop_note(&mut self, note: u8) {
-        let sustain = self.sustain;
-        for v in self.voices.iter_mut().filter(|v| v.held && v.note == note) {
+    fn stop_note(&mut self, channel: u8, note: u8) {
+        let sustain = self.sustaining(channel);
+        for v in self.voices.iter_mut().filter(|v| v.held && v.channel == channel && v.note == note) {
             v.held = false;
             if sustain {
                 v.sustained = true;
@@ -386,10 +443,14 @@ impl SubtractiveSynth {
         }
     }
 
-    fn set_sustain(&mut self, on: bool) {
-        self.sustain = on;
-        if !on {
-            for v in self.voices.iter_mut().filter(|v| v.sustained) {
+    fn sustaining(&self, channel: u8) -> bool {
+        self.sustain || self.expression[0].sustain || self.expression[usize::from(channel)].sustain
+    }
+
+    fn release_sustained(&mut self) {
+        let global = self.sustain || self.expression[0].sustain;
+        for v in self.voices.iter_mut().filter(|v| v.sustained) {
+            if !global && !self.expression[usize::from(v.channel)].sustain {
                 v.sustained = false;
                 v.amp.gate_off();
                 v.filt.gate_off();
@@ -397,10 +458,51 @@ impl SubtractiveSynth {
         }
     }
 
+    fn set_sustain(&mut self, on: bool) {
+        self.sustain = on;
+        if !on {
+            self.release_sustained();
+        }
+    }
+
+    fn apply_expression(&mut self, [status, d1, d2]: [u8; 3]) {
+        let channel = status & 0x0F;
+        let expression = &mut self.expression[usize::from(channel)];
+        match (status & 0xF0, d1) {
+            (0x80, _) => self.stop_note(channel, d1),
+            (0x90, _) => self.start_note(channel, d1, d2),
+            (0xB0, 64) => {
+                expression.sustain = d2 >= 64;
+                self.release_sustained();
+            }
+            (0xB0, 74) => expression.timbre = 2f32.powf((f32::from(d2) - 64.0) / 32.0),
+            (0xB0, 120 | 123) => {
+                for v in self.voices.iter_mut().filter(|voice| channel == 0 || voice.channel == channel) {
+                    v.held = false;
+                    v.sustained = false;
+                    v.amp.gate_off();
+                    v.filt.gate_off();
+                }
+            }
+            (0xB0, 121) => {
+                *expression = Expression::default();
+                self.release_sustained();
+            }
+            (0xD0, _) => expression.pressure = 0.5 + f32::from(d1) / 254.0,
+            (0xE0, _) => {
+                let bend = (i32::from(d2) << 7 | i32::from(d1)) - 8192;
+                let range = if channel == 0 { BEND_RANGE } else { 48.0 };
+                expression.bend = 2f32.powf(bend as f32 / 8192.0 * range / 12.0);
+            }
+            _ => {}
+        }
+    }
+
     fn apply(&mut self, kind: EventKind) {
         match kind {
-            EventKind::On(n, v) => self.start_note(n, v),
-            EventKind::Off(n) => self.stop_note(n),
+            EventKind::On(n, v) => self.start_note(0, n, v),
+            EventKind::DrumHit(..) => {}
+            EventKind::Off(n) => self.stop_note(0, n),
             EventKind::AllOff => {
                 for v in &mut self.voices {
                     v.held = false;
@@ -411,6 +513,7 @@ impl SubtractiveSynth {
             }
             EventKind::Sustain(on) => self.set_sustain(on),
             EventKind::Bend(ratio) => self.bend = ratio,
+            EventKind::Expression(message) => self.apply_expression(message),
             EventKind::ResetControllers => {
                 self.set_sustain(false);
                 self.bend = 1.0;
@@ -419,7 +522,7 @@ impl SubtractiveSynth {
     }
 
     #[inline]
-    fn render_sample(&mut self) -> f32 {
+    fn render_sample(&mut self, filter_type: FilterType) -> f32 {
         let sr = self.sr;
         let w1 = wave(self.p.choice(0));
         let w2 = wave(self.p.choice(1));
@@ -429,7 +532,7 @@ impl SubtractiveSynth {
         let env_oct = self.p.v(7) / 100.0 * 6.0;
         let cutoff = self.cutoff.next();
         let nyq = sr * 0.45;
-        let bend = self.bend;
+        let master = self.expression[0];
         let mut out = 0.0;
         for v in &mut self.voices {
             if !v.active() {
@@ -442,13 +545,15 @@ impl SubtractiveSynth {
             }
             let a = v.amp.next(&self.amp_rates);
             let fe = v.filt.next(&self.filt_rates);
+            let member = if v.channel == 0 { Expression::default() } else { self.expression[usize::from(v.channel)] };
+            let bend = self.bend * master.bend * member.bend;
             let s1 = v.osc1.next(w1, v.freq * bend / sr);
             let s2 = v.osc2.next(w2, v.freq * bend * ratio2 / sr);
             let raw = s1 * (1.0 - mix) + s2 * mix;
-            let fc = (cutoff * 2f32.powf(env_oct * fe)).clamp(20.0, nyq);
+            let fc = (cutoff * master.timbre * member.timbre * 2f32.powf(env_oct * fe)).clamp(20.0, nyq);
             let g = (std::f32::consts::PI * fc / sr).tan();
-            let y = v.svf.lowpass(raw, g, k);
-            out += y * a * v.vel;
+            let y = v.svf.process(raw, g, k, filter_type);
+            out += y * a * v.vel * master.pressure * member.pressure;
         }
         out * 0.3
     }
@@ -476,6 +581,7 @@ impl Plugin for SubtractiveSynth {
         self.cutoff.snap();
         self.sustain = false;
         self.bend = 1.0;
+        self.expression = Default::default();
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
@@ -491,6 +597,7 @@ impl Plugin for SubtractiveSynth {
         };
         self.events.clear();
         let mut next = 0;
+        let filter_type = FilterType::from_choice(self.p.choice(FILTER_TYPE));
         for n in 0..frames {
             while let Some(e) = evs.get(next).filter(|_| next < count) {
                 if e.offset > n && n + 1 < frames {
@@ -500,7 +607,7 @@ impl Plugin for SubtractiveSynth {
                 self.apply(kind);
                 next += 1;
             }
-            let y = self.render_sample() * self.level.next();
+            let y = self.render_sample(filter_type) * self.level.next();
             for b in io.iter_mut().take(ch) {
                 if let Some(x) = b.get_mut(n) {
                     *x = y;
@@ -514,7 +621,7 @@ impl Plugin for SubtractiveSynth {
     }
 
     fn tail_samples(&self) -> usize {
-        ms_to_samples(self.p.v(11), self.sr) as usize
+        ms_to_samples(self.p.v(12), self.sr) as usize
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
@@ -538,6 +645,14 @@ impl Plugin for SubtractiveSynth {
             _ => return,
         };
         self.events.push(offset, kind);
+    }
+
+    fn supports_mpe(&self) -> bool {
+        true
+    }
+
+    fn mpe_midi(&mut self, offset: usize, [status, d1, d2]: [u8; 3]) {
+        self.events.push(offset, EventKind::Expression([status, d1 & 0x7F, d2 & 0x7F]));
     }
 
     fn all_notes_off(&mut self) {

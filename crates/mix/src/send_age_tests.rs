@@ -90,8 +90,27 @@ fn processed_insert_age_is_uncapped_while_pdc_stays_capped_and_overflow_falls_ba
     strip.scratch = vec![0.0; 16];
     strip.plugins = vec![Some(slot(MAX_LATENCY + 5)), Some(slot(MAX_LATENCY + 9))];
     let busses = HashMap::new();
-    let live = LiveInput { input: &[], midi: &[], ports: None, midi_lost: 0, monitor_only: false, recording: false };
-    let blk = Block { pos: 0, frames: 16, any_solo: false };
+    let live = LiveInput {
+        bus_monitor: None,
+        input: &[],
+        midi: &[],
+        audition: &[None; 2],
+        ports: None,
+        midi_lost: 0,
+        midi_thru: crate::live_midi::MidiThru::Disabled,
+        monitor_only: false,
+        mute_armed_while_stopped: false,
+        recording: false,
+    };
+    let blk = Block {
+        pos: 0,
+        frames: 16,
+        any_solo: false,
+        click_track: None,
+        automation_suspended: false,
+        console: Default::default(),
+        console_tone: None,
+    };
     process_strip(&source, source.track(audio).unwrap(), &mut strip, &busses, &live, blk);
     let declared_sum = 2 * MAX_LATENCY as u64 + 14;
     assert_eq!(strip.latency, MAX_LATENCY, "the existing PDC cap remains unchanged");
@@ -107,7 +126,10 @@ fn processed_insert_age_is_uncapped_while_pdc_stays_capped_and_overflow_falls_ba
     let track = source.track_mut(aux).unwrap();
     track.mixer.input = Route::Bus(bus);
     track.mixer.inserts[0] = Some(soundcraft_model::Insert::new("gain"));
-    let busses = HashMap::from([(bus, BusBuf { fmt: ChannelFormat::Mono, buf: vec![vec![0.25; 16]], age: SignalAge::Known(u64::MAX) })]);
+    let busses = HashMap::from([(
+        bus,
+        BusBuf { fmt: ChannelFormat::Mono, buf: vec![vec![0.25; 16]], age: SignalAge::Known(u64::MAX), masters: Vec::new(), mastered: false },
+    )]);
     let mut aux_strip = Strip::new();
     aux_strip.buf = vec![vec![0.0; 16]];
     aux_strip.plugins = vec![Some(slot(1))];

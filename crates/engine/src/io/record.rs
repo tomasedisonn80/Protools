@@ -22,16 +22,30 @@ pub struct Take {
     pub track: TrackId,
     pub path: PathBuf,
     pub channels: usize,
+    #[serde(default)]
+    pub split_mono: bool,
+}
+
+impl Take {
+    pub fn paths(&self, part: usize) -> Vec<PathBuf> {
+        let first = if self.split_mono && (2..=16).contains(&self.channels) {
+            (0..self.channels).map(|channel| soundcraft_model::recording::split_channel_path(&self.path, channel, self.channels)).collect()
+        } else {
+            vec![self.path.clone()]
+        };
+        if part == 1 { first } else { first.iter().map(|path| take_part(path, part)).collect() }
+    }
 }
 
 /// The `part`-th file (2, 3, …) of a take whose first file is `first`: a take recorded into
 /// `Vox_01.wav` goes on in `Vox_01-2.wav`, `Vox_01-3.wav` and so on once a file holds
-/// [`take_file_samples`]. The name is the first file's stem with `-part` and `.wav`, in its
-/// folder (a first file without a stem gives `-2.wav`); `part` is taken as given, the recorder
+/// [`take_file_samples`]. The name keeps the first file's extension and adds `-part` to its
+/// stem (an absent extension defaults to WAV); `part` is taken as given, the recorder
 /// asks for 2 and up.
 pub fn take_part(first: &Path, part: usize) -> PathBuf {
     let mut name = first.file_stem().unwrap_or_default().to_os_string();
-    name.push(format!("-{part}.wav"));
+    name.push(format!("-{part}."));
+    name.push(first.extension().unwrap_or(std::ffi::OsStr::new("wav")));
     first.with_file_name(name)
 }
 
@@ -51,7 +65,28 @@ pub fn take_file_samples(rate: u32, session_rate: u32) -> u64 {
 
 /// Place recorded take files as `plan` says, as one undo step ("Record").
 pub fn place_recording(e: &mut Engine, plan: &Recording, takes: Vec<(TrackId, PathBuf)>) -> Vec<soundcraft_model::ClipId> {
-    add_recording_in(e, plan.start, takes, plan.pass, plan.punch)
+    if !plan.takes.iter().any(|take| take.split_mono) {
+        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch);
+    }
+    let mut tracks = Vec::new();
+    for take in &plan.takes {
+        let available: std::collections::HashSet<_> =
+            takes.iter().filter(|(track, _)| *track == take.track).map(|(_, path)| path.as_path()).collect();
+        let mut groups = Vec::new();
+        for part in 1..=available.len() {
+            let paths = take.paths(part);
+            let present = paths.iter().filter(|path| available.contains(path.as_path())).count();
+            if present != paths.len() {
+                if present > 0 {
+                    e.message(format!("{}: a split take channel is missing; the incomplete part was left on disk", take.path.display()));
+                }
+                break;
+            }
+            groups.push(paths);
+        }
+        tracks.push((take.track, groups));
+    }
+    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch)
 }
 
 /// Turn recorded take files into clips at `start`, as one undo step ("Record"); each file is the
@@ -74,15 +109,25 @@ fn add_recording_in(
     pass: Option<Samples>,
     punch: Option<Range>,
 ) -> Vec<soundcraft_model::ClipId> {
-    let before = e.session_arc();
-    let hz = e.session().sample_rate.hz();
-    let mut tracks: Vec<(TrackId, Vec<PathBuf>)> = Vec::new();
+    let mut tracks: Vec<(TrackId, Vec<Vec<PathBuf>>)> = Vec::new();
     for (tid, path) in takes {
         match tracks.iter_mut().find(|(t, _)| *t == tid) {
-            Some((_, files)) => files.push(path),
-            None => tracks.push((tid, vec![path])),
+            Some((_, files)) => files.push(vec![path]),
+            None => tracks.push((tid, vec![vec![path]])),
         }
     }
+    place_recording_tracks(e, start, tracks, pass, punch)
+}
+
+fn place_recording_tracks(
+    e: &mut Engine,
+    start: Samples,
+    tracks: Vec<(TrackId, Vec<Vec<PathBuf>>)>,
+    pass: Option<Samples>,
+    punch: Option<Range>,
+) -> Vec<soundcraft_model::ClipId> {
+    let before = e.session_arc();
+    let hz = e.session().sample_rate.hz();
     // Without a loop or a punch every file is placed whole, so each is decoded once, here. With
     // one, each file's length is parsed from its header first (the file is read, not decoded); a
     // file is decoded once the take is laid out and it holds a kept span, one file at a time, so
@@ -91,11 +136,21 @@ fn add_recording_in(
     let mut out = Vec::new();
     for (tid, paths) in tracks {
         let mut files = Vec::new();
-        for path in paths {
-            let read = if every_file_placed { read_take_file(&path, hz) } else { measure_take_file(&path, hz) };
+        for paths in paths {
+            let read = match paths.as_slice() {
+                [path] if every_file_placed => read_take_file(path, hz),
+                [path] => measure_take_file(path, hz),
+                _ => load_split_take(paths, hz, every_file_placed),
+            };
             // Where the files after an unreadable one go depends on its length: the take ends there.
             let Ok(file) = read.inspect_err(|err| e.message(err.to_string())) else { break };
+            if file.shortened {
+                e.message(format!("{}: split channels differ in length; only complete frames were placed", file.path.display()));
+            }
             files.push(file);
+        }
+        if files.is_empty() {
+            continue;
         }
         let (clips, problems) = place_take(e.session_mut(), tid, files, start, pass, punch);
         for problem in problems {
@@ -113,28 +168,31 @@ fn add_recording_in(
 /// another rate, and its audio at the session's rate once read.
 struct TakeFile {
     path: PathBuf,
+    split: Vec<PathBuf>,
+    shortened: bool,
     len: Samples,
     resampled: bool,
+    format: FileFormat,
     audio: Option<AudioBuffer>,
 }
 
 /// A take file's audio at the session's rate `hz`, and whether it was recorded at another rate.
-fn decode_take(path: &Path, hz: u32) -> Result<(AudioBuffer, bool), EngineError> {
+fn decode_take(path: &Path, hz: u32) -> Result<(AudioBuffer, bool, FileFormat), EngineError> {
     let bytes = read_file(path)?;
-    let (_, mut buf) = craft_audio::decode(&bytes, None).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
+    let (info, mut buf) = craft_audio::decode(&bytes, None).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))?;
     let resampled = buf.sample_rate != hz && buf.sample_rate > 0;
     if resampled {
         buf.channels = soundcraft_dsp::offline::resample(&buf.channels, buf.sample_rate, hz);
         buf.sample_rate = hz;
     }
-    Ok((buf, resampled))
+    Ok((buf, resampled, FileFormat::of(&info)))
 }
 
 /// A take file read and decoded, at the session's rate `hz`.
 fn read_take_file(path: &Path, hz: u32) -> Result<TakeFile, EngineError> {
-    let (buf, resampled) = decode_take(path, hz)?;
+    let (buf, resampled, format) = decode_take(path, hz)?;
     let len = i64::try_from(buf.frames()).unwrap_or(0);
-    Ok(TakeFile { path: path.to_path_buf(), len, resampled, audio: Some(buf) })
+    Ok(TakeFile { path: path.to_path_buf(), split: Vec::new(), shortened: false, len, resampled, format, audio: Some(buf) })
 }
 
 /// A take file's length at the session's rate `hz`, parsed from its header, without decoding it.
@@ -144,7 +202,32 @@ fn measure_take_file(path: &Path, hz: u32) -> Result<TakeFile, EngineError> {
     let resampled = info.sample_rate != hz && info.sample_rate > 0;
     let frames = usize::try_from(info.frames).unwrap_or(usize::MAX);
     let len = if resampled { soundcraft_dsp::offline::resampled_len(frames, info.sample_rate, hz) } else { frames };
-    Ok(TakeFile { path: path.to_path_buf(), len: i64::try_from(len).unwrap_or(i64::MAX), resampled, audio: None })
+    Ok(TakeFile {
+        path: path.to_path_buf(),
+        split: Vec::new(),
+        shortened: false,
+        len: i64::try_from(len).unwrap_or(i64::MAX),
+        resampled,
+        format: FileFormat::of(&info),
+        audio: None,
+    })
+}
+
+fn load_split_take(paths: Vec<PathBuf>, rate: u32, decode: bool) -> Result<TakeFile, EngineError> {
+    let first = paths.first().ok_or_else(|| EngineError::Io("a split take has no channel files".into()))?;
+    let format = match soundcraft_model::recording::RecordingFormat::from_path(first) {
+        soundcraft_model::recording::RecordingFormat::Wav => FileFormat::Wav,
+        soundcraft_model::recording::RecordingFormat::Aiff => FileFormat::Aiff,
+    };
+    let (len, shortened, audio) = if decode {
+        let (audio, shortened) = super::split_source::load(&paths, rate)?;
+        (audio.frames() as i64, shortened, Some(audio))
+    } else {
+        let lengths = paths.iter().map(|path| measure_take_file(path, rate).map(|file| file.len)).collect::<Result<Vec<_>, _>>()?;
+        let len = lengths.iter().copied().min().unwrap_or_default();
+        (len, lengths.iter().any(|length| *length != len), None)
+    };
+    Ok(TakeFile { path: first.clone(), split: paths, shortened, len, resampled: false, format, audio })
 }
 
 /// Place one track's take, from its files in order, as [`add_recording_in`] says. A file that
@@ -198,7 +281,8 @@ fn place_take(
         }
         let read = match file.audio {
             Some(buf) => Ok(buf),
-            None => decode_take(&file.path, hz).map(|(buf, _)| buf),
+            None if !file.split.is_empty() => super::split_source::load(&file.split, hz).map(|(audio, _)| audio),
+            None => decode_take(&file.path, hz).map(|(buf, _, _)| buf),
         };
         let buf = match read {
             Ok(buf) => buf,
@@ -209,8 +293,16 @@ fn place_take(
         };
         // (its clips stay within what it holds, should the header have said more)
         let span = Range::new(span.start, span.start.saturating_add(i64::try_from(buf.frames()).unwrap_or(0).min(span.len())));
-        let name = file.path.file_stem().and_then(OsStr::to_str).unwrap_or("Take").to_string();
-        let src = add_source(s, &name, buf, Some(&file.path.to_string_lossy()), FileFormat::Wav);
+        let stem = file.path.file_stem().and_then(OsStr::to_str).unwrap_or("Take");
+        let name = if file.split.is_empty() { stem } else { stem.rsplit_once('.').map_or(stem, |(name, _)| name) }.to_string();
+        let src = add_source(s, &name, buf, Some(&file.path.to_string_lossy()), file.format);
+        if !file.split.is_empty() {
+            let paths: Vec<_> = file.split.iter().map(|path| path.to_string_lossy().into_owned()).collect();
+            if let Err(error) = super::split_source::set_paths(s, src, &paths) {
+                problems.push(error.to_string());
+                break;
+            }
+        }
         if let Some(x) = s.sources.last_mut() {
             x.unsaved = file.resampled;
         }
@@ -218,11 +310,8 @@ fn place_take(
     }
     let mut out = Vec::new();
     for (offset, kept, clip_start) in kept_passes {
-        if offset > 0
-            && let Some(t) = s.track_mut(tid)
-        {
-            t.playlists.push(soundcraft_model::Playlist::new(format!("{}.{:02}", t.name, t.playlists.len() + 1)));
-            t.active_playlist = t.playlists.len() - 1;
+        if offset > 0 {
+            append_recording_playlist(s, tid);
         }
         for (src, name, span) in &sources {
             let Some(piece) = kept.intersect(span) else { continue };
@@ -233,6 +322,13 @@ fn place_take(
         }
     }
     (out, problems)
+}
+
+pub(super) fn append_recording_playlist(s: &mut Session, tid: TrackId) {
+    if let Some(t) = s.track_mut(tid) {
+        t.playlists.push(soundcraft_model::Playlist::new(format!("{}.{:02}", t.name, t.playlists.len() + 1)));
+        t.active_playlist = t.playlists.len() - 1;
+    }
 }
 
 /// Where a take recording from `start` shows while it holds `len` samples, as it will be placed:
@@ -272,9 +368,9 @@ mod record_tests {
         let vox = armed(&mut e, "Vox", "mono", "In 2");
         let gtr = armed(&mut e, "Gtr", "stereo", "In 3-4");
         write_take(&dir.join("Audio Files/Vox_01.wav"), 10);
-        let plan = plan_takes(&e, &dir, 4);
+        let plan = plan_takes(&e, &dir, 4).unwrap();
         assert_eq!(plan, vec![(vox, vec![1], dir.join("Audio Files/Vox_02.wav")), (gtr, vec![2, 3], dir.join("Audio Files/Gtr_01.wav"))]);
-        assert_eq!(plan_takes(&e, &dir, 2)[1].1, vec![0, 1]);
+        assert_eq!(plan_takes(&e, &dir, 2).unwrap()[1].1, vec![0, 1]);
 
         let session = dir.join("Song.scraft").to_string_lossy().into_owned();
         e.execute("session.save_as", &json!({"path": session})).unwrap();
@@ -287,6 +383,142 @@ mod record_tests {
         assert_eq!((src.name.as_str(), src.path.as_str(), src.unsaved, src.frames), ("Vox_02", "Audio Files/Vox_02.wav", false, 4_800));
         e.execute("edit.undo", &json!({})).unwrap();
         assert!(e.session().find_clip(clips[0]).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracks_capture_to_allocated_folders_and_reopen_with_their_takes_and_settings() {
+        let root = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Allocation").unwrap();
+        let root = crate::file_access::plain(std::fs::canonicalize(root).unwrap());
+        let first = root.join("Voice Captures");
+        let second = root.join("Room Captures");
+        for folder in [&first, &second] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        let document = root.join("Allocation.scraft");
+        let mut engine = Engine::default();
+        let vox = armed(&mut engine, "Vox", "mono", "In 1");
+        let room = armed(&mut engine, "Room", "mono", "In 2");
+        let set = |engine: &mut Engine, params: serde_json::Value| engine.execute("setup.disk_allocation", &params).unwrap();
+        set(&mut engine, json!({"path": &first}));
+        set(&mut engine, json!({"track": room.0, "path": "Room Captures"}));
+        save_session(&mut engine, document.to_str().unwrap()).unwrap();
+        let plan = plan_takes(&engine, &root, 2).unwrap();
+        assert_eq!(plan[0], (vox, vec![0], first.join("Vox_01.wav")));
+        assert_eq!(plan[1], (room, vec![1], second.join("Room_01.wav")));
+        write_take(&plan[0].2, 240);
+        write_take(&plan[1].2, 480);
+        let takes = plan.iter().map(|(id, _, path)| (*id, path.clone())).collect();
+        let clips = add_recording(&mut engine, 100, takes, None);
+        assert_eq!(clips.len(), 2);
+        save_session(&mut engine, document.to_str().unwrap()).unwrap();
+
+        let mut reopened = Engine::default();
+        assert!(super::super::open_session(&mut reopened, &document).unwrap().is_empty());
+        let allocation = set(&mut reopened, json!({}));
+        assert_eq!(allocation["root"], first.to_str().unwrap());
+        assert_eq!(allocation["tracks"][1]["custom"], "Room Captures");
+        for ((track, _, capture), (clip, frames)) in plan.iter().zip(clips.into_iter().zip([240, 480])) {
+            assert!(capture.is_file());
+            let (placed_track, placed) = reopened.session().find_clip(clip).unwrap();
+            assert_eq!(placed_track, *track);
+            assert_eq!((placed.start, placed.length), (100, frames));
+            assert!(reopened.session().pool.get(placed.source().unwrap()).is_some());
+        }
+        set(&mut engine, json!({"track": room.0, "path": null}));
+        assert_eq!(plan_takes(&engine, &root, 2).unwrap()[1].2.parent(), Some(first.as_path()));
+        set(&mut engine, json!({"track": room.0, "path": "Offline"}));
+        assert!(plan_takes(&engine, &root, 2).unwrap_err().to_string().contains("Offline"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn sessions_reopen_wav_and_aiff_takes_after_moving_them_from_the_capture_folder() {
+        use craft_audio::{BitDepth, Container, EncodeFormat, EncodeOptions};
+        use soundcraft_model::recording::RecordingFormat;
+        let dir = std::env::temp_dir().join(format!("soundcraft-take-containers-reopen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let input = AudioBuffer { sample_rate: 44_100, channels: vec![(0..4096).map(|sample| (sample as f32 / 100.0).sin() * 0.25).collect()] };
+        for (format, codec, container, stored_format) in [
+            (RecordingFormat::Wav, EncodeFormat::Wav, Container::Wav, FileFormat::Wav),
+            (RecordingFormat::Aiff, EncodeFormat::Aiff, Container::Aiff, FileFormat::Aiff),
+        ] {
+            let mut engine = Engine::default();
+            engine.execute("session.new", &json!({"name": "Take", "recording_format": format.label()})).unwrap();
+            let track = armed(&mut engine, "Keys", "mono", "In 1");
+            let cache = dir.join(format!("capture-{}", format.extension()));
+            let plan = plan_takes(&engine, &cache, 1).unwrap();
+            let path = &plan[0].2;
+            assert_eq!(path.extension().unwrap(), format.extension());
+            assert_eq!(take_part(path, 2).extension(), path.extension());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = craft_audio::encode(&input, &EncodeOptions::new(codec).with_bit_depth(BitDepth::Float32)).unwrap();
+            std::fs::write(path, &bytes).unwrap();
+            let clips = add_recording(&mut engine, 12_000, vec![(track, path.clone())], None);
+            let clip = engine.session().find_clip(clips[0]).unwrap().1.clone();
+            let original = engine.session().pool.get(engine.session().sources[0].id).unwrap().buffer.channels.clone();
+            let session = dir.join(format.extension()).join("Take.scraft");
+            engine.execute("session.save_as", &json!({"path": session})).unwrap();
+            std::fs::remove_dir_all(cache).unwrap();
+
+            assert!(super::super::open_session(&mut engine, &session).unwrap().is_empty());
+            assert_eq!(RecordingFormat::of(engine.session()), format);
+            assert_eq!(engine.session().find_clip(clips[0]).unwrap().1, &clip);
+            let source = &engine.session().sources[0];
+            let saved_path = session.parent().unwrap().join(&source.path);
+            let info = craft_audio::probe(&std::fs::read(saved_path).unwrap(), None).unwrap();
+            assert_eq!((source.format, info.container, info.sample_rate), (stored_format, container, 48_000));
+            assert_eq!(engine.session().pool.get(source.id).unwrap().buffer.channels, original);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_and_interleaved_takes_reopen_with_one_clip_and_matching_channel_routing() {
+        use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
+        let dir = std::env::temp_dir().join(format!("soundcraft-linked-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let input = [vec![0.25, 0.5, 0.75], vec![-0.125, -0.375, -0.625]];
+        for split in [false, true] {
+            let mut engine = Engine::default();
+            engine.execute("session.new", &json!({"name": "Take", "split_mono": split})).unwrap();
+            let track = armed(&mut engine, "Stereo", "stereo", "In 1-2");
+            let capture = dir.join(format!("capture-{split}"));
+            let (_, inputs, path) = plan_takes(&engine, &capture, 2).unwrap().remove(0);
+            let take = Take { track, path, channels: inputs.len(), split_mono: split };
+            let paths = take.paths(1);
+            assert_eq!(paths.len(), if split { 2 } else { 1 });
+            let opts = EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Float32);
+            std::fs::create_dir_all(paths[0].parent().unwrap()).unwrap();
+            for (i, path) in paths.iter().enumerate() {
+                let channels = if split { vec![input[i].clone()] } else { input.to_vec() };
+                let bytes = craft_audio::encode(&AudioBuffer { sample_rate: 48_000, channels }, &opts).unwrap();
+                std::fs::write(path, bytes).unwrap();
+            }
+            let plan = Recording { start: 24_000, pass: None, punch: None, rate: 48_000, takes: vec![take] };
+            if split {
+                assert!(place_recording(&mut engine, &plan, vec![(track, paths[0].clone())]).is_empty());
+                assert!(engine.messages.last().unwrap().contains("a split take channel is missing"));
+            }
+            let clips = place_recording(&mut engine, &plan, paths.into_iter().map(|path| (track, path)).collect());
+            assert_eq!(clips.len(), 1);
+            let destination = dir.join(format!("saved-{split}")).join("Take.scraft");
+            engine.execute("session.save_as", &json!({"path": destination})).unwrap();
+            std::fs::remove_dir_all(capture).unwrap();
+            assert!(super::super::open_session(&mut engine, &destination).unwrap().is_empty());
+            let (track_id, clip) = engine.session().find_clip(clips[0]).unwrap();
+            assert_eq!((track_id, clip.start, clip.length), (track, 24_000, 3));
+            assert_eq!(engine.session().track(track_id).unwrap().mixer.output, soundcraft_model::Route::Main);
+            let source = &engine.session().sources[0];
+            assert_eq!(engine.session().pool.get(source.id).unwrap().buffer.channels, input);
+            let paths = super::super::split_source::channel_paths(engine.session(), source).unwrap_or_else(|| vec![source.path.clone()]);
+            assert_eq!(paths.len(), if split { 2 } else { 1 });
+            for (channel, path) in paths.iter().enumerate() {
+                let bytes = std::fs::read(destination.parent().unwrap().join(path)).unwrap();
+                let (_, audio) = craft_audio::decode(&bytes, None).unwrap();
+                assert_eq!(audio.channels, if split { vec![input[channel].clone()] } else { input.to_vec() });
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -324,7 +556,7 @@ mod record_tests {
             pass: None,
             punch: Some(Range::new(1_400, 1_600)),
             rate: 48_000,
-            takes: vec![Take { track: vox, path: take.clone(), channels: 1 }],
+            takes: vec![Take { track: vox, path: take.clone(), channels: 1, split_mono: false }],
         };
         place_recording(&mut e, &plan, vec![(vox, take)]);
         let clips: Vec<_> = e.session().track(vox).unwrap().clips().iter().map(|c| (c.start, c.length, c.source_offset())).collect();
@@ -354,7 +586,7 @@ mod record_tests {
             pass: None,
             punch: Some(Range::new(5_000, 6_000)),
             rate: 48_000,
-            takes: vec![Take { track: vox, path: take.clone(), channels: 1 }],
+            takes: vec![Take { track: vox, path: take.clone(), channels: 1, split_mono: false }],
         };
         let placed = place_recording(&mut e, &plan, vec![(vox, take)]);
         assert!(placed.is_empty());

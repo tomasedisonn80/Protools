@@ -154,6 +154,8 @@ pub struct LoudnessMeter {
     tp_hist: Vec<[f32; 2 * TP_TAPS]>,
     tp_pos: Vec<usize>,
     true_peak: f32,
+    true_peak_interval: f32,
+    true_peak_offset: usize,
     max_momentary: f32,
 }
 
@@ -232,6 +234,8 @@ impl LoudnessMeter {
             tp_hist: vec![[0.0; 2 * TP_TAPS]; channels],
             tp_pos: vec![0; channels],
             true_peak: 0.0,
+            true_peak_interval: 0.0,
+            true_peak_offset: 0,
             max_momentary: MIN_DB,
         }
     }
@@ -262,14 +266,35 @@ impl LoudnessMeter {
         self.tp_hist.iter_mut().for_each(|h| *h = [0.0; 2 * TP_TAPS]);
         self.tp_pos.iter_mut().for_each(|p| *p = 0);
         self.true_peak = 0.0;
+        self.true_peak_interval = 0.0;
+        self.true_peak_offset = 0;
         self.max_momentary = MIN_DB;
+    }
+
+    /// Install a new rate while retaining the allocated channel and histogram storage.
+    pub fn set_sample_rate(&mut self, sample_rate: f32) {
+        self.sr = sane_sr(sample_rate);
+        self.block_len = ((self.sr * 0.1).round() as usize).max(1);
+        let [a, b] = k_weighting(self.sr);
+        self.filters.fill([Biquad::new(a), Biquad::new(b)]);
+        self.reset();
+    }
+
+    /// Frames remaining before the next 100 ms measurement boundary.
+    pub fn frames_until_reading(&self) -> usize {
+        self.block_len - self.block_pos
     }
 
     /// Feeds planar audio. Channels beyond the meter's channel count are ignored.
     pub fn process(&mut self, io: &[Vec<f32>], frames: usize) {
+        self.process_range(io, 0..frames);
+    }
+
+    /// Feed a span of a preallocated planar render buffer.
+    pub fn process_range(&mut self, io: &[Vec<f32>], range: std::ops::Range<usize>) {
         let ch = self.filters.len().min(io.len());
-        let frames = io.iter().take(ch).map(Vec::len).fold(frames, usize::min);
-        for n in 0..frames {
+        let end = io.iter().take(ch).map(Vec::len).fold(range.end, usize::min);
+        for n in range.start..end {
             for c in 0..ch {
                 let x = io.get(c).and_then(|b| b.get(n)).copied().filter(|v| v.is_finite()).unwrap_or(0.0);
                 if let Some([f1, f2]) = self.filters.get_mut(c) {
@@ -310,6 +335,16 @@ impl LoudnessMeter {
         if peak > self.true_peak {
             self.true_peak = peak;
         }
+        if peak > self.true_peak_interval {
+            self.true_peak_interval = peak;
+            self.true_peak_offset = self.block_pos;
+        }
+    }
+
+    /// True peak since the previous take and its frame offset within its 100 ms sub-block.
+    /// Take at each measurement boundary to associate the value with a single sub-block.
+    pub fn take_true_peak_interval(&mut self) -> (usize, f32) {
+        (self.true_peak_offset, gain_to_db(std::mem::take(&mut self.true_peak_interval)))
     }
 
     fn finish_sub_block(&mut self) {

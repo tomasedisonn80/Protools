@@ -67,11 +67,24 @@ where
     let rate = f64::from(config.sample_rate);
     device.build_output_stream(
         config,
-        move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+        move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
             mark_audio_thread();
             #[cfg(not(target_arch = "wasm32"))]
             let started = std::time::Instant::now();
-            for out in data.chunks_mut(chunk) {
+            let clock_enabled = guard.beat_clock.selected().is_some() || guard.timecode_output.selected().is_some();
+            let playback_delay = if clock_enabled {
+                let stamp = info.timestamp();
+                u64::try_from(stamp.playback.duration_since(stamp.callback).as_micros()).unwrap_or(u64::MAX)
+            } else {
+                0
+            };
+            for (index, out) in data.chunks_mut(chunk).enumerate() {
+                state.clock_playback_delay = if clock_enabled {
+                    let preceding = (index * (chunk / frame)) as f64 * 1_000_000.0 / f64::from(config.sample_rate);
+                    playback_delay.saturating_add(preceding as u64)
+                } else {
+                    0
+                };
                 let Some(s) = scratch.get_mut(..out.len()) else { return };
                 guarded_block(&failed, &guard, s, |d| state.fill(d, channels));
                 for (o, x) in out.iter_mut().zip(s.iter()) {

@@ -13,6 +13,11 @@ pub use crate::osc::Waveform;
 use crate::util::sane_sr;
 use crate::{Plugin, db_to_gain, gain_to_db};
 
+mod monophonic;
+mod rhythmic;
+pub use monophonic::stretch_monophonic;
+pub use rhythmic::stretch_rhythmic;
+
 /// Largest number of samples per channel any offline function will produce.
 pub const MAX_OFFLINE_SAMPLES: usize = 1 << 28;
 
@@ -77,19 +82,22 @@ pub fn channel_peak(x: &[f32]) -> f32 {
 /// Peak-normalizes to `target_db` dBFS, either all channels together or each on its own.
 /// Silent channels are left alone.
 pub fn normalize(ch: &mut [Vec<f32>], target_db: f32, per_channel: bool) {
-    let target = db_to_gain(if target_db.is_nan() { 0.0 } else { target_db.clamp(-144.0, 24.0) });
     if per_channel {
         for c in ch.iter_mut() {
             let p = peak(std::slice::from_ref(c));
-            if p > 0.0 {
-                scale_to(c.iter_mut(), target, p);
-            }
+            normalize_with_peak(std::slice::from_mut(c), target_db, p);
         }
     } else {
         let p = peak(ch);
-        if p > 0.0 {
-            scale_to(ch.iter_mut().flatten(), target, p);
-        }
+        normalize_with_peak(ch, target_db, p);
+    }
+}
+
+/// Applies the normalization gain from a previously measured peak magnitude.
+pub fn normalize_with_peak(ch: &mut [Vec<f32>], target_db: f32, p: f32) {
+    if p > 0.0 {
+        let target = db_to_gain(if target_db.is_nan() { 0.0 } else { target_db.clamp(-144.0, 24.0) });
+        scale_to(ch.iter_mut().flatten(), target, p);
     }
 }
 
@@ -179,8 +187,12 @@ struct SincTable {
 
 impl SincTable {
     fn new(cutoff: f64) -> Self {
+        Self::with_lobes(cutoff, SINC_ZC)
+    }
+
+    fn with_lobes(cutoff: f64, lobes: f64) -> Self {
         let cutoff = cutoff.clamp(0.01, 1.0);
-        let half_width = SINC_ZC / cutoff;
+        let half_width = lobes / cutoff;
         let n = (half_width * SINC_RES as f64).ceil() as usize + 2;
         let beta = 9.0;
         let i0b = bessel_i0(beta);
@@ -216,17 +228,21 @@ impl SincTable {
 /// Resamples one channel to exactly `out_len` samples, where output sample `n` is read at input
 /// time `n / ratio`.
 fn resample_channel(x: &[f32], ratio: f64, out_len: usize, table: &SincTable) -> Vec<f32> {
-    let len = x.len() as i64;
+    resample_window(x, 0, ratio, 0, out_len, table)
+}
+
+fn resample_window(x: &[f32], input_start: i64, ratio: f64, output_start: u64, out_len: usize, table: &SincTable) -> Vec<f32> {
+    let input_end = input_start + x.len() as i64;
     let hw = table.half_width;
     (0..out_len)
         .map(|n| {
-            let t = n as f64 / ratio;
-            let lo = (t - hw).ceil().max(0.0) as i64;
-            let hi = ((t + hw).floor() as i64).min(len - 1);
+            let t = (output_start + n as u64) as f64 / ratio;
+            let lo = ((t - hw).ceil() as i64).max(input_start);
+            let hi = ((t + hw).floor() as i64).min(input_end - 1);
             let mut acc = 0.0f32;
             let mut j = lo;
             while j <= hi {
-                if let Some(&v) = x.get(j as usize) {
+                if let Some(&v) = x.get((j - input_start) as usize) {
                     acc += v * table.at(t - j as f64);
                 }
                 j += 1;
@@ -290,13 +306,17 @@ impl Polyphase {
     }
 
     fn run(&self, x: &[f32], out_len: usize) -> Vec<f32> {
+        self.window(x, 0, 0, out_len)
+    }
+
+    fn window(&self, x: &[f32], input_start: i64, output_start: u64, out_len: usize) -> Vec<f32> {
         let len = x.len() as i64;
         let mut out = Vec::with_capacity(out_len);
-        for n in 0..out_len as u64 {
+        for n in output_start..output_start + out_len as u64 {
             let Some(pos) = n.checked_mul(self.step) else { break };
             let (i, p) = ((pos / self.phases) as i64, (pos % self.phases) as usize);
             let w = self.weights.get(p * self.taps..(p + 1) * self.taps).unwrap_or_default();
-            let start = i + self.first;
+            let start = i + self.first - input_start;
             let acc = match usize::try_from(start).ok().and_then(|s| x.get(s..s + self.taps)) {
                 // Inside the signal: a plain dot product.
                 Some(xs) => xs.iter().zip(w).fold(0.0f32, |a, (v, k)| a + v * k),
@@ -325,17 +345,52 @@ pub fn resampled_len(len: usize, from: u32, to: u32) -> usize {
     if from == 0 || to == 0 || from == to {
         return len;
     }
-    ((len as f64 * (f64::from(to) / f64::from(from))).round() as usize).min(MAX_OFFLINE_SAMPLES)
+    let denominator = u128::from(from);
+    let rounded = (len as u128 * u128::from(to) + denominator / 2) / denominator;
+    rounded.min(MAX_OFFLINE_SAMPLES as u128) as usize
+}
+
+/// Both modes band-limit audio when downsampling. Fast uses a shorter sinc filter with a wider transition band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResampleQuality {
+    #[default]
+    High,
+    Fast,
+}
+
+impl ResampleQuality {
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "high" => Some(Self::High),
+            "fast" => Some(Self::Fast),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Fast => "fast",
+        }
+    }
 }
 
 /// High-quality windowed-sinc sample-rate conversion from `from` Hz to `to` Hz.
 pub fn resample(ch: &[Vec<f32>], from: u32, to: u32) -> Vec<Vec<f32>> {
+    resample_with_quality(ch, from, to, ResampleQuality::High)
+}
+
+/// Offline conversion with the same sample count and timeline alignment in both quality modes.
+pub fn resample_with_quality(ch: &[Vec<f32>], from: u32, to: u32, quality: ResampleQuality) -> Vec<Vec<f32>> {
     if from == 0 || to == 0 || from == to {
         return ch.to_vec();
     }
     let ratio = f64::from(to) / f64::from(from);
     let cutoff = if ratio < 1.0 { ratio * 0.94 } else { 0.97 };
-    let table = SincTable::new(cutoff);
+    let table = match quality {
+        ResampleQuality::High => SincTable::new(cutoff),
+        ResampleQuality::Fast => SincTable::with_lobes(cutoff, 12.0),
+    };
     let bank = Polyphase::new(from, to, &table);
     ch.iter()
         .map(|c| {
@@ -346,6 +401,92 @@ pub fn resample(ch: &[Vec<f32>], from: u32, to: u32) -> Vec<Vec<f32>> {
             }
         })
         .collect()
+}
+
+/// Streaming windowed-sinc rate conversion with continuous phase and bounded lookahead.
+/// Each input block is appended once. The end of a stream is padded with silence for the
+/// final kernel taps, as in [`resample`]. Memory depends on the block size and filter width.
+pub struct StreamingResample {
+    from: u32,
+    to: u32,
+    table: SincTable,
+    bank: Option<Polyphase>,
+    guard: i64,
+    input: Vec<Vec<f32>>,
+    input_start: i64,
+    input_end: i64,
+    output_end: u64,
+}
+
+impl StreamingResample {
+    /// Returns `None` when the rates are equal or zero. This stream is for offline processing.
+    pub fn new(from: u32, to: u32, channels: usize) -> Option<Self> {
+        if from == 0 || to == 0 || from == to {
+            return None;
+        }
+        let ratio = f64::from(to) / f64::from(from);
+        let table = SincTable::new(if ratio < 1.0 { ratio * 0.94 } else { 0.97 });
+        let bank = Polyphase::new(from, to, &table);
+        let guard = table.half_width.ceil() as i64 + 2;
+        Some(Self { from, to, table, bank, guard, input: vec![Vec::new(); channels], input_start: 0, input_end: 0, output_end: 0 })
+    }
+
+    pub fn push(&mut self, block: &[Vec<f32>], frames: usize) -> Vec<Vec<f32>> {
+        for (index, channel) in self.input.iter_mut().enumerate() {
+            let end = channel.len().saturating_add(frames);
+            if let Some(src) = block.get(index) {
+                channel.extend(src.iter().take(frames));
+            }
+            channel.resize(end, 0.0);
+        }
+        self.input_end = self.input_end.saturating_add(frames as i64);
+        let ready = (self.input_end - self.guard).max(0) as u64;
+        let output_end = (u128::from(ready) * u128::from(self.to) / u128::from(self.from)) as u64;
+        self.output(output_end)
+    }
+
+    pub fn finish(&mut self) -> Vec<Vec<f32>> {
+        self.output(resampled_frames(self.input_end as u64, self.from, self.to))
+    }
+
+    pub fn reset(&mut self) {
+        self.input.iter_mut().for_each(Vec::clear);
+        self.input_start = 0;
+        self.input_end = 0;
+        self.output_end = 0;
+    }
+
+    fn output(&mut self, end: u64) -> Vec<Vec<f32>> {
+        let count = end.saturating_sub(self.output_end) as usize;
+        let ratio = f64::from(self.to) / f64::from(self.from);
+        let result = self
+            .input
+            .iter()
+            .map(|channel| match &self.bank {
+                Some(bank) => bank.window(channel, self.input_start, self.output_end, count),
+                None => resample_window(channel, self.input_start, ratio, self.output_end, count, &self.table),
+            })
+            .collect();
+        self.output_end = end;
+        let next_input = (u128::from(end) * u128::from(self.from) / u128::from(self.to)) as i64;
+        let discard_until = (next_input - self.guard).clamp(self.input_start, self.input_end);
+        let discard = (discard_until - self.input_start) as usize;
+        for channel in &mut self.input {
+            channel.drain(..discard);
+        }
+        self.input_start = discard_until;
+        result
+    }
+}
+
+/// Length of a delivered stream in output frames, rounded to the nearest frame.
+pub fn resampled_frames(input: u64, from: u32, to: u32) -> u64 {
+    if input == 0 || from == 0 || to == 0 || from == to {
+        return input;
+    }
+    let divisor = u128::from(from);
+    let rounded = (u128::from(input) * u128::from(to) + divisor / 2) / divisor;
+    u64::try_from(rounded.max(1)).unwrap_or(u64::MAX)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -810,30 +951,78 @@ pub fn apply_plugin_with_tail(ch: &[Vec<f32>], plugin: &mut dyn Plugin, sample_r
     render(ch, plugin, sample_rate, (len + tail).min(MAX_OFFLINE_SAMPLES))
 }
 
+const PLUGIN_BLOCK: usize = 1024;
+
 fn render(ch: &[Vec<f32>], plugin: &mut dyn Plugin, sample_rate: f32, out_len: usize) -> Vec<Vec<f32>> {
-    const BLOCK: usize = 1024;
-    let sr = sane_sr(sample_rate);
-    let channels = ch.len();
-    plugin.prepare(sr, BLOCK, channels);
+    plugin.prepare(sane_sr(sample_rate), PLUGIN_BLOCK, ch.len());
     plugin.reset();
-    let lat = plugin.latency().min(MAX_OFFLINE_SAMPLES);
+    let latency = plugin.latency().min(MAX_OFFLINE_SAMPLES);
+    render_pass(ch, plugin, out_len, latency, false).unwrap_or_default()
+}
+
+/// Renders a hosted effect without changing the input. Reports preparation, channel, processing
+/// and latency failures rather than silently using unprocessed or misaligned audio.
+pub fn render_hosted_effect(
+    ch: &[Vec<f32>],
+    plugin: &mut dyn Plugin,
+    params: &[(String, f32)],
+    sample_rate: f32,
+    max_latency: usize,
+) -> Result<Vec<Vec<f32>>, &'static str> {
+    plugin.request_offline_render()?;
+    let len = max_len(ch);
+    let channels = ch.len();
+    for _ in 0..4 {
+        plugin.prepare(sane_sr(sample_rate), PLUGIN_BLOCK, channels);
+        if !plugin.prepared_for_channel_width(channels) {
+            return Err("the plugin refused offline preparation or cannot process the selected channel layout");
+        }
+        plugin.reset();
+        for (id, value) in params {
+            if !plugin.set_param(id, *value) {
+                return Err("the plugin refused a parameter");
+            }
+        }
+        let latency = plugin.latency();
+        if latency > max_latency {
+            return Err("the plugin's latency exceeds the supported limit");
+        }
+        match render_pass(ch, plugin, len, latency, true) {
+            Ok(output) => return Ok(output),
+            Err(RenderError::LatencyChanged) => {}
+            Err(RenderError::Processing) => return Err("the plugin failed while processing offline audio"),
+        }
+    }
+    Err("the plugin's latency did not settle during offline rendering")
+}
+
+enum RenderError {
+    LatencyChanged,
+    Processing,
+}
+
+fn render_pass(ch: &[Vec<f32>], plugin: &mut dyn Plugin, out_len: usize, latency: usize, checked: bool) -> Result<Vec<Vec<f32>>, RenderError> {
+    let channels = ch.len();
     let mut out: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; out_len]).collect();
-    let mut scratch: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; BLOCK]).collect();
-    let total = out_len + lat;
+    let mut scratch: Vec<Vec<f32>> = (0..channels).map(|_| vec![0.0; PLUGIN_BLOCK]).collect();
+    let total = out_len + latency;
     let mut done = 0usize;
     while done < total {
-        let n = BLOCK.min(total - done);
+        let n = PLUGIN_BLOCK.min(total - done);
         for (s, c) in scratch.iter_mut().zip(ch) {
             for (i, v) in s.iter_mut().enumerate() {
                 *v = if i < n { c.get(done + i).copied().unwrap_or(0.0) } else { 0.0 };
             }
         }
         plugin.process(&mut scratch, n);
+        if checked {
+            verify_hosted_block(plugin, &scratch, n, latency)?;
+        }
         for (s, o) in scratch.iter().zip(out.iter_mut()) {
             for (i, v) in s.iter().take(n).enumerate() {
                 let idx = done + i;
-                if idx >= lat
-                    && let Some(d) = o.get_mut(idx - lat)
+                if idx >= latency
+                    && let Some(d) = o.get_mut(idx - latency)
                 {
                     *d = if v.is_finite() { *v } else { 0.0 };
                 }
@@ -841,7 +1030,21 @@ fn render(ch: &[Vec<f32>], plugin: &mut dyn Plugin, sample_rate: f32, out_len: u
         }
         done += n;
     }
-    out
+    Ok(out)
+}
+
+fn verify_hosted_block(plugin: &mut dyn Plugin, scratch: &[Vec<f32>], frames: usize, latency: usize) -> Result<(), RenderError> {
+    if plugin.process_failed() || scratch.iter().any(|channel| channel.iter().take(frames).any(|v| !v.is_finite())) {
+        return Err(RenderError::Processing);
+    }
+    plugin.idle();
+    if !plugin.prepared_for_channel_width(scratch.len()) {
+        return Err(RenderError::Processing);
+    }
+    if plugin.latency() != latency {
+        return Err(RenderError::LatencyChanged);
+    }
+    Ok(())
 }
 
 /// Peak level of the buffers in dBFS (-144 for silence).

@@ -1,6 +1,33 @@
 use super::audio::{age_meters, feed_meter};
 use super::plugins::failed_plugin_status;
 use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId, TransportRequest, json};
+use soundcraft_engine::io::{RecordingFallback, TakePlanError};
+use soundcraft_model::{
+    AutomationLaneAccess::Write, VOLUME_TRIM_PARAM_ID, automation_lane_enabled, automation_volume_reads, automation_write_safe, volume_trim_fader,
+    volume_trim_lane, volume_trim_writes,
+};
+use std::path::{Path, PathBuf};
+
+mod latch_resume;
+
+const AUTOMATION_PASS: &str = "automation_pass";
+
+fn arm_capture(
+    recorder: &mut soundcraft_playback::record::Recorder,
+    destinations: Vec<(TrackId, Vec<usize>, PathBuf)>,
+    files: soundcraft_playback::record::TakeFiles,
+    split_mono: bool,
+    session_rate: u32,
+    bounded: Option<Samples>,
+) -> Result<(), String> {
+    if let Some(samples) = bounded {
+        let frames = (u128::from(samples.unsigned_abs()) * u128::from(recorder.sample_rate)).div_ceil(u128::from(session_rate));
+        let frames = u64::try_from(frames).map_err(|_| "Auto Edit capture length exceeds the recorder limit")?;
+        recorder.arm_bounded_in_existing_folders(destinations, files, split_mono, frames)
+    } else {
+        recorder.arm_in_existing_folders(destinations, files, split_mono)
+    }
+}
 
 /// Whether another automation-write pass is due: the transport moved at least
 /// `step` since `last` in either direction. `last == i64::MIN` marks "never
@@ -12,9 +39,61 @@ pub(crate) fn automation_step_due(pos: Samples, last: Samples, step: Samples) ->
     last == i64::MIN || pos.saturating_sub(last) >= step || last.saturating_sub(pos) >= step
 }
 
+fn volume_uses_touch(mode: soundcraft_model::AutomationMode) -> bool {
+    matches!(mode, soundcraft_model::AutomationMode::Touch | soundcraft_model::AutomationMode::TouchLatch)
+}
+
+fn latch_prime_param_id(param: &soundcraft_model::AutoParam) -> Option<String> {
+    use soundcraft_model::AutoParam;
+    match *param {
+        AutoParam::Volume => Some("volume".into()),
+        AutoParam::SendLevel(slot) => Some(format!("send_{}_level", char::from(b'a' + slot))),
+        AutoParam::SendPan(slot) => Some(format!("send_{}_pan", char::from(b'a' + slot))),
+        _ => None,
+    }
+}
+
+fn latched_control_value(track: &soundcraft_model::Track, param: &soundcraft_model::AutoParam) -> Option<f32> {
+    use soundcraft_model::AutoParam;
+    match *param {
+        AutoParam::Volume => Some(track.mixer.volume_db),
+        AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) => {
+            let send = track.mixer.sends.get(usize::from(slot))?.as_ref()?;
+            Some(if matches!(param, AutoParam::SendLevel(_)) { send.level_db } else { send.pan })
+        }
+        _ => None,
+    }
+}
+
+fn vca_ride_enabled(session: &soundcraft_model::Session, track: &soundcraft_model::Track) -> bool {
+    use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationLaneAccess::Read, AutomationMode, AutomationWriteType};
+    track.mixer.vca.is_some()
+        && session.edit.flag(&soundcraft_model::vca_ride_flag(track.id))
+        && matches!(track.mixer.automation_mode, AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch)
+        && !track.inactive
+        && !session.edit.flag(AUTOMATION_SUSPENDED)
+        && !session.edit.flag(AutomationWriteType::Volume.disarmed_flag())
+        && !automation_write_safe(&session.edit, track.id)
+        && automation_lane_enabled(&session.edit, Read, track.id, &AutoParam::Volume)
+        && automation_lane_enabled(&session.edit, Write, track.id, &AutoParam::Volume)
+}
+
+fn trim_lane(track: &soundcraft_model::Track, slot: Option<usize>) -> Option<&soundcraft_model::AutomationLane> {
+    slot.map_or_else(|| volume_trim_lane(track), |slot| soundcraft_model::send_trim_lane(track, slot))
+}
+
 impl SoundApp {
     pub fn is_playing(&self) -> bool {
         self.engine.transport.playing
+    }
+
+    pub(crate) fn cancel_scrub(&mut self) {
+        if matches!(self.gesture, Some(Gesture::Scrub { .. } | Gesture::TrimStart { audition: true, .. } | Gesture::TrimEnd { audition: true, .. })) {
+            self.gesture = None;
+            if let Some(player) = &self.player {
+                player.stop_scrub();
+            }
+        }
     }
 
     /// Why the last Record press did nothing, for a few seconds and while it still holds.
@@ -26,21 +105,34 @@ impl SoundApp {
 
     /// Current transport position (playhead while playing, else the edit insertion).
     pub fn position(&self) -> Samples {
-        if self.engine.transport.playing { self.engine.transport.position } else { self.engine.session().edit.selection.start }
+        if self.engine.transport.playing || self.waiting_for_midi_note {
+            self.engine.transport.position
+        } else {
+            self.engine.session().edit.selection.start
+        }
     }
 
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.cancel_scrub();
+        self.video.reset_presentation();
         if let Some(p) = &self.player {
-            p.update_session(self.engine.session_arc());
+            p.update_session(self.playback_session());
             p.play(from, end, looped);
         } else {
             self.sim = Some((from, end, looped));
         }
         // The loop as the audio engine takes it: a range too short to loop is played once.
         self.play_loop = looped.filter(|l| soundcraft_playback::loops(*l));
+        self.mark_play_started(from);
+    }
+
+    fn mark_play_started(&mut self, from: Samples) {
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
-        self.last_write_at = i64::MIN;
+        self.break_automation_write_span();
+        if self.live_automation_writes_allowed() && self.latch_punch_at.is_none_or(|punch| from >= punch) {
+            self.begin_primed_latch(from);
+        }
         // A fresh start resumes the playhead follow: clear a manual hold and
         // re-sync the follow tracker so the current view is not mistaken for
         // an outside move on the first frame.
@@ -50,26 +142,53 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        if self.is_playing() {
+            self.remember_resumable_latch();
+        }
+        self.video.finish_presentation_span(self.engine.transport.position);
+        self.waiting_for_midi_note = false;
+        let write_final_point = self.automation_recording_allowed();
+        let restore_playlist = self.engine.cancel_playlist_range_preview();
+        self.finish_mute_holds();
+        self.cancel_scrub();
         if let Some(p) = &self.player {
             // Half-speed is a separate command. Stop must not leave that rate for the next Play.
             p.set_speed(1.0);
             p.stop();
         }
-        if self.engine.transport.recording {
+        if restore_playlist {
+            self.refresh_playback_monitor();
+        }
+        let was_recording = self.engine.transport.recording;
+        if was_recording {
             self.finish_recording();
         }
         self.sim = None;
         self.play_loop = None;
         self.engine.transport.playing = false;
         self.engine.transport.recording = false;
+        if was_recording {
+            self.engine.apply_record_locks_after_stop(self.ui.release_input_on_disarm);
+        }
+        self.clear_latch_primes();
+        if write_final_point {
+            self.write_automation();
+        } else {
+            self.automation_write_end = None;
+            self.finish_automation_pass();
+        }
+        self.automation_write_end = None;
+        // A pass interrupted by Preview, Suspend, or record policy may bypass the usual writer exit.
+        self.coalesce_completed_trim();
         let stop_at = self.engine.transport.position;
+        let rehearsing = std::mem::take(&mut self.deck_rehearsal);
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
         let (follow_insertion, after_playback) = {
             let s = self.engine.session();
             (s.edit.insertion_follows_playback, s.edit.scrolling == "after_playback")
         };
-        if follow_insertion {
+        if follow_insertion && !rehearsing {
             let pos = self.engine.transport.position;
             self.engine.session_mut().edit.selection = Range::point(pos);
         }
@@ -91,7 +210,49 @@ impl SoundApp {
         self.edit_layout.follow_hold = false;
     }
 
-    fn start_recording(&mut self) {
+    pub(crate) fn retry_recording_allocation(&mut self, document: u64, tracks: &[TrackId], directory: &Path) -> bool {
+        if self.doc_epoch != document || self.engine.transport.recording {
+            self.ui.status = crate::localization::text("Start a new recording to recover its allocation.").into();
+            return true;
+        }
+        self.start_recording(Some(RecordingFallback { tracks, directory }))
+    }
+
+    fn play_with_record_lock(&mut self) {
+        if self.engine.transport.record_ready
+            && (soundcraft_engine::io::records_audio(&self.engine) || soundcraft_engine::io::records_midi(&self.engine))
+        {
+            self.start_recording(None);
+        } else {
+            self.play_from_selection();
+        }
+    }
+
+    fn toggle_recording(&mut self) {
+        let playing = self.is_playing();
+        if self.engine.transport.recording {
+            if playing {
+                // Punching out places the take while playback keeps running.
+                self.finish_recording();
+            } else {
+                self.stop_play();
+                self.engine.transport.record_ready = false;
+            }
+        } else if self.engine.transport.record_ready && !playing {
+            self.engine.transport.record_ready = false;
+        } else {
+            self.start_recording(None);
+        }
+    }
+
+    fn start_recording(&mut self, fallback: Option<RecordingFallback<'_>>) -> bool {
+        self.start_recording_in(fallback, None)
+    }
+
+    fn start_recording_in(&mut self, fallback: Option<RecordingFallback<'_>>, remote: Option<Range>) -> bool {
+        if fallback.is_none() && matches!(self.dialogs.open, Some(crate::dialogs::Dialog::RecoverRecording(_))) {
+            return false;
+        }
         let armed = self.engine.session().tracks.iter().any(|t| t.mixer.record_arm);
         if !armed {
             let why = if self.engine.session().tracks.is_empty() {
@@ -101,32 +262,49 @@ impl SoundApp {
             };
             self.ui.status = why.into();
             self.record_hint = Some((self.last_frame.unwrap_or_default(), why));
-            return;
+            return false;
         }
         // A pass records audio, MIDI or both: it needs one of them ready. The audio input is
         // only opened for audio tracks. An inactive track keeps its record button but takes no
         // part (`plan_takes` leaves it out too), so it must not make the pass an audio one.
-        let audio_tracks = self.engine.session().tracks.iter().any(|t| t.mixer.record_arm && !t.inactive && !t.kind.is_midi());
+        let audio_tracks = soundcraft_engine::io::records_audio(&self.engine);
         let midi_tracks = soundcraft_engine::io::records_midi(&self.engine);
         let midi_ready = midi_tracks && self.midi_connected();
+        let wait_for_note = remote.is_none() && !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
+        if wait_for_note {
+            if audio_tracks {
+                self.ui.status =
+                    crate::localization::text("Record on First MIDI Note requires only MIDI or instrument tracks to be record-enabled.").into();
+                return false;
+            }
+            if self.engine.session().edit.flag("midi.filter.notes") {
+                self.ui.status = crate::localization::text("Enable notes in the MIDI Input Filter before using Record on First MIDI Note.").into();
+                return false;
+            }
+        }
         if midi_tracks && self.midi_pass_pending() {
             self.ui.status = crate::localization::text(
                 "Cannot record: the audio engine has not finished the previous record pass yet (is the audio device running?)",
             )
             .into();
-            return;
+            return false;
         }
-        if audio_tracks {
+        if audio_tracks && super::audio::wants_audio_input(self.engine.session()) {
             self.ensure_input();
         }
         let takes = if audio_tracks {
             // An audio track is record-enabled: its audio has to be recordable. A pass that would
             // quietly record only the MIDI tracks is refused, with the reason.
-            match self.arm_recorder() {
+            match self.arm_recorder(fallback, remote.map(|range| range.len())) {
                 Ok(takes) => takes,
+                Err(TakePlanError::Unavailable(failures)) if remote.is_none() => {
+                    let directory = self.suggest_recording_fallback();
+                    self.dialogs.open_recording_recovery(self.doc_epoch, failures, directory);
+                    return false;
+                }
                 Err(err) => {
                     self.ui.status = crate::localized_format!("Cannot record: {err}", err = err);
-                    return;
+                    return false;
                 }
             }
         } else if midi_ready {
@@ -135,15 +313,34 @@ impl SoundApp {
         } else {
             self.ui.status =
                 crate::localization::text("Cannot record: no MIDI input device is connected (Setup > Playback Engine lists them)").into();
-            return;
+            return false;
         };
+        self.begin_recording(takes, wait_for_note, remote);
+        true
+    }
+
+    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool, remote: Option<Range>) {
         self.lost_shown = 0;
-        self.begin_midi_take();
-        if let Some(p) = &self.player {
+        self.begin_midi_take(wait_for_note);
+        if !wait_for_note && let Some(p) = &self.player {
             p.set_recording(true);
         }
         let already_playing = self.is_playing();
+        self.engine.transport.record_ready = false;
         self.engine.transport.recording = true;
+        if self.engine.cancel_playlist_range_preview() && already_playing {
+            self.refresh_playback_monitor();
+        }
+        if !self.automation_recording_allowed() {
+            self.reset_record_automation_span();
+        }
+        if let Some(range) = remote {
+            self.record_start = range.start;
+            self.punch = Some(range);
+            self.start_record_transport(range.start, Some(range.end), None, false);
+            self.plan_recording(takes, None);
+            return;
+        }
         if already_playing {
             // Punch in on the fly at the current playhead.
             self.record_start = self.position();
@@ -158,25 +355,41 @@ impl SoundApp {
         if e.loop_record && !sel.is_empty() && soundcraft_playback::loops(sel) {
             self.record_start = sel.start;
             self.punch = None;
-            self.start_play(sel.start, None, Some(sel));
+            self.start_record_transport(sel.start, None, Some(sel), wait_for_note);
             self.plan_recording(takes, Some(sel.len()));
         } else {
             // Record into the selection when there is one (punch), with pre/post-roll if enabled;
             // the take is trimmed back to the punch range afterwards.
             let (pre, post) = if e.pre_post_roll { (e.pre_roll, e.post_roll) } else { (0, 0) };
-            let from = (sel.start - pre).max(0);
+            let from = if wait_for_note { sel.start } else { (sel.start - pre).max(0) };
             self.record_start = from;
             self.punch = (!sel.is_empty()).then_some(sel);
             let end = (!sel.is_empty()).then_some(sel.end + post);
-            self.start_play(from, end, None);
+            self.start_record_transport(from, end, None, wait_for_note);
             self.plan_recording(takes, None);
+        }
+    }
+
+    fn start_record_transport(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>, wait_for_note: bool) {
+        if wait_for_note {
+            self.cancel_scrub();
+            if let (Some(player), Some(inputs)) = (&self.player, &self.midi_inputs) {
+                player.update_session(self.playback_session());
+                player.record_on_first_midi_note(inputs.feed(), from, end, looped);
+            }
+            self.waiting_for_midi_note = true;
+            self.play_loop = looped.filter(|l| soundcraft_playback::loops(*l));
+            self.engine.transport.position = from;
+            self.ui.status = crate::localization::text("Waiting for the first MIDI note").into();
+        } else {
+            self.start_play(from, end, looped);
         }
     }
 
     /// Remember where the armed `takes` go (split into passes of `pass` when loop recording) and
     /// autosave that plan with the session.
     fn plan_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, pass: Option<Samples>) {
-        let rate = self.recorder.as_ref().map_or(0, |r| r.sample_rate);
+        let rate = self.routed_recorder.as_ref().or(self.recorder.as_ref()).map_or(0, |r| r.sample_rate);
         self.take_plan = Some(soundcraft_engine::io::Recording { start: self.record_start, pass, punch: self.punch, rate, takes });
         if let Some(root) = self.autosave_dir.clone() {
             self.queue_autosave(root);
@@ -185,7 +398,12 @@ impl SoundApp {
 
     /// Arm the input for the record-enabled tracks; a session never saved records into its
     /// autosave folder. Returns the takes it records.
-    fn arm_recorder(&mut self) -> Result<Vec<soundcraft_engine::io::Take>, String> {
+    fn arm_recorder(
+        &mut self,
+        fallback: Option<RecordingFallback<'_>>,
+        bounded: Option<Samples>,
+    ) -> Result<Vec<soundcraft_engine::io::Take>, TakePlanError> {
+        let error = soundcraft_engine::EngineError::Io;
         let name = soundcraft_engine::io::sanitize_name(&self.engine.session().name);
         // Without a settings folder the takes go under the temporary folder, in a folder of this
         // run's own that nobody else could have made first.
@@ -193,32 +411,82 @@ impl SoundApp {
             Some(d) => d.join(name),
             // A saved session records beside its file: `plan_takes` never uses this folder.
             None if self.engine.path.is_some() => std::path::PathBuf::new(),
-            None => self.fallback_take_dir()?,
+            None => self.fallback_take_dir().map_err(error)?,
         };
-        let Some(r) = &mut self.recorder else { return Err(crate::localization::text("no audio input device").into()) };
-        let plan = soundcraft_engine::io::plan_takes(&self.engine, &unsaved_dir, r.channels);
-        if plan.is_empty() {
-            return Err(crate::localization::text("no audio track is record-enabled").into());
-        }
-        // The takes are unsaved work: on Unix the folder they go into is owner-only, like the
-        // autosaves, before the recorder makes anything in it (other systems get the folder's
-        // inherited access: no ACLs are set, so the temporary folder's own per-user access applies).
-        if self.engine.path.is_none() {
-            for dir in plan.iter().filter_map(|(_, _, path)| path.parent()) {
-                soundcraft_engine::autosave::create_folder(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-            }
+        let input_channels = self.recorder.as_ref().map_or(0, |recorder| recorder.channels);
+        let plan = soundcraft_engine::io::plan_takes_with_fallback(&self.engine, &unsaved_dir, input_channels, fallback)?;
+        let split_mono = soundcraft_model::recording::split_mono(self.engine.session());
+        if plan.takes.is_empty() {
+            return Err(error(crate::localization::text("no audio track is record-enabled").into()).into());
         }
         let takes = plan
+            .takes
             .iter()
-            .map(|(track, inputs, path)| soundcraft_engine::io::Take { track: *track, path: path.clone(), channels: inputs.len() })
+            .map(|(track, inputs, path)| soundcraft_engine::io::Take {
+                track: *track,
+                path: path.clone(),
+                channels: inputs.len(),
+                split_mono: split_mono && inputs.len() > 1,
+            })
             .collect();
+        let session = self.engine.session();
+        let rate = session.sample_rate.hz();
+        if !plan.bus_inputs.is_empty() {
+            use soundcraft_playback::record::RoutedInput;
+            let player = self.player.as_ref().ok_or_else(|| error(crate::localization::text("no audio output engine").into()))?;
+            let mut inputs = Vec::new();
+            let mut offsets = Vec::with_capacity(plan.takes.len());
+            for (track, indices, _) in &plan.takes {
+                let start = inputs.len();
+                if let Some(&bus) = plan.bus_inputs.get(track) {
+                    inputs.extend((0..indices.len()).map(|channel| RoutedInput::Bus(bus, channel)));
+                } else {
+                    if self.recorder.is_none() && session.track(*track).is_some_and(|track| track.mixer.input != soundcraft_model::Route::None) {
+                        return Err(error(crate::localization::text("no audio input device").into()).into());
+                    }
+                    inputs.extend(indices.iter().copied().map(RoutedInput::Device));
+                }
+                offsets.push(start..inputs.len());
+            }
+            plan.prepare_default_folder(self.engine.path.is_none())?;
+            let mut destinations = plan.takes;
+            for ((_, indices, _), offset) in destinations.iter_mut().zip(offsets) {
+                *indices = offset.collect();
+            }
+            let files = soundcraft_playback::record::TakeFiles {
+                samples: soundcraft_engine::io::take_file_samples(rate, rate),
+                part: soundcraft_engine::io::take_part,
+            };
+            let mut recorder = player.routed_recorder(rate, inputs);
+            if let Err(problem) = arm_capture(&mut recorder, destinations, files, split_mono, rate, bounded) {
+                player.clear_routed_recorder();
+                return Err(error(problem).into());
+            }
+            self.routed_recorder = Some(recorder);
+            return Ok(takes);
+        }
+        let Some(r) = &mut self.recorder else { return Err(error(crate::localization::text("no audio input device").into()).into()) };
+        plan.prepare_default_folder(self.engine.path.is_none())?;
         // Each take file holds no more than the session can read back; a longer take goes on in the next.
         let files = soundcraft_playback::record::TakeFiles {
-            samples: soundcraft_engine::io::take_file_samples(r.sample_rate, self.engine.session().sample_rate.hz()),
+            samples: soundcraft_engine::io::take_file_samples(r.sample_rate, rate),
             part: soundcraft_engine::io::take_part,
         };
-        r.arm(plan, files)?;
+        arm_capture(r, plan.takes, files, split_mono, rate, bounded).map_err(error)?;
         Ok(takes)
+    }
+
+    fn suggest_recording_fallback(&mut self) -> Option<PathBuf> {
+        if let Some(document) = self.engine.path.as_deref() {
+            let parent = Path::new(document).parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            for folder in [parent.join("Audio Files"), parent.to_path_buf()] {
+                if let Ok(folder) = soundcraft_engine::io::existing_recording_folder(&folder) {
+                    return Some(folder);
+                }
+            }
+        }
+        let folder = self.fallback_take_dir().ok()?;
+        soundcraft_engine::io::existing_recording_folder(&folder).ok()
     }
 
     /// The folder for the takes of a session never saved when there is no autosave folder, made on
@@ -237,6 +505,10 @@ impl SoundApp {
     /// Ends recording, clears the punch state and places the recorded takes
     /// (from the recorder or the take plan when the recorder is already gone).
     fn finish_recording(&mut self) {
+        if !self.automation_recording_allowed() {
+            self.reset_record_automation_span();
+            self.clamp_latch_punch_to_playhead(self.engine.transport.position);
+        }
         self.engine.transport.recording = false;
         let midi_pass = self.end_midi_pass();
         if let Some(p) = &self.player {
@@ -254,16 +526,22 @@ impl SoundApp {
         self.autosaved_rev = 0;
         // The recorder can already be gone (tests run headless): the plan still names the takes,
         // so place what it holds; with neither, there is nothing to place.
-        let (takes, problem) = match (&mut self.recorder, &plan) {
+        let mut routed_recorder = self.routed_recorder.take();
+        if routed_recorder.is_some()
+            && let Some(player) = &self.player
+        {
+            player.clear_routed_recorder();
+        }
+        let (takes, problem) = match (routed_recorder.as_mut().or(self.recorder.as_mut()), &plan) {
             (Some(r), _) => r.finish(),
-            (None, Some(plan)) => (plan.takes.iter().map(|t| (t.track, t.path.clone())).collect(), None),
+            (None, Some(plan)) => (plan.takes.iter().flat_map(|t| t.paths(1).into_iter().map(move |path| (t.track, path))).collect(), None),
             (None, None) => (Vec::new(), None),
         };
         let midi_confirmed = self.await_midi_capture(midi_pass);
         // Where the pass ended: the audio engine's own position is the freshest.
         let engine_at = self.player.as_ref().map(|p| p.position());
         let stopped_at = super::midi::pass_stop(engine_at, self.engine.transport.position);
-        let tracks = takes.len().max(1);
+        let tracks = takes.iter().map(|(track, _)| *track).collect::<std::collections::HashSet<_>>().len().max(1);
         let plan = plan.unwrap_or_else(|| soundcraft_engine::io::Recording {
             start: self.record_start,
             pass: None,
@@ -271,7 +549,9 @@ impl SoundApp {
             rate: 0,
             takes: Vec::new(),
         });
+        let before = self.engine.messages.last().cloned();
         let ids = soundcraft_engine::io::place_recording(&mut self.engine, &plan, takes);
+        let take_problem = self.engine.messages.last().filter(|message| Some(*message) != before.as_ref()).cloned();
         // The audio engine may have confirmed the pass while the audio takes were finished: the
         // stop position and what the user is told go by one answer.
         let midi_confirmed = midi_confirmed || self.midi_pass_stopped_at(midi_pass).is_some();
@@ -287,7 +567,7 @@ impl SoundApp {
         // keys still down are held to the end of the loop (the take is reported as incomplete).
         let (midi_range, midi_kind) =
             super::midi::midi_take_span(midi_loop, plan.punch, self.record_start, stopped_at, self.midi_pass_stopped_at(midi_pass));
-        let (midi_clips, midi_problem) = self.finish_midi_take(midi_range, !ids.is_empty(), midi_confirmed, midi_kind);
+        let (midi_clips, midi_problem) = self.finish_midi_take(midi_range, !ids.is_empty(), midi_confirmed, midi_kind.with_linear_stop(stopped_at));
         self.ui.status = if plan.pass.is_some() && midi_clips == 0 {
             crate::localized_format!("Loop-recorded {} take(s)", ids.len() / tracks)
         } else if ids.is_empty() && midi_clips == 0 {
@@ -299,109 +579,1465 @@ impl SoundApp {
         if let Some(p) = midi_problem {
             self.ui.status = format!("{} ({p})", self.ui.status);
         }
-        if let Some(p) = problem {
+        if let Some(p) = problem.or(take_problem) {
             log::warn!("recording: {p}");
             self.ui.status = format!("{} ({p})", self.ui.status);
         }
     }
 
+    pub(crate) fn volume_preview_controls(&self) -> Option<usize> {
+        self.volume_preview.as_ref().map(|preview| preview.proposals.len())
+    }
+
+    pub(crate) fn preview_auditions_stored(&self) -> bool {
+        self.volume_preview.as_ref().is_some_and(|preview| preview.audition_stored)
+    }
+
+    pub(crate) fn automation_preview_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        match params.get("action").and_then(serde_json::Value::as_str) {
+            None | Some("status") => {}
+            Some("begin") if self.volume_preview.is_none() => {
+                if !self.held_mutes.is_empty() {
+                    return Err("Release the held Mute before starting Preview.".into());
+                }
+                self.clear_automation_pass();
+                self.volume_preview = Some(Default::default());
+            }
+            Some("begin") => {}
+            Some(action @ ("audition_stored" | "audition_proposed")) => {
+                let preview = self.volume_preview.as_mut().ok_or("Fader preview is inactive.")?;
+                preview.audition_stored = action == "audition_stored";
+                self.refresh_playback_monitor();
+            }
+            Some("cancel") => {
+                self.volume_preview = None;
+                self.refresh_playback_monitor();
+            }
+            Some("commit") => {
+                let proposals = self
+                    .volume_preview
+                    .as_ref()
+                    .map(|preview| &preview.proposals)
+                    .filter(|proposals| !proposals.is_empty())
+                    .ok_or("Move a fader in Preview first.")?;
+                let values: Vec<_> = proposals.iter().map(|(track, db)| json!({"track": track.0, "db": db})).collect();
+                let mut range = self.engine.session().edit.selection;
+                if range.is_empty() {
+                    let at = self.position().clamp(0, soundcraft_engine::cmd::MAX_POSITION - 1);
+                    range = Range::new(at, at + 1);
+                }
+                self.engine
+                    .execute("automation.commit_volume_preview", &json!({"values": values, "start": range.start, "end": range.end}))
+                    .map_err(|error| error.to_string())?;
+                self.volume_preview = None;
+                self.refresh_playback_monitor();
+            }
+            _ => return Err("Choose begin, audition_stored, audition_proposed, cancel, commit, or status.".into()),
+        }
+        let audition = self.volume_preview.as_ref().map(|preview| if preview.audition_stored { "stored" } else { "proposed" });
+        Ok(json!({"active": self.volume_preview.is_some(), "controls": self.volume_preview_controls().unwrap_or_default(), "audition": audition}))
+    }
+
+    /// The strip, Edit and Output faders share the same preview and normal drag path.
+    pub(crate) fn move_track_fader(&mut self, track: TrackId, db: f32, dragging: bool) {
+        self.move_track_fader_impl(track, db, dragging, false);
+    }
+
+    pub(crate) fn drag_track_fader(&mut self, track: TrackId, db: f32, ignore_groups: bool) {
+        self.move_track_fader_impl(track, db, true, ignore_groups);
+    }
+
+    fn move_track_fader_impl(&mut self, track: TrackId, db: f32, dragging: bool, ignore_groups: bool) {
+        if dragging && self.latch_pointer_released(track) {
+            return;
+        }
+        let args = json!({"track": track.0, "db": db, "ignore_groups": ignore_groups});
+        if self.volume_preview.is_some() {
+            if let Err(error) = self.preview_volume_command(&args) {
+                self.ui.status = crate::localization::error_text(&error);
+            }
+        } else if self.engine.session().track(track).is_some_and(volume_trim_fader) {
+            self.move_trim_fader(track, None, db, dragging);
+        } else {
+            let session = self.engine.session();
+            let ride = (dragging || self.vca_rides.contains_key(&track))
+                && self.is_playing()
+                && self.live_automation_writes_allowed()
+                && session
+                    .track(track)
+                    .is_some_and(|member| vca_ride_enabled(session, member) && soundcraft_mix::VcaMemberLevel::new(session, member).is_some());
+            let start_db = session.track(track).map_or(db, |track| track.mixer.volume_db);
+            if dragging {
+                self.remember_latched_curve(track, "volume");
+                self.gesture = Some(Gesture::Fader { track, start_db });
+            }
+            if ride {
+                self.vca_rides.entry(track).or_insert(crate::VcaRide { db, previous_fader: start_db }).db = db;
+                self.refresh_playback_monitor();
+            } else {
+                let _ = self.engine.execute_merged("mix.volume", &args, &format!("fader:{}", track.0));
+            }
+            if dragging {
+                self.remember_stopped_latch_gesture();
+            }
+        }
+    }
+
+    pub(crate) fn move_send_fader(&mut self, track: TrackId, slot: usize, db: f32, dragging: bool) {
+        if dragging && self.latch_pointer_released(track) {
+            return;
+        }
+        if self.send_fader_uses_trim(track) {
+            self.move_trim_fader(track, Some(slot), db, dragging);
+        } else {
+            if dragging {
+                self.remember_latched_curve(track, &format!("send_{}_level", (b'a' + slot as u8) as char));
+                self.gesture = Some(Gesture::SendFader { track, slot });
+            }
+            let args = json!({"track": track, "slot": slot, "db": db});
+            if dragging {
+                let _ = self.engine.execute_merged("mix.send_level", &args, &format!("send:{}:{slot}", track.0));
+                self.remember_stopped_latch_gesture();
+            } else {
+                let _ = self.run("mix.send_level", args);
+            }
+        }
+    }
+
+    pub(crate) fn send_fader_uses_trim(&self, track: TrackId) -> bool {
+        self.ui.include_sends_in_trim && self.engine.session().track(track).is_some_and(volume_trim_fader)
+    }
+
+    pub(crate) fn displayed_send_level(&self, track: TrackId, slot: usize, base: f32) -> f32 {
+        let Some(track) = self.engine.session().track(track).filter(|track| self.ui.include_sends_in_trim && volume_trim_fader(track)) else {
+            return base;
+        };
+        self.displayed_trim(track, Some(slot))
+    }
+
+    fn displayed_trim(&self, track: &soundcraft_model::Track, slot: Option<usize>) -> f32 {
+        if let Some(trim) = self.trim_fader.as_ref().filter(|trim| trim.track == track.id && trim.slot == slot) {
+            return trim.db;
+        }
+        trim_lane(track, slot).map_or(0.0, |lane| lane.value_at(self.position(), 0.0))
+    }
+
+    fn trim_fader_writes(&self, session: &soundcraft_model::Session, track: &soundcraft_model::Track, slot: Option<usize>) -> bool {
+        match slot {
+            None => volume_trim_writes(&session.edit, track),
+            Some(slot) => self.ui.include_sends_in_trim && soundcraft_model::send_trim_writes(session, track, slot),
+        }
+    }
+
+    fn move_trim_fader(&mut self, track: TrackId, slot: Option<usize>, db: f32, dragging: bool) {
+        let session = self.engine.session();
+        if !self.is_playing()
+            || !self.live_automation_writes_allowed()
+            || !session.track(track).is_some_and(|track| self.trim_fader_writes(session, track, slot))
+        {
+            self.ui.status = crate::localization::text("Play an active Trim track with writing enabled for this fader.").into();
+            return;
+        }
+        let at = self.engine.transport.position;
+        let db = db.clamp(-144.0, 12.0);
+        if self.trim_fader.as_ref().is_some_and(|trim| trim.track != track || trim.slot != slot || at < trim.last_at) {
+            self.write_trim_automation(at, true, false);
+        }
+        if dragging && self.trim_fader.as_ref().is_some_and(|trim| (trim.db - db).abs() <= f32::EPSILON) {
+            return;
+        }
+        let (mut trim, from) = self.trim_fader.take().map_or_else(
+            || {
+                let previous = self.engine.session().track(track).and_then(|track| trim_lane(track, slot)).cloned();
+                (crate::TrimFader { track, slot, previous, last_at: at, db }, None)
+            },
+            |trim| {
+                let from = trim.last_at;
+                (trim, Some(from))
+            },
+        );
+        trim.db = db;
+        self.write_trim_sample(&mut trim, at, from, db);
+        self.trim_fader = Some(trim);
+        if dragging {
+            self.gesture = Some(match slot {
+                Some(slot) => Gesture::SendFader { track, slot },
+                None => Gesture::Fader { track, start_db: db },
+            });
+            self.refresh_playback_monitor();
+        } else {
+            self.write_trim_automation(at, true, false);
+        }
+    }
+
+    fn write_trim_sample(&mut self, trim: &mut crate::TrimFader, at: Samples, from: Option<Samples>, db: f32) {
+        let restore_db = trim.previous.as_ref().map_or(0.0, |lane| lane.value_at(at.saturating_add(1), 0.0));
+        let mut args = json!({"track": trim.track.0, "at": at, "db": db, "restore_db": restore_db});
+        if let Some(from) = from {
+            args["from"] = from.into();
+        }
+        if let Some(slot) = trim.slot {
+            args["slot"] = slot.into();
+        }
+        if self.engine.execute_merged("automation.write_volume_trim_point", &args, AUTOMATION_PASS).is_ok() {
+            trim.last_at = at;
+            self.trim_pass_tracks.insert(trim.track);
+            let id = trim.slot.map_or_else(|| VOLUME_TRIM_PARAM_ID.into(), soundcraft_model::send_trim_param_id);
+            self.record_written_span(trim.track, id, from, at);
+        }
+    }
+
+    fn write_trim_automation(&mut self, at: Samples, playing: bool, held: bool) {
+        let Some(mut trim) = self.trim_fader.take() else { return };
+        let session = self.engine.session();
+        let Some(track) = session.track(trim.track).filter(|track| self.trim_fader_writes(session, track, trim.slot)) else {
+            self.refresh_playback_monitor();
+            return;
+        };
+        let db = trim.db;
+        if at < trim.last_at {
+            // A loop starts a fresh writing span, with its own underlying curve and anchors.
+            if playing && held {
+                trim.previous = trim_lane(track, trim.slot).cloned();
+                self.write_trim_sample(&mut trim, at, None, db);
+            } else {
+                self.refresh_playback_monitor();
+                return;
+            }
+        } else if at > trim.last_at && (!playing || !held || automation_step_due(at, trim.last_at, session.sample_rate.samples(0.02))) {
+            let from = trim.last_at;
+            self.write_trim_sample(&mut trim, at, Some(from), db);
+        }
+        if playing && held {
+            self.trim_fader = Some(trim);
+        } else {
+            if playing && at < soundcraft_time::MAX_POSITION {
+                let duration = self.engine.session().sample_rate.samples(f64::from(self.ui.automation_match_ms) / 1000.0).max(1);
+                let end = at.saturating_add(duration).min(soundcraft_time::MAX_POSITION);
+                let destination = trim.previous.as_ref().map_or(0.0, |lane| lane.value_at(end, 0.0));
+                self.write_trim_sample(&mut trim, end, Some(at), destination);
+            }
+            self.refresh_playback_monitor();
+        }
+    }
+
+    pub(crate) fn preview_volume_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let tracks = soundcraft_engine::cmd::tracks_required(&self.engine, "mix.volume", params).map_err(|error| error.to_string())?;
+        let absolute = params.get("db").and_then(serde_json::Value::as_f64);
+        let delta = params.get("delta_db").and_then(serde_json::Value::as_f64);
+        if absolute.or(delta).is_none() {
+            return Err("Provide a fader value or a relative change.".into());
+        }
+        let mut volumes = Vec::new();
+        let mut clamped = false;
+        for id in tracks {
+            let track = self.engine.session().track(id).ok_or("No track.")?;
+            if track.inactive || matches!(track.kind, soundcraft_model::TrackKind::Video | soundcraft_model::TrackKind::Folder) {
+                return Err("Preview requires an active fader.".into());
+            }
+            let value = absolute.unwrap_or_else(|| f64::from(self.displayed_volume(track)) + delta.unwrap_or_default());
+            let db = value.clamp(-144.0, 12.0) as f32;
+            clamped |= !(-144.0..=12.0).contains(&value);
+            volumes.push((id, db));
+        }
+        let preview = self.volume_preview.as_mut().ok_or("Fader preview is inactive.")?;
+        preview.proposals.extend(volumes.iter().copied());
+        self.refresh_playback_monitor();
+        let reported: Vec<_> = volumes.iter().map(|(id, db)| json!({"track": id.0, "db": db})).collect();
+        Ok(json!({"tracks": reported.len(), "volumes": reported, "clamped": clamped}))
+    }
+
+    pub(crate) fn vca_ride_fader(&self, track: &soundcraft_model::Track) -> bool {
+        self.is_playing() && vca_ride_enabled(self.engine.session(), track)
+    }
+
+    /// Position of the volume control, including a relative offset while the track is in Trim.
+    pub(crate) fn displayed_volume(&self, track: &soundcraft_model::Track) -> f32 {
+        let value = track.mixer.volume_db;
+        let edit = &self.engine.session().edit;
+        let safe = automation_write_safe(edit, track.id);
+        if let Some(preview) = &self.volume_preview {
+            if !preview.audition_stored
+                && let Some(db) = preview.proposals.get(&track.id)
+            {
+                return *db;
+            }
+            if automation_volume_reads(edit, track)
+                && let Some(lane) = track.lane(&soundcraft_model::AutoParam::Volume)
+            {
+                return lane.value_at(self.position(), value);
+            }
+        }
+        if volume_trim_fader(track) && self.volume_preview.is_none() {
+            return self.displayed_trim(track, None);
+        }
+        if self.vca_ride_fader(track) {
+            if let Some(ride) = self.vca_rides.get(&track.id) {
+                return ride.db;
+            }
+            if let Some(levels) = soundcraft_mix::VcaMemberLevel::new(self.engine.session(), track) {
+                return levels.effective_at(self.position()).clamp(-144.0, 12.0);
+            }
+        }
+        let touching = self.pointer_down && matches!(self.gesture, Some(Gesture::Fader { track: id, .. }) if id == track.id);
+        let touch_is_reading = !touching
+            && (volume_uses_touch(track.mixer.automation_mode)
+                || (track.mixer.automation_mode == soundcraft_model::AutomationMode::Latch && !self.touched.contains(&track.id)));
+        if self.is_playing()
+            && (safe || touch_is_reading)
+            && automation_volume_reads(edit, track)
+            && let Some(lane) = track.lane(&soundcraft_model::AutoParam::Volume)
+        {
+            return lane.value_at(self.engine.transport.position, value);
+        }
+        value
+    }
+
+    /// Change an insert control and let the engine decide if the gesture writes automation.
+    pub(crate) fn move_insert_parameter(&mut self, track: TrackId, slot: usize, param: &'static str, value: f32, continuing_drag: bool) {
+        let mut args = json!({"track": track.0, "slot": slot, "param": param, "value": value, "gesture": self.live_automation_writes_allowed()});
+        let from = self
+            .plugin_param_drag
+            .as_ref()
+            .filter(|drag| continuing_drag && drag.track == track && drag.slot == slot && drag.param == param)
+            .map(|drag| drag.at);
+        if let Some(from) = from {
+            args["from"] = from.into();
+        }
+        let key = format!("param:{}:{slot}:{param}", track.0);
+        let at = self.engine.execute_merged("mix.insert_param", &args, &key).ok().and_then(|result| result["automation_at"].as_i64());
+        self.plugin_param_drag = at.filter(|_| continuing_drag).map(|at| crate::PluginParamDrag { track, slot, param, at });
+        if let Some(at) = at {
+            self.record_written_span(track, format!("plugin:{}:{param}", (b'a' + slot as u8) as char), from, at);
+            if self.engine.session().track(track).is_some_and(|t| t.mixer.automation_mode == soundcraft_model::AutomationMode::Write) {
+                self.wrote_tracks.insert(track);
+            }
+        }
+    }
+
+    pub(crate) fn latch_prime_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        use soundcraft_model::AutoParam;
+        match params.get("action").and_then(serde_json::Value::as_str) {
+            Some("clear") => self.clear_latch_primes(),
+            Some("resume_last") => self.prepare_saved_latch()?,
+            Some("set_punch") | Some("clear_punch") if self.is_playing() => {
+                return Err("Stop playback before changing the Latch punch point.".into());
+            }
+            Some("set_punch") => {
+                if !self.ui.allow_latch_prime_in_stop {
+                    return Err("Enable Allow Latch Prime in Stop to set a punch point.".into());
+                }
+                let at = soundcraft_engine::cmd::position_param(&self.engine, "automation.latch_prime", params, "at")
+                    .map_err(|error| error.to_string())?
+                    .unwrap_or(self.engine.session().edit.selection.start);
+                self.latch_punch_at = Some(at.max(0));
+            }
+            Some("clear_punch") => self.latch_punch_at = None,
+            Some("prime") => {
+                let track = soundcraft_engine::cmd::track_param(&self.engine, "automation.latch_prime", params, "track")
+                    .map_err(|error| error.to_string())?
+                    .ok_or_else(|| "A track is required to prime a control.".to_string())?;
+                let param = params
+                    .get("param")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(AutoParam::parse)
+                    .ok_or_else(|| "Specify volume, a send level, or a send pan.".to_string())?;
+                if self.is_playing() || !self.ui.allow_latch_prime_in_stop {
+                    return Err("Enable Allow Latch Prime in Stop and stop playback to prime a control.".into());
+                }
+                if self.latch_prime_value(track, &param).is_none() {
+                    return Err("The control must be enabled for writing on an active Latch track.".into());
+                }
+                self.latch_primes.insert((track.0, param));
+            }
+            None | Some("list") => {}
+            Some(_) => return Err("Choose prime, list, clear, set_punch, clear_punch, or resume_last.".into()),
+        }
+        let primed: Vec<_> = self
+            .latch_primes
+            .iter()
+            .filter_map(|(track, param)| {
+                latch_prime_param_id(param).map(|param| {
+                    json!({
+                        "track": track, "param": param,
+                    })
+                })
+            })
+            .collect();
+        Ok(json!({"primed": primed, "punch_at": self.latch_punch_at}))
+    }
+
+    /// A moved control can prepare its Latch state while stopped without writing automation.
+    pub(crate) fn remember_stopped_latch_gesture(&mut self) {
+        use soundcraft_model::AutoParam;
+        if self.is_playing() || !self.ui.allow_latch_prime_in_stop {
+            return;
+        }
+        let (track, param) = match self.gesture {
+            Some(Gesture::Fader { track, .. }) => (track, AutoParam::Volume),
+            Some(Gesture::SendFader { track, slot }) => (track, AutoParam::SendLevel(slot as u8)),
+            Some(Gesture::SendPan { track, slot }) => (track, AutoParam::SendPan(slot as u8)),
+            _ => return,
+        };
+        if self.latch_prime_value(track, &param).is_some() {
+            self.latch_primes.insert((track.0, param));
+        }
+    }
+
+    fn latch_prime_value(&self, track: TrackId, param: &soundcraft_model::AutoParam) -> Option<f32> {
+        use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode as M, AutomationWriteType as W, Route, send_pan_width_compatible};
+        let session = self.engine.session();
+        let tr = session.track(track)?;
+        if tr.inactive
+            || automation_write_safe(&session.edit, track)
+            || !matches!(tr.mixer.automation_mode, M::Latch | M::TouchLatch)
+            || session.edit.flag(AUTOMATION_SUSPENDED)
+        {
+            return None;
+        }
+        let (kind, value) = match *param {
+            AutoParam::Volume if tr.mixer.automation_mode == M::Latch => (W::Volume, tr.mixer.volume_db),
+            AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) => {
+                let slot = usize::from(slot);
+                if session.edit.flag(&soundcraft_model::inactive_send_flag(track, slot)) {
+                    return None;
+                }
+                let send = tr.mixer.sends.get(slot)?.as_ref()?;
+                let Route::Bus(bus) = send.target else { return None };
+                let format = session.bus(bus)?.format;
+                if matches!(param, AutoParam::SendPan(_)) {
+                    if !send_pan_width_compatible(tr, format) {
+                        return None;
+                    }
+                    (W::SendPan, send.pan)
+                } else {
+                    (W::SendLevel, send.level_db)
+                }
+            }
+            _ => return None,
+        };
+        (!session.edit.flag(kind.disarmed_flag()) && automation_lane_enabled(&session.edit, Write, track, param)).then_some(value)
+    }
+
+    pub(crate) fn latch_pointer_released(&self, track: TrackId) -> bool {
+        self.pointer_down && self.released_latch_pointer == Some(track)
+    }
+
+    pub(crate) fn remember_latched_send_pan(&mut self, track: TrackId, slot: usize) {
+        self.remember_latched_curve(track, &format!("send_{}_pan", (b'a' + slot as u8) as char));
+    }
+
+    fn control_is_latched(&self, track: &soundcraft_model::Track, param: &soundcraft_model::AutoParam) -> bool {
+        use soundcraft_model::{AutoParam, AutomationMode};
+        match *param {
+            AutoParam::Volume => track.mixer.automation_mode == AutomationMode::Latch && self.touched.contains(&track.id),
+            AutoParam::SendLevel(slot) => self.touched_sends.contains(&(track.id, usize::from(slot))),
+            AutoParam::SendPan(slot) => self.touched_send_pans.contains_key(&(track.id, usize::from(slot))),
+            _ => false,
+        }
+    }
+
+    fn remember_latched_curve(&mut self, track: TrackId, param: &str) {
+        use soundcraft_model::{AutoParam, AutomationMode};
+        if !self.is_playing() || !self.live_automation_writes_allowed() {
+            return;
+        }
+        let session = self.engine.session();
+        let Some(track) = session.track(track) else { return };
+        if track.inactive || automation_write_safe(&session.edit, track.id) {
+            return;
+        }
+        let Some(parameter) = AutoParam::parse(param) else { return };
+        let latches = track.mixer.automation_mode == AutomationMode::Latch
+            || (track.mixer.automation_mode == AutomationMode::TouchLatch && parameter != AutoParam::Volume);
+        if !latches {
+            return;
+        }
+        let key = (track.id, param.to_owned());
+        if self.latched_curves.contains_key(&key) {
+            return;
+        }
+        let Some(default) = latched_control_value(track, &parameter) else { return };
+        let previous = track.lane(&parameter).filter(|lane| !lane.points.is_empty()).cloned();
+        self.latched_curves.insert(key, crate::LatchedAutomation { previous, default, first_at: None, last_at: None });
+    }
+
+    pub(crate) fn can_release_latch(&self, track: TrackId) -> bool {
+        self.is_playing() && self.latched_curves.iter().any(|((id, _), latch)| *id == track && latch.last_at.is_some())
+    }
+
+    pub(crate) fn release_latched_automation(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode};
+        let session = self.engine.session();
+        if !self.is_playing() || session.edit.flag(AUTOMATION_SUSPENDED) || !self.live_automation_writes_allowed() {
+            return Err("Play with automation enabled to release latched controls.".into());
+        }
+        let tracks =
+            soundcraft_engine::cmd::tracks_required(&self.engine, "automation.release_latched", params).map_err(|error| error.to_string())?;
+        let at = self.engine.transport.position;
+        let duration = session.sample_rate.samples(f64::from(self.ui.automation_match_ms) / 1000.0).max(1);
+        let end = at.saturating_add(duration).min(soundcraft_time::MAX_POSITION);
+        let writes: Vec<_> = self
+            .latched_curves
+            .iter()
+            .filter_map(|((track, id), latch)| {
+                let last = latch.last_at?;
+                let target = session.track(*track)?;
+                if !tracks.contains(track)
+                    || target.inactive
+                    || automation_write_safe(&session.edit, *track)
+                    || !matches!(target.mixer.automation_mode, AutomationMode::Latch | AutomationMode::TouchLatch)
+                {
+                    return None;
+                }
+                let param = AutoParam::parse(id)?;
+                if !self.control_is_latched(target, &param) {
+                    return None;
+                }
+                let current = latched_control_value(target, &param)?;
+                let destination = latch.previous.as_ref().map_or(latch.default, |lane| lane.value_at(end, latch.default));
+                Some((*track, id.clone(), (last <= at).then_some(last), current, destination))
+            })
+            .collect();
+        if writes.is_empty() {
+            return Err("The selected tracks have no latched controls to release.".into());
+        }
+        let released: std::collections::BTreeSet<_> = writes.iter().map(|(track, ..)| *track).collect();
+        for (track, param, from, current, destination) in &writes {
+            if param == "volume"
+                && let Some(ride) = self.vca_rides.remove(track)
+            {
+                self.write_vca_member_level(*track, at, *from, ride.db);
+            } else {
+                self.write_automation_point(*track, param.clone(), at, *from, *current);
+            }
+            self.write_automation_point(*track, param.clone(), end, Some(at), *destination);
+        }
+        self.latched_curves.retain(|(track, _), _| !released.contains(track));
+        self.touched.retain(|track| !released.contains(track));
+        self.touched_sends.retain(|(track, _)| !released.contains(track));
+        self.touched_send_pans.retain(|(track, _), _| !released.contains(track));
+        self.latch_primes.retain(|(track, _)| !released.contains(&TrackId(*track)));
+        if let Some(Gesture::Fader { track, .. } | Gesture::SendFader { track, .. } | Gesture::SendPan { track, .. }) = self.gesture
+            && released.contains(&track)
+        {
+            if self.pointer_down {
+                self.released_latch_pointer = Some(track);
+            }
+            self.gesture = None;
+        }
+        self.refresh_playback_monitor();
+        Ok(json!({"tracks": released, "controls": writes.len(), "at": at, "matched_at": end}))
+    }
+
+    pub(crate) fn clear_latch_primes(&mut self) {
+        self.latch_primes.clear();
+        self.latch_punch_at = None;
+    }
+
+    fn begin_primed_latch(&mut self, at: Samples) {
+        use soundcraft_model::AutoParam;
+        self.latch_punch_at = None;
+        let primes = std::mem::take(&mut self.latch_primes);
+        for (track, param) in primes {
+            let track = TrackId(track);
+            let (Some(value), Some(id)) = (self.latch_prime_value(track, &param), latch_prime_param_id(&param)) else { continue };
+            self.remember_latched_curve(track, &id);
+            if let Some(latch) = self.latched_curves.get_mut(&(track, id.clone())) {
+                // The guard sample below preserves preroll and is outside the punch.
+                latch.first_at = Some(at);
+            }
+            if at > 0
+                && let Some(lane) = self.engine.session().track(track).and_then(|track| track.lane(&param)).filter(|lane| !lane.points.is_empty())
+            {
+                // Retain the last sample before the write without altering the earlier curve.
+                self.write_automation_point(track, id.clone(), at - 1, None, lane.value_at(at - 1, value));
+            }
+            self.write_automation_point(track, id, at, None, value);
+            match param {
+                AutoParam::Volume => {
+                    self.touched.insert(track);
+                    self.volume_write_at = Some(at);
+                }
+                AutoParam::SendLevel(slot) => {
+                    self.touched_sends.insert((track, usize::from(slot)));
+                    self.send_write_at = Some(at);
+                }
+                AutoParam::SendPan(slot) => {
+                    self.touched_send_pans.insert((track, usize::from(slot)), Some(at));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn can_hold_mute(&self, track: TrackId) -> bool {
+        use soundcraft_model::{AUTOMATION_SUSPENDED, AutomationMode, AutomationWriteType, TrackKind};
+        let s = self.engine.session();
+        self.is_playing()
+            && self.live_automation_writes_allowed()
+            && !s.edit.flag(AUTOMATION_SUSPENDED)
+            && !s.edit.flag(AutomationWriteType::Mute.disarmed_flag())
+            && automation_lane_enabled(&s.edit, Write, track, &soundcraft_model::AutoParam::Mute)
+            && !automation_write_safe(&s.edit, track)
+            && s.track(track).is_some_and(|t| {
+                !t.inactive
+                    && !matches!(t.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video)
+                    && t.mixer.automation_mode == AutomationMode::Touch
+            })
+    }
+
+    pub(crate) fn mute_button_value(&self, track: &soundcraft_model::Track) -> bool {
+        self.held_mutes.get(&track.id.0).map_or(track.mixer.mute, |hold| hold.muted)
+    }
+
+    pub(crate) fn hold_mute_button(&mut self, track: TrackId, response: &egui::Response) {
+        if self.held_mutes.get(&track.0).is_some_and(|hold| hold.pointer) {
+            return; // The pointer release belongs to the hold, never to the static toggle.
+        }
+        if self.can_hold_mute(track) {
+            let _ = response.clone().on_hover_text(crate::localization::text("Hold to mute. Shift-hold to write the current mute state."));
+            let (primary_down, overwrite) = response.ctx.input(|input| (input.pointer.primary_down(), input.modifiers.shift));
+            if response.is_pointer_button_down_on() && primary_down {
+                let muted = !overwrite || self.current_track_mute(track);
+                self.begin_mute_hold(track, muted, true);
+                return;
+            }
+        }
+        if response.clicked() {
+            let _ = self.run("mix.mute", json!({"track": track.0}));
+        }
+    }
+
+    pub(crate) fn mute_hold_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let track = soundcraft_engine::cmd::track_param(&self.engine, "automation.mute_hold", params, "track")
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "A track is required.".to_string())?;
+        match params.get("action").and_then(serde_json::Value::as_str) {
+            Some("begin") if self.can_hold_mute(track) => {
+                let muted = match params.get("mode").and_then(serde_json::Value::as_str) {
+                    None | Some("momentary") => true,
+                    Some("overwrite") => self.current_track_mute(track),
+                    Some(_) => return Err("Choose momentary or overwrite.".into()),
+                };
+                self.begin_mute_hold(track, muted, false);
+            }
+            Some("begin") => return Err("Play an active Touch track with mute writing enabled to hold Mute.".into()),
+            Some("end") => self.finish_mute_hold(track.0),
+            _ => return Err("Choose begin or end.".into()),
+        }
+        Ok(json!({"holding": self.held_mutes.contains_key(&track.0)}))
+    }
+
+    fn current_track_mute(&self, track: TrackId) -> bool {
+        let Some(track) = self.engine.session().track(track) else { return false };
+        let at = self.engine.transport.position;
+        track.mixer.mute
+            || track.lane(&soundcraft_model::AutoParam::Mute).is_some_and(|lane| {
+                automation_lane_enabled(&self.engine.session().edit, soundcraft_model::AutomationLaneAccess::Read, track.id, &lane.param)
+                    && lane.value_at(at, 0.0) >= 0.5
+            })
+    }
+
+    fn begin_mute_hold(&mut self, track: TrackId, muted: bool, pointer: bool) {
+        let start = self.engine.transport.position.max(0);
+        let entry = self.held_mutes.entry(track.0);
+        if let std::collections::btree_map::Entry::Vacant(entry) = entry {
+            entry.insert(crate::MuteHold { start, muted, pointer });
+            self.refresh_playback_monitor();
+        }
+    }
+
+    fn finish_mute_hold(&mut self, track: u64) {
+        let Some(hold) = self.held_mutes.remove(&track) else { return };
+        let end = self.engine.transport.position;
+        if end > hold.start {
+            let args = json!({"track": track, "start": hold.start, "end": end, "muted": hold.muted});
+            if self.engine.execute_merged("automation.write_mute_run", &args, AUTOMATION_PASS).is_ok() {
+                self.record_written_span(TrackId(track), "mute".into(), None, hold.start);
+                self.record_written_span(TrackId(track), "mute".into(), Some(hold.start), end);
+            }
+        }
+        self.refresh_playback_monitor();
+    }
+
+    pub(crate) fn release_pointer_mutes(&mut self) {
+        let tracks: Vec<_> = self.held_mutes.iter().filter_map(|(track, hold)| hold.pointer.then_some(*track)).collect();
+        for track in tracks {
+            self.finish_mute_hold(track);
+        }
+    }
+
+    fn finish_mute_holds(&mut self) {
+        while let Some(track) = self.held_mutes.keys().next().copied() {
+            self.finish_mute_hold(track);
+        }
+    }
+
+    pub(crate) fn refresh_playback_monitor(&self) {
+        if let Some(player) = &self.player {
+            player.update_session(self.playback_session());
+        }
+    }
+
+    /// Overlay temporary monitor values without mutating the document or its lanes.
+    pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
+        let mut session = self.engine.playlist_range_playback().unwrap_or_else(|| self.engine.session_arc());
+        let proposals = self
+            .volume_preview
+            .as_ref()
+            .filter(|preview| !preview.audition_stored && !preview.proposals.is_empty())
+            .map(|preview| &preview.proposals);
+        let trim = self.trim_fader.as_ref().filter(|trim| {
+            proposals.is_none()
+                && self.is_playing()
+                && session.track(trim.track).is_some_and(|track| self.trim_fader_writes(&session, track, trim.slot))
+        });
+        let monitor_vca = self.is_playing() && self.live_automation_writes_allowed() && !self.vca_rides.is_empty();
+        if !self.held_mutes.is_empty() || proposals.is_some() || trim.is_some() || monitor_vca {
+            let session = std::sync::Arc::make_mut(&mut session);
+            if monitor_vca {
+                for (&track, ride) in &self.vca_rides {
+                    if session.track(track).is_some_and(|member| vca_ride_enabled(session, member)) {
+                        soundcraft_model::set_vca_monitor_level(&mut session.edit, track, ride.db);
+                    }
+                }
+            }
+            if let Some(trim) = trim
+                && let Some(track) = session.track_mut(trim.track)
+            {
+                let param = trim.slot.map_or_else(soundcraft_model::volume_trim_param, soundcraft_model::send_trim_param);
+                let lane = track.lane_mut(&param);
+                lane.points.clear();
+                lane.set_point(0, trim.db);
+            }
+            if let Some(proposals) = proposals {
+                for (track, db) in proposals {
+                    if let Some(track) = session.track_mut(*track) {
+                        track.mixer.volume_db = *db;
+                        track.automation.retain(|lane| lane.param != soundcraft_model::AutoParam::Volume);
+                    }
+                }
+            }
+            for (track, hold) in &self.held_mutes {
+                if !automation_write_safe(&session.edit, TrackId(*track))
+                    && let Some(track) = session.track_mut(TrackId(*track))
+                {
+                    track.mixer.mute = hold.muted;
+                    track.automation.retain(|lane| lane.param != soundcraft_model::AutoParam::Mute);
+                }
+            }
+        }
+        self.overlay_recalled_presets(&mut session);
+        self.extra.apply_renderer_monitor(&mut session);
+        session
+    }
+
+    pub(crate) fn automation_recording_allowed(&self) -> bool {
+        !self.deck_rehearsal && (self.ui.enable_automation_in_record || !self.engine.transport.recording)
+    }
+
+    pub(crate) fn live_automation_writes_allowed(&self) -> bool {
+        self.volume_preview.is_none() && self.automation_recording_allowed()
+    }
+
+    pub(crate) fn reset_record_automation_span(&mut self) {
+        self.finish_mute_holds();
+        self.break_automation_write_span();
+        self.engine.hold_merge(None);
+        if self.engine.merge_key() == Some(AUTOMATION_PASS) {
+            self.engine.end_merge();
+        }
+    }
+
+    /// A protected control can no longer finish a pending gesture or connect the next write
+    /// across the interval during which it was protected.
+    pub(super) fn discard_safe_automation_gestures(&mut self) {
+        let edit = &self.engine.session().edit;
+        use soundcraft_model::AutoParam;
+        let writable = |track, param: &AutoParam| !automation_write_safe(edit, track) && automation_lane_enabled(edit, Write, track, param);
+        self.touched.retain(|&track| writable(track, &AutoParam::Volume));
+        self.touched_sends.retain(|&(track, slot)| writable(track, &AutoParam::SendLevel(slot as u8)));
+        self.touched_send_pans.retain(|&(track, slot), _| writable(track, &AutoParam::SendPan(slot as u8)));
+        self.latch_primes.retain(|(track, param)| writable(TrackId(*track), param));
+        self.latched_curves.retain(|(track, param), _| AutoParam::parse(param).is_some_and(|param| writable(*track, &param)));
+        if self.touch_volume.as_ref().is_some_and(|touch| !writable(touch.track, &AutoParam::Volume)) {
+            self.touch_volume = None;
+        }
+        if self.trim_fader.as_ref().is_some_and(|trim| {
+            let param = trim.slot.map_or_else(soundcraft_model::volume_trim_param, soundcraft_model::send_trim_param);
+            !writable(trim.track, &param)
+        }) {
+            self.trim_fader = None;
+            self.refresh_playback_monitor();
+        }
+        if self
+            .plugin_param_drag
+            .as_ref()
+            .is_some_and(|drag| !writable(drag.track, &AutoParam::Plugin { slot: drag.slot as u8, param: drag.param.into() }))
+        {
+            self.plugin_param_drag = None;
+        }
+        let session = self.engine.session();
+        let rides = self.vca_rides.len();
+        self.vca_rides.retain(|track, _| session.track(*track).is_some_and(|member| vca_ride_enabled(session, member)));
+        if self.vca_rides.len() != rides {
+            self.refresh_playback_monitor();
+        }
+        let held_mutes = self.held_mutes.len();
+        self.held_mutes.retain(|track, _| writable(TrackId(*track), &AutoParam::Mute));
+        if self.held_mutes.len() != held_mutes {
+            self.refresh_playback_monitor();
+        }
+    }
+
     /// While playing, record volume automation from fader positions for tracks in Write mode, and
-    /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels follow the
-    /// same rules, per send, from its slot or its floating send window. Each point replaces the
+    /// for Touch/Latch tracks whose fader is (or, for Latch, was) being moved. Send levels and
+    /// compatible send pans follow the same rules from their own controls. Each point replaces the
     /// automation since the previous one, and Stop writes a last point. A pass and whatever is
     /// dragged during it, its fader included, are one undo step.
     pub(crate) fn write_automation(&mut self) {
-        use soundcraft_model::AutomationMode as M;
-        const PASS: &str = "automation_pass";
+        use soundcraft_model::{AutoParam, AutomationMode as M, AutomationWriteType as W};
+        self.discard_safe_automation_gestures();
+        if self.volume_preview.is_some() {
+            return;
+        }
+        if !self.automation_recording_allowed() {
+            self.reset_record_automation_span();
+            return;
+        }
+        let closed: Vec<_> = self.held_mutes.keys().copied().filter(|track| !self.can_hold_mute(TrackId(*track))).collect();
+        for track in closed {
+            self.finish_mute_hold(track);
+        }
+        if self.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) {
+            if self.is_playing() {
+                self.clear_latch_primes();
+            }
+            self.plugin_param_drag = None;
+            if self.last_write_at != i64::MIN
+                || !self.touched.is_empty()
+                || !self.touched_sends.is_empty()
+                || !self.touched_send_pans.is_empty()
+                || self.trim_fader.is_some()
+            {
+                self.clear_automation_pass();
+            }
+            return;
+        }
         let playing = self.is_playing();
-        let may_write =
-            playing && self.engine.session().tracks.iter().any(|t| matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch));
-        self.engine.hold_merge(may_write.then_some(PASS));
-        if !playing && self.touched.is_empty() && self.touched_sends.is_empty() {
-            self.last_write_at = i64::MIN;
+        let edit = &self.engine.session().edit;
+        let volume_armed = !edit.flag(W::Volume.disarmed_flag());
+        let pan_armed = !edit.flag(W::Pan.disarmed_flag());
+        let send_armed = !edit.flag(W::SendLevel.disarmed_flag());
+        let send_pan_armed = !edit.flag(W::SendPan.disarmed_flag());
+        if edit.flag(W::Plugin.disarmed_flag()) {
+            self.plugin_param_drag = None;
+        }
+        if !volume_armed {
+            self.volume_write_at = None;
+            self.touch_volume = None;
+        }
+        if !send_armed {
+            self.send_write_at = None;
+        }
+        if !send_pan_armed {
+            self.touched_send_pans.values_mut().for_each(|at| *at = None);
+        }
+        let may_write = playing
+            && (volume_armed || pan_armed || send_armed || send_pan_armed)
+            && self.engine.session().tracks.iter().any(|t| {
+                self.trim_fader.as_ref().is_some_and(|trim| trim.track == t.id)
+                    || volume_trim_writes(edit, t)
+                    || (!automation_write_safe(edit, t.id) && matches!(t.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch))
+            });
+        self.engine.hold_merge(may_write.then_some(AUTOMATION_PASS));
+        if !playing
+            && self.touched.is_empty()
+            && self.touched_sends.is_empty()
+            && self.touched_send_pans.is_empty()
+            && self.written_automation.is_empty()
+        {
+            self.break_automation_write_span();
             return;
         }
         let pos = self.engine.transport.position;
+        if playing && (self.latch_punch_at.is_some() || !self.latch_primes.is_empty()) && self.latch_punch_at.is_none_or(|punch| pos >= punch) {
+            self.begin_primed_latch(self.latch_punch_at.unwrap_or(pos));
+        }
+        // The gesture state cached from the known UI phase, never hidden-tick stale input.
+        let dragging = self.pointer_down;
+        let fader_track = match &self.gesture {
+            Some(Gesture::Fader { track, .. }) if dragging => Some(*track),
+            _ => None,
+        };
+        if playing {
+            self.match_touch_release(fader_track, pos);
+        }
+        let trim_held = dragging
+            && self.trim_fader.as_ref().is_some_and(|trim| match self.gesture {
+                Some(Gesture::Fader { track, .. }) => trim.track == track && trim.slot.is_none(),
+                Some(Gesture::SendFader { track, slot }) => trim.track == track && trim.slot == Some(slot),
+                _ => false,
+            });
+        self.write_trim_automation(pos, playing, trim_held);
         let step = self.engine.session().sample_rate.samples(0.02);
         if playing && !automation_step_due(pos, self.last_write_at, step) {
             return;
         }
-        let from = std::mem::replace(&mut self.last_write_at, if playing { pos } else { i64::MIN });
-        // The gesture state cached from the known UI phase, never hidden-tick stale input.
-        let dragging = self.pointer_down;
-        let fader_track = match &self.gesture {
-            Some(Gesture::Fader { track, .. }) => Some(*track),
-            _ => None,
-        };
+        self.last_write_at = if playing { pos } else { i64::MIN };
+        self.write_volume_automation(pos, playing, fader_track, volume_armed);
+        let send_from = self.send_write_at;
         let send_fader = match &self.gesture {
             Some(Gesture::SendFader { track, slot }) => Some((*track, *slot)),
             _ => None,
         };
-        let writes: Vec<(TrackId, f32)> = self
+        let edit = &self.engine.session().edit;
+        self.touched_sends.retain(|&(track, slot)| !edit.flag(&soundcraft_model::inactive_send_flag(track, slot)));
+        let send_writes: Vec<(TrackId, M, usize, f32)> = self
             .engine
             .session()
             .tracks
             .iter()
-            .filter_map(|t| {
-                let m = t.mixer.automation_mode;
-                let touched_now = dragging && fader_track == Some(t.id);
-                let write = match m {
-                    M::Write => true,
-                    M::Touch => touched_now,
-                    M::Latch | M::TouchLatch => touched_now || self.touched.contains(&t.id),
-                    _ => false,
-                };
-                write.then_some((t.id, t.mixer.volume_db))
-            })
-            .collect();
-        let send_writes: Vec<(TrackId, usize, f32)> = self
-            .engine
-            .session()
-            .tracks
-            .iter()
+            .filter(|t| send_armed && !t.inactive && !automation_write_safe(edit, t.id))
             .flat_map(|t| {
                 let m = t.mixer.automation_mode;
                 t.mixer.sends.iter().enumerate().filter_map(move |(slot, s)| s.as_ref().map(|s| (t.id, m, slot, s.level_db)))
             })
             .filter(|&(t, m, slot, _)| {
+                if edit.flag(&soundcraft_model::inactive_send_flag(t, slot))
+                    || !automation_lane_enabled(edit, Write, t, &AutoParam::SendLevel(slot as u8))
+                {
+                    return false;
+                }
                 let touched_now = dragging && send_fader == Some((t, slot));
                 match m {
-                    M::Write => true,
+                    M::Write => playing || self.wrote_tracks.contains(&t),
                     M::Touch => touched_now,
-                    M::Latch | M::TouchLatch => touched_now || self.touched_sends.contains(&(t, slot)),
+                    M::Latch | M::TouchLatch => {
+                        !self.latch_primes.contains(&(t.0, AutoParam::SendLevel(slot as u8)))
+                            && (touched_now || self.touched_sends.contains(&(t, slot)))
+                    }
                     _ => false,
                 }
             })
-            .map(|(t, _, slot, db)| (t, slot, db))
             .collect();
-        let points: Vec<(TrackId, String, f32)> = writes
-            .iter()
-            .map(|&(t, v)| (t, "volume".to_string(), v))
-            .chain(send_writes.iter().map(|&(t, slot, v)| (t, format!("send_{}_level", (b'a' + slot as u8) as char), v)))
-            .collect();
-        for &(t, _) in &writes {
-            self.touched.insert(t);
-        }
-        for &(t, slot, _) in &send_writes {
-            self.touched_sends.insert((t, slot));
-        }
-        for (t, param, v) in points {
-            let mut point = serde_json::json!({"track": t.0, "param": param, "at": pos, "value": v});
-            if from != i64::MIN {
-                point["from"] = from.into();
+        self.send_write_at = (playing && !send_writes.is_empty()).then_some(pos);
+        for (track, mode, slot, value) in send_writes {
+            let param = format!("send_{}_level", (b'a' + slot as u8) as char);
+            // Another send may have kept writing across this send's inactive or protected interval.
+            let from = send_from.filter(|at| {
+                self.touched_sends.contains(&(track, slot))
+                    && self.written_automation.get(&(track.0, param.clone())).and_then(|spans| spans.last()).is_some_and(|span| span.end == *at)
+            });
+            self.write_automation_point(track, param, pos, from, value);
+            self.touched_sends.insert((track, slot));
+            if playing && mode == M::Write {
+                self.wrote_tracks.insert(track);
             }
-            let _ = self.engine.execute_merged("automation.set_point", &point, PASS);
+        }
+        if send_pan_armed {
+            self.write_send_pan_automation(pos, playing);
         }
         if !playing {
-            self.touched.clear();
-            self.touched_sends.clear();
-            self.engine.end_merge();
+            self.finish_automation_pass();
+        }
+    }
+
+    fn write_volume_automation(&mut self, pos: Samples, playing: bool, fader_track: Option<TrackId>, volume_armed: bool) {
+        use soundcraft_model::{AutoParam, AutomationMode as M};
+        let volume_from = self.volume_write_at;
+        let edit = &self.engine.session().edit;
+        let writes: Vec<_> = self
+            .engine
+            .session()
+            .tracks
+            .iter()
+            .filter(|t| {
+                volume_armed && !t.inactive && !automation_write_safe(edit, t.id) && automation_lane_enabled(edit, Write, t.id, &AutoParam::Volume)
+            })
+            .filter_map(|t| {
+                let m = t.mixer.automation_mode;
+                let touched_now = fader_track == Some(t.id);
+                let write = match m {
+                    M::Write => playing || self.wrote_tracks.contains(&t.id),
+                    M::Touch | M::TouchLatch => touched_now,
+                    M::Latch => !self.latch_primes.contains(&(t.id.0, AutoParam::Volume)) && (touched_now || self.touched.contains(&t.id)),
+                    _ => false,
+                };
+                let from = if volume_uses_touch(m) {
+                    self.touch_volume.as_ref().filter(|touch| touch.track == t.id).map(|touch| touch.last_at)
+                } else {
+                    volume_from.filter(|_| self.touched.contains(&t.id))
+                };
+                write.then_some((t.id, m, t.mixer.volume_db, from))
+            })
+            .collect();
+        if playing && let Some((track, ..)) = writes.iter().find(|&&(track, mode, ..)| Some(track) == fader_track && volume_uses_touch(mode)) {
+            if let Some(touch) = &mut self.touch_volume {
+                touch.last_at = pos;
+            } else {
+                let previous =
+                    self.engine.session().track(*track).and_then(|t| t.lane(&AutoParam::Volume)).filter(|lane| !lane.points.is_empty()).cloned();
+                self.touch_volume = Some(crate::TouchVolume { track: *track, previous, last_at: pos });
+            }
+        }
+        self.volume_write_at = (playing && !writes.is_empty()).then_some(pos);
+        for (track, mode, value, from) in writes {
+            if let Some(target) = self.vca_rides.get(&track).map(|ride| ride.db) {
+                self.write_vca_member_level(track, pos, from, target);
+            } else {
+                self.write_automation_point(track, "volume".into(), pos, from, value);
+            }
+            self.touched.insert(track);
+            if playing && mode == M::Write {
+                self.wrote_tracks.insert(track);
+            }
+        }
+    }
+
+    pub(super) fn finish_trim_before_mode_change(&mut self, params: &serde_json::Value) {
+        use soundcraft_model::AutomationMode;
+        let Some(trim) = &self.trim_fader else { return };
+        let exits_trim =
+            params.get("mode").and_then(serde_json::Value::as_str).and_then(AutomationMode::from_id).is_some_and(|mode| mode != AutomationMode::Trim);
+        if exits_trim
+            && soundcraft_engine::cmd::tracks_required(&self.engine, "mix.automation_mode", params).is_ok_and(|tracks| tracks.contains(&trim.track))
+        {
+            self.write_trim_automation(self.engine.transport.position, false, false);
+        }
+    }
+
+    fn coalesce_completed_trim(&mut self) {
+        let tracks = std::mem::take(&mut self.trim_pass_tracks);
+        if self.ui.trim_coalesce != crate::preferences::TrimCoalesce::AfterPass {
+            return;
+        }
+        let session = self.engine.session();
+        let tracks: Vec<_> = tracks
+            .into_iter()
+            .filter(|&track| {
+                !automation_write_safe(&session.edit, track)
+                    && session.track(track).is_some_and(|track| {
+                        volume_trim_lane(track).is_some_and(|lane| !lane.points.is_empty())
+                            || track.automation.iter().any(|lane| soundcraft_model::send_trim_slot(&lane.param).is_some() && !lane.points.is_empty())
+                    })
+            })
+            .collect();
+        if !tracks.is_empty() {
+            let _ = self.engine.execute_merged("track.coalesce_trim", &json!({"tracks": tracks}), AUTOMATION_PASS);
+        }
+    }
+
+    fn finish_automation_pass(&mut self) {
+        use soundcraft_model::AutomationMode as M;
+        self.extend_automation_to_stop_endpoint();
+        self.thin_completed_pass();
+        self.coalesce_completed_trim();
+        if let Some(mode) = self.ui.after_write.mode() {
+            let tracks = self
+                .engine
+                .session()
+                .tracks
+                .iter()
+                .filter(|t| {
+                    self.wrote_tracks.contains(&t.id)
+                        && t.mixer.automation_mode == M::Write
+                        && !automation_write_safe(&self.engine.session().edit, t.id)
+                })
+                .map(|t| t.id.0)
+                .collect::<Vec<_>>();
+            if !tracks.is_empty() {
+                let _ = self.engine.execute_merged("mix.automation_mode", &json!({"tracks": tracks, "mode": mode.label()}), AUTOMATION_PASS);
+            }
+        }
+        self.clear_automation_pass();
+    }
+
+    pub(crate) fn write_to_end_command(&mut self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let id = "automation.write_to_end_on_stop";
+        if let Some(value) = params.get("value") {
+            if value.as_bool().ok_or_else(|| "`value` must be a boolean.".to_string())? {
+                let selection = self.engine.session().edit.selection;
+                let end = soundcraft_engine::cmd::position_param(&self.engine, id, params, "end")
+                    .map_err(|error| error.to_string())?
+                    .or_else(|| (!selection.is_empty()).then_some(selection.end))
+                    .ok_or_else(|| "Choose a nonempty selection or an explicit write endpoint.".to_string())?;
+                if end <= self.position() {
+                    return Err("The write endpoint must be after the current position.".into());
+                }
+                self.automation_write_end = Some(end);
+            } else {
+                self.automation_write_end = None;
+            }
+        }
+        Ok(json!({"end": self.automation_write_end}))
+    }
+
+    pub(crate) fn write_back_to_punch(&mut self) -> Result<serde_json::Value, String> {
+        use soundcraft_model::{AUTOMATION_SUSPENDED, AutoParam, AutomationMode as M, AutomationWriteType as W, Route, send_pan_width_compatible};
+        let s = self.engine.session();
+        if !self.is_playing() || !self.live_automation_writes_allowed() || s.edit.flag(AUTOMATION_SUSPENDED) {
+            return Err("Write Back to Punch needs running, enabled automation.".into());
+        }
+        let at = self.engine.transport.position;
+        let mut writes = Vec::new();
+        for ((track, id), spans) in &self.written_automation {
+            let (Some(track), Some(param), Some(span)) = (s.track(TrackId(*track)), AutoParam::parse(id), spans.last()) else { continue };
+            if track.inactive || automation_write_safe(&s.edit, track.id) || span.start >= at || span.end > at {
+                continue;
+            }
+            let (kind, value, previous, latched, touching) = match param {
+                AutoParam::Volume => (
+                    W::Volume,
+                    track.mixer.volume_db,
+                    self.volume_write_at.filter(|_| self.touched.contains(&track.id)),
+                    self.touched.contains(&track.id),
+                    matches!(self.gesture, Some(Gesture::Fader { track: selected, .. }) if selected == track.id)
+                        && self.touch_volume.as_ref().is_some_and(|touch| touch.track == track.id && touch.last_at == span.end),
+                ),
+                AutoParam::SendLevel(slot) | AutoParam::SendPan(slot) => {
+                    let slot = usize::from(slot);
+                    let Some(send) = track.mixer.sends.get(slot).and_then(Option::as_ref) else { continue };
+                    if matches!(param, AutoParam::SendPan(_)) {
+                        let Route::Bus(bus) = send.target else { continue };
+                        if !s.bus(bus).is_some_and(|bus| send_pan_width_compatible(track, bus.format)) {
+                            continue;
+                        }
+                        let previous = self.touched_send_pans.get(&(track.id, slot));
+                        (
+                            W::SendPan,
+                            send.pan,
+                            previous.copied().flatten(),
+                            previous.is_some(),
+                            matches!(self.gesture, Some(Gesture::SendPan { track: selected, slot: current }) if selected == track.id && current == slot),
+                        )
+                    } else {
+                        (
+                            W::SendLevel,
+                            send.level_db,
+                            self.send_write_at.filter(|_| self.touched_sends.contains(&(track.id, slot))),
+                            self.touched_sends.contains(&(track.id, slot)),
+                            matches!(self.gesture, Some(Gesture::SendFader { track: selected, slot: current }) if selected == track.id && current == slot),
+                        )
+                    }
+                }
+                _ => continue,
+            };
+            if previous != Some(span.end) || s.edit.flag(kind.disarmed_flag()) || !automation_lane_enabled(&s.edit, Write, track.id, &param) {
+                continue;
+            }
+            let writing = match track.mixer.automation_mode {
+                M::Write => true,
+                M::Touch => self.pointer_down && touching,
+                M::TouchLatch if param == AutoParam::Volume => self.pointer_down && touching,
+                M::Latch | M::TouchLatch => latched && !self.latch_primes.contains(&(track.id.0, param.clone())),
+                _ => false,
+            };
+            let Some(lane) = track.lane(&param).filter(|_| writing) else { continue };
+            let before = (span.start > 0 && lane.points.binary_search_by_key(&(span.start - 1), |point| point.at).is_err())
+                .then(|| lane.value_at(span.start - 1, value));
+            let after = (at < soundcraft_time::MAX_POSITION && lane.points.binary_search_by_key(&(at + 1), |point| point.at).is_err())
+                .then(|| lane.value_at(at + 1, value));
+            writes.push((track.id, param, id.clone(), span.start, value, before, after));
+        }
+        if writes.is_empty() {
+            return Err("No level or send control is writing from an earlier punch point.".into());
+        }
+
+        for (track, param, id, start, value, before, after) in &writes {
+            for (position, value) in [(*start - 1, *before), (at + 1, *after)] {
+                if let Some(value) = value {
+                    let point = json!({"track": track.0, "param": id, "at": position, "value": value});
+                    let _ = self.engine.execute_merged("automation.set_point", &point, AUTOMATION_PASS);
+                }
+            }
+            self.write_automation_point(*track, id.clone(), *start, None, *value);
+            self.write_automation_point(*track, id.clone(), at, Some(*start), *value);
+            match *param {
+                AutoParam::Volume => {
+                    self.volume_write_at = Some(at);
+                    if let Some(touch) = &mut self.touch_volume
+                        && touch.track == *track
+                    {
+                        touch.last_at = at;
+                    }
+                }
+                AutoParam::SendLevel(_) => self.send_write_at = Some(at),
+                AutoParam::SendPan(slot) => {
+                    self.touched_send_pans.insert((*track, usize::from(slot)), Some(at));
+                }
+                _ => {}
+            }
+        }
+        Ok(json!({"lanes": writes.len()}))
+    }
+
+    fn extend_automation_to_stop_endpoint(&mut self) {
+        use soundcraft_model::{AutoParam, AutomationMode as M, AutomationWriteType as W, plugin_automation_protected_flag};
+        let at = self.engine.transport.position;
+        let Some(end) = self.automation_write_end.take().filter(|end| *end > at) else { return };
+        let session = self.engine.session();
+        let mut extensions = Vec::new();
+        for ((track, param), spans) in &self.written_automation {
+            // Only a control still writing at Stop has a terminal sample to extend.
+            if spans.last().is_none_or(|span| span.end != at) {
+                continue;
+            }
+            let track = TrackId(*track);
+            let Some(target) = session.track(track) else { continue };
+            let Some(parameter) = AutoParam::parse(param) else { continue };
+            let kind = match parameter {
+                AutoParam::Volume => W::Volume,
+                AutoParam::Pan(_) => W::Pan,
+                AutoParam::Mute => W::Mute,
+                AutoParam::SendLevel(_) => W::SendLevel,
+                AutoParam::SendPan(_) => W::SendPan,
+                AutoParam::SendMute(_) => W::SendMute,
+                AutoParam::Plugin { slot, .. } => {
+                    if session.edit.flag(&plugin_automation_protected_flag(track, usize::from(slot))) {
+                        continue;
+                    }
+                    W::Plugin
+                }
+            };
+            if target.inactive
+                || automation_write_safe(&session.edit, track)
+                || !matches!(target.mixer.automation_mode, M::Write | M::Touch | M::Latch | M::TouchLatch)
+                || session.edit.flag(kind.disarmed_flag())
+                || !automation_lane_enabled(&session.edit, Write, track, &parameter)
+            {
+                continue;
+            }
+            let latch_mode =
+                target.mixer.automation_mode == M::Latch || (target.mixer.automation_mode == M::TouchLatch && parameter != AutoParam::Volume);
+            if latch_mode && latched_control_value(target, &parameter).is_some() && !self.control_is_latched(target, &parameter) {
+                continue;
+            }
+            let Some(lane) = target.lane(&parameter) else { continue };
+            let last_written = if matches!(parameter, AutoParam::Mute | AutoParam::SendMute(_)) { at.saturating_sub(1) } else { at };
+            let value = lane.value_at(last_written, 0.0);
+            let after = end + 1;
+            let restore = (end < soundcraft_time::MAX_POSITION && lane.points.binary_search_by_key(&after, |point| point.at).is_err())
+                .then(|| lane.value_at(after, value));
+            extensions.push((track, param.clone(), value, restore));
+        }
+        for (track, param, value, restore) in extensions {
+            self.write_automation_point(track, param.clone(), at, None, value);
+            self.write_automation_point(track, param.clone(), end, Some(at), value);
+            if let Some(value) = restore {
+                // This anchor restores the original curve and is never part of the written span.
+                let point = json!({"track": track.0, "param": param, "at": end + 1, "value": value});
+                let _ = self.engine.execute_merged("automation.set_point", &point, AUTOMATION_PASS);
+            }
+        }
+    }
+
+    fn write_send_pan_automation(&mut self, pos: Samples, playing: bool) {
+        use soundcraft_model::{AutoParam, AutomationMode as M, Route, send_pan_width_compatible};
+        let active = match self.gesture {
+            Some(Gesture::SendPan { track, slot }) if self.pointer_down => Some((track, slot)),
+            _ => None,
+        };
+        let s = self.engine.session();
+        self.touched_send_pans.retain(|&(track, slot), _| !s.edit.flag(&soundcraft_model::inactive_send_flag(track, slot)));
+        let mut writes = Vec::new();
+        for track in s.tracks.iter().filter(|track| !track.inactive && track.channels() == 1 && !automation_write_safe(&s.edit, track.id)) {
+            let mode = track.mixer.automation_mode;
+            if !matches!(mode, M::Write | M::Touch | M::Latch | M::TouchLatch) {
+                continue;
+            }
+            for (slot, send) in track.mixer.sends.iter().enumerate() {
+                let Some(send) = send else { continue };
+                if s.edit.flag(&soundcraft_model::inactive_send_flag(track.id, slot))
+                    || !automation_lane_enabled(&s.edit, Write, track.id, &AutoParam::SendPan(slot as u8))
+                {
+                    continue;
+                }
+                let Route::Bus(bus) = send.target else { continue };
+                if !s.bus(bus).is_some_and(|bus| send_pan_width_compatible(track, bus.format)) {
+                    continue;
+                }
+                let key = (track.id, slot);
+                let previous = self.touched_send_pans.get(&key);
+                let write = match mode {
+                    M::Write => playing || previous.is_some(),
+                    M::Touch => active == Some(key),
+                    M::Latch | M::TouchLatch => {
+                        !self.latch_primes.contains(&(track.id.0, AutoParam::SendPan(slot as u8))) && (active == Some(key) || previous.is_some())
+                    }
+                    _ => false,
+                };
+                if write {
+                    writes.push((key, mode, send.pan, previous.copied().flatten().filter(|last| *last <= pos)));
+                }
+            }
+        }
+        // Discontinuous Touch gestures must leave the intervening automation alone.
+        self.touched_send_pans.values_mut().for_each(|at| *at = None);
+        for ((track, slot), mode, value, from) in writes {
+            self.write_automation_point(track, format!("send_{}_pan", (b'a' + slot as u8) as char), pos, from, value);
+            self.touched_send_pans.insert((track, slot), Some(pos));
+            if playing && mode == M::Write {
+                self.wrote_tracks.insert(track);
+            }
+        }
+    }
+
+    fn match_touch_release(&mut self, fader_track: Option<TrackId>, pos: Samples) {
+        let Some(touch) = &self.touch_volume else { return };
+        let s = self.engine.session();
+        let track =
+            s.track(touch.track).filter(|t| !t.inactive && !automation_write_safe(&s.edit, t.id) && volume_uses_touch(t.mixer.automation_mode));
+        let Some(track) = track.filter(|_| pos >= touch.last_at) else {
+            // Changing mode or wrapping playback ends this stretch of the pass.
+            self.touch_volume = None;
+            return;
+        };
+        if fader_track == Some(touch.track) {
+            return;
+        }
+        let release = track.mixer.volume_db;
+        let Some(touch) = self.touch_volume.take() else { return };
+        let ride = self.vca_rides.remove(&touch.track);
+        if touch.previous.is_none() && ride.is_none() {
+            return;
+        }
+        let duration = self.engine.session().sample_rate.samples(f64::from(self.ui.automation_match_ms) / 1000.0);
+        let end = pos.saturating_add(duration.max(1));
+        let fallback = ride.as_ref().map_or(release, |ride| ride.previous_fader);
+        let destination = touch.previous.as_ref().map_or(fallback, |lane| lane.value_at(end, fallback));
+        if let Some(ride) = ride {
+            self.write_vca_member_level(touch.track, pos, Some(touch.last_at), ride.db);
+            self.refresh_playback_monitor();
+        } else {
+            self.write_automation_point(touch.track, "volume".into(), pos, Some(touch.last_at), release);
+        }
+        self.write_automation_point(touch.track, "volume".into(), end, Some(pos), destination);
+    }
+
+    fn write_vca_member_level(&mut self, track: TrackId, at: Samples, from: Option<Samples>, db: f32) {
+        self.remember_latched_curve(track, "volume");
+        let mut args = json!({"track": track, "at": at, "db": db});
+        if let Some(from) = from.filter(|&from| from <= at) {
+            args["from"] = from.into();
+        }
+        if self.engine.execute_merged("automation.write_vca_member_level", &args, AUTOMATION_PASS).is_ok() {
+            if let Some(latch) = self.latched_curves.get_mut(&(track, "volume".into())) {
+                latch.first_at.get_or_insert(at);
+                latch.last_at = Some(at);
+            }
+            self.record_written_span(track, "volume".into(), from, at);
+        }
+    }
+
+    fn write_automation_point(&mut self, track: TrackId, param: String, at: Samples, from: Option<Samples>, value: f32) {
+        let edit = &self.engine.session().edit;
+        if automation_write_safe(edit, track)
+            || soundcraft_model::AutoParam::parse(&param).is_some_and(|param| !automation_lane_enabled(edit, Write, track, &param))
+        {
+            return;
+        }
+        self.remember_latched_curve(track, &param);
+        let mut point = json!({"track": track.0, "param": param, "at": at, "value": value});
+        if let Some(from) = from {
+            point["from"] = from.into();
+        }
+        if self.engine.execute_merged("automation.set_point", &point, AUTOMATION_PASS).is_err() {
+            return;
+        }
+        if let Some(latch) = self.latched_curves.get_mut(&(track, param.clone())) {
+            latch.first_at.get_or_insert(at);
+            latch.last_at = Some(at);
+        }
+        self.record_written_span(track, param, from, at);
+    }
+
+    pub(super) fn record_written_span(&mut self, track: TrackId, param: String, from: Option<Samples>, at: Samples) {
+        let spans = self.written_automation.entry((track.0, param)).or_default();
+        if let Some(span) = spans.last_mut()
+            && from == Some(span.end)
+            && at >= span.end
+        {
+            span.end = at;
+        } else {
+            spans.push(Range::point(at));
+        }
+    }
+
+    fn thin_completed_pass(&mut self) {
+        if !self.ui.thin_automation_after_pass {
+            return;
+        }
+        for ((track, param), mut spans) in std::mem::take(&mut self.written_automation) {
+            if param == "mute" || automation_write_safe(&self.engine.session().edit, TrackId(track)) {
+                continue;
+            }
+            // Loops can write to the same stretch repeatedly. Thin overlaps once so the error
+            // bound is measured against the final written curve.
+            spans.sort_unstable_by_key(|span| span.start);
+            let mut spans = spans.into_iter().peekable();
+            while let Some(mut span) = spans.next() {
+                while let Some(overlap) = spans.next_if(|next| next.start <= span.end) {
+                    span.end = span.end.max(overlap.end);
+                }
+                if !span.is_empty() {
+                    let _ = self.engine.execute_merged(
+                        "automation.thin",
+                        &json!({"track": track, "param": param, "start": span.start, "end": span.end, "tolerance": self.ui.automation_thin_tolerance}),
+                        AUTOMATION_PASS,
+                    );
+                }
+            }
+        }
+    }
+
+    fn clear_automation_pass(&mut self) {
+        self.touched.clear();
+        let had_vca_rides = !self.vca_rides.is_empty();
+        self.vca_rides.clear();
+        if had_vca_rides {
+            self.refresh_playback_monitor();
+        }
+        self.touched_sends.clear();
+        self.touched_send_pans.clear();
+        self.wrote_tracks.clear();
+        self.latched_curves.clear();
+        self.released_latch_pointer = None;
+        self.written_automation.clear();
+        self.break_automation_write_span();
+        self.engine.hold_merge(None);
+        self.engine.end_merge();
+    }
+
+    fn break_automation_write_span(&mut self) {
+        self.touch_volume = None;
+        if self.trim_fader.take().is_some() {
+            self.refresh_playback_monitor();
+        }
+        self.plugin_param_drag = None;
+        self.last_write_at = i64::MIN;
+        self.volume_write_at = None;
+        self.send_write_at = None;
+        self.touched_send_pans.values_mut().for_each(|at| *at = None);
+    }
+
+    pub(crate) fn clamp_latch_punch_to_playhead(&mut self, at: Samples) {
+        if let Some(punch) = &mut self.latch_punch_at {
+            // A seek or a recording gap can skip preroll. Leave that earlier timeline alone.
+            *punch = (*punch).max(at);
         }
     }
 
     /// Play from the selection, honouring loop playback and selection end.
     pub fn play_from_selection(&mut self) {
         let s = self.engine.session();
+        if s.edit.flag("options.dynamic_transport") {
+            let from = soundcraft_engine::cmd::dynamic_playback_start(s);
+            let (end, looped) = self.dynamic_playback_span(from);
+            self.start_play(from, end, looped);
+            return;
+        }
         let sel = s.edit.selection;
         let preroll = if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 };
         let postroll = if s.edit.pre_post_roll { s.edit.post_roll } else { 0 };
@@ -414,87 +2050,242 @@ impl SoundApp {
         }
     }
 
-    /// Apply engine transport requests to the player and recorder, read back the position and refresh meters. A reset
-    /// request also clears per-document capture, edit-gesture and meter state.
-    pub(crate) fn handle_transport(&mut self, dt: f32) {
+    fn dynamic_playback_span(&self, from: Samples) -> (Option<Samples>, Option<Range>) {
+        let s = self.engine.session();
+        let range = soundcraft_engine::cmd::dynamic_playback_range(s);
+        if !s.edit.flag("options.dynamic_transport") || range.is_empty() || from >= range.end {
+            return (None, None);
+        }
+        if s.edit.loop_playback && soundcraft_playback::loops(range) {
+            (None, Some(range))
+        } else {
+            let postroll = if s.edit.pre_post_roll { s.edit.post_roll } else { 0 };
+            (Some(range.end.saturating_add(postroll)), None)
+        }
+    }
+
+    fn online_timecode_source(&self) -> Option<&str> {
+        self.engine
+            .session()
+            .edit
+            .flag("options.transport_online")
+            .then(|| soundcraft_engine::cmd::midi_timecode_source(self.engine.session()))
+            .flatten()
+    }
+
+    fn connected_timecode_port(&self, inputs: &soundcraft_playback::midi::MidiInputs) -> Option<u8> {
+        soundcraft_engine::cmd::midi_timecode_source(self.engine.session())
+            .filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name))
+            .map(|source| inputs.feed().ports().assign(source))
+            .filter(|&port| port != u8::MAX)
+    }
+
+    /// Convert the external address using the same origin, span and offset as transport chase.
+    fn timecode_position(&self, position: soundcraft_playback::midi::MidiTimecode) -> Option<Samples> {
+        let session = self.engine.session();
+        let at = if let Some(span) = soundcraft_engine::cmd::external_timecode_span(session) {
+            span.locate(position.frame, position.rate, session.sample_rate, session.timecode_start)?
+        } else {
+            position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start)
+        };
+        let offset = session.edit.value("sync.external_offset", 0.0) as i64;
+        Some(at.saturating_add(offset))
+    }
+
+    pub(crate) fn external_spot_position(&self) -> Option<Samples> {
+        let inputs = self.midi_inputs.as_ref()?;
+        let source = self.connected_timecode_port(inputs)?;
+        let at = self.timecode_position(inputs.feed().stationary_timecode(source)?)?;
+        (0..=soundcraft_time::MAX_POSITION).contains(&at).then_some(at)
+    }
+
+    pub(crate) fn receive_midi_timecode(&mut self) {
+        let Some(inputs) = &self.midi_inputs else { return };
+        let online = self.online_timecode_source().is_some();
+        let observe = online || self.engine.session().edit.flag("options.auto_spot_clips");
+        let source = observe.then(|| self.connected_timecode_port(inputs)).flatten();
+        let lock = online.then(|| soundcraft_engine::cmd::midi_timecode_lock_frames(self.engine.session()));
+        if self.midi_chase_lock_frames != lock {
+            inputs.feed().reset_timecode_stability();
+            self.midi_chase_lock_frames = lock;
+        }
+        let (changed, position) = inputs.feed().timecode_with_stability(source);
+        if changed || !online || source.is_none() {
+            self.midi_chase_started = false;
+        }
+        if !online {
+            return;
+        }
+        let Some((position, stable)) = position else { return };
+        let session = self.engine.session();
+        let span = soundcraft_engine::cmd::external_timecode_span(session);
+        if self.engine.transport.recording || (self.midi_chase_started && (span.is_none() || !position.locate)) {
+            return;
+        }
+        if let Some(required) = lock.filter(|&required| !self.midi_chase_started && stable < required) {
+            self.ui.status =
+                crate::localized_format!("Waiting for stable MIDI Timecode ({stable}/{required} frames)", stable = stable, required = required);
+            return;
+        }
+        let Some(at) = self.timecode_position(position) else {
+            self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the external span").into();
+            return;
+        };
+        if !(0..=soundcraft_time::MAX_POSITION).contains(&at) {
+            if span.is_some() {
+                self.ui.status = crate::localization::text("Incoming MIDI Timecode is outside the session timeline").into();
+            }
+            return;
+        }
+        if self.midi_chase_started {
+            self.engine.transport_requests.push(TransportRequest::Locate(at));
+            self.ui.status = crate::localization::text("Located to incoming MIDI Timecode").into();
+            return;
+        }
+        self.midi_chase_started = true;
+        self.start_play(at, None, None);
+        self.ui.status = crate::localization::text("MIDI Timecode synchronized").into();
+    }
+
+    fn send_midi_machine_control(&mut self, destination: &str, device: u8, play: bool) {
+        let Some(packet) = soundcraft_playback::MachineControlPacket::addressed(device, play) else { return };
+        #[cfg(test)]
+        let sent = self.services.mmc_output_fixture.as_ref().map_or_else(|| packet.send(destination), |send| send(destination, packet.bytes()));
+        #[cfg(not(test))]
+        let sent = packet.send(destination);
+        self.ui.status = match sent {
+            Ok(()) => {
+                let message = if play { "Sent Play to {port}" } else { "Sent Stop to {port}" };
+                crate::localization::format_named(message, &[("port", crate::localization::Arg::new(&destination))])
+            }
+            Err(error) => crate::localized_format!("MIDI Machine Control output: {error}", error = error),
+        };
+    }
+
+    /// Apply engine transport requests to the player and recorder. A reset also clears
+    /// per-document capture, edit-gesture and meter state.
+    fn apply_transport_requests(&mut self) {
         let reqs: Vec<TransportRequest> = std::mem::take(&mut self.engine.transport_requests);
         for r in reqs {
+            if self.online_timecode_source().is_some()
+                && !self.midi_chase_started
+                && matches!(r, TransportRequest::Play | TransportRequest::PlayFrom(_) | TransportRequest::PlaySelection | TransportRequest::HalfSpeed
+                    | TransportRequest::TogglePlay if !self.is_playing())
+            {
+                self.ui.status = crate::localization::text("Waiting for MIDI Timecode").into();
+                continue;
+            }
+            if self.waiting_for_midi_note
+                && matches!(
+                    r,
+                    TransportRequest::Play
+                        | TransportRequest::PlayFrom(_)
+                        | TransportRequest::PlaySelection
+                        | TransportRequest::HalfSpeed
+                        | TransportRequest::Locate(_)
+                )
+            {
+                self.stop_play();
+            }
             match r {
                 TransportRequest::ResetSession => {
+                    self.video.reset_presentation();
+                    self.waiting_for_midi_note = false;
+                    self.deck_rehearsal = false;
                     if let Some(p) = &self.player {
                         p.stop();
+                        p.reset_loudness();
                         p.set_recording(false);
+                        p.clear_routed_recorder();
                         p.set_speed(1.0);
                         p.locate(self.engine.transport.position);
                     }
                     self.sim = None;
                     // The old capture belongs to the replaced document, never to the new one.
                     self.recorder = None;
+                    self.routed_recorder = None;
                     self.recorder_failed = false;
                     self.punch = None;
                     self.gesture = None;
-                    self.touched.clear();
-                    self.touched_sends.clear();
-                    self.last_write_at = i64::MIN;
+                    self.clear_latch_primes();
+                    self.held_mutes.clear();
+                    self.volume_preview = None;
+                    self.automation_write_end = None;
+                    self.trim_pass_tracks.clear();
+                    self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;
                     self.meters.clear();
                     self.main_meter = MeterDisplay::default();
                 }
                 TransportRequest::Play => {
-                    if !self.is_playing() {
-                        self.play_from_selection();
+                    if !self.is_playing() && !self.waiting_for_midi_note {
+                        self.play_with_record_lock();
                     }
                 }
                 TransportRequest::PlayFrom(at) => {
+                    let (end, looped) = self.dynamic_playback_span(at);
                     if self.is_playing() {
-                        // Playing on from `at` drops the end and loop of the earlier selection.
+                        self.video.reset_presentation();
                         if let Some(p) = &self.player {
-                            p.play(at, None, None);
+                            p.play(at, end, looped);
                         }
                         if let Some(sim) = &mut self.sim {
-                            *sim = (at, None, None);
+                            *sim = (at, end, looped);
                         }
-                        self.play_loop = None;
-                        self.last_write_at = i64::MIN;
+                        self.play_loop = looped;
+                        self.finish_mute_holds();
+                        self.break_automation_write_span();
+                        self.clamp_latch_punch_to_playhead(at);
                         self.engine.transport.position = at;
                     } else {
-                        self.start_play(at, None, None);
+                        self.start_play(at, end, looped);
                     }
                 }
-                TransportRequest::Stop | TransportRequest::Pause => self.stop_play(),
+                TransportRequest::Stop | TransportRequest::Pause => {
+                    self.engine.cancel_deck_transport();
+                    self.stop_play();
+                }
                 TransportRequest::TogglePlay => {
-                    if self.is_playing() {
+                    if self.is_playing() || self.waiting_for_midi_note {
                         self.stop_play();
                     } else {
-                        self.play_from_selection();
+                        self.play_with_record_lock();
                     }
                 }
-                TransportRequest::Record => {
-                    if self.engine.transport.recording {
-                        // Punching out ends the take; while playing, the transport keeps
-                        // running, like QuickPunch. `finish_recording` places the take
-                        // without touching playback.
-                        if self.is_playing() {
-                            self.finish_recording();
-                        } else {
-                            self.stop_play();
-                        }
-                    } else {
-                        self.start_recording();
-                    }
+                TransportRequest::Record if self.deck_rehearsal => {
+                    self.ui.status = crate::localization::text("Recording is unavailable during a deck rehearsal").into();
                 }
+                TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::Locate(at) => {
-                    if self.is_playing() {
-                        if let Some(p) = &self.player {
-                            p.locate(at);
-                        }
+                    self.video.break_presentation_span();
+                    let playing = self.is_playing();
+                    if let Some(p) = &self.player
+                        && (playing || soundcraft_playback::timecode_output::destination(self.engine.session()).is_some())
+                    {
+                        p.locate(at);
+                    }
+                    if playing {
                         if let Some(sim) = &mut self.sim {
                             sim.0 = at;
                         }
-                        self.last_write_at = i64::MIN;
+                        self.finish_mute_holds();
+                        self.break_automation_write_span();
+                        self.clamp_latch_punch_to_playhead(at);
                     }
                     self.engine.transport.position = at;
                 }
+                TransportRequest::DeckPlay { from, end } => {
+                    if soundcraft_engine::cmd::serial_deck_online(self.engine.session())
+                        && !self.is_playing()
+                        && !self.engine.transport.recording
+                        && !self.waiting_for_midi_note
+                    {
+                        self.deck_rehearsal = end.is_some();
+                        self.start_play(from, end, None);
+                    }
+                }
+                TransportRequest::RemoteDeck(action) => self.follow_deck_transport(action),
+                TransportRequest::RemoteAutoEdit { range, policy } => self.perform_remote_auto_edit(range, policy),
                 TransportRequest::PlaySelection => {
                     let sel = self.engine.session().edit.selection;
                     self.start_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
@@ -506,10 +2297,73 @@ impl SoundApp {
                     self.play_from_selection();
                 }
                 TransportRequest::Scrub(at) => self.engine.transport.position = at,
+                TransportRequest::OfflinePreview(audition) => {
+                    if !self.player.as_ref().is_some_and(|player| player.play_offline_preview(&audition.processed, &audition.dry, audition.bypass)) {
+                        self.ui.status = crate::localization::text("No audio output is available for audition.").into();
+                    }
+                }
+                TransportRequest::OfflinePreviewBypass(bypass) => {
+                    if let Some(player) = &self.player {
+                        player.set_offline_preview_bypass(bypass);
+                    }
+                }
+                TransportRequest::StopOfflinePreview => {
+                    if let Some(player) = &self.player {
+                        player.stop_offline_preview();
+                    }
+                }
+                TransportRequest::MidiMachineControl { destination, device, play } => {
+                    if soundcraft_engine::cmd::midi_machine_control_online(self.engine.session()) {
+                        self.send_midi_machine_control(&destination, device, play);
+                    }
+                }
                 TransportRequest::AllNotesOff => {}
             }
         }
-        // Read back the position.
+    }
+
+    /// Apply requests, read back the position and refresh meters.
+    fn follow_deck_transport(&mut self, action: soundcraft_engine::deck::RemoteAction) {
+        use soundcraft_engine::deck::{RemoteAction, RemoteStatus};
+        if !matches!(self.engine.deck_remote_status(), RemoteStatus::Following)
+            || !soundcraft_engine::cmd::serial_deck_online(self.engine.session())
+            || self.engine.transport.recording
+            || self.waiting_for_midi_note
+            || self.deck_rehearsal
+            || self.online_timecode_source().is_some()
+        {
+            return;
+        }
+        match action {
+            RemoteAction::Play if !self.is_playing() => self.play_from_selection(),
+            RemoteAction::Stop if self.is_playing() => self.stop_play(),
+            _ => {}
+        }
+    }
+
+    fn perform_remote_auto_edit(&mut self, range: Range, policy: u64) {
+        if self.engine.deck_auto_edit_permitted(policy)
+            && range.start >= 0
+            && !range.is_empty()
+            && !self.engine.transport.recording
+            && !self.is_playing()
+            && !self.waiting_for_midi_note
+            && !self.deck_rehearsal
+            && !self.quit_requested
+            && self.start_recording_in(None, Some(range))
+        {
+            self.ui.status = crate::localization::text("Recording the remote Auto Edit range").into();
+        }
+    }
+
+    pub(crate) fn handle_transport(&mut self, dt: f32) {
+        self.apply_transport_requests();
+        self.engine.advance_deck_transport(!self.waiting_for_midi_note && !self.quit_requested);
+        if self.waiting_for_midi_note && self.player.as_ref().is_some_and(|p| !p.waiting_for_midi_note()) {
+            self.waiting_for_midi_note = false;
+            self.mark_play_started(self.record_start);
+            self.ui.status = crate::localization::text("Recording MIDI").into();
+        }
         if let Some(p) = &self.player {
             let playing = p.is_playing();
             let ended = self.engine.transport.playing && !playing;
@@ -517,7 +2371,13 @@ impl SoundApp {
                 p.set_speed(1.0);
             }
             if self.engine.transport.playing {
-                self.engine.transport.position = p.position();
+                let position = p.position();
+                if position < self.engine.transport.position
+                    && let Some(looped) = self.play_loop
+                {
+                    self.video.finish_presentation_span(looped.end);
+                }
+                self.engine.transport.position = position;
             }
             let now = self.uptime;
             let meter_interval = if self.ui.window == MainWindow::Mix { 1.0 / 60.0 } else { 1.0 / 20.0 };
@@ -547,11 +2407,15 @@ impl SoundApp {
             if let Some(l) = looped
                 && *pos >= l.end
             {
+                self.video.finish_presentation_span(l.end);
                 *pos = l.start;
             }
-            let stop = end.is_some_and(|e| *pos >= e);
             self.engine.transport.position = *pos;
-            if stop {
+            if let Some(end) = end.filter(|&end| *pos >= end) {
+                if self.deck_rehearsal {
+                    self.engine.transport.position = end;
+                }
+                self.video.finish_presentation_span(end);
                 self.stop_play();
             }
         }
@@ -564,9 +2428,728 @@ impl SoundApp {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod remote_auto_edit_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_deck_transport_actions_are_ignored_in_local_mode() {
+        use soundcraft_engine::deck::RemoteAction;
+        let mut app = SoundApp::new(crate::Engine::default(), None, crate::Services::default());
+        app.engine.transport_requests.push(TransportRequest::RemoteDeck(RemoteAction::Play));
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+        app.engine.transport_requests.push(TransportRequest::RemoteDeck(RemoteAction::Stop));
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert!(!app.engine.transport.recording);
+    }
+
+    #[test]
+    fn a_bounded_deck_rehearsal_preserves_the_edit_and_blocks_recording() {
+        let mut e = crate::Engine::default();
+        let selection = Range::new(48_000, 53_760);
+        e.session_mut().edit.selection = selection;
+        e.session_mut().edit.insertion_follows_playback = true;
+        let mut app = SoundApp::new(e, None, crate::Services::default());
+        app.engine.transport_requests.push(TransportRequest::DeckPlay { from: selection.start, end: Some(selection.end) });
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert!(!app.live_automation_writes_allowed());
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(!app.engine.transport.recording);
+        assert!(app.ui.status.contains("rehearsal"));
+
+        app.handle_transport(1.0);
+        assert!(!app.is_playing());
+        assert!(!app.engine.transport.recording);
+        assert_eq!(app.engine.transport.position, selection.end);
+        assert_eq!(app.engine.session().edit.selection, selection);
+        assert!(app.live_automation_writes_allowed());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish_fixture_midi_recording(
+        app: &mut SoundApp,
+        feed: &std::sync::Arc<soundcraft_playback::midi::MidiFeed>,
+        mut callback: impl FnMut(&mut [f32]) + Send,
+        mut output: Vec<f32>,
+    ) {
+        app.run("transport.stop", json!({})).unwrap();
+        std::thread::scope(|scope| {
+            let (done, completed) = std::sync::mpsc::channel();
+            let (ready, running) = std::sync::mpsc::sync_channel(0);
+            let input = std::sync::Arc::clone(feed);
+            scope.spawn(move || {
+                ready.send(()).unwrap();
+                while matches!(completed.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    if input.pass_owed() {
+                        callback(&mut output);
+                    }
+                    std::thread::yield_now();
+                }
+            });
+            running.recv().unwrap();
+            app.handle_transport(0.0);
+            let _ = done.send(());
+        });
+        assert!(!app.engine.transport.recording);
+        assert!(feed.captured(1));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn computer_keys_monitor_and_record_until_key_up_or_window_blur() {
+        use egui::{Event, Key, Modifiers};
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Computer keys fixture"));
+        let instrument = session.track_mut(track).unwrap();
+        instrument.mixer.record_arm = true;
+        let mut synth = Insert::new("subtractive_synth");
+        synth.params.insert("amp_release".into(), 5.0);
+        instrument.instrument = Some(synth);
+        let engine = crate::Engine::new(session);
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        app.midi_inputs = Some(MidiInputs::with_port_names(Vec::new(), Vec::new()));
+        app.attach_midi(app.player.as_ref().unwrap());
+        let feed = app.midi_inputs.as_ref().unwrap().feed().clone();
+        assert_eq!(feed.connected(), 0);
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1024.0, 768.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        let key = |key, pressed, repeat, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat, modifiers };
+        h.run_steps(4);
+        h.event(key(Key::K, true, false, Modifiers::SHIFT));
+        h.event(key(Key::K, false, false, Modifiers::SHIFT));
+        h.run_steps(2);
+        assert_eq!(feed.connected(), 1);
+        h.get_by_label("Keyboard velocity").set_value_accesskit(83.0);
+        h.get_by_label("Keyboard octave").set_value_accesskit(4.0);
+        h.run_steps(2);
+        h.get_by_label("Play Computer Keys").click();
+        h.run_steps(2);
+
+        // The transport record shortcut works with the play surface focused.
+        h.event(key(Key::F12, true, false, Modifiers::NONE));
+        h.event(key(Key::F12, false, false, Modifiers::NONE));
+        h.run_steps(2);
+        assert!(h.state().engine.transport.recording);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+
+        // Original performance: hold C4 and F4 together, release one earlier, then lose window focus.
+        h.event(key(Key::A, true, false, Modifiers::NONE));
+        h.event(key(Key::F, true, false, Modifiers::NONE));
+        h.run_steps(2);
+        for _ in 0..12 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003));
+        h.event(key(Key::A, true, true, Modifiers::NONE));
+        h.event(key(Key::A, false, false, Modifiers::CTRL));
+        h.run_steps(2);
+        for _ in 0..36 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003));
+
+        h.input_mut().focused = false;
+        h.event(Event::WindowFocused(false));
+        h.run_steps(2);
+        for _ in 0..12 {
+            callback(&mut output);
+        }
+        assert!(output.iter().all(|sample| sample.abs() < 0.003));
+        finish_fixture_midi_recording(h.state_mut(), &feed, callback, output);
+
+        let clips = h.state().engine.session().track(track).unwrap().clips();
+        assert_eq!(clips.len(), 1);
+        let ClipContent::Midi { sequence } = &clips[0].content else { panic!("expected a MIDI clip") };
+        assert_eq!(sequence.notes.len(), 2, "host auto-repeat never lengthens the take with retriggered notes");
+        let short = sequence.notes.iter().find(|note| note.pitch == 72).unwrap();
+        let long = sequence.notes.iter().find(|note| note.pitch == 77).unwrap();
+        assert_eq!((short.velocity, long.velocity), (83, 83));
+        assert!(short.length > 0 && long.length > short.length * 2, "note lengths follow the time the keys were held");
+
+        // A repeat after returning to the host window must not restart a key released on blur.
+        let activity = feed.activity();
+        h.input_mut().focused = true;
+        h.event(Event::WindowFocused(true));
+        h.event(key(Key::F, true, true, Modifiers::NONE));
+        h.run_steps(2);
+        assert_eq!(feed.activity(), activity);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_latched_desktop_controller_take_keeps_the_physical_pedal_up_and_stops_overwriting_at_stop() {
+        use soundcraft_engine::Engine;
+        use soundcraft_midi::{CtrlEvent, CtrlKind, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_playback::{Player, midi::MidiInputs};
+
+        let mut session = Session::default();
+        let range = Range::new(0, 65_536);
+        session.edit.selection = range;
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let id = session.new_clip_id();
+        let controller = |at, number, value| CtrlEvent {
+            tick: session.tempo.samples_to_ticks(at, session.sample_rate),
+            channel: 0,
+            kind: CtrlKind::Cc(number),
+            value,
+        };
+        // Original fixture: two pedal changes before the actual stop of the punch and one after.
+        let sequence = Sequence {
+            ctrls: vec![controller(8_192, 64, 12), controller(16_384, 64, 22), controller(16_384, 1, 79), controller(49_152, 64, 85)],
+            ..Sequence::default()
+        };
+        let instrument = session.track_mut(track).unwrap();
+        instrument.mixer.record_arm = true;
+        let mut synth = Insert::new("subtractive_synth");
+        synth.params.insert("amp_release".into(), 5.0);
+        instrument.instrument = Some(synth);
+        instrument.playlist_mut().unwrap().clips.push(Clip::midi(id, "Pedal fixture", 0, range.len(), sequence));
+        let engine = Engine::new(session);
+        let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+        let feed = std::sync::Arc::clone(inputs.feed());
+        let port = feed.ports().assign("Fixture keys");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("options.midi_merge", json!({"value": true})).unwrap();
+        app.run("options.midi_merge_release", json!({"mode": "latch"})).unwrap();
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+        feed.receive(port, &[0xB0, 64, 127]);
+        feed.receive(port, &[0x90, 69, 110]);
+        callback(&mut output);
+        feed.receive(port, &[0x80, 69, 64]);
+        for _ in 0..44 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003), "the held pedal sustains a released live key");
+        feed.receive(port, &[0xB0, 64, 0]);
+        for _ in 0..8 {
+            callback(&mut output);
+        }
+        assert!(output.iter().all(|sample| sample.abs() < 0.003), "a physically released pedal ends the live note even when Latch is on");
+        finish_fixture_midi_recording(&mut app, &feed, callback, output);
+
+        let clip = &app.engine.session().track(track).unwrap().clips()[0];
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+        let pedals: Vec<_> = sequence.ctrls.iter().filter(|event| event.kind == CtrlKind::Cc(64)).map(|event| event.value).collect();
+        assert_eq!(pedals, [127, 0, 85], "the take removes covered automation and retains the played pedal-up and the event after Stop");
+        assert!(sequence.ctrls.iter().any(|event| event.kind == CtrlKind::Cc(1) && event.value == 79));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_desktop_midi_loop_take_keeps_each_round_on_its_own_playlist() {
+        use soundcraft_engine::{Engine, io::MidiPass};
+        use soundcraft_model::{ChannelFormat, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_playback::{Player, midi::MidiInputs};
+
+        let mut session = Session::default();
+        let range = Range::new(32_768, 40_960);
+        session.edit.selection = range;
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let instrument = session.track_mut(track).unwrap();
+        instrument.mixer.record_arm = true;
+        instrument.instrument = Some(Insert::new("subtractive_synth"));
+        let engine = Engine::new(session);
+        let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+        let feed = std::sync::Arc::clone(inputs.feed());
+        let port = feed.ports().assign("Fixture keys");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("options.loop_record", json!({"value": true})).unwrap();
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let mut output = vec![0.0; 1024];
+        for _ in 0..3 {
+            callback(&mut output);
+        }
+        // Original notes in two different positions on successive rounds.
+        feed.receive(port, &[0x90, 55, 99]);
+        callback(&mut output);
+        feed.receive(port, &[0x80, 55, 0]);
+        for _ in 0..21 {
+            callback(&mut output);
+        }
+        feed.receive(port, &[0x90, 71, 99]);
+        callback(&mut output);
+        feed.receive(port, &[0x80, 71, 0]);
+        callback(&mut output);
+
+        let pass = app.end_midi_pass().unwrap();
+        let player = app.player.as_ref().unwrap();
+        player.stop();
+        player.end_recording(pass);
+        callback(&mut output);
+        let stopped = app.midi_pass_stopped_at(Some(pass)).unwrap();
+        let (clips, problem) = app.finish_midi_take(range, false, true, MidiPass::Loop { stopped: Some(stopped), marked: true });
+        assert_eq!((clips, problem), (2, None));
+        let mut onsets = Vec::new();
+        let mut audible_blocks = Vec::new();
+        for (index, pitch) in [(0, 55), (1, 71)] {
+            app.run("track.playlist_select", json!({"track": track.0, "index": index})).unwrap();
+            let clip = &app.engine.session().track(track).unwrap().clips()[0];
+            assert_eq!(clip.range(), range);
+            let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+            assert_eq!(sequence.notes.iter().map(|note| note.pitch).collect::<Vec<_>>(), [pitch]);
+            onsets.push(sequence.notes[0].start);
+            let (player, mut render) = Player::callback_fixture(app.engine.session_arc());
+            player.play(range.start, Some(range.end), None);
+            let audible = (0..16).find(|_| {
+                render(&mut output);
+                output.iter().any(|sample| sample.abs() > 0.003)
+            });
+            audible_blocks.push(audible.expect("the selected take plays"));
+        }
+        assert!(onsets[0] < onsets[1], "onsets are relative to each round's start");
+        assert!(audible_blocks[0] < audible_blocks[1], "playback follows the selected take's timing");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_expressive_take_replays_equal_pitches_as_independent_member_voices() {
+        use soundcraft_midi::CtrlKind;
+        use soundcraft_model::{ChannelFormat, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session::default();
+        let id = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Expression fixture"));
+        let track = session.track_mut(id).unwrap();
+        track.mixer.record_arm = true;
+        let mut synth = Insert::new("subtractive_synth");
+        synth.params.extend([
+            ("osc1_wave".into(), 2.0),
+            ("osc_mix".into(), 0.0),
+            ("filter_env_amount".into(), 0.0),
+            ("cutoff".into(), 12_000.0),
+            ("amp_attack".into(), 1.0),
+            ("amp_release".into(), 3.0),
+        ]);
+        track.instrument = Some(synth);
+        session.edit.selected_tracks.push(id);
+        let mut engine = crate::Engine::new(session);
+        engine.execute("track.midi_expression", &json!({"track": id.0, "enabled": true})).unwrap();
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let ports = MidiInputs::with_port_names(Vec::new(), vec!["Expressive fixture keys".into()]);
+        let feed = ports.feed().clone();
+        let port = feed.ports().assign("Expressive fixture keys");
+        app.midi_inputs = Some(ports);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(app.engine.transport.recording);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+
+        // Original fixture: the same pitch on two members. Member 2 bends up one octave,
+        // while member 3 keeps its own pressure and timbre at the unbent frequency.
+        for message in [[0x91, 65, 105], [0x92, 65, 97], [0xE1, 0, 80], [0xD2, 92, 0], [0xB2, 74, 84]] {
+            feed.receive(port, &message);
+        }
+        for _ in 0..28 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003));
+        feed.receive(port, &[0x81, 65, 41]);
+        for _ in 0..20 {
+            callback(&mut output);
+        }
+        assert!(output.iter().any(|sample| sample.abs() > 0.003), "releasing member 2 leaves member 3 audible");
+        feed.receive(port, &[0x82, 65, 38]);
+        for _ in 0..12 {
+            callback(&mut output);
+        }
+        assert!(output.iter().all(|sample| sample.abs() < 0.003));
+        app.run("transport.stop", json!({})).unwrap();
+        std::thread::scope(|scope| {
+            let (done, completed) = std::sync::mpsc::channel();
+            let input = feed.clone();
+            scope.spawn(move || {
+                while matches!(completed.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)) {
+                    if input.pass_owed() {
+                        callback(&mut output);
+                    }
+                    std::thread::yield_now();
+                }
+            });
+            app.handle_transport(0.0);
+            let _ = done.send(());
+        });
+        assert!(feed.captured(1));
+        assert!(!app.engine.transport.recording);
+
+        let session = app.engine.session();
+        let clip = &session.track(id).unwrap().clips()[0];
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+        assert_eq!(sequence.notes.len(), 2);
+        let first = sequence.notes.iter().find(|note| note.channel == 1).unwrap();
+        let second = sequence.notes.iter().find(|note| note.channel == 2).unwrap();
+        assert_eq!((first.pitch, second.pitch), (65, 65));
+        assert!(first.end() < second.end());
+        for (channel, kind) in [(1, CtrlKind::PitchBend), (2, CtrlKind::ChannelPressure), (2, CtrlKind::Cc(74))] {
+            assert!(sequence.ctrls.iter().any(|controller| controller.channel == channel && controller.kind == kind));
+        }
+
+        let rate = session.sample_rate.as_f64();
+        let sample_at = |tick| {
+            let base = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
+            session.tempo.tick_to_samples(base + tick, session.sample_rate) as usize
+        };
+        let overlap = sample_at(first.start.max(second.start)) + 2048..sample_at(first.end()) - 512;
+        let remaining = sample_at(first.end()) + 2048..sample_at(second.end()) - 512;
+        let audio = soundcraft_mix::render_range(session, Range::new(0, clip.end()), 512);
+
+        let magnitude = |samples: &[f32], hz: f64| {
+            let (i, q) = samples.iter().enumerate().fold((0.0, 0.0), |(i, q), (n, &sample)| {
+                let (sin, cos) = (std::f64::consts::TAU * hz * n as f64 / rate).sin_cos();
+                (i + f64::from(sample) * cos, q + f64::from(sample) * sin)
+            });
+            i.hypot(q) / samples.len() as f64
+        };
+        let hz = 440.0 * 2.0f64.powf((65.0 - 69.0) / 12.0);
+        let (both, last) = (&audio[0][overlap.clone()], &audio[0][remaining]);
+        assert!(magnitude(both, hz) > 0.003 && magnitude(both, hz * 2.0) > 0.003, "both member-channel frequencies survive replay");
+        assert!(magnitude(last, hz) > 0.003 && magnitude(last, hz * 2.0) < magnitude(both, hz * 2.0) * 0.1);
+
+        let mut no_pressure = session.clone();
+        let rendered_clip = no_pressure.find_clip_mut(clip.id).unwrap();
+        let ClipContent::Midi { sequence } = &mut rendered_clip.content else { panic!("expected a MIDI clip") };
+        sequence.ctrls.retain(|controller| controller.kind != CtrlKind::ChannelPressure);
+        let neutral = soundcraft_mix::render_range(&no_pressure, Range::new(0, clip.end()), 512);
+        let neutral = &neutral[0][overlap];
+        assert!(magnitude(both, hz) < magnitude(neutral, hz) * 0.94, "pressure changes only the unbent member's level");
+        assert!((magnitude(both, hz * 2.0) / magnitude(neutral, hz * 2.0) - 1.0).abs() < 0.02);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn online_transport_waits_for_its_midi_timecode_and_starts_at_the_decoded_position() {
+        use soundcraft_midi::{Note, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip, Insert, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session { timecode_start: 48_000, ..Session::default() };
+        let target = 48_000 * 2 + 4_800;
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let clip = session.new_clip_id();
+        let instrument = session.track_mut(track).unwrap();
+        instrument.instrument = Some(Insert::new("subtractive_synth"));
+        let sequence = Sequence {
+            notes: vec![Note { pitch: 53, velocity: 112, release_velocity: 60, channel: 0, start: 0, length: 960 }],
+            ..Sequence::default()
+        };
+        instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Timecode cue fixture", target, 24_000, sequence));
+
+        let engine = crate::Engine::new(session);
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture timecode".into(), "Other timecode".into()]);
+        let feed = inputs.feed().clone();
+        let selected = feed.ports().assign("Fixture timecode");
+        let other = feed.ports().assign("Other timecode");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("setup.midi_timecode_input", json!({"source": "Fixture timecode"})).unwrap();
+        app.run("options.transport_online", json!({"value": true})).unwrap();
+        app.run("setup.external_timecode_offset", json!({"samples": 960})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        app.receive_midi_timecode();
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+
+        // 00:00:03:00 at 25 fps. After two frames of quarter-frame transmission,
+        // the position is 3 s + 3,840 samples, adjusted by the session start and offset.
+        let qf = [0x00, 0x10, 0x23, 0x30, 0x40, 0x50, 0x60, 0x72];
+        for data in qf {
+            feed.receive(other, &[0xF1, data]);
+        }
+        for data in &qf[..7] {
+            feed.receive(selected, &[0xF1, *data]);
+        }
+        app.receive_midi_timecode();
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+        feed.receive(selected, &[0xF1, qf[7]]);
+        app.receive_midi_timecode();
+        assert_eq!(app.engine.transport.position, target);
+        let mut audio = vec![0.0; 1024];
+        callback(&mut audio);
+        callback(&mut audio);
+        assert!(app.is_playing());
+        assert!(audio.iter().any(|sample| sample.abs() > 0.003));
+        assert_eq!(feed.activity(), (0, None));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn online_transport_requires_the_configured_stable_frames_at_two_reference_rates() {
+        use soundcraft_playback::midi::MidiInputs;
+        use soundcraft_time::{FrameRate, Timecode};
+        for (format_bits, rate) in [(0, FrameRate::Fps24), (0x20, FrameRate::Fps25)] {
+            let engine = crate::Engine::default();
+            let (player, _callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Generated clock".into()]);
+            let feed = inputs.feed().clone();
+            let port = feed.ports().assign("Generated clock");
+            app.midi_inputs = Some(inputs);
+            app.run("setup.midi_timecode_input", json!({"source":"Generated clock"})).unwrap();
+            app.run("setup.midi_timecode_stability", json!({"frames":4})).unwrap();
+            app.run("options.transport_online", json!({"value":true})).unwrap();
+            app.receive_midi_timecode();
+            let send = |app: &mut SoundApp, frame| {
+                let label = Timecode::from_frames(frame, rate);
+                let hour = label.hours as u8 | format_bits;
+                let components = [label.frames as u8, label.seconds as u8, label.minutes as u8, hour];
+                for (slot, component) in components.into_iter().enumerate() {
+                    feed.receive(port, &[0xF1, (slot as u8 * 2) << 4 | (component & 15)]);
+                    feed.receive(port, &[0xF1, (slot as u8 * 2 + 1) << 4 | (component >> 4)]);
+                }
+                app.receive_midi_timecode();
+            };
+            for frame in [20, 22, 27, 29] {
+                send(&mut app, frame);
+                assert!(!app.is_playing(), "the discontinuity must restart acquisition");
+                assert_eq!(app.engine.transport.position, 0);
+            }
+            assert!(app.ui.status.contains("2/4"));
+            send(&mut app, 31);
+            assert!(app.is_playing());
+            assert_eq!(app.engine.transport.position, rate.samples_at_frame(33, app.engine.session().sample_rate));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn external_timecode_span_admits_only_in_range_locates_across_midnight() {
+        use soundcraft_model::Session;
+        use soundcraft_playback::midi::MidiInputs;
+        let sr = soundcraft_time::SampleRate::HZ_48000;
+        let session = Session { timecode_start: sr.samples(86_399.0), frame_rate: soundcraft_time::FrameRate::Fps24, ..Session::default() };
+        let engine = crate::Engine::new(session);
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture clock".into()]);
+        let feed = inputs.feed().clone();
+        let port = feed.ports().assign("Fixture clock");
+        app.midi_inputs = Some(inputs);
+        app.run("setup.midi_timecode_input", json!({"source":"Fixture clock"})).unwrap();
+        app.run("options.transport_online", json!({"value":true})).unwrap();
+        app.run("setup.external_timecode_span", json!({"start":"23:59:59:08","end":"00:00:00:18"})).unwrap();
+        app.receive_midi_timecode();
+        let send = |app: &mut SoundApp, h, m, s, f| {
+            feed.receive(port, &[0xF0, 0x7E, 0x7F, 0x01, 0x01, h, m, s, f, 0xF7]);
+            app.receive_midi_timecode();
+            app.handle_transport(0.0);
+        };
+        send(&mut app, 23, 59, 58, 0);
+        assert_eq!(app.engine.transport.position, 0);
+        assert!(app.ui.status.contains("outside"));
+        send(&mut app, 23, 59, 59, 12);
+        let mut buffer = [0.0; 128];
+        callback(&mut buffer);
+        assert_eq!(app.engine.transport.position, 24_000);
+        send(&mut app, 0, 0, 0, 12);
+        assert_eq!(app.engine.transport.position, 72_000);
+        send(&mut app, 0, 0, 1, 0);
+        assert_eq!(app.engine.transport.position, 72_000);
+        assert!(app.ui.status.contains("outside"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn machine_control_plays_and_stops_only_from_the_selected_source_and_device() {
+        use soundcraft_midi::{Note, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip, Insert, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("MMC sound fixture"));
+        let clip = session.new_clip_id();
+        let instrument = session.track_mut(track).unwrap();
+        instrument.instrument = Some(Insert::new("subtractive_synth"));
+        let sequence = Sequence {
+            notes: vec![Note { pitch: 59, velocity: 114, release_velocity: 60, channel: 0, start: 0, length: 1920 }],
+            ..Sequence::default()
+        };
+        instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Generated tone", 0, 48_000, sequence));
+        let engine = crate::Engine::new(session);
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture deck".into(), "Second fixture deck".into()]);
+        let feed = inputs.feed().clone();
+        let chosen = feed.ports().assign("Fixture deck");
+        let other = feed.ports().assign("Second fixture deck");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        let mut audio = vec![0.0; 1024];
+        let send = |app: &mut SoundApp, port, id, command| {
+            feed.receive(port, &[0xF0, 0x7F, id, 0x06, command, 0xF7]);
+            app.receive_midi_machine_control();
+            app.handle_transport(0.0);
+        };
+
+        send(&mut app, chosen, 23, 0x02);
+        assert!(!app.is_playing(), "an unconfigured transport ignores the controller");
+        app.run("setup.midi_machine_control", json!({"source": "Fixture deck", "device_id": 23})).unwrap();
+        send(&mut app, other, 23, 0x02);
+        send(&mut app, chosen, 24, 0x02);
+        assert!(!app.is_playing());
+        send(&mut app, chosen, 23, 0x02);
+        callback(&mut audio);
+        callback(&mut audio);
+        assert!(app.is_playing());
+        assert!(audio.iter().any(|sample| sample.abs() > 0.003));
+
+        send(&mut app, chosen, 24, 0x01);
+        send(&mut app, other, 23, 0x01);
+        callback(&mut audio);
+        assert!(app.is_playing());
+        assert!(audio.iter().any(|sample| sample.abs() > 0.003));
+        send(&mut app, chosen, 23, 0x01);
+        callback(&mut audio);
+        assert!(!app.is_playing());
+        assert!(audio.iter().all(|sample| sample.abs() < 0.003));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_desktop_midi_take_waits_and_places_the_triggering_note_on_the_insertion() {
+        use soundcraft_engine::{Engine, io::MidiPass};
+        use soundcraft_model::{ChannelFormat, ClipContent, Session, TrackKind};
+        use soundcraft_playback::{Player, midi::MidiInputs};
+
+        let mut session = Session::default();
+        let start = session.sample_rate.samples(1.0);
+        session.edit.selection = Range::point(start);
+        let track = session.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
+        session.track_mut(track).unwrap().mixer.record_arm = true;
+        let engine = Engine::new(session);
+        let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        // Original fixture: one virtual port with a note and release authored for this test.
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+        let feed = std::sync::Arc::clone(inputs.feed());
+        let port = feed.ports().assign("Fixture keys");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("options.midi_wait_for_note", json!({"value": true})).unwrap();
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let mut output = vec![0.0; 2048];
+        for _ in 0..8 {
+            callback(&mut output);
+        }
+        app.handle_transport(0.0);
+        assert!(app.waiting_for_midi_note);
+        assert!(!app.is_playing());
+        assert_eq!(app.position(), start);
+        assert!(app.engine.session().track(track).unwrap().playlist().unwrap().clips.is_empty());
+
+        feed.receive(port, &[0x90, 68, 106]);
+        callback(&mut output);
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+        assert!(!app.waiting_for_midi_note);
+        feed.receive(port, &[0x80, 68, 0]);
+        callback(&mut output);
+        let pass = app.end_midi_pass().unwrap();
+        let player = app.player.as_ref().unwrap();
+        player.stop();
+        player.end_recording(pass);
+        callback(&mut output);
+        let stopped = app.midi_pass_stopped_at(Some(pass)).unwrap();
+        let (clips, problem) = app.finish_midi_take(Range::new(start, stopped), false, true, MidiPass::Linear);
+        assert_eq!((clips, problem), (1, None));
+        let clip = &app.engine.session().track(track).unwrap().playlist().unwrap().clips[0];
+        let ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI take") };
+        assert_eq!(clip.start, start);
+        assert_eq!((sequence.notes[0].pitch, sequence.notes[0].start), (68, 0));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_desktop_midi_take_overdubs_or_replaces_the_original_note_using_the_transport_mode() {
+        use soundcraft_engine::Engine;
+        use soundcraft_midi::{Note, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Session, TrackKind};
+        use soundcraft_playback::{Player, midi::MidiInputs};
+
+        for (merge, expected) in [(true, vec![57, 72]), (false, vec![72])] {
+            let mut session = Session::default();
+            let start = session.sample_rate.samples(1.0);
+            let end = session.sample_rate.samples(2.0);
+            session.edit.selection = Range::new(start, end);
+            let track = session.add_track(TrackKind::Midi, ChannelFormat::Stereo, None);
+            let id = session.new_clip_id();
+            let instrument = session.track_mut(track).unwrap();
+            instrument.mixer.record_arm = true;
+            // Original MIDI fixture with an existing note at the start of the record range.
+            let sequence = Sequence {
+                notes: vec![Note { pitch: 57, velocity: 99, release_velocity: 64, channel: 0, start: 0, length: 120 }],
+                ..Sequence::default()
+            };
+            instrument.playlist_mut().unwrap().clips.push(Clip::midi(id, "Fixture note", start, end - start, sequence));
+            let engine = Engine::new(session);
+            let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+            let feed = std::sync::Arc::clone(inputs.feed());
+            let port = feed.ports().assign("Fixture keys");
+            app.midi_inputs = Some(inputs);
+            app.attach_midi(app.player.as_ref().unwrap());
+
+            app.run("options.midi_merge", json!({"value": merge})).unwrap();
+            app.run("transport.record", json!({})).unwrap();
+            app.handle_transport(0.0);
+            let mut output = vec![0.0; 2048];
+            callback(&mut output);
+            feed.receive(port, &[0x90, 72, 100]);
+            callback(&mut output);
+            feed.receive(port, &[0x80, 72, 0]);
+            callback(&mut output);
+            finish_fixture_midi_recording(&mut app, &feed, callback, output);
+            let track = app.engine.session().track(track).unwrap();
+            let pitches: Vec<_> = track
+                .clips()
+                .iter()
+                .filter_map(|clip| match &clip.content {
+                    ClipContent::Midi { sequence } => Some(sequence.notes.iter().map(|n| n.pitch)),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            assert_eq!(pitches, expected);
+        }
+    }
 
     #[test]
     fn the_fallback_take_folder_is_made_once_under_the_temporary_folder() {
@@ -576,6 +3159,74 @@ mod tests {
         assert!(a.is_dir());
         assert_eq!(app.fallback_take_dir().unwrap(), a, "the same folder for the rest of the run");
         let _ = std::fs::remove_dir_all(&a);
+    }
+
+    #[test]
+    fn automation_record_preference_gates_generated_record_passes_but_not_playback() {
+        use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackKind};
+        for enabled in [false, true] {
+            let mut s = Session::default();
+            let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Record lane"));
+            let track = s.track_mut(t).unwrap();
+            track.mixer.automation_mode = AutomationMode::Touch;
+            let volume = track.lane_mut(&AutoParam::Volume);
+            volume.set_point(2500, -24.0);
+            volume.set_point(9000, -18.0);
+            let old = volume.clone();
+            let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, crate::Services::default());
+            app.run("ui.set", json!({"enable_automation_in_record": enabled})).unwrap();
+            let move_fader = |app: &mut SoundApp, db: f32| {
+                let start_db = app.engine.session().track(t).unwrap().mixer.volume_db;
+                app.pointer_down = true;
+                app.gesture = Some(Gesture::Fader { track: t, start_db });
+                app.engine.execute_merged("mix.volume", &json!({"track": t.0, "db": db}), "fader").unwrap();
+                app.handle_transport(0.04);
+                app.write_automation();
+                app.engine.transport.position
+            };
+            let dir = app.fallback_take_dir().unwrap();
+            let path = dir.join("Generated input.wav");
+            let rate = app.engine.session().sample_rate.hz();
+            let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.125; rate as usize / 4]] };
+            let opts = craft_audio::EncodeOptions::new(craft_audio::EncodeFormat::Wav);
+            std::fs::write(&path, craft_audio::encode(&audio, &opts).unwrap()).unwrap();
+            let from = 1000;
+            // Simulated input has already armed successfully, as in the headless punch tests.
+            app.record_start = from;
+            app.take_plan = Some(soundcraft_engine::io::Recording {
+                start: from,
+                pass: None,
+                punch: None,
+                rate,
+                takes: vec![soundcraft_engine::io::Take { track: t, path, channels: 1, split_mono: false }],
+            });
+            app.engine.transport.recording = true;
+            app.start_play(from, None, None);
+            let first = move_fader(&mut app, -8.0);
+            let second = move_fader(&mut app, -4.0);
+            assert!(app.engine.transport.recording);
+            // Stop with the pointer still held. The disabled take must not write a final point.
+            app.run("transport.stop", json!({})).unwrap();
+            app.handle_transport(0.0);
+            let tr = app.engine.session().track(t).unwrap();
+            assert_eq!(tr.clips().len(), 1);
+            assert_eq!(tr.clips()[0].start, from);
+            let recorded = tr.lane(&AutoParam::Volume).unwrap();
+            if enabled {
+                assert!(recorded.points.iter().any(|p| p.at == first && p.value == -8.0));
+                assert!(recorded.points.iter().any(|p| p.at == second && p.value == -4.0));
+            } else {
+                assert_eq!(recorded, &old);
+            }
+
+            app.gesture = None;
+            app.pointer_down = false;
+            app.start_play(12_000, None, None);
+            let playback = move_fader(&mut app, -2.0);
+            let played = app.engine.session().track(t).unwrap().lane(&AutoParam::Volume).unwrap();
+            assert!(played.points.iter().any(|p| p.at == playback && p.value == -2.0));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     /// Punching out (Record pressed again mid-take) ends the take and leaves the transport
@@ -601,7 +3252,7 @@ mod tests {
             pass: None,
             punch: app.punch,
             rate: 48_000,
-            takes: vec![soundcraft_engine::io::Take { track, path: take.clone(), channels: 1 }],
+            takes: vec![soundcraft_engine::io::Take { track, path: take.clone(), channels: 1, split_mono: false }],
         });
         // Punch out two seconds in: the playhead must keep its place, not restart from the top.
         app.start_play(96_000, None, None);

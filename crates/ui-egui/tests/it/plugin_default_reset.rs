@@ -1,6 +1,9 @@
 use egui::accesskit::Role;
 use egui::{Event, Id, Modifiers, PointerButton, Pos2, Rect, vec2};
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use serde_json::json;
 use soundcraft_dsp::ParamInfo;
 use soundcraft_model::TrackId;
@@ -106,6 +109,108 @@ fn kick_eq() -> (Harness<'static, SoundApp>, TrackId) {
     app.engine.end_merge();
     app.ui.plugin_windows = vec![(kick, 0)];
     (harness(app), kick)
+}
+
+#[test]
+fn a_user_preset_is_the_starting_point_for_new_instances_until_restored_to_factory() {
+    let (mut h, kick) = kick_eq();
+    let input = param("eq_7band", "input_gain");
+    let level = -9.0;
+    let name = "Generated input offset";
+    // This fixture is a generated SoundCraft preset containing one valid and one obsolete ID.
+    let root = std::env::temp_dir().join(format!("soundcraft-insert-default-{}", std::process::id()));
+    let directory = root.join(soundcraft_ui_egui::preset_folder_name("eq_7band"));
+    std::fs::create_dir_all(&directory).unwrap();
+    let preset = json!({"format": "soundcraft-plugin-preset", "plugin": "eq_7band", "params": {"input_gain": level, "obsolete": 7}});
+    std::fs::write(directory.join(format!("{name}.json")), preset.to_string()).unwrap();
+    h.state_mut().preset_dir = Some(root.clone());
+
+    let open_defaults = |h: &mut Harness<'_, SoundApp>| {
+        h.get_by_label("Presets v").click();
+        h.run_steps(3);
+        h.get_by_label("Default for New Inserts").hover();
+        h.run_steps(3);
+    };
+    let steps = undo_steps(&h);
+    open_defaults(&mut h);
+    h.get_by_label(&format!("Set {name} as Default")).click();
+    h.run_steps(3);
+    assert!(h.state_mut().take_recent_changed());
+    assert_eq!(undo_steps(&h), steps, "setting the user default does not edit the session");
+    assert_eq!(insert_param(&h, kick, 0, input), 6.0);
+
+    // Reload the app preferences and remove the source preset file. New instances use a snapshot
+    // so edits to the original user file can only replace the default when explicitly selected.
+    h.state_mut().ui = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+    for slot in [2, 3] {
+        h.state_mut().run("mix.insert", json!({"track": kick.0, "slot": slot, "plugin": "eq_7band"})).unwrap();
+        assert_eq!(insert_param(&h, kick, slot, input), level);
+        assert_eq!(h.state().engine.session().track(kick).unwrap().mixer.inserts[slot].as_ref().unwrap().preset, name);
+    }
+    assert_eq!(undo_steps(&h), steps + 2);
+    h.state_mut().run("mix.insert", json!({"track": kick.0, "slot": 4, "plugin": "eq_7band", "params": {"input_gain": 3.0}})).unwrap();
+    assert_eq!(insert_param(&h, kick, 4, input), 3.0);
+
+    h.run_steps(2);
+    open_defaults(&mut h);
+    h.get_by_label("Use Factory Settings").click();
+    h.run_steps(3);
+    assert!(h.state_mut().take_recent_changed());
+    h.state_mut().run("mix.insert", json!({"track": kick.0, "slot": 5, "plugin": "eq_7band"})).unwrap();
+    assert_eq!(insert_param(&h, kick, 5, input), input.default);
+    assert_eq!(insert_param(&h, kick, 2, input), level);
+}
+
+#[test]
+fn session_presets_travel_with_a_project_copy_and_stay_out_of_other_projects() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    let track = app.run("track.new", json!({"name": "Test signal"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+    let gain = param("gain", "gain");
+    app.run("mix.insert", json!({"track": track, "slot": 0, "plugin": "gain", "params": {"gain": -9.0}})).unwrap();
+    app.run("mix.insert", json!({"track": track, "slot": 1, "plugin": "gain", "params": {"gain": 3.0}})).unwrap();
+    app.ui.plugin_windows.push((track, 0));
+
+    let click = |h: &mut Harness<'_, SoundApp>, label: &str| {
+        h.get_by_label(label).click();
+        h.run_steps(3);
+    };
+    let mut author = harness(app);
+    click(&mut author, "Presets v");
+    click(&mut author, "Save in Session");
+    assert_eq!(author.state().engine.session_insert_preset_names("gain"), ["Gain preset"]);
+    assert!(author.state().engine.session_insert_preset_names("compressor").is_empty());
+
+    let root = std::env::temp_dir().join(format!("soundcraft-session-plugin-preset-{}", std::process::id()));
+    let original = root.join("Original/Original.scraft");
+    let copy = root.join("Copy/Copy.scraft");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    author.state_mut().run("session.save_as", json!({"path": original})).unwrap();
+    author.state_mut().run("session.save_copy", json!({"path": copy})).unwrap();
+
+    let mut profile = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    profile.preset_dir = Some(root.join("Fresh User Presets"));
+    profile.run("session.open", json!({"path": copy})).unwrap();
+    profile.ui.plugin_windows.push((track, 1));
+    let mut reopened = harness(profile);
+    assert_eq!(insert_param(&reopened, track, 1, gain), 3.0);
+    click(&mut reopened, "Presets v");
+    reopened.get_by_label("Session Presets").hover();
+    reopened.run_steps(3);
+    click(&mut reopened, "Gain preset");
+    assert_eq!(insert_param(&reopened, track, 1, gain), -9.0);
+    reopened.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(insert_param(&reopened, track, 1, gain), 3.0);
+
+    let unrelated = reopened.state_mut();
+    unrelated.run("session.new", json!({"name": "Unrelated"})).unwrap();
+    let track = unrelated.run("track.new", json!({"name": "Other signal"})).unwrap()["tracks"][0].clone();
+    unrelated.run("mix.insert", json!({"track": track, "slot": 0, "plugin": "gain"})).unwrap();
+    assert_eq!(unrelated.run("mix.session_presets", json!({"plugin": "gain"})).unwrap(), json!({"presets": []}));
+    assert!(unrelated.run("mix.session_preset_load", json!({"track": track, "slot": 0, "name": "Gain preset"})).is_err());
+    assert!(!root.join("Fresh User Presets").exists(), "the workflow uses only the project documents");
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -459,4 +564,82 @@ fn clip_effects_gain_resets_with_alt_click_and_undo_restores_the_value() {
     assert_eq!(undo_steps(&h), steps + 1);
     h.state_mut().engine.execute("edit.undo", &json!({})).unwrap();
     assert_eq!(h.state().engine.session().edit.values.get(&key), Some(&6.0));
+}
+
+#[test]
+fn automation_plugin_parameter_reports_off_read_and_writable_through_accesskit() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"format": "mono"})).unwrap();
+    let track = app.engine.session().tracks[0].id;
+    app.run("mix.insert", json!({"track": track.0, "slot": 0, "plugin": "eq_1band"})).unwrap();
+    app.ui.plugin_windows = vec![(track, 0)];
+    let mut h = harness(app);
+    let check = |h: &Harness<'_, SoundApp>, expected| {
+        let slider = h.query_by_role_and_label(Role::Slider, "Output").unwrap();
+        assert_eq!(slider.accesskit_node().description().as_deref(), Some(expected));
+        assert!(h.query_all_by_label(expected).next().is_some());
+    };
+    check(&h, "Automation off");
+
+    h.state_mut().run("automation.set_point", json!({"track": track.0, "param": "plugin:a:output_gain", "at": 0, "value": -6.0})).unwrap();
+    h.run_steps(2);
+    check(&h, "Automation read");
+
+    h.state_mut().run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
+    h.state_mut().run("automation.plugin_arm", json!({"track": track.0, "slot": 0, "param": "output_gain", "value": true})).unwrap();
+    h.run_steps(2);
+    check(&h, "Automation write enabled");
+
+    h.state_mut().run("automation.plugin_protect", json!({"track": track.0, "slot": 0, "value": true})).unwrap();
+    h.run_steps(2);
+    check(&h, "Automation read");
+    h.state_mut().run("automation.suspend", json!({"value": true})).unwrap();
+    h.run_steps(2);
+    check(&h, "Automation off");
+}
+
+#[test]
+fn populated_slot_recalls_named_user_and_session_presets_without_opening_editor() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    let track = app.run("track.new", json!({"name": "Vocal"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+    let slope = param("eq_7band", "hpf_slope");
+    app.run("mix.insert", json!({"track": track, "slot": 0, "plugin": "eq_7band", "params": {"input_gain": 3.0, "hpf_slope": slope.min}})).unwrap();
+    app.run("mix.insert", json!({"track": track, "slot": 1, "plugin": "eq_7band", "params": {"input_gain": -6.0, "hpf_slope": slope.max}})).unwrap();
+    app.run("mix.session_preset_save", json!({"track": track, "slot": 1, "name": "Session voice"})).unwrap();
+    let donor = app.engine.session().track(track).unwrap().mixer.inserts[1].clone();
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "selector-plugin-presets").unwrap();
+    let dir = root.join(soundcraft_ui_egui::preset_folder_name("eq_7band"));
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(
+        dir.join("Library voice.json"),
+        json!({"format": "soundcraft-plugin-preset", "plugin": "eq_7band", "params": {"input_gain": -9.0, "hpf_slope": slope.min}}).to_string(),
+    )
+    .unwrap();
+    app.preset_dir = Some(root.clone());
+    app.ui.window = soundcraft_ui_egui::MainWindow::Mix;
+    let mut h = harness(app);
+    let input = param("eq_7band", "input_gain");
+    let slot = "Insert A for Vocal";
+    let undo = undo_steps(&h);
+    for (name, gain, filter_slope) in [("Library voice", -9.0, slope.min), ("Session voice", -6.0, slope.max)] {
+        h.get_by_role_and_label(Role::Button, slot).click_secondary();
+        h.run_steps(3);
+        h.get_by_label("Recall Plugin Preset").hover();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, name).click();
+        h.run_steps(4);
+        assert_eq!(insert_param(&h, track, 0, input), gain);
+        assert_eq!(insert_param(&h, track, 0, slope), filter_slope);
+        assert_eq!(h.get_by_role_and_label(Role::Button, slot).value().as_deref(), Some(name));
+        assert!(h.state().ui.plugin_windows.is_empty());
+        assert_eq!(h.state().engine.session().track(track).unwrap().mixer.inserts[1], donor);
+    }
+    assert_eq!(undo_steps(&h), undo + 2);
+    h.get_by_role_and_label(Role::Button, slot).click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Current Preset");
+    h.get_by_label("Session voice");
+    assert!(h.state().ui.plugin_windows.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
 }

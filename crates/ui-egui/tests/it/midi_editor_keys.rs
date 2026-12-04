@@ -25,7 +25,8 @@ fn harness(rename: bool) -> Harness<'static, SoundApp> {
     for _ in 0..3 {
         h.step();
     }
-    h.state_mut().midi.selected = vec![0, 1];
+    let clip = soundcraft_ui_egui::midi_editor::target_clip(h.state()).unwrap();
+    h.state_mut().midi.selected = [0, 1].map(|index| soundcraft_ui_egui::midi_editor::NoteRef { clip, index }).to_vec();
     h
 }
 

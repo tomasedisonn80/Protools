@@ -154,24 +154,61 @@ fn save_prefs(env: &Env, ui: &UiState) {
     }
 }
 
-fn services() -> Services {
+fn audio_import_extensions() -> &'static [&'static str] {
+    static EXTENSIONS: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    EXTENSIONS.get_or_init(|| craft_audio::DECODE_EXTENSIONS.iter().copied().chain(["mxf", "sd2", "sdii"]).collect()).as_slice()
+}
+
+fn services(log_dir: Option<std::path::PathBuf>) -> Services {
     Services {
         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
             let d = rfd::FileDialog::new();
             let d = match purpose {
-                "session.open" => d.add_filter("SoundCraft Session", &["scraft"]),
+                "session.open" | "file.import_session_data" => d.add_filter("SoundCraft Session", &["scraft"]),
+                "setup.midi_studio_import" => d.add_filter("SoundCraft MIDI Studio", &["json"]),
+                "workspace.catalog_open" => d.add_filter("SoundCraft Media Catalog", &["json"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
+                "file.import_clip_groups" => d.add_filter("SoundCraft Clip Group", &["scgrp"]),
+                "file.import_audio" => d.add_filter("Audio", audio_import_extensions()),
                 "file.import_midi" => d.add_filter("MIDI", &["mid", "midi", "smf"]),
+                "file.import_video" => d.add_filter("Video", &["mov", "mp4", "m4v"]),
+                "track.load_preset"
+                | "track.import_presets"
+                | "track.preset_receiver"
+                | "track.recall_preset_inserts"
+                | "track.recall_preset_sends" => d.add_filter("SoundCraft Track Preset", &["json"]),
                 _ => d.add_filter("Audio", craft_audio::DECODE_EXTENSIONS),
             };
             d.pick_file()
         })),
-        pick_open_many: Some(Box::new(|_purpose: &str| {
-            rfd::FileDialog::new().add_filter("Audio", craft_audio::DECODE_EXTENSIONS).pick_files().unwrap_or_default()
+        pick_open_many: Some(Box::new(|purpose: &str| {
+            let dialog = rfd::FileDialog::new();
+            let dialog = if purpose == "track.import_presets" {
+                dialog.add_filter("SoundCraft Track Preset", &["json"])
+            } else if purpose == "file.import_audio" {
+                dialog.add_filter("Audio", audio_import_extensions())
+            } else if purpose == "file.import_video" {
+                dialog.add_filter("Video", &["mov", "mp4", "m4v"])
+            } else {
+                dialog.add_filter("Audio", craft_audio::DECODE_EXTENSIONS)
+            };
+            dialog.pick_files().unwrap_or_default()
         })),
         pick_save: Some(Box::new(|purpose: &str, path: &std::path::Path| {
             let mut d = match purpose {
-                "file.bounce_mix" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
+                "file.bounce_mix" | "track.bounce" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
+                "file.bounce_movie" => rfd::FileDialog::new().add_filter("QuickTime movie", &["mov"]),
+                "file.export_mxf_audio" => rfd::FileDialog::new().add_filter("PCM MXF Audio", &["mxf"]),
+                "file.export_aaf" => rfd::FileDialog::new().add_filter("AAF audio interchange", &["aaf"]),
+                "file.export_omf" => rfd::FileDialog::new().add_filter("OMF audio interchange", &["omf"]),
+                "file.export_drum_pattern" => rfd::FileDialog::new().add_filter("Standard MIDI File", &["mid", "midi"]),
+                "file.export_session_text" => rfd::FileDialog::new().add_filter("Text report", &["txt"]),
+                "ui.save_logs" => rfd::FileDialog::new().add_filter("ZIP archive", &["zip"]),
+                "track.save_preset" => rfd::FileDialog::new().add_filter("SoundCraft Track Preset", &["json"]),
+                "setup.midi_studio_export" => rfd::FileDialog::new().add_filter("SoundCraft MIDI Studio", &["json"]),
+                "workspace.catalog_create" => rfd::FileDialog::new().add_filter("SoundCraft Media Catalog", &["json"]),
+                "file.export_renderer_preset" => rfd::FileDialog::new().add_filter("SoundCraft Renderer Preset", &["json"]),
+                "file.export_aaf_report" | "session.export_missing_plugins" => rfd::FileDialog::new().add_filter("JSON report", &["json"]),
                 _ => rfd::FileDialog::new().add_filter("SoundCraft Session", &["scraft"]),
             };
             if let Some(dir) = path.parent().filter(|dir| dir.is_dir()) {
@@ -183,6 +220,7 @@ fn services() -> Services {
             d.save_file()
         })),
         pick_folder: Some(Box::new(|start: &std::path::Path| rfd::FileDialog::new().set_directory(start).pick_folder())),
+        save_logs: log_dir.map(|dir| -> soundcraft_ui_egui::SaveLogsFn { Box::new(move |destination| logging::save_archive(&dir, destination)) }),
         ..Services::default()
     }
 }
@@ -384,7 +422,11 @@ fn main() -> eframe::Result {
             soundcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11)?;
             let player =
                 if no_audio { None } else { Some(soundcraft_playback::Player::with_config(Arc::new(engine.session().clone()), &prefs.audio)) };
-            let mut app = SoundApp::new(engine, player, services());
+            let log_dir = env.config_dir.as_ref().map(|dir| dir.join(logging::LOG_DIR));
+            let mut app = SoundApp::new(engine, player, services(log_dir));
+            let profile = env.config_dir.as_ref().filter(|_| env.prefs_enabled());
+            app.services.workspace_waveform_cache = profile.map(|dir| dir.join("Waveform Cache"));
+            app.services.workspace_metadata_index = profile.map(|dir| dir.join("Workspace Index"));
             // Nightly is updated by ArtCraft Launcher only, never from inside the app.
             app.set_startup_update_check(!launch_profile::current().is_nightly());
             app.set_system_fonts(env.system_fonts());

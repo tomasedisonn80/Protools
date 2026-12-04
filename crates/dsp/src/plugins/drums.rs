@@ -1,4 +1,4 @@
-//! Drum Synth: fully synthesized kit on a General-MIDI-style note map.
+//! Drum Synth: synthesized kit and individual PCM pads on a MIDI note map.
 //!
 //! 35/36 kick, 37/39 clap, 38/40 snare, 42/44 closed hat (chokes open hat), 46 open hat,
 //! 41/43 floor tom, 45 low tom, 47/48 mid tom, 50 high tom, 49/57 crash, 51/59 ride.
@@ -9,9 +9,17 @@ use super::synth::{EventKind, EventQueue, MAX_EVENTS};
 use crate::biquad::{Biquad, FilterType};
 use crate::params::{Params, lin, log, param_plumbing};
 use crate::util::{Rng, Smoother, frames_in, ms_to_samples, sane_channels, sane_sr};
-use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
+use crate::{Category, PadSample, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
 
-static DRUM_PARAMS: [ParamInfo; 11] = [
+mod delay;
+mod samples;
+
+pub const PAD_NAMES: [&str; 11] = ["Kick", "Snare", "Clap", "Closed Hat", "Open Hat", "Floor Tom", "Low Tom", "Mid Tom", "High Tom", "Crash", "Ride"];
+pub const PAD_MUTE: &str = "pad_mute";
+pub const PAD_SOLO: &str = "pad_solo";
+const ALL_PADS: u16 = (1 << PAD_NAMES.len()) - 1;
+
+static DRUM_PARAMS: [ParamInfo; 16] = [
     lin("level", "Level", -48.0, 6.0, -6.0, Unit::Db),
     lin("kick_tune", "Kick Tune", -12.0, 12.0, 0.0, Unit::Semitones),
     log("kick_decay", "Kick Decay", 50.0, 2000.0, 450.0, Unit::Ms),
@@ -23,6 +31,11 @@ static DRUM_PARAMS: [ParamInfo; 11] = [
     lin("tom_tune", "Tom Tune", -12.0, 12.0, 0.0, Unit::Semitones),
     log("tom_decay", "Tom Decay", 50.0, 2000.0, 500.0, Unit::Ms),
     log("cymbal_decay", "Cymbal Decay", 200.0, 6000.0, 2000.0, Unit::Ms),
+    lin(PAD_MUTE, "Pad Mute Mask", 0.0, ALL_PADS as f32, 0.0, Unit::None),
+    lin(PAD_SOLO, "Pad Solo Mask", 0.0, ALL_PADS as f32, 0.0, Unit::None),
+    log("delay_time", "Delay Time", 10.0, delay::MAX_DELAY_MS, 250.0, Unit::Ms),
+    lin("delay_feedback", "Delay Feedback", 0.0, 80.0, 35.0, Unit::Percent),
+    lin("delay_return", "Delay Return", 0.0, 100.0, 40.0, Unit::Percent),
 ];
 
 pub static DRUM_INFO: PluginInfo = PluginInfo {
@@ -47,21 +60,25 @@ enum Kind {
     Ride,
 }
 
-fn kind_for(note: u8) -> Option<Kind> {
+fn pad_for(note: u8) -> Option<(u8, Kind)> {
     Some(match note {
-        35 | 36 => Kind::Kick,
-        38 | 40 => Kind::Snare,
-        37 | 39 => Kind::Clap,
-        42 | 44 => Kind::ClosedHat,
-        46 => Kind::OpenHat,
-        41 | 43 => Kind::Tom(82.0),
-        45 => Kind::Tom(110.0),
-        47 | 48 => Kind::Tom(147.0),
-        50 => Kind::Tom(196.0),
-        49 | 57 => Kind::Crash,
-        51 | 59 => Kind::Ride,
+        35 | 36 => (0, Kind::Kick),
+        38 | 40 => (1, Kind::Snare),
+        37 | 39 => (2, Kind::Clap),
+        42 | 44 => (3, Kind::ClosedHat),
+        46 => (4, Kind::OpenHat),
+        41 | 43 => (5, Kind::Tom(82.0)),
+        45 => (6, Kind::Tom(110.0)),
+        47 | 48 => (7, Kind::Tom(147.0)),
+        50 => (8, Kind::Tom(196.0)),
+        49 | 57 => (9, Kind::Crash),
+        51 | 59 => (10, Kind::Ride),
         _ => return None,
     })
+}
+
+fn note_audible(note: u8, mask: u16, solo_active: bool) -> bool {
+    pad_for(note).map_or(!solo_active, |(pad, _)| mask & (1 << pad) != 0)
 }
 
 /// Inharmonic partials (Hz) for the metallic cymbal/hat oscillator bank.
@@ -72,6 +89,8 @@ const OFF: f32 = 1.0e-4;
 #[derive(Debug, Clone, Copy)]
 struct DrumVoice {
     kind: Option<Kind>,
+    pad: u8,
+    note: u8,
     vel: f32,
     t: usize,
     amp: f32,
@@ -79,6 +98,8 @@ struct DrumVoice {
     noise_amp: f32,
     noise_coef: f32,
     pitch_env: f32,
+    pitch_ratio: f32,
+    pan: [f32; 2],
     pitch_coef: f32,
     f_start: f32,
     f_end: f32,
@@ -94,6 +115,8 @@ impl DrumVoice {
     fn new(seed: u32) -> Self {
         Self {
             kind: None,
+            pad: 0,
+            note: 0,
             vel: 0.0,
             t: 0,
             amp: 0.0,
@@ -101,6 +124,8 @@ impl DrumVoice {
             noise_amp: 0.0,
             noise_coef: 0.0,
             pitch_env: 0.0,
+            pitch_ratio: 1.0,
+            pan: [1.0; 2],
             pitch_coef: 0.0,
             f_start: 0.0,
             f_end: 0.0,
@@ -126,7 +151,26 @@ pub struct DrumSynth {
     voices: [DrumVoice; VOICES],
     events: EventQueue,
     counter: u64,
+    audible_pads: u16,
+    solo_active: bool,
     level: Smoother,
+    samples: samples::Samples,
+    delay_sends: [u8; 128],
+    delay: delay::PadDelay,
+}
+
+#[derive(Default)]
+struct VoiceMix {
+    dry: [f32; 2],
+    send: [f32; 2],
+}
+
+impl VoiceMix {
+    #[inline]
+    fn add(&mut self, channel: usize, sample: f32, send: f32) {
+        self.dry[channel] += sample;
+        self.send[channel] += sample * send;
+    }
 }
 
 impl Default for DrumSynth {
@@ -182,7 +226,7 @@ fn voice_sample(v: &mut DrumVoice, kind: Kind, sr: f32, clap_gap: usize) -> f32 
             let scale = if matches!(kind, Kind::Crash | Kind::Ride) { 1.0 } else { 1.9 };
             let mut metal = 0.0;
             for (m, f) in v.metal.iter_mut().zip(METAL) {
-                *m += f * scale / sr;
+                *m += f * scale * v.pitch_ratio / sr;
                 *m -= m.floor();
                 metal += if *m < 0.5 { 1.0 } else { -1.0 };
             }
@@ -200,21 +244,44 @@ impl DrumSynth {
         for (i, v) in voices.iter_mut().enumerate() {
             *v = DrumVoice::new(0xBEEF + i as u32 * 977);
         }
-        let mut d =
-            Self { p: Params::new(&DRUM_PARAMS), sr: 48_000.0, ch: 0, voices, events: EventQueue::new(), counter: 0, level: Smoother::new(0.5) };
+        let mut d = Self {
+            p: Params::new(&DRUM_PARAMS),
+            sr: 48_000.0,
+            ch: 0,
+            voices,
+            events: EventQueue::new(),
+            counter: 0,
+            audible_pads: ALL_PADS,
+            solo_active: false,
+            level: Smoother::new(0.5),
+            samples: samples::Samples::new(),
+            delay_sends: [0; 128],
+            delay: delay::PadDelay::default(),
+        };
         d.update();
         d
     }
 
     fn update(&mut self) {
         self.level.set(db_to_gain(self.p.v(0)));
+        let muted = self.p.v(11).round() as u16 & ALL_PADS;
+        let solo = self.p.v(12).round() as u16 & ALL_PADS;
+        self.solo_active = solo != 0;
+        self.audible_pads = if solo == 0 { ALL_PADS & !muted } else { solo };
+        self.delay.configure(self.sr, self.p.v(13), self.p.v(14) * 0.01, self.p.v(15) * 0.01);
     }
 
-    fn trigger(&mut self, note: u8, vel: u8) {
-        let Some(kind) = kind_for(note) else { return };
-        if vel == 0 {
+    fn trigger(&mut self, note: u8, vel: u8, semitones: i8, pan: i8) {
+        if vel == 0 || !note_audible(note, self.audible_pads, self.solo_active) {
             return;
         }
+        let pitch = if semitones == 0 { 1.0 } else { 2.0f32.powf(f32::from(semitones.clamp(-24, 24)) / 12.0) };
+        let pan = f32::from(pan.clamp(-100, 100)) / 100.0;
+        let balance = [1.0 - pan.max(0.0), 1.0 + pan.min(0.0)];
+        if self.samples.trigger(note, vel, self.sr, f64::from(pitch), balance) {
+            return;
+        }
+        let Some((pad, kind)) = pad_for(note) else { return };
         let sr = self.sr;
         if kind == Kind::ClosedHat {
             let choke = decay60(15.0, sr);
@@ -239,36 +306,40 @@ impl DrumSynth {
         let seed = dv.rng.next_u32();
         *dv = DrumVoice::new(seed);
         dv.kind = Some(kind);
+        dv.pad = pad;
         dv.vel = f32::from(vel.min(127)) / 127.0;
         dv.age = counter;
         dv.amp = 1.0;
         dv.pitch_env = 1.0;
+        dv.pitch_ratio = pitch;
+        dv.pan = balance;
+        dv.note = note;
         match kind {
             Kind::Kick => {
-                dv.f_start = 170.0 * kick_tune;
-                dv.f_end = 48.0 * kick_tune;
+                dv.f_start = 170.0 * kick_tune * pitch;
+                dv.f_end = 48.0 * kick_tune * pitch;
                 dv.pitch_coef = decay60(120.0, sr);
                 dv.amp_coef = decay60(kick_decay, sr);
                 dv.noise_amp = 0.5;
                 dv.noise_coef = decay60(6.0, sr);
-                dv.filt = Biquad::design(FilterType::LowPass, 3000.0, 0.7, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::LowPass, 3000.0 * pitch, 0.7, 0.0, sr);
             }
             Kind::Snare => {
-                dv.f_start = 260.0 * snare_tune;
-                dv.f_end = 185.0 * snare_tune;
+                dv.f_start = 260.0 * snare_tune * pitch;
+                dv.f_end = 185.0 * snare_tune * pitch;
                 dv.pitch_coef = decay60(40.0, sr);
                 dv.amp_coef = decay60(snare_decay * 0.6, sr);
                 dv.noise_amp = 0.3 + snappy;
                 dv.noise_coef = decay60(snare_decay, sr);
-                dv.filt = Biquad::design(FilterType::HighPass, 1200.0, 0.7, 0.0, sr);
-                dv.filt2 = Biquad::design(FilterType::LowPass, 9000.0, 0.7, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::HighPass, 1200.0 * pitch, 0.7, 0.0, sr);
+                dv.filt2 = Biquad::design(FilterType::LowPass, 9000.0 * pitch, 0.7, 0.0, sr);
             }
             Kind::Clap => {
                 dv.amp = 0.0;
                 dv.noise_amp = 1.0;
                 dv.noise_coef = decay60(250.0, sr);
                 dv.amp_coef = decay60(25.0, sr);
-                dv.filt = Biquad::design(FilterType::BandPass, 1150.0, 1.6, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::BandPass, 1150.0 * pitch, 1.6, 0.0, sr);
             }
             Kind::ClosedHat | Kind::OpenHat | Kind::Crash | Kind::Ride => {
                 let (ms, hp, noise) = match kind {
@@ -280,29 +351,30 @@ impl DrumSynth {
                 dv.amp_coef = decay60(ms, sr);
                 dv.noise_amp = noise;
                 dv.noise_coef = dv.amp_coef;
-                dv.filt = Biquad::design(FilterType::HighPass, hp, 0.7, 0.0, sr);
-                dv.filt2 = Biquad::design(FilterType::HighPass, hp, 0.7, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::HighPass, hp * pitch, 0.7, 0.0, sr);
+                dv.filt2 = Biquad::design(FilterType::HighPass, hp * pitch, 0.7, 0.0, sr);
                 for (i, m) in dv.metal.iter_mut().enumerate() {
                     *m = i as f32 * 0.13;
                 }
             }
             Kind::Tom(base) => {
-                dv.f_start = base * 1.6 * tom_tune;
-                dv.f_end = base * tom_tune;
+                dv.f_start = base * 1.6 * tom_tune * pitch;
+                dv.f_end = base * tom_tune * pitch;
                 dv.pitch_coef = decay60(180.0, sr);
                 dv.amp_coef = decay60(tom_decay, sr);
                 dv.noise_amp = 0.15;
                 dv.noise_coef = decay60(10.0, sr);
-                dv.filt = Biquad::design(FilterType::LowPass, 4000.0, 0.7, 0.0, sr);
+                dv.filt = Biquad::design(FilterType::LowPass, 4000.0 * pitch, 0.7, 0.0, sr);
             }
         }
     }
 
     #[inline]
-    fn render(&mut self) -> f32 {
+    fn render(&mut self) -> (f32, VoiceMix) {
         let sr = self.sr;
         let clap_gap = ms_to_samples(11.0, sr).max(1.0) as usize;
-        let mut out = 0.0;
+        let mut centered = 0.0;
+        let mut stereo = VoiceMix::default();
         for v in &mut self.voices {
             let Some(kind) = v.kind else { continue };
             let y = voice_sample(v, kind, sr, clap_gap);
@@ -314,9 +386,18 @@ impl DrumSynth {
             if !alive {
                 v.kind = None;
             }
-            out += y * v.vel;
+            if self.audible_pads & (1 << v.pad) != 0 {
+                let sample = y * v.vel;
+                let send = f32::from(self.delay_sends[usize::from(v.note)]) * 0.01;
+                for (channel, balance) in v.pan.into_iter().enumerate() {
+                    stereo.add(channel, sample * balance, send);
+                }
+                if v.pan == [1.0; 2] {
+                    centered += sample;
+                }
+            }
         }
-        out * 0.5
+        (centered, stereo)
     }
 }
 
@@ -327,6 +408,7 @@ impl Plugin for DrumSynth {
         self.sr = sane_sr(sample_rate);
         self.ch = sane_channels(channels);
         self.level.set_time(20.0, self.sr);
+        self.delay.prepare(self.sr);
         self.update();
         self.reset();
     }
@@ -336,6 +418,8 @@ impl Plugin for DrumSynth {
             v.kind = None;
         }
         self.events.clear();
+        self.samples.reset();
+        self.delay.reset();
         self.level.snap();
     }
 
@@ -361,10 +445,15 @@ impl Plugin for DrumSynth {
                 self.apply(kind);
                 next += 1;
             }
-            let y = self.render() * self.level.next();
-            for b in io.iter_mut().take(ch) {
+            let (centered, synth) = self.render();
+            let (mask, solo_active) = (self.audible_pads, self.solo_active);
+            let samples = self.samples.render(&self.delay_sends, |note| note_audible(note, mask, solo_active));
+            let wet = self.delay.process(std::array::from_fn(|channel| synth.send[channel] * 0.5 + samples.send[channel]));
+            let gain = self.level.next();
+            for (channel, b) in io.iter_mut().take(ch).enumerate() {
                 if let Some(x) = b.get_mut(n) {
-                    *x = y;
+                    let dry = synth.dry.get(channel).copied().unwrap_or(centered) * 0.5 + samples.dry.get(channel).copied().unwrap_or(0.0);
+                    *x = (dry + wet.get(channel).copied().unwrap_or(0.0)) * gain;
                 }
             }
         }
@@ -374,11 +463,28 @@ impl Plugin for DrumSynth {
     }
 
     fn tail_samples(&self) -> usize {
-        ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize
+        let dry = (ms_to_samples(self.p.v(10).max(self.p.v(2)), self.sr) as usize).max(self.samples.tail(self.sr));
+        if self.delay.active() || self.delay_sends.iter().any(|&value| value != 0) { dry.saturating_add(self.delay.tail()) } else { dry }
+    }
+
+    fn set_pad_sample(&mut self, note: u8, minimum_velocity: u8, slot: u8, sample: PadSample) {
+        self.samples.set(note, minimum_velocity, slot, sample);
+    }
+
+    fn set_drum_delay_sends(&mut self, levels: &[u8; 128]) {
+        self.delay_sends = *levels;
+    }
+
+    fn set_pad_round_robin(&mut self, note: u8, enabled: bool) {
+        self.samples.set_round_robin(note, enabled);
     }
 
     fn note_on(&mut self, offset: usize, note: u8, velocity: u8) {
         self.events.push(offset, EventKind::On(note, velocity));
+    }
+
+    fn drum_hit(&mut self, offset: usize, note: u8, velocity: u8, semitones: i8, pan: i8) {
+        self.events.push(offset, EventKind::DrumHit(note, velocity, semitones, pan));
     }
 
     fn note_off(&mut self, _offset: usize, _note: u8) {}
@@ -391,9 +497,11 @@ impl Plugin for DrumSynth {
 impl DrumSynth {
     fn apply(&mut self, kind: EventKind) {
         match kind {
-            EventKind::On(n, v) => self.trigger(n, v),
-            EventKind::Off(_) | EventKind::Sustain(_) | EventKind::Bend(_) | EventKind::ResetControllers => {}
+            EventKind::On(n, v) => self.trigger(n, v, 0, 0),
+            EventKind::DrumHit(n, v, semitones, pan) => self.trigger(n, v, semitones, pan),
+            EventKind::Off(_) | EventKind::Sustain(_) | EventKind::Bend(_) | EventKind::ResetControllers | EventKind::Expression(_) => {}
             EventKind::AllOff => {
+                self.samples.reset();
                 let fast = decay60(30.0, self.sr);
                 for v in &mut self.voices {
                     v.amp_coef = v.amp_coef.min(fast);
@@ -401,5 +509,63 @@ impl DrumSynth {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pad_solo_filters_other_notes_and_clearing_it_restores_the_previous_mutes() {
+        fn pattern(mute: f32, solo: f32) -> Vec<f32> {
+            let mut drums = DrumSynth::new();
+            drums.set_param(PAD_MUTE, mute);
+            drums.set_param(PAD_SOLO, solo);
+            drums.prepare(48_000.0, 42_000, 1);
+            drums.note_on(0, 36, 127);
+            drums.note_on(36_000, 38, 127);
+            let mut output = vec![vec![0.0; 42_000]];
+            drums.process(&mut output, 42_000);
+            output.remove(0)
+        }
+        let all = pattern(0.0, 0.0);
+        let muted = pattern(2.0, 0.0);
+        let solo = pattern(2.0, 2.0);
+        let peak = |frames: &[f32]| frames.iter().map(|sample| sample.abs()).fold(0.0f32, f32::max);
+        assert!(peak(&all[..4_000]) > 0.05 && peak(&all[36_000..]) > 0.05);
+        assert_eq!(&muted[..4_000], &all[..4_000]);
+        assert!(peak(&muted[36_000..]) < 0.001);
+        assert_eq!(peak(&solo[..36_000]), 0.0);
+        assert!(peak(&solo[36_000..]) > 0.05);
+        assert_eq!(pattern(2.0, 0.0), muted);
+    }
+
+    #[test]
+    fn pad_mute_and_solo_gate_assigned_pcm_without_restarting_the_voice() {
+        use std::sync::Arc;
+        let mut drums = DrumSynth::new();
+        drums.set_param("level", 0.0);
+        drums.prepare(48_000.0, 16, 2);
+        for (note, gain) in [(36, 0.125), (60, 0.25)] {
+            let sample = crate::SampleBuffer { sample_rate: 48_000.0, channels: vec![(0..64).map(|index| gain + index as f32 / 256.0).collect()] };
+            drums.set_pad_sample(note, 1, 1, PadSample::Audio { source: Arc::new(sample), gain: 1.0 });
+        }
+        let play = |drums: &mut DrumSynth| {
+            let mut audio = vec![vec![0.0; 16]; 2];
+            drums.process(&mut audio, 16);
+            assert_eq!(audio[0], audio[1]);
+            audio[0][0]
+        };
+        drums.note_on(0, 36, 127);
+        drums.note_on(0, 60, 127);
+        assert_eq!(play(&mut drums), 0.375);
+        drums.set_param(PAD_SOLO, 1.0);
+        assert_eq!(play(&mut drums), 0.125 + 16.0 / 256.0);
+        drums.set_param(PAD_SOLO, 0.0);
+        drums.set_param(PAD_MUTE, 1.0);
+        assert_eq!(play(&mut drums), 0.25 + 32.0 / 256.0);
+        drums.set_param(PAD_MUTE, 0.0);
+        assert_eq!(play(&mut drums), 0.375 + 96.0 / 256.0);
     }
 }

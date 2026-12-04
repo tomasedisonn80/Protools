@@ -13,6 +13,8 @@ craft-score.workspace = true
 craft-xml.workspace = true
 soundcraft-time.workspace = true
 craft-audio.workspace = true
+craft-media = { workspace = true, features = ["mxf"] }
+craft-aaf.workspace = true
 craft-scraft-format.workspace = true
 soundcraft-midi.workspace = true
 soundcraft-dsp.workspace = true
@@ -24,18 +26,25 @@ soundcraft-mix.workspace = true
 soundcraft-video.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.10"
 thiserror.workspace = true
 log.workspace = true
 craft-docpath.workspace = true
+web-time.workspace = true
+
+[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))'.dependencies]
+rustix = { version = "1.1", features = ["event", "fs", "termios"] }
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", features = ["kernel"] }
 
 [dev-dependencies]
 cfb.workspace = true
-craft-aaf.workspace = true
 proptest.workspace = true
 zip.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1.1", features = ["pty"] }
 
 [lints]
 workspace = true

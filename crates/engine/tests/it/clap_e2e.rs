@@ -40,7 +40,7 @@ fn install_fixture_now() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(target.join("debug").join(lib), dir.join("Fixture.clap")).unwrap();
-    assert_eq!(soundcraft_clap_host::add_search_dir(&dir), 5);
+    assert_eq!(soundcraft_clap_host::add_search_dir(&dir), 10);
 }
 
 #[test]
@@ -126,4 +126,75 @@ fn clap_state_is_captured_stored_and_restored_before_the_first_block() {
     e.execute("mix.insert_param", &json!({"track": t.0, "slot": 0, "param": "7", "value": 0.5})).unwrap();
     let half = gain_of(e.session());
     assert!((half - reference / 3.0).abs() < 1e-5, "{half} vs {}", reference / 3.0);
+}
+
+fn source_clip(e: &mut Engine, track: soundcraft_model::TrackId, name: &str, start: i64, channels: Vec<Vec<f32>>) -> soundcraft_model::ClipId {
+    let session = e.session_mut();
+    let len = channels[0].len() as i64;
+    let rate = session.sample_rate.hz();
+    let source =
+        soundcraft_engine::io::add_source(session, name, AudioBuffer { sample_rate: rate, channels }, None, soundcraft_model::FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), name, source, 0, start, len);
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    id
+}
+
+#[test]
+fn audiosuite_renders_hosted_clap_gain_and_compensates_its_changed_latency() {
+    install_fixture();
+    let mut engine = Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    // Original stereo PCM with distinct impulses, including either side of a host block boundary.
+    let mut input = vec![vec![0.0; 1_537]; 2];
+    input[0][0] = 0.6;
+    input[0][1_024] = 0.4;
+    input[1][337] = -0.35;
+    input[1][1_536] = 0.25;
+    let clip = source_clip(&mut engine, track, "Selected impulses", 900, input.clone());
+    let unrelated = source_clip(&mut engine, track, "Unselected", 3_500, vec![vec![0.1; 100]; 2]);
+    engine.execute("edit.select", &json!({"clips": [clip.0]})).unwrap();
+    let before = engine.session_arc();
+    let old = before.find_clip(clip).unwrap().1;
+    let undo = engine.undo_history().len();
+
+    engine.execute("audiosuite.process", &json!({"process": "clap:org.soundcraft.test.offline-effect", "params": {"7": 0.5, "3": 2}})).unwrap();
+
+    let s = engine.session();
+    let rendered = s.find_clip(clip).unwrap().1;
+    assert_eq!(rendered.range(), old.range());
+    assert_eq!(s.edit, before.edit);
+    assert_eq!(s.find_clip(unrelated), before.find_clip(unrelated));
+    assert_eq!(s.pool.get(old.source().unwrap()).unwrap().buffer.channels, input);
+    assert_ne!(rendered.source(), old.source());
+    let wet = &s.pool.get(rendered.source().unwrap()).unwrap().buffer.channels;
+    for (out, dry) in wet.iter().zip(input) {
+        for (out, dry) in out.iter().zip(dry) {
+            assert!((*out - 0.5 * dry).abs() < 1e-6, "misaligned or wrong wet sample {out}, dry {dry}");
+        }
+    }
+    assert_eq!(engine.undo_history().len(), undo + 1);
+    assert!(engine.undo());
+    assert_eq!(engine.session(), before.as_ref());
+}
+
+#[test]
+fn audiosuite_host_refusal_and_a_late_processing_error_leave_the_session_untouched() {
+    install_fixture();
+    let mut engine = Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let good = source_clip(&mut engine, track, "Good", 0, vec![vec![0.4; 256]; 2]);
+    let bad = source_clip(&mut engine, track, "Error trigger", 512, vec![vec![-0.95; 256]; 2]);
+    engine.execute("edit.select", &json!({"clips": [good.0, bad.0]})).unwrap();
+    let before = engine.session_arc();
+    let undo = engine.undo_history().len();
+    for (id, expected) in [
+        ("clap:org.soundcraft.test.refuse-offline", "refused offline mode"),
+        ("clap:org.soundcraft.test.offline-effect", "failed while processing offline audio"),
+    ] {
+        let err = engine.execute("audiosuite.process", &json!({"process": id, "params": {"3": 1}})).unwrap_err().to_string();
+        assert!(err.contains(expected), "{err}");
+        assert!(Arc::ptr_eq(&before, &engine.session_arc()));
+        assert_eq!(engine.undo_history().len(), undo);
+    }
 }

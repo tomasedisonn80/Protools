@@ -17,6 +17,9 @@ pub mod aaf_import;
 pub mod appearance;
 pub mod bounce;
 pub mod channel_titles;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "../../clap-host/tests/common/mod.rs"]
+pub(crate) mod clap_test_fixture;
 pub mod control;
 pub mod credits;
 pub mod dialogs;
@@ -28,11 +31,16 @@ pub mod icons;
 pub mod import;
 pub mod localization;
 pub mod menus;
+mod midi_clipboard;
 pub mod mix_window;
 pub mod os_window;
 pub mod palette;
+
 pub mod panels;
 pub mod preferences;
+mod regular_windows;
+#[cfg(not(target_arch = "wasm32"))]
+mod renderer_link;
 pub mod shortcuts;
 pub mod theme;
 pub mod toolbar;
@@ -47,7 +55,7 @@ use soundcraft_model::TrackId;
 use soundcraft_playback::record::Trouble;
 use soundcraft_playback::{OutputTrouble, Player};
 use soundcraft_time::{Range, Samples};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::mpsc::Receiver;
 
 pub use control::ControlRequest;
@@ -64,6 +72,9 @@ pub use panels::windows;
 
 mod app;
 mod capture;
+mod catalog_audio;
+mod media_tasks;
+mod midi_keyboard;
 mod services;
 mod state;
 
@@ -73,7 +84,8 @@ mod exit_hook_tests;
 #[cfg(test)]
 use app::{automation_step_due, editor_changes, editor_states_due, failed_plugin_status};
 pub use channel_titles::{os_title, os_title_with_section};
-pub use services::Services;
+pub use services::{SaveLogsFn, Services};
+pub(crate) use state::DragCapture;
 pub use state::{DragSource, MainWindow};
 
 /// The version line this build reports: the app binary sets the compiled identity once at start-up
@@ -90,12 +102,58 @@ pub fn build_version() -> &'static str {
     BUILD_VERSION.get().map_or(env!("CARGO_PKG_VERSION"), String::as_str)
 }
 
+/// A user parameter preset kept as the starting settings for new inserts of one plugin.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct InsertDefaultPreset {
+    pub name: String,
+    pub params: std::collections::BTreeMap<String, f32>,
+}
+
+/// File favorites and per-library filter preferences on this machine.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct WorkspaceAssetFavorites {
+    assets: std::collections::BTreeSet<std::path::PathBuf>,
+    libraries: std::collections::BTreeSet<std::path::PathBuf>,
+    #[serde(skip)]
+    revision: u64,
+}
+
+/// Personal ratings for files in Workspace libraries.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(transparent)]
+pub struct WorkspaceAssetRatings(std::collections::BTreeMap<std::path::PathBuf, u8>);
+
 /// UI state (serde, so agents can read and set it).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct UiState {
     /// File › Open Recent, newest first (see `recent`).
     pub recent_sessions: Vec<String>,
+    /// Stable catalog IDs favorited in the insert and instrument choosers.
+    pub favorite_plugins: std::collections::BTreeSet<String>,
+    /// Default user presets by catalog ID, applied to newly created inserts.
+    pub insert_default_presets: std::collections::BTreeMap<String, InsertDefaultPreset>,
+    /// Catalog IDs offered as quick choices in an audio insert menu.
+    pub default_eq: Option<String>,
+    pub default_dynamics: Option<String>,
+    /// Grouping for the plugin browser in an audio insert menu.
+    pub plugin_menu_organization: preferences::PluginMenuOrganization,
+    /// Monitor trim and stereo downmix to use when creating a session.
+    pub renderer_monitor_default: soundcraft_model::renderer_monitor::Profile,
+    /// Named, portable monitor profiles available to every project on this desktop.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub renderer_monitor_presets: std::collections::BTreeMap<String, soundcraft_model::renderer_monitor::Profile>,
+    /// Saved mix link patterns shared by the new and existing group dialogs.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub group_link_presets: std::collections::BTreeMap<String, dialogs::GroupLinkPreset>,
+    /// Project parent folders used by New Session, most recently used first.
+    pub session_locations: Vec<String>,
+    /// Desktop template catalog. File contents stay in the user's chosen location.
+    pub session_templates: std::collections::BTreeMap<String, Vec<String>>,
+    /// Named attribute choices used by Session Data import.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub session_import_profiles: std::collections::BTreeMap<String, Vec<dialogs::SessionImportAttribute>>,
     pub docking: docking::Workspace,
     #[serde(default = "docking::mix_default")]
     pub mix_docking: docking::Workspace,
@@ -109,26 +167,32 @@ pub struct UiState {
     pub show_memory_locations: bool,
     pub show_big_counter: bool,
     pub show_undo_history: bool,
+    /// Display creation times beside Undo History entries.
+    pub undo_history_show_timestamps: bool,
     pub show_session_info: bool,
     pub show_audio_health: bool,
+    pub show_loudness: bool,
     pub show_about: bool,
     pub show_midi_editor: bool,
     pub show_universe: bool,
     pub narrow_mix: bool,
-    /// Mix window sections: inserts_ae, inserts_fj, sends_ae, sends_fj, io, comments, eq_curve, color.
+    /// Mix window sections: inserts_ae, inserts_fj, sends_ae, sends_fj, io, comments, eq_curve, delay_compensation, color.
     pub mix_views: Vec<String>,
     /// Edit window track-header columns: io, inserts_ae, sends_ae, comments, color.
     pub edit_views: Vec<String>,
-    /// How strongly Edit window tracks take on their colour, 0..1 (0: only the colour strip).
+    /// How strongly Edit and Mix backgrounds take on track colors, 0..1.
     pub track_tint: f32,
+    /// Brightness and saturation of the background tint. A setting of 0.5 uses the assigned color.
+    pub track_tint_brightness: f32,
+    pub track_tint_saturation: f32,
     /// Open plugin windows (track, slot).
     pub plugin_windows: Vec<(TrackId, usize)>,
-    /// The send in the Send window (track, slot).
+    /// Sends with floating controls (track, slot), in opening order.
     #[serde(skip)]
-    pub send_window: Option<(TrackId, usize)>,
-    /// The track in the Output window.
+    pub send_windows: Vec<(TrackId, usize)>,
+    /// Tracks with floating Output controls, in opening order.
     #[serde(skip)]
-    pub output_window: Option<TrackId>,
+    pub output_windows: Vec<TrackId>,
     pub audiosuite: Option<String>,
     pub status: String,
     pub show_automation: bool,
@@ -136,6 +200,7 @@ pub struct UiState {
     pub show_disk_usage: bool,
     pub show_system_usage: bool,
     pub show_task_manager: bool,
+    pub defer_media_during_playback: bool,
     pub show_metadata: bool,
     pub show_event_list: bool,
     pub show_midi_keyboard: bool,
@@ -148,9 +213,60 @@ pub struct UiState {
     pub preferences_page: preferences::PreferencesPage,
     pub preferences_window_pos: Option<[f32; 2]>,
     pub reduce_visual_effects: preferences::ReduceVisualEffects,
+    pub tooltips: widgets::TooltipSettings,
     pub undo_levels: usize,
+    pub auto_name_separated_clips: bool,
+    pub preserve_fades_when_editing: bool,
+    /// Use the displayed position for unnamed Memory Locations created during playback.
+    pub auto_name_memory_locations: bool,
+    /// Choose a palette swatch for new timed markers that do not specify a color.
+    pub auto_marker_color: bool,
+    /// Per-machine increment for the Clip Gain Nudge shortcuts, in dB.
+    pub clip_gain_nudge_db: f64,
+    pub audio_clip_double_click: preferences::AudioClipDoubleClick,
+    pub fade_presets: std::collections::BTreeMap<String, dialogs::FadePreset>,
+    pub midi_clip_double_click_separate: bool,
+    pub midi_controller_pencil_ms: u16,
+    pub new_tracks_tick_timebase: bool,
+    pub new_playlists_at_top: bool,
+    pub show_target_playlists_after_send: bool,
+    /// Create a routed Click track when starting a session (Preferences › MIDI).
+    pub auto_click_track: bool,
+    /// Collapse the Edit range to its start when a MIDI or Score editor opens.
+    pub clear_range_on_musical_editor_open: bool,
+    /// Keep the session position in Edit track numbers when earlier tracks are hidden.
+    pub keep_hidden_track_numbers: bool,
+    /// Clip List clicks also select the matching clip in the timeline.
+    pub edit_selection_follows_clip_list: bool,
+    pub convert_imported_wav_to_bwf: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
+    /// Set linked panners to the adjusted value instead of moving them by the same amount.
+    pub absolute_group_pan: bool,
+    /// Display and entry units for delay compensation.
+    pub delay_time_mode: preferences::DelayTimeMode,
+    pub zoom_toggle: preferences::ZoomToggleSettings,
+    pub edit_length_seconds: u32,
+    pub release_input_on_disarm: bool,
+    pub after_write: preferences::AfterWrite,
+    pub trim_coalesce: preferences::TrimCoalesce,
+    pub include_sends_in_trim: bool,
+    pub pencil_pattern: Option<soundcraft_engine::cmd::AutomationPattern>,
+    pub automation_match_ms: u32,
+    pub allow_latch_prime_in_stop: bool,
+    pub enable_automation_in_record: bool,
+    /// Show Direct or Playback on the Mix input-monitoring switch.
+    pub console_monitor_indicators: bool,
+    /// Stopped tracks use explicit input monitoring even when armed.
+    pub mute_armed_while_stopped: bool,
+    pub noise_burst_protection: bool,
+    pub thin_automation_after_pass: bool,
+    pub auto_arm_plugin_automation: bool,
+    pub automation_thin_tolerance: f32,
+    /// Scheduled session history (Preferences › Operation), kept per installation.
+    pub historical_checkpoints: preferences::CheckpointPreferences,
+    /// Score pencil note duration and velocity, kept per installation.
+    pub score_entry: score_editor::ScoreEntryDefaults,
     /// The audio device choice (Setup › Playback Engine), kept with the preferences: per machine.
     pub audio: soundcraft_playback::AudioConfig,
     /// The Mix window lives in its own native window (Window › Mix in Separate Window); the main
@@ -165,15 +281,37 @@ pub struct UiState {
     pub show_midi_ops: bool,
     pub show_rtp: bool,
     pub show_score: bool,
+    /// Keep the floating Score Editor above other editing panels.
+    pub score_always_on_top: bool,
+    /// Update the Score passage and scroll position as the Edit selection changes.
+    pub score_follow_edit: bool,
+    /// How the Score Editor scrolls during and immediately after playback.
+    pub score_playback_scroll: score_editor::ScorePlaybackScroll,
     pub show_search: bool,
     /// Window › Video, Window › Video Universe, timecode burn-in in the Video window.
     pub show_video: bool,
     pub show_video_universe: bool,
     pub video_burn_in: bool,
+    /// Placement and appearance of the Video window's timecode overlay.
+    pub video_timecode_style: panels::video_window::VideoTimecodeStyle,
+    /// Keep the floating Video window above other editing panels.
+    pub video_always_on_top: bool,
+    /// Scale the picture to the full Video viewport instead of preserving its aspect ratio.
+    pub video_stretch_picture: bool,
     pub workspace_dir: String,
+    /// Saved paths for the Workspace’s Favorite Folders menu on this machine.
+    pub workspace_favorite_folders: Vec<String>,
+    pub workspace_asset_favorites: WorkspaceAssetFavorites,
+    #[serde(skip_serializing_if = "WorkspaceAssetRatings::is_empty")]
+    pub workspace_asset_ratings: WorkspaceAssetRatings,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub workspace_library_roots: BTreeSet<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub workspace_transfer_only_roots: BTreeSet<std::path::PathBuf>,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
+    pub english_automatic_names: bool,
     /// Appearance (`ui.theme`): dark by default, light or follow the system on request.
     pub theme: theme::ThemeMode,
     /// The main window's size (logical points) and maximized state, and the interface scale, as
@@ -189,6 +327,17 @@ impl Default for UiState {
     fn default() -> Self {
         UiState {
             recent_sessions: Vec::new(),
+            favorite_plugins: Default::default(),
+            insert_default_presets: Default::default(),
+            default_eq: None,
+            default_dynamics: None,
+            plugin_menu_organization: preferences::PluginMenuOrganization::default(),
+            renderer_monitor_default: Default::default(),
+            renderer_monitor_presets: Default::default(),
+            group_link_presets: Default::default(),
+            session_locations: Vec::new(),
+            session_templates: Default::default(),
+            session_import_profiles: Default::default(),
             docking: docking::edit_default(),
             mix_docking: docking::mix_default(),
             docking_version: docking::LAYOUT_VERSION,
@@ -199,8 +348,10 @@ impl Default for UiState {
             show_memory_locations: false,
             show_big_counter: false,
             show_undo_history: false,
+            undo_history_show_timestamps: false,
             show_session_info: false,
             show_audio_health: false,
+            show_loudness: false,
             show_about: false,
             show_midi_editor: false,
             show_universe: false,
@@ -208,9 +359,11 @@ impl Default for UiState {
             mix_views: vec!["inserts_ae".into(), "sends_ae".into(), "io".into(), "color".into()],
             edit_views: vec!["color".into()],
             track_tint: 0.5,
+            track_tint_brightness: 0.5,
+            track_tint_saturation: 0.5,
             plugin_windows: Vec::new(),
-            send_window: None,
-            output_window: None,
+            send_windows: Vec::new(),
+            output_windows: Vec::new(),
             audiosuite: None,
             status: String::new(),
             show_automation: false,
@@ -218,6 +371,7 @@ impl Default for UiState {
             show_disk_usage: false,
             show_system_usage: false,
             show_task_manager: false,
+            defer_media_during_playback: false,
             show_metadata: false,
             show_event_list: false,
             show_midi_keyboard: false,
@@ -228,8 +382,46 @@ impl Default for UiState {
             preferences_page: preferences::PreferencesPage::default(),
             preferences_window_pos: None,
             reduce_visual_effects: preferences::ReduceVisualEffects::default(),
+            tooltips: widgets::TooltipSettings::default(),
             undo_levels: 64,
+            auto_name_separated_clips: false,
+            preserve_fades_when_editing: false,
+            auto_name_memory_locations: false,
+            auto_marker_color: false,
+            clip_gain_nudge_db: 1.0,
+            audio_clip_double_click: preferences::AudioClipDoubleClick::default(),
+            fade_presets: std::collections::BTreeMap::new(),
+            midi_clip_double_click_separate: false,
+            midi_controller_pencil_ms: 30,
+            new_tracks_tick_timebase: false,
+            new_playlists_at_top: false,
+            show_target_playlists_after_send: false,
+            auto_click_track: false,
+            clear_range_on_musical_editor_open: false,
+            keep_hidden_track_numbers: true,
+            edit_selection_follows_clip_list: true,
+            convert_imported_wav_to_bwf: false,
             sends_default: preferences::SendsDefault::default(),
+            absolute_group_pan: false,
+            delay_time_mode: Default::default(),
+            zoom_toggle: preferences::ZoomToggleSettings::default(),
+            edit_length_seconds: 30,
+            release_input_on_disarm: false,
+            after_write: preferences::AfterWrite::default(),
+            trim_coalesce: preferences::TrimCoalesce::default(),
+            include_sends_in_trim: false,
+            pencil_pattern: None,
+            automation_match_ms: 250,
+            allow_latch_prime_in_stop: false,
+            enable_automation_in_record: true,
+            console_monitor_indicators: false,
+            mute_armed_while_stopped: false,
+            noise_burst_protection: false,
+            thin_automation_after_pass: false,
+            auto_arm_plugin_automation: false,
+            automation_thin_tolerance: 0.1,
+            historical_checkpoints: preferences::CheckpointPreferences::default(),
+            score_entry: score_editor::ScoreEntryDefaults::default(),
             audio: soundcraft_playback::AudioConfig::default(),
             mix_separate: false,
             show_io_setup: false,
@@ -241,13 +433,25 @@ impl Default for UiState {
             show_midi_ops: false,
             show_rtp: false,
             show_score: false,
+            score_always_on_top: false,
+            score_follow_edit: true,
+            score_playback_scroll: score_editor::ScorePlaybackScroll::default(),
             show_search: false,
             show_video: false,
             show_video_universe: false,
             video_burn_in: false,
+            video_timecode_style: Default::default(),
+            video_always_on_top: false,
+            video_stretch_picture: false,
             workspace_dir: String::new(),
+            workspace_favorite_folders: Vec::new(),
+            workspace_asset_favorites: WorkspaceAssetFavorites::default(),
+            workspace_asset_ratings: WorkspaceAssetRatings::default(),
+            workspace_library_roots: BTreeSet::new(),
+            workspace_transfer_only_roots: BTreeSet::new(),
             configurations: Vec::new(),
             language: localization::Language::default(),
+            english_automatic_names: true,
             theme: theme::ThemeMode::Dark,
             window_size: [1600.0, 1000.0],
             window_maximized: false,
@@ -297,23 +501,176 @@ impl MeterDisplay {
 /// An in-progress mouse gesture in the Edit window.
 #[derive(Debug, Clone)]
 pub enum Gesture {
-    Select { track: TrackId, anchor: Samples, tracks: Vec<TrackId> },
-    MoveClips { clips: Vec<soundcraft_model::ClipId>, grab_at: Samples, delta: Samples, from_track: TrackId, to_track: TrackId },
-    TrimStart { clip: soundcraft_model::ClipId, track: TrackId, to: Samples },
-    TrimEnd { clip: soundcraft_model::ClipId, track: TrackId, to: Samples },
-    Fade { clip: soundcraft_model::ClipId, track: TrackId, fade_in: bool, to: Samples },
-    FadeCurve { clip: soundcraft_model::ClipId, fade_in: bool, curvature: f32, anchor: (f32, f32), height: f32 },
-    Scrub { last: Samples },
-    Fader { track: TrackId, start_db: f32 },
-    SendFader { track: TrackId, slot: usize },
-    ClipGain { clip: soundcraft_model::ClipId, track: TrackId, pos: f32, anchor: (f32, f32), fine: bool, fader_bottom: egui::Pos2 },
-    Pencil { track: TrackId, points: Vec<(Samples, f32)> },
-    Breakpoint { track: TrackId, param: soundcraft_model::AutoParam, at: Samples },
-    MidiClip { track: TrackId, from: Samples, to: Samples },
-    ZoomBox { start: f32 },
+    Select {
+        track: TrackId,
+        anchor: Samples,
+        tracks: Vec<TrackId>,
+    },
+    MoveClips {
+        clips: Vec<soundcraft_model::ClipId>,
+        grab_at: Samples,
+        delta: Samples,
+        from_track: TrackId,
+        to_track: TrackId,
+        midi_drop: Option<(TrackId, Range)>,
+    },
+    RenderMidiClip {
+        clip: soundcraft_model::ClipId,
+        offset: Samples,
+        landing: Option<(TrackId, Samples)>,
+    },
+    TrimStart {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        to: Samples,
+        audition: bool,
+    },
+    TrimEnd {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        to: Samples,
+        audition: bool,
+    },
+    StretchEdge {
+        clip: soundcraft_model::ClipId,
+        start: bool,
+        to: Samples,
+    },
+    Fade {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        fade_in: bool,
+        to: Samples,
+    },
+    FadeCurve {
+        clip: soundcraft_model::ClipId,
+        fade_in: bool,
+        curvature: f32,
+        anchor: (f32, f32),
+        height: f32,
+    },
+    Scrub {
+        track: TrackId,
+        last: Samples,
+        anchor: Option<Samples>,
+    },
+    TimelineRange {
+        anchor: Samples,
+        original: Option<Range>,
+        preview: Range,
+    },
+    RulerPan {
+        origin_x: f32,
+        initial_scroll: Samples,
+    },
+    Fader {
+        track: TrackId,
+        start_db: f32,
+    },
+    SendFader {
+        track: TrackId,
+        slot: usize,
+    },
+    SendPan {
+        track: TrackId,
+        slot: usize,
+    },
+    ClipGain {
+        clip: soundcraft_model::ClipId,
+        track: TrackId,
+        pos: f32,
+        anchor: (f32, f32),
+        fine: bool,
+        fader_bottom: egui::Pos2,
+    },
+    Pencil {
+        track: TrackId,
+        points: Vec<(Samples, f32)>,
+    },
+    PencilPattern(PencilPattern),
+    Breakpoint {
+        track: TrackId,
+        param: soundcraft_model::AutoParam,
+        at: Samples,
+    },
+    MidiClip {
+        track: TrackId,
+        from: Samples,
+        to: Samples,
+    },
+    ZoomBox {
+        start: f32,
+    },
+}
+
+/// A patterned pencil gesture stores its preview without changing the session.
+#[derive(Debug, Clone)]
+pub struct PencilPattern {
+    track: TrackId,
+    param: soundcraft_model::AutoParam,
+    shape: soundcraft_engine::cmd::AutomationPattern,
+    start: Samples,
+    first_value: f32,
+    end: Samples,
+    other_value: f32,
+    points: Vec<soundcraft_model::AutomationPoint>,
+}
+
+/// The curve underneath a touched fader, captured before recording overwrites it.
+struct TouchVolume {
+    track: TrackId,
+    previous: Option<soundcraft_model::AutomationLane>,
+    last_at: Samples,
+}
+
+struct VcaRide {
+    db: f32,
+    previous_fader: f32,
+}
+
+struct TrimFader {
+    track: TrackId,
+    slot: Option<usize>,
+    previous: Option<soundcraft_model::AutomationLane>,
+    last_at: Samples,
+    db: f32,
+}
+
+/// The curve and static fallback that were present before a control began its latch.
+struct LatchedAutomation {
+    previous: Option<soundcraft_model::AutomationLane>,
+    default: f32,
+    first_at: Option<Samples>,
+    last_at: Option<Samples>,
+}
+
+struct SavedLatchPass {
+    punch_at: Samples,
+    controls: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
+}
+
+struct PluginParamDrag {
+    track: TrackId,
+    slot: usize,
+    param: &'static str,
+    at: Samples,
+}
+
+struct MuteHold {
+    start: Samples,
+    muted: bool,
+    pointer: bool,
+}
+
+#[derive(Default)]
+struct VolumePreview {
+    proposals: std::collections::BTreeMap<TrackId, f32>,
+    audition_stored: bool,
 }
 
 pub struct SoundApp {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) renderer_link: renderer_link::Client,
     pub engine: Engine,
     /// The session path as of the last frame, and whether the recent list changed since the host
     /// last saved it (see `recent`).
@@ -324,14 +681,23 @@ pub struct SoundApp {
     pub player: Option<Player>,
     /// Input capture, opened on first record.
     pub recorder: Option<soundcraft_playback::record::Recorder>,
+    /// A take pass containing mixer buses records from the output callback instead.
+    routed_recorder: Option<soundcraft_playback::record::Recorder>,
     record_start: Samples,
+    waiting_for_midi_note: bool,
+    deck_rehearsal: bool,
     /// Punch range to trim the take to (pre/post-roll recordings).
     punch: Option<Range>,
     recorder_failed: bool,
     /// MIDI device input, opened on the first frame of an app that has an audio engine.
     pub midi_inputs: Option<soundcraft_playback::midi::MidiInputs>,
+    midi_activity: app::MidiActivity,
+    computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).
     midi_scan_at: f64,
+    midi_chase_started: bool,
+    pub(crate) midi_step: app::LiveStepInput,
+    midi_chase_lock_frames: Option<u16>,
     /// MIDI played during the current record pass.
     midi_take: Vec<soundcraft_playback::midi::RecordedMidi>,
     /// Recorded MIDI events of the current pass that were dropped before they got here.
@@ -346,7 +712,12 @@ pub struct SoundApp {
     /// Where the takes being recorded go, autosaved with the session so a crash can't lose them.
     take_plan: Option<soundcraft_engine::io::Recording>,
     pub ui: UiState,
+    /// Temporary Mix view filter for bus users, independent of saved visibility.
+    bus_users_filter: Option<soundcraft_model::BusId>,
     pub audio_health_report: Option<Result<Value, String>>,
+    midi_clipboard: Option<midi_clipboard::Paste>,
+    pub(crate) midi_event_filter: panels::windows::MidiEventFilter,
+    pub(crate) midi_event_note: Option<panels::windows::EventListNoteDraft>,
     pub services: Services,
     /// Set only by a desktop host after installing an OS menu bar.
     pub native_menu_bar: bool,
@@ -358,6 +729,7 @@ pub struct SoundApp {
     autosaver: Option<soundcraft_engine::autosave::Autosaver>,
     /// The document revision last handed to the autosaver (0 once that autosave is stale).
     autosaved_rev: u64,
+    checkpoint_schedule: Option<app::CheckpointSchedule>,
     /// Unsaved work that earlier runs left in the autosave folder, offered for recovery.
     pub leftovers: Vec<soundcraft_engine::autosave::Leftover>,
     /// The document revision last autosaved after a caught panic.
@@ -379,7 +751,13 @@ pub struct SoundApp {
     pub ops: ops_windows::OpsState,
     pub extra: extra_windows::ExtraState,
     pub palette: palette::PaletteState,
+    pub(crate) color_palette: panels::windows::ColorPaletteState,
+    pub(crate) workspace_windows: panels::windows::WorkspaceWindows,
+    media_tasks: media_tasks::MediaTasks,
+    pub(crate) transcript_window: panels::windows::TranscriptWindow,
     pub preferences: preferences::PreferencesState,
+    clip_list_selection: Option<panels::ClipListSelection>,
+    playlist_visibility: edit_window::PlaylistVisibility,
     /// Bring the separate Mix window to the front on the next frame.
     pub(crate) focus_mix: bool,
     /// Scroll Into View: the track each window brings to its top (Edit) or left (Mix) when it
@@ -427,6 +805,8 @@ pub struct SoundApp {
     wants_keyboard: bool,
     /// Where a dropped audio file loads into a track's sampler (last frame's rects).
     pub sample_drop_targets: Vec<(egui::Rect, TrackId)>,
+    /// Hosted instrument drop areas retained until the edit view has handled a clip gesture.
+    pub(crate) clip_sample_drop_targets: Vec<(egui::Rect, egui::LayerId, TrackId)>,
     /// Files dropped on the window, captured at the start of the UI pass before the font gate.
     pending_drops: Vec<(egui::DroppedFileHandle, Option<egui::Pos2>)>,
     /// Dropped files the side panels did not claim, for the native/browser shell to open or import.
@@ -456,6 +836,9 @@ pub struct SoundApp {
     last_rendered_tick: Option<web_time::Instant>,
     /// An insert just picked from its menu, opened once the audio engine has its instance.
     pub(crate) pending_open: Option<(TrackId, usize)>,
+    pub(crate) plugin_window_ids: std::collections::BTreeMap<(TrackId, usize), egui::Id>,
+    pub(crate) preset_comparisons: std::collections::BTreeMap<(TrackId, usize), app::PresetComparison>,
+    pub(crate) preset_cycle: Option<app::PresetCycle>,
     last_rev: u64,
     fonts_ready: bool,
     fonts_installed: bool,
@@ -467,6 +850,7 @@ pub struct SoundApp {
     pub(crate) docking_context: Option<egui::Context>,
     /// The workspaces and panel specs the Edit and Mix docks show.
     pub(crate) docks: docking::LiveDocks,
+    pub(crate) layout_history: windows::LayoutHistory,
     /// The framework dialogs (update check and prompt); they run once per pass after the app's own UI.
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// Who SoundCraft is to the framework's components.
@@ -478,12 +862,39 @@ pub struct SoundApp {
     pub quit_requested: bool,
     /// Reset floating-window positions next frame (Window › Arrange).
     pub arrange_request: bool,
+    pub(crate) regular_tiling: Option<regular_windows::TileDirection>,
     /// Tracks whose automation was touched during this pass (Touch/Latch writing).
     touched: std::collections::HashSet<TrackId>,
+    held_mutes: std::collections::BTreeMap<u64, MuteHold>,
+    /// Proposed fader values, applied only to the monitor session until committed.
+    volume_preview: Option<VolumePreview>,
+    /// Latch controls prepared while stopped for the next playback pass.
+    latch_primes: std::collections::BTreeSet<(u64, soundcraft_model::AutoParam)>,
+    saved_latch_pass: Option<SavedLatchPass>,
+    latched_curves: std::collections::BTreeMap<(TrackId, String), LatchedAutomation>,
+    released_latch_pointer: Option<TrackId>,
+    /// Selected start sample for the pending Latch write.
+    latch_punch_at: Option<Samples>,
+    /// Tracks that wrote at least one point in Write mode during the current pass.
+    wrote_tracks: std::collections::HashSet<TrackId>,
+    touch_volume: Option<TouchVolume>,
+    vca_rides: std::collections::BTreeMap<TrackId, VcaRide>,
+    trim_pass_tracks: std::collections::BTreeSet<TrackId>,
+    trim_fader: Option<TrimFader>,
+    plugin_param_drag: Option<PluginParamDrag>,
+    /// Timeline spans written per track and lane, including returns to the old curve.
+    written_automation: std::collections::BTreeMap<(u64, String), Vec<Range>>,
+    /// One-shot endpoint for extending live automation when the transport stops.
+    automation_write_end: Option<Samples>,
     /// Sends whose level was touched during this pass (Touch/Latch writing), as (track, slot).
     touched_sends: std::collections::HashSet<(TrackId, usize)>,
+    /// Send pans touched this pass. A previous sample only exists during a continuous write.
+    touched_send_pans: std::collections::HashMap<(TrackId, usize), Option<Samples>>,
     /// The pass's last point; `i64::MIN` after a stop or a jump, so the next point erases nothing it skipped.
     last_write_at: Samples,
+    /// Last sample written to each type, reset independently when the type is disarmed.
+    volume_write_at: Option<Samples>,
+    send_write_at: Option<Samples>,
     /// Plugins changed in their editors whose state the session hasn't taken yet (see `editor_states_due`).
     editor_states: Vec<(TrackId, usize)>,
     /// One editor poll per host raw-input iteration, including a hidden logic-only iteration.
@@ -500,9 +911,10 @@ pub struct SoundApp {
     /// Movies for the Video window and Video track (decoded in the background).
     pub video: video_track::VideoPool,
     /// The Bounce Mix in progress, rendered a slice per frame.
-    pub bounce: Option<soundcraft_engine::io::Bounce>,
+    pub bounce: Option<bounce::RunningBounce>,
     /// Audio files importing in the background (issue #597).
     pub imports: import::Imports,
+    pub(crate) catalog_audio: catalog_audio::CatalogAudioResolver,
     /// Test-only: owns the process-wide palette lock while this app exists, so frames painted
     /// and colour assertions in one test can never straddle another test's palette change.
     #[cfg(test)]

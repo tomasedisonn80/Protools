@@ -7,17 +7,49 @@ use soundcraft_model::{ClipId, SourceId};
 use std::collections::BTreeSet;
 
 const CLEAR: &str = "clip.clear";
+const SET_USER_TIMESTAMP: &str = "clip.set_user_timestamp";
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(
-        "clip.clear",
-        "Clear Clips",
-        [],
-        Some("Cmd+Shift+B"),
-        "{clips?: [id], sources?: [id], with_clips?: bool} — removes clips and audio files from the session (files stay on disk); default: the Clip List selection. A file still used on the timeline needs `with_clips: true`, which removes those clips too",
-        has_list_selection,
-        clear
-    )]
+    vec![
+        cmd!(
+            "clip.clear",
+            "Clear Clips",
+            [],
+            Some("Cmd+Shift+B"),
+            "{clips?: [id], sources?: [id], with_clips?: bool} — removes clips and audio files from the session (files stay on disk); default: the Clip List selection. A file still used on the timeline needs `with_clips: true`, which removes those clips too",
+            has_list_selection,
+            clear
+        ),
+        cmd!(
+            "clip.set_user_timestamp",
+            "Set User Timestamp",
+            [],
+            None,
+            "{source: id, timestamp: samples|null} — sets or clears the audio source’s absolute timecode timestamp",
+            super::always,
+            set_user_timestamp
+        ),
+    ]
+}
+
+fn set_user_timestamp(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::source_timestamp::set_source_user_timestamp;
+    use soundcraft_time::MAX_POSITION;
+
+    let source =
+        p.get("source").and_then(Value::as_u64).map(SourceId).ok_or_else(|| bad(SET_USER_TIMESTAMP, "`source` must be an audio source ID"))?;
+    if e.session().source(source).is_none() {
+        return Err(bad(SET_USER_TIMESTAMP, format!("no audio file with id {source}")));
+    }
+    let timestamp =
+        match p.get("timestamp") {
+            Some(Value::Null) => None,
+            value => Some(value.and_then(Value::as_i64).filter(|timestamp| (-MAX_POSITION..=MAX_POSITION).contains(timestamp)).ok_or_else(|| {
+                bad(SET_USER_TIMESTAMP, "`timestamp` must be an integer sample position within the session position limits, or null")
+            })?),
+        };
+    set_source_user_timestamp(e.session_mut(), source, timestamp);
+    Ok(json!({"source": source, "timestamp": timestamp}))
 }
 
 fn has_list_selection(e: &Engine) -> std::result::Result<(), String> {
@@ -35,7 +67,8 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
         (None, None) => (s.edit.selected_clips.iter().copied().collect(), s.edit.selected_sources.iter().copied().collect()),
         (c, f) => (c.unwrap_or_default(), f.unwrap_or_default()),
     };
-    let known: BTreeSet<ClipId> = s.all_clips().map(|c| c.id).collect();
+    let captures: Vec<_> = crate::captured_clips::list(s).collect();
+    let known: BTreeSet<ClipId> = s.all_clips().chain(captures.iter()).map(|clip| clip.id).collect();
     if let Some(c) = clips.iter().find(|c| !known.contains(c)) {
         return Err(bad(CLEAR, format!("no clip with id {c}")));
     }
@@ -43,18 +76,46 @@ fn clear(e: &mut Engine, p: &Value) -> Result<Value> {
     if clips.is_empty() && files.is_empty() {
         return Err(bad(CLEAR, "nothing to clear: pass `clips` or `sources`, or select them in the Clip List"));
     }
+    if let Some(track) = s.tracks.iter().find(|track| soundcraft_model::freeze::cache(s, track).is_some_and(|cache| sources.contains(&cache.source)))
+    {
+        return Err(bad(CLEAR, format!("Unfreeze `{}` before clearing its cached audio", track.name)));
+    }
     if !bool_or(p, "with_clips", false)
         && let Some((f, n)) = files.iter().map(|f| (f, s.clips_using(f.id).filter(|c| !clips.contains(&c.id)).count())).find(|(_, n)| *n > 0)
     {
         let plural = if n == 1 { "" } else { "s" };
         return Err(bad(CLEAR, format!("`{}` is used by {n} clip{plural} on the timeline; pass `with_clips: true` to remove them too", f.name)));
     }
-    let gone: BTreeSet<ClipId> = clips.iter().copied().chain(sources.iter().flat_map(|f| s.clips_using(*f).map(|c| c.id))).collect();
+    if super::trimmed_group_sources(s).any(|source| sources.contains(&source)) {
+        return Err(bad(CLEAR, "restore or ungroup the trimmed clip group before clearing its source audio"));
+    }
+    let affected_captures = captures.iter().filter(|clip| clip.source().is_some_and(|source| sources.contains(&source)));
+    if !bool_or(p, "with_clips", false)
+        && let Some(clip) = affected_captures.clone().find(|clip| !clips.contains(&clip.id))
+    {
+        return Err(bad(CLEAR, format!("audio is used by captured clip `{}`; pass `with_clips: true` to remove it too", clip.name)));
+    }
+    let gone: BTreeSet<ClipId> = clips
+        .iter()
+        .copied()
+        .chain(sources.iter().flat_map(|f| s.clips_using(*f).map(|c| c.id)))
+        .chain(affected_captures.map(|clip| clip.id))
+        .collect();
     let s = e.session_mut();
+    crate::captured_clips::remove(s, &gone);
+    crate::clip_group_file::remove_for_sources(s, &sources);
     for pl in s.tracks.iter_mut().flat_map(|t| t.playlists.iter_mut()) {
         pl.clips.retain(|c| !gone.contains(&c.id));
     }
     s.sources.retain(|f| !sources.contains(&f.id));
+    for source in &sources {
+        crate::io::split_source::remove(s, *source);
+        crate::io::native_source::remove(s, *source);
+        crate::io::field_recorder::remove(s, *source);
+        crate::io::import_bwf::remove(s, *source);
+        crate::io::import_depth::remove(s, *source);
+        soundcraft_model::source_timestamp::set_source_user_timestamp(s, *source, None);
+    }
     // The room tone plays one of the removed files: nothing is left for it to play.
     if s.room_tone.is_some_and(|t| sources.contains(&t.source)) {
         s.room_tone = None;

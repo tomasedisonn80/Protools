@@ -1,4 +1,16 @@
 use super::{SoundApp, midi_editor};
+use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
+
+pub(crate) struct CheckpointSchedule {
+    document: u64,
+    origin: Option<String>,
+    minutes: u32,
+    due: web_time::Instant,
+    revision: Option<u64>,
+    pending: Option<Receiver<Result<(), String>>>,
+}
 
 impl SoundApp {
     /// The open document was replaced outside [`Self::run`] (Recover, a session the browser read
@@ -6,13 +18,41 @@ impl SoundApp {
     /// one's pixels, so every replacement path bumps the epoch.
     pub(crate) fn document_replaced(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        self.plugin_window_ids.clear();
+        self.preset_comparisons.clear();
+        self.cancel_zoom_once();
+        self.edit_layout.discard_zoom_drag();
+        self.computer_keyboard.release(self.midi_inputs.as_ref());
+        self.preset_cycle = None;
+        self.midi_chase_started = false;
+        self.midi_chase_lock_frames = None;
+        if let Some(inputs) = &self.midi_inputs {
+            inputs.feed().timecode(None);
+            inputs.feed().take_surface_actions(None);
+        }
+        self.catalog_audio.reset(self.engine.session());
+        self.workspace_windows.stop_previews(self.player.as_ref());
+        crate::dialogs::stop_fade_audition(self);
+        if let Some(player) = &self.player {
+            player.stop_note_audition();
+        }
         // Note indices and gestures belong to the old session's clips (#443); every document
         // replacement (run, Recover, a session the browser read) goes through here.
         self.midi = midi_editor::MidiEditorState::default();
-        // The Output window shows a track of the old session: a track of the new one can have
-        // the same id.
-        self.ui.output_window = None;
+        self.midi_clipboard = None;
+        self.clip_list_selection = None;
+        self.playlist_visibility = Default::default();
         self.dialogs.session_replaced();
+        // Routing controls belong to the old session. New tracks can reuse the same ids.
+        self.ui.output_windows.clear();
+        self.ui.send_windows.clear();
+        self.meter_snapshot.output_delay_samples = None;
+        self.bus_users_filter = None;
+        self.clear_latch_primes();
+        self.saved_latch_pass = None;
+        self.held_mutes.clear();
+        self.volume_preview = None;
+        self.automation_write_end = None;
     }
 
     /// The session is modified, or a plugin editor gesture still holds a state the session hasn't
@@ -49,6 +89,67 @@ impl SoundApp {
         } else if let Some(root) = self.autosave_dir.clone() {
             self.queue_autosave(root);
         }
+    }
+
+    /// Give dirty revisions independent snapshots at the configured cadence.
+    pub(super) fn session_checkpoints(&mut self) {
+        let prefs = self.ui.historical_checkpoints;
+        let Some(autosave_root) = self.autosave_dir.clone().filter(|_| prefs.enabled) else {
+            self.checkpoint_schedule = None;
+            return;
+        };
+        let minutes = prefs.minutes.clamp(1, crate::preferences::CheckpointPreferences::MAX_MINUTES);
+        let interval = Duration::from_secs(u64::from(minutes) * 60);
+        let now = self.clock_now();
+        let mut schedule = self
+            .checkpoint_schedule
+            .take()
+            .filter(|schedule| schedule.document == self.doc_epoch && schedule.origin == self.engine.path && schedule.minutes == minutes)
+            .unwrap_or_else(|| CheckpointSchedule {
+                document: self.doc_epoch,
+                origin: self.engine.path.clone(),
+                minutes,
+                due: now + interval,
+                revision: None,
+                pending: None,
+            });
+        if let Some(result) = schedule.pending.as_ref().map(Receiver::try_recv) {
+            let completed = !matches!(result, Err(TryRecvError::Empty));
+            let error = match result {
+                Ok(Ok(())) | Err(TryRecvError::Empty) => None,
+                Ok(Err(error)) => Some(error),
+                Err(TryRecvError::Disconnected) => Some(crate::localization::text("The autosave thread stopped.").to_owned()),
+            };
+            if completed {
+                schedule.pending = None;
+            }
+            if let Some(error) = error {
+                schedule.revision = None;
+                self.ui.status = crate::localized_format!("Session checkpoint failed: {error}", error = error);
+            }
+        }
+        if now >= schedule.due {
+            schedule.due = now + interval;
+            if schedule.pending.is_none()
+                && !self.engine.transport.recording
+                && self.has_unsaved_changes()
+                && (schedule.revision != Some(self.engine.revision) || !self.editor_states.is_empty())
+            {
+                self.capture_plugin_states();
+                if schedule.revision != Some(self.engine.revision) {
+                    let root = self
+                        .engine
+                        .path
+                        .as_deref()
+                        .and_then(|file| Path::new(file).parent())
+                        .map_or_else(|| autosave_root.join("Checkpoints"), |parent| parent.join("Backups").join("Checkpoints"));
+                    let writer = self.autosaver.get_or_insert_with(|| soundcraft_engine::autosave::Autosaver::new(autosave_root));
+                    schedule.pending = Some(writer.checkpoint(root, self.engine.session_arc(), self.engine.path.clone()));
+                    schedule.revision = Some(self.engine.revision);
+                }
+            }
+        }
+        self.checkpoint_schedule = Some(schedule);
     }
 
     /// Hand the session to the autosaver for its folder under `root`.

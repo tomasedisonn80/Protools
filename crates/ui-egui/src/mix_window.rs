@@ -1,29 +1,62 @@
 //! The Mix window: one channel strip per track.
 
 use crate::SoundApp;
+use crate::preferences::DelayTimeMode;
 use crate::theme::{Tokens, bold, regular, rgb};
 use crate::widgets::{
-    PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text,
-    raised_key, rec_toggle, selector_box_named, shade, surround_panner, text_toggle, vgradient,
+    PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text, raised_key,
+    rec_toggle, selector_box_named, shade, surround_panner, text_toggle, track_fader, vgradient,
 };
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
-use soundcraft_model::{ChannelFormat, Route, SurroundPan, Track, TrackId, TrackKind};
+use soundcraft_model::{ChannelFormat, Route, Speaker, SurroundPan, Track, TrackId, TrackKind};
+use soundcraft_playback::MeterSnapshot;
 
 mod output;
 mod plugin_menu;
+mod record_safe;
 mod routing;
 mod sends;
 mod slots;
 
-pub(crate) use output::{output_window, toggle_output_window};
+pub(crate) use output::{output_window_id, toggle_output_window};
 pub use plugin_menu::{instrument_menu, plugin_info, plugin_menu};
-pub(crate) use routing::{input_name, route_name, route_popup};
+pub(crate) use record_safe::menu as record_safe_menu;
+pub(crate) use routing::{input_name, output_name, paint_route_color, route_popup};
 #[cfg(test)]
 use sends::dragged_send_db;
 pub(crate) use sends::{Readout, editable_readout, parse_db, parse_pan};
-pub(crate) use sends::{send_slot, send_window};
+pub(crate) use sends::{open_send_window, send_slot, send_window_id};
 pub(crate) use slots::{insert_slot, instrument_slot};
+
+/// Draw floating mixer route controls and dismiss only the frontmost routing window on Escape.
+pub(crate) fn floating_route_windows(app: &mut SoundApp, ctx: &egui::Context) {
+    // Egui may have closed a popup or ended a text edit earlier in this pass.
+    let busy_id = egui::Id::unique("routing_windows_escape");
+    let busy = ctx.data(|d| d.get_temp(busy_id)).unwrap_or(false) || app.dialogs.open.is_some() || app.ui.show_search;
+    if !busy && crate::framework::escape_pressed(ctx) {
+        let doc = app.doc_epoch;
+        let mut open: Vec<_> = app.ui.output_windows.iter().map(|&track| output::output_window_id(doc, track)).collect();
+        open.extend(app.ui.send_windows.iter().map(|&(track, slot)| sends::send_window_id(doc, track, slot)));
+        let front =
+            ctx.memory(|memory| memory.layer_ids().map(|layer| layer.id).filter(|id| open.contains(id)).last()).or_else(|| open.last().copied());
+        if let Some(close) = front {
+            app.ui.output_windows.retain(|&track| output::output_window_id(doc, track) != close);
+            app.ui.send_windows.retain(|&(track, slot)| sends::send_window_id(doc, track, slot) != close);
+        }
+    }
+    sends::send_windows(app, ctx);
+    output::output_windows(app, ctx);
+    let busy = egui::Popup::is_any_open(ctx) || ctx.text_edit_focused();
+    ctx.data_mut(|d| d.insert_temp(busy_id, busy));
+}
+
+fn default_route_window_position(ctx: &egui::Context, index: usize) -> egui::Pos2 {
+    let origin = ctx.pointer_latest_pos().map_or(pos2(200.0, 200.0), |p| p + vec2(24.0, -160.0));
+    let offset = index as f32 * 180.0;
+    let dx = if origin.x + offset + 180.0 > ctx.content_rect().max.x { -offset } else { offset };
+    origin + vec2(dx, 0.0)
+}
 
 pub fn strip_width(narrow: bool) -> f32 {
     if narrow { 64.0 } else { 98.0 }
@@ -39,7 +72,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
 pub fn show_separate(app: &mut SoundApp, ctx: &egui::Context) {
     let title = format!("{}  —  {}", app.engine.session().name, crate::localization::text("Mix"));
     let builder = egui::ViewportBuilder::default().with_title(title).with_inner_size([1100.0, 720.0]).with_min_inner_size([480.0, 320.0]);
-    ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("soundcraft.mix"), builder, |ui, _class| {
+    ctx.show_viewport_immediate(crate::regular_windows::mix_viewport(), builder, |ui, _class| {
         ui.set_style(ui.ctx().global_style());
         if std::mem::take(&mut app.focus_mix) {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -57,10 +90,31 @@ pub fn separate_closed(app: &mut SoundApp) {
     app.ui.window = crate::MainWindow::Mix;
 }
 
-/// Draw the horizontal Mix window strips for visible non-video tracks, scroll one requested strip into view and open
-/// New Tracks when the space past the last strip is double-clicked.
+fn mix_track_visible(track: &Track, filter: Option<soundcraft_model::BusId>) -> bool {
+    track.kind != TrackKind::Video && filter.map_or(!track.hidden, |bus| soundcraft_model::track_uses_bus(track, bus))
+}
+
+/// Draw the mixer strips, scroll the requested track into view and handle direct track creation.
 pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
-    let ids: Vec<TrackId> = app.engine.session().tracks.iter().filter(|x| !x.hidden && x.kind != TrackKind::Video).map(|x| x.id).collect();
+    // Take the app's snapshot, which already contains the player's readings for this frame.
+    let snap = (app.player.is_some() && app.meters_live()).then(|| app.meter_snapshot.clone());
+    analog_saturation_controls(app, ui, snap.as_ref());
+    if let Some(bus) = app.bus_users_filter {
+        if let Some(name) = app.engine.session().bus(bus).map(|bus| bus.name.clone()) {
+            ui.horizontal(|ui| {
+                ui.label(crate::localized_format!("Tracks using {}", name));
+                if ui.button(crate::localization::text("Restore Track Visibility")).clicked() {
+                    let _ = app.run("view.bus_users", json!({"bus": null}));
+                }
+            });
+        } else {
+            app.bus_users_filter = None;
+        }
+    }
+    let ids: Vec<TrackId> = app.engine.session().tracks.iter().filter(|track| mix_track_visible(track, app.bus_users_filter)).map(|t| t.id).collect();
+    if ids.is_empty() && app.bus_users_filter.is_some() {
+        ui.label(crate::localization::text("No tracks use this bus."));
+    }
     // Taken for this frame only: a strip that isn't drawn (hidden track) must not scroll the Mix
     // whenever it comes back. A request made during this frame (the strip's menu) waits for the next.
     let scroll_to = app.mix_scroll_into_view.take();
@@ -68,14 +122,99 @@ pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 1.0;
             for id in ids {
-                strip(app, ui, id, scroll_to == Some(id));
+                strip(app, ui, id, snap.as_ref(), scroll_to == Some(id));
             }
             let rest = Rect::from_min_max(pos2(ui.cursor().min.x, ui.clip_rect().min.y), ui.clip_rect().max);
-            if rest.width() > 4.0 && ui.interact(rest, ui.scope_id().with("past_strips"), Sense::click()).double_clicked() {
-                let _ = app.dialogs.open_for_command(&app.engine, "track.new");
+            if rest.width() > 4.0 {
+                let resp = ui.interact(rest, ui.scope_id().with("past_strips"), Sense::click());
+                if resp.double_clicked() {
+                    crate::edit_window::create_track_from_last(app, ui.input(|i| i.modifiers.shift));
+                }
+                resp.context_menu(|ui| crate::edit_window::create_track_context_menu(app, ui));
             }
         });
     });
+}
+
+fn analog_saturation_controls(app: &mut SoundApp, ui: &mut Ui, snap: Option<&MeterSnapshot>) {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+
+    if !app.ui.mix_views.iter().any(|view| view == "analog_saturation") {
+        return;
+    }
+    let ConsoleColoration { mut enabled, mut bypass, mut drive, mut tone, mut character } = ConsoleColoration::of(&app.engine.session().edit);
+    let character_label = |character| {
+        crate::localization::text(match character {
+            ConsoleCharacter::Soft => "Soft",
+            ConsoleCharacter::Firm => "Firm",
+        })
+    };
+    ui.horizontal(|ui| {
+        if ui.checkbox(&mut enabled, crate::localization::text("Analog Saturation")).changed() {
+            let _ = app.run("options.analog_saturation", json!({"value": enabled}));
+        }
+        if ui.checkbox(&mut bypass, crate::localization::text("Bypass Analog Saturation")).changed() {
+            let _ = app.run("mix.console_coloration", json!({"bypass": bypass}));
+        }
+        let field = ui
+            .add(egui::DragValue::new(&mut drive).range(0.0..=100.0).speed(1.0).suffix("%"))
+            .accessible_name(crate::localization::text("Analog Saturation Drive"))
+            .on_hover_text(crate::localization::text("Shared drive for audio tracks"));
+        if field.changed() {
+            let _ = app.engine.execute_merged("mix.console_coloration", &json!({"drive": drive}), "console-drive");
+        }
+        if field.drag_stopped() || field.lost_focus() {
+            app.engine.end_merge();
+        }
+        let tone_field = ui
+            .add(egui::DragValue::new(&mut tone).range(-100.0..=100.0).speed(1.0).prefix(crate::localization::text("Tone ")))
+            .accessible_name(crate::localization::text("Analog Saturation Tone"))
+            .on_hover_text(crate::localization::text("Negative values darken the sound. Positive values brighten it."));
+        if tone_field.changed() {
+            let _ = app.engine.execute_merged("mix.console_coloration", &json!({"tone": tone}), "console-tone");
+        }
+        if tone_field.drag_stopped() || tone_field.lost_focus() {
+            app.engine.end_merge();
+        }
+        let previous = character;
+        egui::ComboBox::new("console_character", crate::localization::text("Character")).selected_text(character_label(character)).show_ui(
+            ui,
+            |ui| {
+                for choice in [ConsoleCharacter::Soft, ConsoleCharacter::Firm] {
+                    ui.selectable_value(&mut character, choice, character_label(choice));
+                }
+            },
+        );
+        if character != previous {
+            let _ = app.run("mix.console_coloration", json!({"character": character.id()}));
+        }
+    });
+    let activity = ConsoleColoration::of(&app.engine.session().edit).active().then_some(snap).flatten().and_then(|s| s.main.console_activity);
+    ui.horizontal(|ui| {
+        let label = crate::localization::text("Master Saturation");
+        ui.label(label);
+        console_activity_meter(ui, 92.0, activity, crate::localization::text("Master Saturation Activity"));
+    });
+}
+
+fn console_activity_meter(ui: &mut Ui, width: f32, activity: Option<f32>, label: &str) {
+    let level = activity.unwrap_or_default().clamp(0.0, 1.0);
+    let value = activity.map_or_else(|| crate::localization::text("Inactive").to_owned(), |_| format!("{:.1}%", level * 100.0));
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 17.0), Sense::hover());
+    let tokens = Tokens::current();
+    let painter = ui.painter().with_clip_rect(rect);
+    inset(&painter, rect, tokens.counter_bg);
+    let inner = rect.shrink(2.0);
+    let fill = Rect::from_min_size(inner.min, vec2(inner.width() * level, inner.height()));
+    painter.rect_filled(fill, 0.0, tokens.meter_yellow.gamma_multiply(0.48));
+    painter.text(inner.center(), Align2::CENTER_CENTER, &value, regular(9.0), tokens.counter_text);
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, label);
+        info.current_text_value = Some(value.clone());
+        info.value = activity.map(|_| f64::from(level) * 100.0);
+        info
+    });
+    response.on_hover_text(crate::localization::text("Peak signal change from saturation, shown as a percentage of full scale"));
 }
 
 /// Format of the destination a track's output feeds (the main mix, a bus, or stereo).
@@ -108,6 +247,57 @@ fn panner_speakers(fmt: ChannelFormat) -> Vec<PannerSpeaker> {
         .collect()
 }
 
+const SURROUND_LEVEL_HEIGHT: f32 = 18.0;
+
+fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: ChannelFormat, size: f32, location: &str) {
+    let pan = track.mixer.surround.unwrap_or_else(|| {
+        let pan = if track.mixer.pan.len() == 1 { track.mixer.pan.first().copied().unwrap_or(0.0) } else { 0.0 };
+        SurroundPan { center: 0.0, ..SurroundPan::from_stereo(pan) }
+    });
+    let id = track.id;
+    let name = &track.name;
+    let label = crate::localized_format!("Surround position for {name}, {location}", name = name, location = location);
+    let mode = soundcraft_model::surround_height::HeightMode::read(&app.engine.session().edit, id);
+    let z = (fmt.has_height() && mode == soundcraft_model::surround_height::HeightMode::Manual).then_some(pan.z);
+    use soundcraft_model::surround_path::{Mode, SurroundPath};
+    let path = SurroundPath::read(&app.engine.session().edit, id);
+    let on_path = path.mode != Mode::Free && SurroundPath::supports(fmt);
+    let x = if on_path { path.horizontal(pan.y) } else { pan.x };
+    let speakers = panner_speakers(fmt);
+    if let Some(edit) = surround_panner(ui, size, &speakers, (x, pan.y), pan.divergence, z, &label) {
+        let params = match edit {
+            PannerEdit::Position(_, y) if on_path => json!({"track": id, "y": y}),
+            PannerEdit::Position(x, y) => json!({"track": id, "x": x, "y": y}),
+            PannerEdit::Divergence(d) => json!({"track": id, "divergence": d}),
+            PannerEdit::Height(h) => json!({"track": id, "z": h}),
+        };
+        let _ = app.engine.execute_merged("mix.surround_pan", &params, &format!("span:{id}"));
+    }
+    let mut center = pan.center;
+    let mut lfe = pan.lfe_db;
+    for (speaker, value, key, prefix, unit, range) in
+        [(Speaker::C, &mut center, "center", "C ", "%", 0.0..=100.0), (Speaker::Lfe, &mut lfe, "lfe_db", "LFE ", " dB", -144.0..=12.0)]
+    {
+        if !fmt.speakers().contains(&speaker) {
+            continue;
+        }
+        let label = if speaker == Speaker::C {
+            crate::localized_format!("Center contribution for {name}, {location}", name = name, location = location)
+        } else {
+            crate::localized_format!("LFE level for {name}, {location}", name = name, location = location)
+        };
+        let control = egui::DragValue::new(value).range(range).prefix(prefix).suffix(unit).max_decimals(1).speed(0.5);
+        let response = ui.add_sized(vec2(size, SURROUND_LEVEL_HEIGHT), control).accessible_name(label);
+        if response.changed() {
+            let _ = app.engine.execute_merged("mix.surround_pan", &json!({"track": id, (key): *value}), &format!("span:{id}:{key}"));
+        }
+        if response.drag_stopped() || response.lost_focus() {
+            app.engine.end_merge();
+        }
+    }
+}
+
+/// Ballistic per-channel meter levels for multichannel strips, kept in egui memory.
 /// Pro Tools' names for sections in narrow strips, and in any strip too narrow for the full ones.
 fn short_label(text: &str) -> &str {
     match text {
@@ -164,7 +354,7 @@ impl StripCtx<'_> {
     }
 }
 
-fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, scroll_here: bool) {
+fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, snap: Option<&MeterSnapshot>, scroll_here: bool) {
     let t = Tokens::current();
     let session = app.engine.session_arc();
     let Some(track) = session.track(id) else { return };
@@ -178,8 +368,10 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, scroll_here: bool) {
         let margin = ui.ctx().global_style().spacing.item_spacing.x;
         ui.scroll_to_rect(r.translate(vec2(margin, 0.0)), Some(egui::Align::Min));
     }
-    let selected = app.engine.session().edit.selected_tracks.contains(&id);
-    let bg = if selected { t.strip_selected } else { t.strip_bg };
+    let selected = soundcraft_model::header_selection::contains(&app.engine.session().edit, id);
+    let tint = crate::theme::strip_tint_color(track.color, app.ui.track_tint_brightness, app.ui.track_tint_saturation);
+    let tint_amount = if app.ui.mix_views.iter().any(|view| view == "color") { app.ui.track_tint } else { 0.0 };
+    let bg = crate::theme::mix_strip_background(&t, tint, selected, tint_amount);
     vgradient(ui.painter(), r, shade(bg, 0.06), bg);
     ui.painter().vline(r.min.x + 0.5, r.y_range(), Stroke::new(1.0, t.edge_light));
     let mut y = r.min.y + 4.0;
@@ -193,6 +385,7 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, scroll_here: bool) {
     y = preamp_section(app, ui, &cx, y);
     y = instrument_section(app, ui, &cx, y);
     y = object_section(app, ui, &cx, y);
+    y = console_track_section(app, ui, &cx, y, snap);
     y = slot_sections(app, ui, &cx, y);
     y = eq_section(ui, &cx, y);
     y = comments_section(app, ui, &cx, y);
@@ -200,8 +393,49 @@ fn strip(app: &mut SoundApp, ui: &mut Ui, id: TrackId, scroll_here: bool) {
     y = group_selector(app, ui, &cx, y);
     y = pan_section(app, ui, &cx, y);
     y = toggle_rows(app, ui, &cx, y);
+    y = delay_readouts(app, ui, &cx, y);
     fader_and_meter(app, ui, &cx, y);
     name_and_readout(app, ui, &cx);
+}
+
+fn console_track_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32, snap: Option<&MeterSnapshot>) -> f32 {
+    use soundcraft_model::console::{ConsoleColoration, ConsolePlacement, track_bypassed};
+
+    if !cx.views.iter().any(|view| view == "analog_saturation") {
+        return y;
+    }
+    if cx.track.kind == TrackKind::Audio {
+        let edit = &app.engine.session().edit;
+        let placement = ConsolePlacement::of(edit, cx.id);
+        let bypass = track_bypassed(edit, cx.id);
+        let post = placement == ConsolePlacement::Post;
+        let text = crate::localization::text(if post { "Post Inserts" } else { "Pre Inserts" });
+        let label = crate::localized_format!("Analog Saturation placement for {}", cx.track.name);
+        let area = Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 17.0));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let button = text_toggle(&mut row, area.size(), text, post, Tokens::current().accent, &label);
+        if button.clicked() {
+            let next = if post { ConsolePlacement::Pre } else { ConsolePlacement::Post };
+            let _ = app.run("mix.console_placement", json!({"track": cx.id, "position": next.id()}));
+        }
+        let label = crate::localized_format!("Bypass Analog Saturation for {}", cx.track.name);
+        let area = area.translate(vec2(0.0, 19.0));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let button = text_toggle(&mut row, area.size(), crate::localization::text("Bypass"), bypass, Tokens::current().accent, &label);
+        if button.clicked() {
+            let _ = app.run("mix.console_track_bypass", json!({"track": cx.id, "bypass": !bypass}));
+        }
+        let edit = &app.engine.session().edit;
+        let activity = (!cx.track.inactive && !track_bypassed(edit, cx.id) && ConsoleColoration::of(edit).active())
+            .then_some(snap)
+            .flatten()
+            .and_then(|s| s.tracks.get(&cx.id)?.console_activity);
+        let area = area.translate(vec2(0.0, 19.0));
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        let label = crate::localized_format!("Saturation Activity for {}", cx.track.name);
+        console_activity_meter(&mut row, area.width(), activity, &label);
+    }
+    y + 59.0
 }
 
 /// Input gain stage ahead of the inserts (the track's trim).
@@ -395,10 +629,11 @@ fn io_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) ->
                     tooltip: crate::localization::text("Input"),
                 },
             );
+            paint_route_color(app, &c, resp.rect, &track.mixer.input);
             route_popup(app, &resp, id, true);
         }
         let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("mix-output", id.0)).max_rect(out_r));
-        let output = route_name(app, &track.mixer.output);
+        let output = output_name(app, track);
         let resp = selector_box_named(
             &mut c,
             out_r.width(),
@@ -411,45 +646,69 @@ fn io_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) ->
                 tooltip: crate::localization::text("Output"),
             },
         );
+        paint_route_color(app, &c, resp.rect, &track.mixer.output);
         route_popup(app, &resp, id, false);
-        // Automation mode.
         let am_r = Rect::from_min_size(pos2(x0 + 2.0, sec.min.y + 15.0 + 2.0 * 18.0), vec2(inner_w - 4.0, 16.0));
-        ui.painter().text(pos2(am_r.center().x, am_r.min.y - 1.0), Align2::CENTER_BOTTOM, "", regular(9.0), t.text_dim);
-        let mut c = ui.new_child(egui::UiBuilder::new().max_rect(am_r));
-        let mode = track.mixer.automation_mode;
-        let col = if mode == soundcraft_model::AutomationMode::Read {
-            t.auto_read
-        } else if mode == soundcraft_model::AutomationMode::Off {
-            t.text_dim
-        } else {
-            t.auto_write
-        };
-        let full_label = crate::localized_format!("auto {}", crate::localization::text(mode.label()));
-        let label = if mode == soundcraft_model::AutomationMode::TouchLatch {
-            if narrow { "t/l" } else { crate::localization::text(mode.label()) }
-        } else if narrow {
-            crate::localization::text(mode.label())
-        } else {
-            &full_label
-        };
-        let resp = selector_box_named(
-            &mut c,
-            am_r.width(),
-            am_r.height(),
-            label,
-            col,
-            SelectorLabels { name: &crate::localized_format!("Automation mode for {}", track.name), value: &full_label, tooltip: &full_label },
-        );
-        egui::Popup::menu(&resp).show(|ui| {
-            for m in soundcraft_model::AutomationMode::ALL {
-                if ui.selectable_label(m == mode, crate::localization::text(m.label())).clicked() {
-                    let _ = app.run("mix.automation_mode", json!({"track": id.0, "mode": m.label()}));
-                }
-            }
-        });
+        automation_selector(app, ui, cx, am_r);
         y = sec.max.y + 4.0;
     }
     y
+}
+
+fn automation_selector(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, rect: Rect) {
+    use soundcraft_model::{AutomationMode, automation_write_safe};
+
+    let StripCtx { track, id, narrow, .. } = *cx;
+    let mode = track.mixer.automation_mode;
+    let mut safe = automation_write_safe(&app.engine.session().edit, id);
+    let tokens = Tokens::current();
+    let color = if mode == AutomationMode::Off {
+        tokens.text_dim
+    } else if mode == AutomationMode::Read || safe {
+        tokens.auto_read
+    } else {
+        tokens.auto_write
+    };
+    let mode_label = crate::localization::text(mode.label());
+    let full_label = if safe { crate::localized_format!("auto {} · Safe", mode_label) } else { crate::localized_format!("auto {}", mode_label) };
+    let label = match (safe, narrow, mode) {
+        (true, _, _) => crate::localization::text("Safe"),
+        (false, true, AutomationMode::TouchLatch) => "t/l",
+        (false, true, _) | (false, false, AutomationMode::TouchLatch) => mode_label,
+        _ => &full_label,
+    };
+    let mut row = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let response = selector_box_named(
+        &mut row,
+        rect.width(),
+        rect.height(),
+        label,
+        color,
+        SelectorLabels { name: &crate::localized_format!("Automation mode for {}", track.name), value: &full_label, tooltip: &full_label },
+    );
+    egui::Popup::menu(&response).show(|ui| {
+        for choice in AutomationMode::ALL {
+            if ui.selectable_label(choice == mode, crate::localization::text(choice.label())).clicked() {
+                let _ = app.run("mix.automation_mode", json!({"track": id, "mode": choice.label()}));
+            }
+        }
+        ui.separator();
+        if ui.checkbox(&mut safe, crate::localization::text("Automation Safe")).changed() {
+            let _ = app.run("automation.track_safe", json!({"track": id, "value": safe}));
+        }
+        if track.mixer.vca.is_some() {
+            let mut enabled = app.engine.session().edit.flag(&soundcraft_model::vca_ride_flag(id));
+            if ui.checkbox(&mut enabled, crate::localization::text("Compensate VCA While Writing")).changed() {
+                let _ = app.run("automation.vca_compensate", json!({"track": id, "value": enabled}));
+            }
+        }
+        if ui.add_enabled(app.can_release_latch(id), egui::Button::new(crate::localization::text("Release Latched Automation"))).clicked() {
+            if let Err(error) = app.run("automation.release_latched", json!({"track": id})) {
+                app.ui.status = crate::localization::error_text(&error);
+            }
+            ui.close();
+        }
+    });
 }
 
 /// The group selector.
@@ -487,24 +746,14 @@ fn pan_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     let out_fmt = output_format(app, track);
     if surround_panned(app, track) {
         let size = (inner_w - 4.0).min(88.0);
-        let sp = track.mixer.surround.unwrap_or_else(|| {
-            SurroundPan::from_stereo(if track.mixer.pan.len() == 1 { track.mixer.pan.first().copied().unwrap_or(0.0) } else { 0.0 })
-        });
         let rows = if out_fmt.has_height() { 2.0 } else { 1.0 };
-        let pr = Rect::from_min_size(pos2(x0 + (inner_w - size) * 0.5, y), vec2(size, size + rows * 11.0));
+        let levels = [Speaker::C, Speaker::Lfe].iter().filter(|speaker| out_fmt.speakers().contains(speaker)).count();
+        let height = size + rows * 12.0 + levels as f32 * (SURROUND_LEVEL_HEIGHT + 1.0);
+        let pr = Rect::from_min_size(pos2(x0 + (inner_w - size) * 0.5, y), vec2(size, height));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(pr).layout(egui::Layout::top_down(egui::Align::Min)));
         c.spacing_mut().item_spacing.y = 1.0;
-        let speakers = panner_speakers(out_fmt);
-        let z = out_fmt.has_height().then_some(sp.z);
-        if let Some(edit) = surround_panner(&mut c, size, &speakers, (sp.x, sp.y), sp.divergence, z) {
-            let params = match edit {
-                PannerEdit::Position(x, y) => json!({"track": id.0, "x": x, "y": y}),
-                PannerEdit::Divergence(d) => json!({"track": id.0, "divergence": d}),
-                PannerEdit::Height(h) => json!({"track": id.0, "z": h}),
-            };
-            let _ = app.engine.execute_merged("mix.surround_pan", &params, &format!("span:{}", id.0));
-        }
-        y += size + rows * 11.0 + 6.0;
+        surround_pan_controls(app, &mut c, track, out_fmt, size, crate::localization::text("Mix strip"));
+        y += height + 6.0;
     } else if !track.mixer.pan.is_empty() && track.kind != TrackKind::Vca {
         let n = track.mixer.pan.len().min(2);
         let ks = if n == 2 { (inner_w / 2.0 - 6.0).min(32.0) } else { 34.0 };
@@ -516,7 +765,7 @@ fn pan_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
             let before = v;
             let resp = pan_knob(&mut c, ks, &mut v, "Pan (drag; double-click centres)");
             if (v - before).abs() > f32::EPSILON {
-                let _ = app.engine.execute_merged("mix.pan", &json!({"track": id.0, "pan": v, "index": i}), &format!("pan:{}:{i}", id.0));
+                app.set_pan_merged(id, i, v, &format!("pan:{}:{i}", id.0));
             }
             let _ = resp;
             let pr = Rect::from_center_size(pos2(cx, y + 42.0), vec2(ks + 8.0, 13.0));
@@ -534,7 +783,7 @@ fn pan_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
                 },
             );
             if let Some(v) = entered {
-                let _ = app.engine.execute_merged("mix.pan", &json!({"track": id.0, "pan": v, "index": i}), &format!("pan:{}:{i}", id.0));
+                app.set_pan_merged(id, i, v, &format!("pan:{}:{i}", id.0));
             }
         }
         y += 54.0;
@@ -553,12 +802,19 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     );
     row.spacing_mut().item_spacing.x = 6.0;
     if track.kind.has_playlist() {
-        let input_label = crate::localized_format!("Input monitoring for {}", track.name);
-        if text_toggle(&mut row, vec2(bw, 18.0), "I", track.mixer.input_monitor, t.input, &input_label).clicked() {
+        let direct = track.mixer.input_monitor;
+        let (input_mark, lit, input_label) = match (app.ui.console_monitor_indicators, direct) {
+            (false, _) => ("I", direct, crate::localized_format!("Input monitoring for {}", track.name)),
+            (true, false) => ("P", true, crate::localized_format!("Playback monitoring for {}", track.name)),
+            (true, true) => ("D", false, crate::localized_format!("Direct input monitoring for {}", track.name)),
+        };
+        if text_toggle(&mut row, vec2(bw, 18.0), input_mark, lit, t.input, &input_label).clicked() {
             let _ = app.run("mix.input_monitor", json!({"track": id.0}));
         }
         let record_label = crate::localized_format!("Record enable for {}", track.name);
-        if rec_toggle(&mut row, vec2(bw, 18.0), track.mixer.record_arm, &record_label).clicked() {
+        let record = rec_toggle(&mut row, vec2(bw, 18.0), track.mixer.record_arm, &record_label);
+        record_safe_menu(app, &row, id, &record);
+        if record.clicked() {
             let _ = app.run("mix.record_arm", json!({"track": id.0}));
         }
     }
@@ -573,12 +829,126 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
             let _ = app.run("mix.solo", json!({"track": id.0}));
         }
         let mute_label = crate::localized_format!("Mute for {}", track.name);
-        if text_toggle(&mut row, vec2(bw, 18.0), "M", track.mixer.mute, t.mute, &mute_label).clicked() {
-            let _ = app.run("mix.mute", json!({"track": id.0}));
-        }
+        let mute = text_toggle(&mut row, vec2(bw, 18.0), "M", app.mute_button_value(track), t.mute, &mute_label);
+        app.hold_mute_button(id, &mute);
     }
     y += 26.0;
     y
+}
+
+fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {
+    if !cx.shows("delay_compensation") {
+        return y;
+    }
+    let mode = app.ui.delay_time_mode;
+    let rate = app.engine.session().sample_rate.hz();
+    let delay = app.meter_snapshot.tracks.get(&cx.id).and_then(|meter| meter.delay).filter(|_| !cx.track.inactive);
+    let mut column = ui.new_child(
+        egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(cx.x0, y), vec2(cx.inner_w, 82.0))).layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    column.spacing_mut().item_spacing.y = 0.0;
+    let t = Tokens::current();
+    for (short, label, value, excess) in [
+        (
+            "Delay",
+            crate::localized_format!("Reported insert delay for {}", cx.track.name),
+            delay.map(|delay| delay.reported),
+            delay.map_or(0, soundcraft_mix::StripDelay::excess),
+        ),
+        ("Comp", crate::localized_format!("Applied delay compensation for {}", cx.track.name), delay.map(|delay| delay.compensation), 0),
+    ] {
+        let accessible_value =
+            value.map_or_else(|| crate::localization::text("Unavailable").to_owned(), |samples| mode.format_samples(samples, rate));
+        let number = match mode {
+            DelayTimeMode::Samples => value.map_or_else(|| "–".into(), |samples| samples.to_string()),
+            DelayTimeMode::Milliseconds if value.is_some() => accessible_value.clone(),
+            DelayTimeMode::Milliseconds => "–".into(),
+        };
+        let (r, resp) = column.allocate_exact_size(vec2(cx.inner_w, 14.0), Sense::hover());
+        inset(column.painter(), r, t.counter_bg);
+        let painter = column.painter().with_clip_rect(r);
+        let caption = crate::localization::text(if excess > 0 { "Limit" } else { short });
+        let color = if excess > 0 { t.meter_red } else { t.text_dim };
+        let caption_rect = painter.text(r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, caption, regular(8.5), color);
+
+        let width = (r.max.x - caption_rect.max.x - 5.0).max(1.0);
+        let mut job = egui::text::LayoutJob::simple(number, regular(9.0), t.counter_text, width);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let galley = painter.layout_job(job);
+        let at = r.right_center() - vec2(galley.size().x + 2.0, galley.size().y * 0.5);
+        painter.galley(at, galley, t.counter_text);
+        resp.widget_info(|| {
+            // Status readouts carry both a name and a value in AccessKit.
+            let mut info = egui::WidgetInfo::labeled(egui::Role::Status, true, &label);
+            info.current_text_value = Some(accessible_value.clone());
+            info
+        });
+        if excess > 0 {
+            let warning = if mode == DelayTimeMode::Milliseconds
+                && let Some(scale) = mode.samples_per_unit(rate)
+            {
+                crate::localized_format!("{} ms above the compensation limit", mode.format_number(excess as f64 / scale))
+            } else {
+                crate::localized_format!("{} samples above the compensation limit", excess)
+            };
+            resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(warning.clone()));
+            resp.on_hover_text(format!("{label} · {accessible_value}\n{warning}"));
+        } else {
+            resp.on_hover_text(format!("{label} · {accessible_value}"));
+        }
+    }
+    if cx.track.kind != TrackKind::Vca {
+        let ignore = app.engine.session().edit.flag(&soundcraft_model::ignore_reported_delay_flag(cx.id));
+        let label = crate::localized_format!("Ignore reported delay for {}", cx.track.name);
+        let button = text_toggle(&mut column, vec2(cx.inner_w, 17.0), crate::localization::text("Ignore"), ignore, t.accent, &label);
+        if button.clicked() {
+            let _ = app.run("mix.ignore_reported_delay", json!({"track": cx.id, "value": !ignore}));
+        }
+    }
+    manual_delay_controls(app, &mut column, cx);
+    y + 83.0
+}
+
+fn manual_delay_controls(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
+    if !soundcraft_model::supports_manual_delay(cx.track.kind) {
+        return;
+    }
+    let (samples, bypassed) = soundcraft_model::manual_delay(&app.engine.session().edit, cx.id);
+    let mode = app.ui.delay_time_mode;
+    let rate = app.engine.session().sample_rate.hz();
+    let Some(scale) = mode.samples_per_unit(rate) else { return };
+    let (label, suffix) = match mode {
+        DelayTimeMode::Samples => (crate::localized_format!("Manual delay offset for {} in samples", cx.track.name), ""),
+        DelayTimeMode::Milliseconds => (crate::localized_format!("Manual delay offset for {} in milliseconds", cx.track.name), " ms"),
+    };
+    let mut value = f64::from(samples) / scale;
+    let max = f64::from(soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES) / scale;
+    let field = ui
+        .push_id(("manual_delay_time_mode", mode), |ui| {
+            let input = egui::DragValue::new(&mut value)
+                .range(-max..=max)
+                .speed(1.0 / scale)
+                .max_decimals(if mode == DelayTimeMode::Samples { 0 } else { 3 })
+                .update_while_editing(mode == DelayTimeMode::Samples)
+                .custom_formatter(move |value, _| mode.format_number(value))
+                .suffix(suffix);
+            ui.add_sized(vec2(cx.inner_w, 17.0), input).accessible_name(&label).on_hover_text(label)
+        })
+        .inner;
+    let edited_samples = (value * scale).round() as i32;
+    if field.changed() && edited_samples != samples {
+        let _ =
+            app.engine.execute_merged("mix.manual_delay", &json!({"track": cx.id, "samples": edited_samples}), &format!("manual_delay:{}", cx.id.0));
+    }
+    if field.drag_stopped() || field.lost_focus() {
+        app.engine.end_merge();
+    }
+    let label = crate::localized_format!("Bypass manual delay offset for {}", cx.track.name);
+    if text_toggle(ui, vec2(cx.inner_w, 17.0), crate::localization::text("Bypass"), bypassed, Tokens::current().accent, &label).clicked() {
+        let _ = app.run("mix.manual_delay", json!({"track": cx.id, "bypass": !bypassed}));
+    }
 }
 
 /// The fader and its meter.
@@ -587,11 +957,18 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
     let t = Tokens::current();
     // Fader + meter.
     let fh = (r.max.y - STRIP_FOOT_H - y).max(120.0);
-    let wide_meter = (if track.kind == TrackKind::Master { app.engine.session().main_format() } else { track.format }).channels() > 2;
+    let session = app.engine.session();
+    let strip_fmt = match (track.kind, &track.mixer.output) {
+        (TrackKind::Master, Route::Bus(bus)) => session.bus(*bus).map_or_else(|| session.main_format(), |bus| bus.format),
+        (TrackKind::Master, _) => session.main_format(),
+        _ => track.format,
+    };
+    let wide_meter = strip_fmt.channels() > 2;
     let fr = Rect::from_min_size(pos2(x0, y), vec2(inner_w * if wide_meter { 0.45 } else { 0.6 }, fh));
-    if let Some(db) = fader(ui, fr, track.mixer.volume_db, ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name)) {
-        app.gesture = Some(crate::Gesture::Fader { track: id, start_db: track.mixer.volume_db });
-        let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": db}), &format!("fader:{}", id.0));
+    if let Some((db, ignore_groups)) =
+        track_fader(ui, fr, app.displayed_volume(track), ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name))
+    {
+        app.drag_track_fader(id, db, ignore_groups);
     }
     let md = app.meters.get(&id).copied().unwrap_or_default();
     let slot = fader_slot(fr);
@@ -599,9 +976,8 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
     if !narrow && !wide_meter {
         meter_scale(ui.painter(), mr, mr.min.x - 1.0);
     }
-    let strip_fmt = if track.kind == TrackKind::Master { app.engine.session().main_format() } else { track.format };
     let all_chans = strip_fmt.channels().min(soundcraft_mix::MAX_CHANNELS);
-    let chans = if track.kind == TrackKind::Master { 2 } else { track.channels().min(2) };
+    let chans = strip_fmt.channels().min(2);
     if all_chans > 2 {
         // One bar per channel, labelled (L R C LFE …).
         let labels: Vec<String> = (0..all_chans).map(|c| strip_fmt.channel_label(c)).collect();
@@ -627,20 +1003,21 @@ fn name_and_readout(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
     // Volume readout and name.
     let vr = Rect::from_min_size(pos2(x0 + 4.0, r.max.y - STRIP_FOOT_H + 4.0), vec2(inner_w - 8.0, 15.0));
     inset(ui.painter(), vr, t.counter_bg);
+    let volume = app.displayed_volume(track);
     let (_, entered) = editable_readout(
         ui,
         vr,
         ui.scope_id().with(("volume-value", id.0)),
         Readout {
             name: &crate::localized_format!("{} volume", track.name),
-            display: &db_text(track.mixer.volume_db),
-            edit_initial: &format!("{:.1}", track.mixer.volume_db),
+            display: &db_text(volume),
+            edit_initial: &format!("{volume:.1}"),
             parse: parse_db,
             reset: 0.0,
         },
     );
     if let Some(db) = entered {
-        let _ = app.engine.execute_merged("mix.volume", &json!({"track": id.0, "db": db}), &format!("fader:{}", id.0));
+        app.move_track_fader(id, db, false);
     }
     let kind = match track.kind {
         TrackKind::Audio => "audio",
@@ -652,7 +1029,7 @@ fn name_and_readout(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
         TrackKind::Folder => "folder",
         TrackKind::Video => "video",
     };
-    ui.painter().text(pos2(vr.center().x, vr.max.y + 9.0), Align2::CENTER_CENTER, crate::localization::text(kind), regular(9.5), t.text_dim);
+    ui.painter().text(pos2(vr.center().x, vr.max.y + 9.0), Align2::CENTER_CENTER, crate::localization::text(kind), regular(9.5), t.text);
     let nr = Rect::from_min_size(pos2(x0, r.max.y - 26.0), vec2(inner_w, 18.0));
     ui.painter().rect(
         nr,
@@ -664,7 +1041,8 @@ fn name_and_readout(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
     ui.painter().with_clip_rect(nr).text(nr.center(), Align2::CENTER_CENTER, &track.name, bold(12.0), t.text_dark);
     let nresp = ui.interact(nr, ui.scope_id().with(("strip_name", id.0)), Sense::click());
     if nresp.clicked() {
-        crate::edit_window::click_track(app, id, ui.input(|i| i.modifiers), |_, t| !t.hidden && t.kind != TrackKind::Video);
+        let filter = app.bus_users_filter;
+        crate::edit_window::click_track(app, id, ui.input(|i| i.modifiers), |_, t| mix_track_visible(t, filter));
     }
     if nresp.double_clicked() {
         app.dialogs.open_rename_track(id, &track.name);
@@ -679,8 +1057,239 @@ fn name_and_readout(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>) {
 #[cfg(test)]
 mod tests {
     use super::{Readout, dragged_send_db, editable_readout, parse_db, parse_pan};
+    use crate::SoundApp;
     use egui::{Event, Modifiers, PointerButton, Rect, pos2, vec2};
-    use soundcraft_model::TrackKind;
+    use serde_json::json;
+    use soundcraft_model::{TrackId, TrackKind};
+    use soundcraft_playback::MeterSnapshot;
+
+    #[test]
+    fn mix_strip_shows_processor_delay_and_compensation_for_each_track() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        let slow = app.run("track.new", json!({"name": "Latent"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        let aligned = app.run("track.new", json!({"name": "Aligned"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        app.run("view.mix_section", json!({"section": "delay_compensation"})).unwrap();
+        app.meter_snapshot.tracks.entry(slow).or_default().delay = Some(soundcraft_mix::StripDelay { reported: 480, compensation: 0 });
+        app.meter_snapshot.tracks.entry(aligned).or_default().delay = Some(soundcraft_mix::StripDelay { reported: 0, compensation: 480 });
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        for (label, expected) in [
+            ("Reported insert delay for Latent", "480 samples"),
+            ("Applied delay compensation for Latent", "0 samples"),
+            ("Reported insert delay for Aligned", "0 samples"),
+            ("Applied delay compensation for Aligned", "480 samples"),
+        ] {
+            assert_eq!(h.get_by_label(label).value().as_deref(), Some(expected));
+        }
+
+        let over_limit = soundcraft_mix::StripDelay { reported: u32::MAX as usize, compensation: 0 };
+        h.state_mut().meter_snapshot.tracks.get_mut(&slow).unwrap().delay = Some(over_limit);
+        h.state_mut().ui.narrow_mix = true;
+        h.run_steps(2);
+        let over_limit_readout = h.get_by_label("Reported insert delay for Latent");
+        let warning = format!("{} samples above the compensation limit", over_limit.excess());
+        assert_eq!(over_limit_readout.value().as_deref(), Some("4294967295 samples"));
+        assert_eq!(over_limit_readout.accesskit_node().description(), Some(warning));
+        assert_eq!(h.get_by_label("Applied delay compensation for Latent").value().as_deref(), Some("0 samples"));
+        assert!(
+            h.get_by_label("Reported insert delay for Aligned")
+                .accesskit_node()
+                .description()
+                .is_none_or(|description| !description.contains("above the compensation limit"))
+        );
+        let toggle = "Ignore reported delay for Latent";
+        let flag = soundcraft_model::ignore_reported_delay_flag(slow);
+        h.get_by_label(toggle).click();
+        h.run_steps(2);
+        assert!(h.state().engine.session().edit.flag(&flag));
+        assert!(h.state().engine.session().edit.delay_compensation);
+        h.get_by_label(toggle).click();
+        h.run_steps(2);
+        assert!(!h.state().engine.session().edit.flag(&flag));
+        h.state_mut().run("mix.manual_delay", json!({"track": slow, "samples": -23})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label("Manual delay offset for Latent in samples").is_some());
+        h.get_by_label("Bypass manual delay offset for Latent").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, slow), (-23, true));
+        h.get_by_label("Bypass manual delay offset for Latent").click();
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, slow), (-23, false));
+    }
+
+    #[test]
+    fn delay_units_convert_readouts_and_enter_equivalent_offsets_without_changing_storage() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("session.new", json!({"sample_rate": 48000})).unwrap();
+        app.run("window.mix", json!({})).unwrap();
+        let track = app.run("track.new", json!({"name": "Latency"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        app.run("view.mix_section", json!({"section": "delay_compensation"})).unwrap();
+        app.run("mix.manual_delay", json!({"track": track, "samples": 480})).unwrap();
+        app.meter_snapshot.tracks.entry(track).or_default().delay = Some(soundcraft_mix::StripDelay { reported: 480, compensation: 240 });
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        let reported = "Reported insert delay for Latency";
+        let applied = "Applied delay compensation for Latency";
+        let offset_ms = "Manual delay offset for Latency in milliseconds";
+        assert_eq!(h.get_by_label(reported).value().as_deref(), Some("480 samples"));
+        assert_eq!(h.get_by_label("Manual delay offset for Latency in samples").value().as_deref(), Some("480"));
+        h.state_mut().run("ui.set", json!({"delay_time_mode": "milliseconds"})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.get_by_label(reported).value().as_deref(), Some("10 ms"));
+        assert_eq!(h.get_by_label(applied).value().as_deref(), Some("5 ms"));
+        assert_eq!(h.get_by_label(offset_ms).value().as_deref(), Some("10 ms"));
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, track), (480, false));
+
+        h.state_mut().run("mix.manual_delay", json!({"track": track, "samples": 0})).unwrap();
+        h.run_steps(2);
+        h.get_by_label(offset_ms).click();
+        h.run_steps(2);
+        h.event(Event::Text("10".into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        assert_eq!(soundcraft_model::manual_delay(&h.state().engine.session().edit, track), (480, false));
+
+        h.state_mut().run("ui.set", json!({"delay_time_mode": "samples"})).unwrap();
+        h.run_steps(2);
+        assert_eq!(h.get_by_label("Manual delay offset for Latency in samples").value().as_deref(), Some("480"));
+    }
+
+    #[test]
+    fn console_placement_button_changes_only_its_audio_track() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::console::ConsolePlacement;
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        app.run("view.mix_section", json!({"section": "analog_saturation"})).unwrap();
+        let a = app.run("track.new", json!({"name": "Selected"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        let b = app.run("track.new", json!({"name": "Neighbor"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_label("Analog Saturation placement for Selected").click();
+        h.run_steps(2);
+        let edit = &h.state().engine.session().edit;
+        assert_eq!(ConsolePlacement::of(edit, a), ConsolePlacement::Post);
+        assert_eq!(ConsolePlacement::of(edit, b), ConsolePlacement::Pre);
+    }
+
+    #[test]
+    fn console_bypass_controls_show_global_and_track_states_independently() {
+        use egui::accesskit::Toggled;
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("window.mix", json!({})).unwrap();
+        app.run("view.mix_section", json!({"section": "analog_saturation"})).unwrap();
+        app.run("track.new", json!({"name": "Local"})).unwrap();
+        app.run("track.new", json!({"name": "Other"})).unwrap();
+        app.run("mix.console_coloration", json!({"enabled": true, "drive": 50})).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let local = "Bypass Analog Saturation for Local";
+        let other = "Bypass Analog Saturation for Other";
+        let global = "Bypass Analog Saturation";
+        h.get_by_label(local).click();
+        h.run_steps(2);
+        for state in [Toggled::True, Toggled::False, Toggled::True, Toggled::False] {
+            h.get_by_label(global).click_accesskit();
+            h.run_steps(2);
+            assert_eq!(h.get_by_label(global).accesskit_node().toggled(), Some(state));
+            assert_eq!(h.get_by_label(local).accesskit_node().toggled(), Some(Toggled::True));
+            assert_eq!(h.get_by_label(other).accesskit_node().toggled(), Some(Toggled::False));
+        }
+    }
+
+    #[test]
+    fn saturation_meters_expose_track_values_and_inactive_bypass_to_accessibility() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("view.mix_section", json!({"section": "analog_saturation"})).unwrap();
+        let quiet = app.run("track.new", json!({"name": "Quiet"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        let loud = app.run("track.new", json!({"name": "Loud"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+        app.run("mix.console_coloration", json!({"enabled": true, "drive": 80})).unwrap();
+        let mut snapshot = MeterSnapshot::default();
+        snapshot.tracks.entry(quiet).or_default().console_activity = Some(0.0625);
+        snapshot.tracks.entry(loud).or_default().console_activity = Some(0.25);
+        snapshot.main.console_activity = Some(0.25);
+
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            move |ui, (app, snapshot): &mut (SoundApp, MeterSnapshot)| {
+                app.logic(ui.ctx());
+                if !app.fonts_ready {
+                    return;
+                }
+                super::analog_saturation_controls(app, ui, Some(snapshot));
+                ui.horizontal_top(|ui| {
+                    super::strip(app, ui, quiet, Some(snapshot), false);
+                    super::strip(app, ui, loud, Some(snapshot), false);
+                });
+            },
+            (app, snapshot),
+        );
+        h.run_steps(2);
+        let quiet_meter = "Saturation Activity for Quiet";
+        let loud_meter = "Saturation Activity for Loud";
+        let main_meter = "Master Saturation Activity";
+        assert_eq!(h.get_by_label(quiet_meter).accesskit_node().numeric_value(), Some(6.25));
+        assert_eq!(h.get_by_label(loud_meter).accesskit_node().numeric_value(), Some(25.0));
+        assert_eq!(h.get_by_label(main_meter).accesskit_node().numeric_value(), Some(25.0));
+
+        h.get_by_label("Bypass Analog Saturation for Loud").click();
+        h.run_steps(2);
+        assert_eq!(h.get_by_label(loud_meter).accesskit_node().value().as_deref(), Some("Inactive"));
+        h.state_mut().1.main.console_activity = Some(0.0625);
+        h.run_steps(2);
+        assert_eq!(h.get_by_label(main_meter).accesskit_node().numeric_value(), Some(6.25));
+
+        h.get_by_label("Bypass Analog Saturation").click_accesskit();
+        h.run_steps(2);
+        for label in [quiet_meter, loud_meter, main_meter] {
+            let meter = h.get_by_label(label);
+            assert_eq!(meter.accesskit_node().value().as_deref(), Some("Inactive"));
+            assert_eq!(meter.accesskit_node().numeric_value(), None);
+        }
+    }
 
     #[test]
     fn master_strip_has_no_input_selector() {

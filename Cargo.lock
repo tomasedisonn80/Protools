@@ -1455,6 +1455,7 @@ name = "craft-media"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=8fa4db64a9bb943520259ea95331a303ba788f21#8fa4db64a9bb943520259ea95331a303ba788f21"
 dependencies = [
+ "chrono",
  "serde",
  "thiserror 2.0.21",
 ]
@@ -6001,6 +6002,7 @@ dependencies = [
  "winit",
  "winresource",
  "winsafe",
+ "zip",
 ]
 
 [[package]]
@@ -6079,13 +6081,16 @@ dependencies = [
  "craft-aaf",
  "craft-audio",
  "craft-docpath",
+ "craft-media",
  "craft-score",
  "craft-scraft-format",
  "craft-xml",
  "log",
  "proptest",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
+ "sha2",
  "soundcraft-au-host",
  "soundcraft-clap-host",
  "soundcraft-dsp",
@@ -6097,6 +6102,7 @@ dependencies = [
  "soundcraft-video",
  "soundcraft-vst3-host",
  "thiserror 2.0.21",
+ "web-time",
  "winsafe",
  "zip",
 ]
@@ -6142,7 +6148,9 @@ dependencies = [
 name = "soundcraft-model"
 version = "0.21.0"
 dependencies = [
+ "craft-audio",
  "craft-scraft-format",
+ "serde",
 ]
 
 [[package]]
@@ -6156,6 +6164,7 @@ dependencies = [
  "serde",
  "serde_json",
  "soundcraft-dsp",
+ "soundcraft-midi",
  "soundcraft-mix",
  "soundcraft-model",
  "soundcraft-time",
@@ -6172,10 +6181,12 @@ dependencies = [
 name = "soundcraft-ui-egui"
 version = "0.21.0"
 dependencies = [
+ "chrono",
  "craft-audio",
  "craft-behavior",
  "craft-host",
  "craft-keymap",
+ "craft-media",
  "craft-mime",
  "craft-theme",
  "craft-ui",
@@ -6186,6 +6197,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "log",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "soundcraft-au-host",
@@ -6208,6 +6220,7 @@ dependencies = [
 name = "soundcraft-video"
 version = "0.21.0"
 dependencies = [
+ "craft-audio",
  "craft-media",
  "craft-video",
  "proptest",

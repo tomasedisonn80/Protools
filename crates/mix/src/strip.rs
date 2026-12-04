@@ -1,8 +1,11 @@
-use super::automation::{Level, apply_gain, transport_at, volume_level};
+use super::automation::{FaderAutomation, Level, apply_gain, transport_at, volume_level};
 use super::clips::{ClipFx, clip_fx_params, render_clip};
-use super::instances::{INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_instance_for, is_third_party};
-use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, midi_thru};
-use super::midi::{chase_controllers, schedule_notes};
+use super::instances::{
+    INSTRUMENT_SLOT, PluginFailures, PreparedInstance, create_convolution, create_instance_for, insert_media, is_third_party, prepare_off_thread,
+};
+use super::live_midi::{LiveMidi, LiveNotes, MidiPorts, MidiThru};
+use super::midi::{NotePlayback, chase_controllers, chase_expression, midi_note_chase_enabled, schedule_notes};
+use super::mpe::{ExpressionNotes, midi_expression_enabled};
 use super::pan::{PanSpec, apply_matrix, build_matrix, identity_matrix};
 use super::routing::solo_muted;
 use super::send_automation::SignalAge;
@@ -19,6 +22,8 @@ pub(crate) struct BusBuf {
     pub(crate) buf: Vec<Vec<f32>>,
     /// Age shared by the routed contributions in this block, or Mixed when they differ.
     pub(crate) age: SignalAge,
+    pub(crate) masters: Vec<TrackId>,
+    pub(crate) mastered: bool,
 }
 
 pub(crate) struct PluginSlot {
@@ -26,11 +31,15 @@ pub(crate) struct PluginSlot {
     /// Channel count the plugin was prepared for.
     pub(crate) ch: usize,
     pub(crate) plugin: Box<dyn Plugin>,
+    pub(crate) mono: Option<super::mono_effects::MonoBank>,
+    pub(crate) aux: super::plugin_aux::AuxOutputs,
+    pub(crate) media_key: Option<usize>,
     /// Last values pushed to the plugin, in the insert's parameter-map order.
-    applied: Vec<f32>,
+    pub(crate) applied: Vec<f32>,
     /// Scratch for `apply_params`: indexes of the track's automation lanes for this slot, kept
     /// so the audio thread reuses its allocation.
     lanes: Vec<usize>,
+    pub(crate) key_alignment: super::key_alignment::KeyAlignment,
     pub(crate) failed: bool,
     /// A failed plugin is retried once on the next reset; a second failure keeps it out for the
     /// rest of the session, so a plugin that always fails stops oscillating the track's latency
@@ -41,37 +50,75 @@ pub(crate) struct PluginSlot {
 #[cfg(test)]
 impl PluginSlot {
     pub(crate) fn test_instance(id: String, ch: usize, plugin: Box<dyn Plugin>) -> Self {
-        Self { id, ch, plugin, applied: Vec::new(), lanes: Vec::new(), failed: false, retried: false }
+        Self {
+            id,
+            ch,
+            plugin,
+            mono: None,
+            aux: Default::default(),
+            media_key: None,
+            applied: Vec::new(),
+            lanes: Vec::new(),
+            key_alignment: Default::default(),
+            failed: false,
+            retried: false,
+        }
     }
 }
 
 pub(crate) struct Strip {
     pub(crate) buf: Vec<Vec<f32>>,
+    pub(crate) widen_at: Option<usize>,
     /// Pre-fader copy for pre-fader sends.
     pub(crate) pre: Vec<Vec<f32>>,
     pub(crate) scratch: Vec<f32>,
     pub(crate) plugins: Vec<Option<PluginSlot>>,
     pub(crate) instrument: Option<PluginSlot>,
+    /// Cached input and processed insert prefix, synchronized with the session outside the block loop.
+    pub(crate) frozen_audio: Option<Arc<SourceAudio>>,
+    /// A cached aux input follows the independent track stage's live compensation.
+    pub(crate) frozen_input_delay: usize,
     /// The pool audio handed to the instrument with `set_sample` (sample-playing instruments).
     pub(crate) sample: Option<Arc<SourceAudio>>,
+    pub(crate) drum_samples: super::drum_samples::LoadedPads,
+    pub(crate) drum_round_robin: u128,
     /// MIDI notes currently sounding on the instrument (pitch), for note-offs at stops/seek.
     pub(crate) held: Vec<u8>,
     /// Notes held by live MIDI input.
     pub(crate) live: LiveNotes,
+    pub(crate) mpe: ExpressionNotes,
     /// The instrument's next block starts somewhere new: send it the controllers in effect there.
     pub(crate) chase: bool,
+    /// First allowed note onset when the current playback pass skipped held notes at its start.
+    note_onsets_from: Option<Samples>,
     /// Live controllers moved the instrument and were let go: the next block sends it the clips'
     /// controllers again, without striking the notes already sounding (that is `chase`).
     pub(crate) restore_controllers: bool,
+    /// A clip property changed while notes were held. Release their old pitches before chasing.
+    pub(crate) restart_clip_notes: bool,
+    midi_shift: i8,
+    pub(crate) clip_midi_activity: bool,
     /// The last block played the clips: stopped monitoring has their sustain pedal to let go of.
     pub(crate) clips_played: bool,
     pub(crate) muted: bool,
+    pub(crate) input_inactive: bool,
     pub(crate) gr: f32,
     /// Per-clip effect chains (Clip Effects) and a scratch buffer to render clips into.
     pub(crate) clip_fx: HashMap<u64, ClipFx>,
     clipbuf: Vec<Vec<f32>>,
     /// Total latency of the active inserts (samples).
     pub(crate) latency: usize,
+    pub(crate) reported_latency: usize,
+    pub(crate) key_inputs: [Option<BusId>; soundcraft_model::INSERT_SLOTS],
+    /// The part of the ordinary aux alignment available to move ahead of keyed inserts.
+    pub(crate) key_program_budget: Option<usize>,
+    pub(crate) key_program_delay: usize,
+    pub(crate) console_tone: super::console::ToneState,
+    console_post_insert: bool,
+    console_bypass: bool,
+    pub(crate) console_activity: Option<f32>,
+    pub(crate) ignore_reported_delay: bool,
+    pub(crate) manual_delay: i32,
     /// Sample ages of the selected send taps after their actual applied alignment.
     pub(crate) send_pre_age: SignalAge,
     pub(crate) send_post_age: SignalAge,
@@ -86,7 +133,7 @@ pub(crate) struct Strip {
 
 /// Most latency delay compensation handles: 2^20 samples, about 22 s at 48 kHz. A strip reports
 /// at most this, whatever its plugins claim, so a bogus value can't stall offline renders.
-pub(crate) const MAX_LATENCY: usize = 1 << 20;
+pub(crate) const MAX_LATENCY: usize = soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES as usize;
 
 /// A multichannel delay line (samples). The rings only grow (keeping their contents), so a delay
 /// change in the callback moves the read offset instead of reallocating and zeroing.
@@ -156,24 +203,95 @@ impl DelayLine {
 }
 
 impl Strip {
+    pub(crate) fn set_reported_latency(&mut self, samples: usize) {
+        self.reported_latency = samples;
+        self.latency = samples.min(MAX_LATENCY);
+    }
+
+    pub(crate) fn compensation_latency(&self) -> usize {
+        if self.ignore_reported_delay { 0 } else { self.latency }
+    }
+
+    /// The stage may need more common latency so a negative offset can advance this strip
+    /// relative to its peers by delaying the peers, without reading future audio.
+    pub(crate) fn alignment_floor(&self) -> usize {
+        self.compensation_latency().saturating_add(self.manual_delay.min(0).unsigned_abs() as usize).min(MAX_LATENCY)
+    }
+
+    pub(crate) fn alignment_delay(&self, floor: usize) -> usize {
+        floor.saturating_sub(self.compensation_latency()).saturating_add_signed(self.manual_delay as isize).min(MAX_LATENCY)
+    }
+
+    pub(crate) fn clear_key_alignment(&mut self) {
+        for slot in self.plugins.iter_mut().flatten() {
+            slot.key_alignment.clear();
+        }
+    }
+
+    pub(crate) fn set_console_track(&mut self, post_insert: bool, bypass: bool) {
+        if (self.console_post_insert, self.console_bypass) != (post_insert, bypass) {
+            self.console_post_insert = post_insert;
+            self.console_bypass = bypass;
+            self.console_tone.clear();
+        }
+    }
+
+    fn input_channels(&self) -> usize {
+        if self.widen_at.is_some() { 1 } else { self.buf.len() }
+    }
+
+    fn apply_console(&mut self, blk: Block, channels: usize) {
+        if self.console_bypass {
+            return;
+        }
+        let signal = &mut self.buf[..channels];
+        self.console_activity = super::console::apply(blk.console, signal, blk.frames);
+        self.console_tone.process(blk.console_tone, signal, blk.frames);
+    }
+
+    pub(crate) fn instrument_latency(&self) -> usize {
+        self.instrument.as_ref().filter(|slot| !slot.failed).map_or(0, |slot| slot.plugin.latency())
+    }
+
     pub(crate) fn new() -> Self {
         Strip {
             buf: Vec::new(),
+            widen_at: None,
             pre: Vec::new(),
             scratch: Vec::new(),
             plugins: Vec::new(),
             instrument: None,
+            frozen_audio: None,
+            frozen_input_delay: 0,
             sample: None,
+            drum_samples: Default::default(),
+            drum_round_robin: 0,
             held: Vec::new(),
             live: LiveNotes::default(),
+            mpe: ExpressionNotes::default(),
             chase: true,
+            note_onsets_from: None,
             restore_controllers: false,
+            restart_clip_notes: false,
+            midi_shift: 0,
+            clip_midi_activity: false,
             clips_played: false,
             muted: false,
+            input_inactive: false,
             gr: 0.0,
             clip_fx: HashMap::new(),
             clipbuf: Vec::new(),
             latency: 0,
+            reported_latency: 0,
+            key_inputs: Default::default(),
+            key_program_budget: None,
+            key_program_delay: 0,
+            console_tone: Default::default(),
+            console_post_insert: false,
+            console_bypass: false,
+            console_activity: None,
+            ignore_reported_delay: false,
+            manual_delay: 0,
             send_pre_age: SignalAge::Known(0),
             send_post_age: SignalAge::Known(0),
             align: DelayLine::default(),
@@ -199,7 +317,7 @@ pub(crate) struct SlotCtx<'a> {
 impl SlotCtx<'_> {
     pub(crate) fn retire(&mut self, slot: Option<PluginSlot>) {
         if let Some(s) = slot {
-            self.retired.push(s.plugin);
+            s.retire_into(self.retired);
         }
     }
 
@@ -211,9 +329,18 @@ impl SlotCtx<'_> {
     }
 
     /// A new instance for `ins` on track `t`, slot `idx`, prepared for `ch` channels.
-    pub(crate) fn make(&mut self, t: TrackId, idx: usize, ins: &soundcraft_model::Insert, ch: usize) -> Option<PluginSlot> {
-        let third = is_third_party(&ins.plugin);
-        let plugin = if third && self.external {
+    pub(crate) fn make(
+        &mut self,
+        t: TrackId,
+        idx: usize,
+        ins: &soundcraft_model::Insert,
+        ch: usize,
+        session: &Session,
+        mono: bool,
+    ) -> Option<PluginSlot> {
+        let media = insert_media(session, ins);
+        let plugin_channels = if mono { 1 } else { ch };
+        let plugin = if prepare_off_thread(&ins.plugin) && self.external {
             match self.adopt.remove(&(t, idx)) {
                 Some(p) if p.id == ins.plugin && p.ch == ch => Some(p.plugin),
                 Some(p) => {
@@ -222,11 +349,30 @@ impl SlotCtx<'_> {
                 }
                 None => None,
             }
+        } else if ins.plugin == soundcraft_dsp::plugins::convolution::ID {
+            Some(create_convolution(media, self.sr, self.mb, ch, self.offline).plugin)
         } else {
-            let state = if third { ins.state_bytes() } else { None };
-            create_instance_for(&ins.plugin, state.as_deref(), self.sr, self.mb, ch, self.offline).map(|n| n.plugin)
+            let state = is_third_party(&ins.plugin).then(|| ins.state_bytes()).flatten();
+            let mut instance = create_instance_for(&ins.plugin, state.as_deref(), self.sr, self.mb, plugin_channels, self.offline)?;
+            if idx == INSTRUMENT_SLOT {
+                super::instances::prepare_sample(&mut instance, media)?;
+            }
+            Some(instance.plugin)
         }?;
-        Some(PluginSlot { id: ins.plugin.clone(), ch, plugin, applied: Vec::new(), lanes: Vec::new(), failed: false, retried: false })
+        let mono = if mono { Some(super::mono_effects::MonoBank::new(&ins.plugin, ch, self.sr, self.mb, self.offline)?) } else { None };
+        Some(PluginSlot {
+            id: ins.plugin.clone(),
+            ch,
+            plugin,
+            mono,
+            aux: Default::default(),
+            media_key: media.map(|audio| Arc::as_ptr(audio) as usize),
+            applied: Vec::new(),
+            lanes: Vec::new(),
+            key_alignment: Default::default(),
+            failed: false,
+            retried: false,
+        })
     }
 }
 
@@ -234,21 +380,29 @@ impl SlotCtx<'_> {
 /// strips except that aux inputs read `busses`, so non-aux strips can run in parallel.
 /// Live input routed to monitored tracks.
 pub(crate) struct LiveInput<'a> {
+    pub bus_monitor: Option<bool>,
     pub(crate) input: &'a [Vec<f32>],
     pub(crate) midi: &'a [LiveMidi],
+    pub(crate) audition: &'a [Option<crate::AuditionEvent>; 2],
     pub(crate) ports: Option<&'a MidiPorts>,
     /// Ports whose events were dropped before this block.
     pub(crate) midi_lost: u64,
+    pub(crate) midi_thru: MidiThru,
     pub(crate) monitor_only: bool,
+    pub(crate) mute_armed_while_stopped: bool,
     pub(crate) recording: bool,
 }
 
-/// The block being rendered: where it starts, its length, and whether any track is soloed.
+/// The block being rendered and its session-wide control state.
 #[derive(Clone, Copy)]
 pub(crate) struct Block {
     pub(crate) pos: Samples,
     pub(crate) frames: usize,
     pub(crate) any_solo: bool,
+    pub(crate) automation_suspended: bool,
+    pub(crate) click_track: Option<soundcraft_model::TrackId>,
+    pub(crate) console: soundcraft_model::console::ConsoleColoration,
+    pub(crate) console_tone: Option<super::console::ToneFilter>,
 }
 
 fn zero_buf(buf: &mut [Vec<f32>], frames: usize) {
@@ -268,7 +422,8 @@ fn monitor_input(t: &Track, strip: &mut Strip, live: &LiveInput<'_>, frames: usi
         _ => 0,
     };
     let n_in = live.input.len().max(1);
-    for (k, dst) in strip.buf.iter_mut().enumerate() {
+    let channels = strip.input_channels();
+    for (k, dst) in strip.buf.iter_mut().take(channels).enumerate() {
         if let Some(src) = live.input.get((first + k) % n_in) {
             for (d, x) in dst.iter_mut().zip(src.iter()).take(frames) {
                 *d = *x;
@@ -281,14 +436,19 @@ fn monitor_input(t: &Track, strip: &mut Strip, live: &LiveInput<'_>, frames: usi
 fn render_audio_clips(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
     let Block { pos, frames, .. } = blk;
     let block = Range { start: pos, end: pos.saturating_add(frames as i64) };
+    let nch = strip.input_channels();
     for clip in t.clips() {
         if clip.muted || !clip.is_audio() || !clip.range().overlaps(&block) {
             continue;
         }
         match clip_fx_params(s, clip.id.0) {
-            None => render_clip(s, clip, pos, frames, &mut strip.buf, &mut strip.scratch),
+            None => {
+                if let Some(fx) = strip.clip_fx.get_mut(&clip.id.0) {
+                    fx.reset_cuts();
+                }
+                render_clip(s, clip, pos, frames, &mut strip.buf[..nch], &mut strip.scratch);
+            }
             Some(params) => {
-                let nch = strip.buf.len();
                 if strip.clipbuf.len() != nch || strip.clipbuf.first().map_or(0, Vec::len) < frames {
                     strip.clipbuf = vec![vec![0.0; frames.max(strip.scratch.len())]; nch];
                 }
@@ -313,7 +473,7 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
         && let Some(src) = busses.get(b)
     {
         let input_age = src.age.input();
-        let (ns, nd) = (src.buf.len(), strip.buf.len());
+        let (ns, nd) = (src.buf.len(), strip.input_channels());
         let dst_fmt = strip_format(t, nd);
         let m = if src.fmt == dst_fmt && ns == nd {
             identity_matrix(ns)
@@ -325,9 +485,16 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
             m
         } else {
             let stereo = if ns == 1 { [0.0, 0.0] } else { [-1.0, 1.0] };
-            build_matrix(src.fmt, ns, dst_fmt, nd, &PanSpec { stereo, surround: None }, PanLaw::Minus3)
+            build_matrix(
+                src.fmt,
+                ns,
+                dst_fmt,
+                nd,
+                &PanSpec { stereo, surround: None, spatial: None, object: None, path: None, divergence: None },
+                PanLaw::Minus3,
+            )
         };
-        apply_matrix(&src.buf, frames, &mut strip.buf, &m, 1.0);
+        apply_matrix(&src.buf, frames, &mut strip.buf[..nd], &m, 1.0);
         return input_age;
     }
     SignalAge::Known(0)
@@ -336,74 +503,41 @@ fn read_aux_bus(t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, f
 /// Render the track's instrument into the strip.
 fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput<'_>, blk: Block, transport: &Transport) {
     let Block { pos, frames, .. } = blk;
-    if let Some(inst) = strip.instrument.as_mut().filter(|i| !i.failed) {
+    if let Some(mut inst) = strip.instrument.take() {
+        if inst.failed {
+            strip.instrument = Some(inst);
+            return;
+        }
         // #152: push the instrument's stored parameter values into the live plugin
         // before processing, the same way inserts do below. Without this, the values
         // loaded from a session (or set via `mix.insert_state`) never reach the plugin
         // instance and the rendered audio matches the plugin's defaults — e.g. a saved
         // `level = -12 dB` sounds the same as `level = -6 dB`.
         if let Some(ins) = &t.instrument {
-            apply_params(inst, ins, t, INSTRUMENT_SLOT, pos);
+            apply_params(&mut inst, ins, t, INSTRUMENT_SLOT, pos, &s.edit);
+            if !live.monitor_only {
+                super::drum_pattern::schedule(s, ins, inst.plugin.as_mut(), pos, frames);
+            }
         }
         inst.plugin.set_transport(transport);
-        // Whether the clips' controller values were sent to the instrument for this block.
-        // A start or seek: notes already sounding are struck again too (not when only a live
-        // source went away, below; those notes are still held).
-        let chase = std::mem::take(&mut strip.chase);
-        let mut chased = chase | std::mem::take(&mut strip.restore_controllers);
-        if chased {
-            let from_clips = chase_controllers(s, t, pos, inst);
-            strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
+        update_expression_mode(s, t, strip, &mut inst);
+        let shift = crate::midi_transposer(s, t.id).map_or(0, crate::MidiTransposer::shift);
+        if shift != strip.midi_shift {
+            strip.restart_clip_notes |= strip.clips_played;
+            strip.midi_shift = shift;
         }
-        // Live sources that went away (a port that lost input, an input the track no longer
-        // listens to) let go first, before anything of this block reaches the instrument. The
-        // clip notes are the ones held when the block starts (told at the end of the last one).
-        // When such a source had moved the instrument's controllers and the track still plays
-        // live input, nothing else would set them back: the clips' values as they stand at the
-        // start of the block, then those of the devices that are still there. The clips' own
-        // events of this block come after that, so a controller a clip changes right at the
-        // start of the block keeps its new value.
-        strip.live.begin_block();
-        if midi_thru(t) && strip.live.reconcile(t, live.midi_lost, live.ports, inst.plugin.as_mut()) {
-            let from_clips = chase_controllers(s, t, pos, inst);
-            strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
-            strip.live.resend_controllers(inst.plugin.as_mut());
-            chased = true;
-        }
-        if !live.monitor_only {
-            schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, chase);
-            strip.clips_played = true;
+        strip.live.shift = shift;
+        if strip.mpe.active {
+            render_expression(s, t, strip, live, blk, &mut inst);
         } else {
-            // Stopped: the clips are silent, only live MIDI input plays. Playback that ran to its
-            // end left the clips' notes without their note-offs: end them here, except a pitch a
-            // live key still holds.
-            for note in strip.held.drain(..) {
-                if !strip.live.holds(note) {
-                    inst.plugin.note_off(0, note);
-                }
-            }
-            // The clips' sustain pedal goes up too (its own pedal-up will not be played), or the
-            // instrument would hold those notes for good. Live input keeps its pedal in
-            // `strip.live`, not on the instrument, so keys held live are not released by this.
-            // The same after the clips' controllers were sent again while stopped (a live device
-            // went away): a pedal the clips hold down there has no pedal-up coming either.
-            if std::mem::take(&mut strip.clips_played) || chased {
-                inst.plugin.midi(0, [0xB0, 64, 0]);
-            }
-        }
-        strip.live.set_clip_notes(&strip.held);
-        if midi_thru(t) {
-            strip.live.play(t, inst.plugin.as_mut(), live.midi, live.ports, frames);
-        } else if strip.live.touched() && strip.live.release(inst.plugin.as_mut()) {
-            // Live controllers moved the instrument: the next block sets them from the clips.
-            strip.restore_controllers = true;
+            render_standard_midi(s, t, strip, live, blk, &mut inst);
         }
         if strip.buf.len() >= 2 {
-            inst.plugin.process(&mut strip.buf, frames);
+            inst.aux.process(inst.plugin.as_mut(), &mut strip.buf, frames);
         } else if let Some(c0) = strip.buf.first_mut() {
             // Mono MIDI track: render the instrument in stereo and fold.
             let mut st = [std::mem::take(c0), std::mem::take(&mut strip.scratch)];
-            inst.plugin.process(&mut st, frames);
+            inst.aux.process(inst.plugin.as_mut(), &mut st, frames);
             let [a, b] = st;
             *c0 = a;
             strip.scratch = b;
@@ -411,118 +545,319 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
                 *x = 0.5 * (*x + *y);
             }
         }
-        if contain_failure(inst, &mut strip.buf, frames) {
+        strip.live.advance_audition_tail(frames);
+        if contain_failure(&mut inst, &mut strip.buf, frames) {
             strip.failures.record(INSTRUMENT_SLOT);
+        } else {
+            let latency = inst.plugin.latency();
+            inst.aux.produced = Some((SignalAge::Known(latency as u64), latency));
         }
+        strip.instrument = Some(inst);
+    }
+}
+
+fn update_expression_mode(s: &Session, t: &Track, strip: &mut Strip, inst: &mut PluginSlot) {
+    let enabled = midi_expression_enabled(s, t.id) && inst.plugin.supports_mpe();
+    if enabled != strip.mpe.active {
+        strip.mpe.release_all(inst.plugin.as_mut());
+        inst.plugin.all_notes_off();
+        inst.plugin.midi(0, [0xB0, 121, 0]);
+        strip.mpe.active = enabled;
+        strip.live.clear();
+        strip.held.clear();
+        strip.chase = true;
+    }
+}
+
+fn render_expression(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput<'_>, blk: Block, inst: &mut PluginSlot) {
+    let Block { pos, frames, .. } = blk;
+    let restart = std::mem::take(&mut strip.restart_clip_notes);
+    if restart || (live.monitor_only && std::mem::take(&mut strip.clips_played)) {
+        strip.mpe.release_clips(inst.plugin.as_mut());
+        strip.held.clear();
+    }
+    let chase = std::mem::take(&mut strip.chase) || restart;
+    if chase {
+        strip.note_onsets_from = (!midi_note_chase_enabled(s, t.id)).then_some(pos);
+        if !live.monitor_only {
+            chase_expression(s, t, pos, inst);
+        }
+    }
+    if !live.monitor_only {
+        let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: Some(&mut strip.mpe), shift: strip.midi_shift };
+        strip.clip_midi_activity = schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
+        strip.clips_played = true;
+    }
+    strip.live.begin_block();
+    for event in live.audition.iter().flatten().filter(|event| event.track == t.id) {
+        strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity, s.sample_rate.hz());
+    }
+    let route = soundcraft_model::MidiInput::of(&t.mixer.input);
+    strip.mpe.monitor(inst.plugin.as_mut(), route, live, frames, live.midi_thru.monitors(t), strip.midi_shift);
+}
+
+fn render_standard_midi(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput<'_>, blk: Block, inst: &mut PluginSlot) {
+    let Block { pos, frames, .. } = blk;
+    // Whether the clips' controller values were sent to the instrument for this block.
+    // A start or seek: notes already sounding are struck again too (not when only a live
+    // source went away, below; those notes are still held).
+    let restart = std::mem::take(&mut strip.restart_clip_notes);
+    if restart {
+        for pitch in strip.held.drain(..) {
+            if !strip.live.holds(pitch) {
+                inst.plugin.note_off(0, pitch);
+            }
+        }
+    }
+    let chase = std::mem::take(&mut strip.chase) || restart;
+    if chase {
+        strip.note_onsets_from = (!midi_note_chase_enabled(s, t.id)).then_some(pos);
+    }
+    let mut chased = chase | std::mem::take(&mut strip.restore_controllers);
+    if chased {
+        let from_clips = chase_controllers(s, t, pos, inst);
+        strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
+    }
+    // Live sources that went away (a port that lost input, an input the track no longer
+    // listens to) let go first, before anything of this block reaches the instrument. The
+    // clip notes are the ones held when the block starts (told at the end of the last one).
+    // When such a source had moved the instrument's controllers and the track still plays
+    // live input, nothing else would set them back: the clips' values as they stand at the
+    // start of the block, then those of the devices that are still there. The clips' own
+    // events of this block come after that, so a controller a clip changes right at the
+    // start of the block keeps its new value.
+    strip.live.begin_block();
+    let monitor_midi = live.midi_thru.monitors(t);
+    if monitor_midi && strip.live.reconcile(t, live.midi_lost, live.ports, inst.plugin.as_mut()) {
+        let from_clips = chase_controllers(s, t, pos, inst);
+        strip.live.restore_defaults(from_clips, inst.plugin.as_mut());
+        strip.live.resend_controllers(inst.plugin.as_mut());
+        chased = true;
+    }
+    if !live.monitor_only {
+        let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: None, shift: strip.midi_shift };
+        strip.clip_midi_activity = schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
+        strip.clips_played = true;
+    } else {
+        // Stopped: the clips are silent, only live MIDI input plays. Playback that ran to its
+        // end left the clips' notes without their note-offs: end them here, except a pitch a
+        // live key still holds.
+        for note in strip.held.drain(..) {
+            if !strip.live.holds(note) {
+                inst.plugin.note_off(0, note);
+            }
+        }
+        // The clips' sustain pedal goes up too (its own pedal-up will not be played), or the
+        // instrument would hold those notes for good. Live input keeps its pedal in
+        // `strip.live`, not on the instrument, so keys held live are not released by this.
+        // The same after the clips' controllers were sent again while stopped (a live device
+        // went away): a pedal the clips hold down there has no pedal-up coming either.
+        if std::mem::take(&mut strip.clips_played) || chased {
+            inst.plugin.midi(0, [0xB0, 64, 0]);
+        }
+    }
+    strip.live.set_clip_notes(&strip.held);
+    for event in live.audition.iter().flatten().filter(|event| event.track == t.id) {
+        strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity, s.sample_rate.hz());
+    }
+    if monitor_midi {
+        strip.live.play(t, inst.plugin.as_mut(), live.midi, live.ports, frames);
+    } else if strip.live.touched() && strip.live.release(inst.plugin.as_mut()) {
+        // Live controllers moved the instrument: the next block sets them from the clips.
+        strip.restore_controllers = true;
     }
 }
 
 /// Run the active inserts in order; records their latency and the first gain reduction.
-fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge) {
+fn run_inserts(
+    t: &Track,
+    strip: &mut Strip,
+    blk: Block,
+    transport: &Transport,
+    input_age: SignalAge,
+    busses: &HashMap<BusId, BusBuf>,
+    edit: &soundcraft_model::EditState,
+) {
     let Block { pos, frames, .. } = blk;
     let mut gr = 0.0f32;
-    let inst_latency = strip.instrument.as_ref().filter(|i| !i.failed).map_or(0, |i| i.plugin.latency());
+    let inst_latency = strip.instrument_latency();
     let mut latency = inst_latency;
     let mut send_age = input_age.delayed(inst_latency);
+    let mut program_delay = 0usize;
+    let mut channels = strip.input_channels();
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
+        if strip.widen_at == Some(i) {
+            // A centered mono input has the same power with or without the widening insert.
+            if let [left, right] = strip.buf.as_mut_slice() {
+                for (left, right) in left.iter_mut().zip(right).take(frames) {
+                    *left *= std::f32::consts::FRAC_1_SQRT_2;
+                    *right = *left;
+                }
+            }
+            channels = 2;
+        }
+        let signal = &mut strip.buf[..channels];
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
         if !ins.active || ins.bypass || slot.failed {
+            slot.key_alignment.clear();
             continue;
         }
-        apply_params(slot, ins, t, i, pos);
-        slot.plugin.set_transport(transport);
-        slot.plugin.process(&mut strip.buf, frames);
-        if contain_failure(slot, &mut strip.buf, frames) {
+        apply_params(slot, ins, t, i, pos.saturating_sub(program_delay as Samples), edit);
+        slot.set_audio_transport(transport);
+        if let Some(id) = strip.key_inputs.get(i).copied().flatten().filter(|_| slot.mono.is_none()) {
+            let bus = busses.get(&id).filter(|bus| soundcraft_model::sidechain::supports_key_format(bus.fmt));
+            let budget = strip.key_program_budget.map(|base| base.saturating_sub(program_delay));
+            let (key, pad) = slot.key_alignment.align(id, bus, signal, frames, budget, send_age);
+            slot.plugin.process_with_key(signal, frames, key);
+            program_delay += pad;
+            send_age = send_age.delayed(pad);
+        } else {
+            slot.key_alignment.clear();
+            if slot.mono.is_some() {
+                slot.process_audio(signal, frames);
+            } else {
+                slot.aux.process(slot.plugin.as_mut(), signal, frames);
+            }
+        }
+        if contain_failure(slot, signal, frames) {
             strip.failures.record(i);
             continue;
         }
         let declared_latency = slot.plugin.latency();
         latency = latency.saturating_add(declared_latency);
         send_age = send_age.delayed(declared_latency);
+        slot.aux.produced = Some((send_age, latency.saturating_add(program_delay)));
         if gr == 0.0 {
             gr = slot.plugin.gain_reduction_db();
         }
     }
     strip.gr = gr;
-    strip.latency = latency.min(MAX_LATENCY);
+    strip.key_program_delay = program_delay;
+    strip.set_reported_latency(latency);
     strip.send_pre_age = send_age;
     strip.send_post_age = send_age;
 }
 
 /// Fader gain (volume, trim and VCA automation), read at every sample of the block.
-fn apply_fader(s: &Session, t: &Track, strip: &mut Strip, blk: Block) {
+fn apply_fader(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let Block { pos, frames, .. } = blk;
-    // Trim automation (an offset on top of the volume curve).
-    let trim = t
-        .automation
-        .iter()
-        .find(|l| matches!(&l.param, AutoParam::Plugin { slot: u8::MAX, param } if param == "trim"))
-        .filter(|l| !l.points.is_empty())
-        .map_or(Level::Fixed(0.0), |l| Level::Lane(l, 0.0));
+    let fader = FaderAutomation::new(t, edit);
+    let [base, trim] = fader.levels;
     // VCA master: its fader offsets the member's, and its mute mutes the member.
-    let mut vca_level = Level::Fixed(0.0);
-    if let Some(vid) = t.mixer.vca
-        && let Some(vca) = s.tracks.iter().find(|x| x.id.0 == vid && x.kind == TrackKind::Vca)
+    let vca_level = vca.map_or(Level::Fixed(0.0), |master| volume_level(master, edit));
+    if strip.muted {
+        apply_gain(&[Level::Fixed(-144.0)], pos, frames, fader.max_db, &mut strip.buf);
+    } else if vca.is_some()
+        && let Some(db) = soundcraft_model::vca_monitor_level(edit, t.id)
     {
-        vca_level = volume_level(vca);
-        if vca.mixer.mute {
-            strip.muted = true;
-        }
+        apply_gain(&[Level::Fixed(db)], pos, frames, fader.max_db, &mut strip.buf);
+    } else {
+        apply_gain(&[base, trim, vca_level], pos, frames, fader.max_db, &mut strip.buf);
     }
-    let levels = if strip.muted { [Level::Fixed(-144.0), Level::Fixed(0.0), Level::Fixed(0.0)] } else { [volume_level(t), trim, vca_level] };
-    apply_gain(&levels, pos, frames, 12.0, &mut strip.buf);
 }
 
 /// Track mute gates the audio and its pre-fader tap without splitting processor blocks.
-/// Keep the existing curve interpolation, first-lane and mode policy, and render-position
-/// clock. Processor/bus age and Master/VCA automation policy are separate concerns.
-fn gate_mute_automation(t: &Track, strip: &mut Strip, blk: Block) {
+/// A VCA's mute lane is combined with the member's mute at the same render position.
+fn gate_mute_automation(t: &Track, vca: Option<&Track>, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let Block { pos, frames, .. } = blk;
-    if t.mixer.automation_mode.reads()
-        && let Some(lane) = t.lane(&AutoParam::Mute).filter(|lane| !lane.points.is_empty())
-    {
-        for i in 0..frames {
-            let at = pos.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
-            if lane.value_at(at, 0.0) >= 0.5 {
-                for channel in strip.buf.iter_mut().chain(strip.pre.iter_mut()) {
-                    if let Some(sample) = channel.get_mut(i) {
-                        *sample = 0.0;
-                    }
+    if blk.automation_suspended {
+        return;
+    }
+    let member_muting = mute_lane(t, edit);
+    let vca_muting = vca.and_then(|track| mute_lane(track, edit));
+    if member_muting.is_none() && vca_muting.is_none() {
+        return;
+    }
+    for i in 0..frames {
+        let at = pos.saturating_add(i64::try_from(i).unwrap_or(i64::MAX));
+        if member_muting.is_some_and(|lane| lane.value_at(at, 0.0) >= 0.5) || vca_muting.is_some_and(|lane| lane.value_at(at, 0.0) >= 0.5) {
+            for channel in strip.buf.iter_mut().chain(strip.pre.iter_mut()) {
+                if let Some(sample) = channel.get_mut(i) {
+                    *sample = 0.0;
                 }
             }
         }
     }
 }
 
+fn mute_lane<'a>(t: &'a Track, edit: &soundcraft_model::EditState) -> Option<&'a soundcraft_model::AutomationLane> {
+    let lane = t.lane(&AutoParam::Mute)?;
+    (t.mixer.automation_mode.reads()
+        && !lane.points.is_empty()
+        && soundcraft_model::automation_lane_enabled(edit, soundcraft_model::AutomationLaneAccess::Read, t.id, &lane.param))
+    .then_some(lane)
+}
+
+fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bool {
+    live.midi_thru.monitors(track)
+        || strip.live.touched()
+        || strip.live.audition_pending()
+        || live.audition.iter().flatten().any(|event| event.track == track.id)
+}
+
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
-    let Block { pos, frames, any_solo } = blk;
+    let Block { pos, frames, any_solo, click_track, .. } = blk;
+    strip.console_activity = None;
+    strip.clip_midi_activity = false;
+    for slot in strip.plugins.iter_mut().flatten().chain(strip.instrument.as_mut()) {
+        slot.aux.produced = None;
+    }
     zero_buf(&mut strip.buf, frames);
+    let channels = strip.input_channels();
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
-    match t.kind {
-        TrackKind::Audio if !live.input.is_empty() && (t.mixer.input_monitor || (t.mixer.record_arm && (live.monitor_only || live.recording))) => {
-            monitor_input(t, strip, live, frames);
+    let auto_input = if live.monitor_only { !live.mute_armed_while_stopped } else { live.recording };
+    if let Some(audio) = &strip.frozen_audio {
+        if !live.monitor_only {
+            let delay = strip.frozen_input_delay;
+            input_age = input_age.delayed(delay);
+            copy_freeze_audio(audio, &mut strip.buf[..channels], pos.saturating_sub(delay as Samples), frames);
         }
-        TrackKind::Audio if live.monitor_only => {}
-        // Stopped: only a track that plays live MIDI input sounds (and one that just stopped
-        // doing so, to release its notes).
-        TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !midi_thru(t) && !strip.live.touched() => {}
-        TrackKind::Audio => render_audio_clips(s, t, strip, blk),
-        TrackKind::Aux | TrackKind::Folder => {
-            input_age = read_aux_bus(t, strip, busses, frames);
+    } else {
+        match t.kind {
+            TrackKind::Audio if !strip.input_inactive && super::monitors_bus(t, live.bus_monitor) => {
+                input_age = read_aux_bus(t, strip, busses, frames)
+            }
+            TrackKind::Audio
+                if !strip.input_inactive
+                    && !matches!(t.mixer.input, Route::Bus(_))
+                    && !live.input.is_empty()
+                    && (t.mixer.input_monitor || (t.mixer.record_arm && auto_input)) =>
+            {
+                monitor_input(t, strip, live, frames);
+            }
+            TrackKind::Audio if live.monitor_only => {}
+            // Stopped instruments play monitored MIDI or editor audition, including bounded release.
+            TrackKind::Instrument | TrackKind::Midi if live.monitor_only && !monitors_instrument(t, strip, live) => {}
+            TrackKind::Audio => render_audio_clips(s, t, strip, blk),
+            TrackKind::Aux | TrackKind::Folder if !strip.input_inactive => {
+                input_age = read_aux_bus(t, strip, busses, frames);
+            }
+            TrackKind::Instrument | TrackKind::Midi => render_instrument(s, t, strip, live, blk, &transport),
+            _ => {}
         }
-        TrackKind::Instrument | TrackKind::Midi => render_instrument(s, t, strip, live, blk, &transport),
-        _ => {}
+    }
+    if click_track == Some(t.id) {
+        super::click::render(s, pos, frames, &mut strip.buf[..channels]);
+        input_age.include(SignalAge::Known(0));
     }
     let trim = db_to_gain(t.mixer.trim_db) * if t.mixer.phase_invert { -1.0 } else { 1.0 };
-    if (trim - 1.0).abs() > f32::EPSILON {
+    if strip.frozen_audio.is_none() && (trim - 1.0).abs() > f32::EPSILON {
         for c in strip.buf.iter_mut() {
             c.iter_mut().take(frames).for_each(|x| *x *= trim);
         }
     }
-    run_inserts(t, strip, blk, &transport, input_age);
+    let audio = t.kind == TrackKind::Audio;
+    if audio && !strip.console_post_insert && strip.frozen_audio.is_none() {
+        strip.apply_console(blk, channels);
+    }
+    run_inserts(t, strip, blk, &transport, input_age, busses, &s.edit);
+    if audio && strip.console_post_insert {
+        strip.apply_console(blk, strip.buf.len());
+    }
     let soloed_out = solo_muted(s, t, any_solo);
-    strip.muted = t.mixer.mute || soloed_out;
+    let vca = t.mixer.vca.and_then(|id| s.track(TrackId(id))).filter(|track| track.kind == TrackKind::Vca);
+    strip.muted = t.mixer.mute || soloed_out || vca.is_some_and(|track| track.mixer.mute);
     if t.mixer.sends.iter().flatten().any(|x| x.pre_fader) {
         strip.pre.resize_with(strip.buf.len(), Vec::new);
         for (d, src) in strip.pre.iter_mut().zip(strip.buf.iter()) {
@@ -530,8 +865,22 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
             d.extend_from_slice(src.get(..frames).unwrap_or(&[]));
         }
     }
-    apply_fader(s, t, strip, blk);
-    gate_mute_automation(t, strip, blk);
+    let fader_block = Block { pos: pos.saturating_sub(strip.key_program_delay as Samples), ..blk };
+    apply_fader(t, vca, strip, fader_block, &s.edit);
+    gate_mute_automation(t, vca, strip, fader_block, &s.edit);
+}
+
+/// Frozen media starts at session zero. The strip was already cleared, including
+/// samples before or after the cache and playback while the transport is stopped.
+fn copy_freeze_audio(source: &SourceAudio, dest: &mut [Vec<f32>], pos: Samples, frames: usize) {
+    let offset = usize::try_from(pos.saturating_neg().max(0)).unwrap_or(usize::MAX).min(frames);
+    let Ok(first) = usize::try_from(pos.max(0)) else { return };
+    for (from, to) in source.buffer.channels.iter().zip(dest) {
+        let count = (frames - offset).min(from.len().saturating_sub(first));
+        if count > 0 {
+            to[offset..offset + count].copy_from_slice(&from[first..first + count]);
+        }
+    }
 }
 
 /// Silences a block the plugin filled with NaN or infinity and takes the plugin out until the
@@ -548,11 +897,25 @@ pub(crate) fn contain_failure(slot: &mut PluginSlot, buf: &mut [Vec<f32>], frame
     true
 }
 
-pub(crate) fn strip_channels(t: &Track, main_ch: usize) -> usize {
-    match t.kind {
-        TrackKind::Master => main_ch,
-        TrackKind::Instrument => t.channels().clamp(2, MAX_CHANNELS),
-        _ => t.channels().clamp(1, MAX_CHANNELS),
+pub(crate) struct StripWidths {
+    pub input: usize,
+    pub widen_at: Option<usize>,
+}
+
+impl StripWidths {
+    pub fn new(track: &Track, main_channels: usize) -> Self {
+        let input = super::track_processing_width(track.kind, track.format, main_channels);
+        let widen_at = if track.kind == TrackKind::Audio && input == 1 {
+            let widening = soundcraft_dsp::plugins::auto_pan::STEREO_FROM_MONO_INFO.id;
+            track.mixer.inserts.iter().position(|insert| insert.as_ref().is_some_and(|insert| insert.active && insert.plugin == widening))
+        } else {
+            None
+        };
+        Self { input, widen_at }
+    }
+
+    pub fn through(&self, slot: usize) -> usize {
+        if self.widen_at.is_some_and(|widen_at| widen_at <= slot) { 2 } else { self.input }
     }
 }
 
@@ -562,23 +925,30 @@ pub(crate) fn strip_format(t: &Track, n: usize) -> ChannelFormat {
 }
 
 /// Record insert latency without processing audio, so this block can compensate for it.
-pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, pos: Samples) {
+pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let mut latency = 0usize;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
         if !ins.active || ins.bypass || slot.failed {
             continue;
         }
-        apply_params(slot, ins, t, i, pos);
+        apply_params(slot, ins, t, i, blk.pos, edit);
         latency = latency.saturating_add(slot.plugin.latency());
     }
-    strip.latency = latency.min(MAX_LATENCY);
+    strip.set_reported_latency(latency);
 }
 
-pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, t: &Track, i: usize, pos: Samples) {
+pub(crate) fn apply_params(
+    slot: &mut PluginSlot,
+    ins: &soundcraft_model::Insert,
+    t: &Track,
+    i: usize,
+    pos: Samples,
+    edit: &soundcraft_model::EditState,
+) {
     // Automation lanes address insert slots; the instrument (`INSTRUMENT_SLOT`) has none, so it
     // must not pick up slot A's lanes.
-    let Ok(slot_u8) = u8::try_from(i) else {
+    let Some(slot_u8) = u8::try_from(i).ok().filter(|_| !edit.flag(soundcraft_model::AUTOMATION_SUSPENDED)) else {
         return apply_values(slot, ins, |_, v| v);
     };
     let lanes = &t.automation;
@@ -605,6 +975,7 @@ pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert
         while next.next_if(|&j| name(j) < k).is_some() {}
         if let Some(l) = next.peek().filter(|&&j| name(j) == k).and_then(|&j| lanes.get(j))
             && !l.points.is_empty()
+            && soundcraft_model::automation_lane_enabled(edit, soundcraft_model::AutomationLaneAccess::Read, t.id, &l.param)
         {
             return l.value_at(pos, val);
         }
@@ -615,14 +986,34 @@ pub(crate) fn apply_params(slot: &mut PluginSlot, ins: &soundcraft_model::Insert
 
 /// Sends each stored param (as mapped by `value`) to the plugin when it changed since last time.
 fn apply_values(slot: &mut PluginSlot, ins: &soundcraft_model::Insert, mut value: impl FnMut(&str, f32) -> f32) {
+    let drums = ins.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID;
+    if drums {
+        slot.plugin.set_drum_delay_sends(&soundcraft_model::drum_samples::drum_delay_sends(ins));
+    }
+    if drums || ins.plugin == "sampler" {
+        // Instrument media and macro assignments share the serialized parameter map.
+        // Visit only the actual DSP controls.
+        let params = slot.plugin.info().params;
+        if slot.applied.len() != params.len() {
+            slot.applied = vec![f32::NAN; params.len()];
+        }
+        for (param, last) in params.iter().zip(&mut slot.applied) {
+            let val = value(param.id, ins.params.get(param.id).copied().unwrap_or(param.default));
+            if val.to_bits() != last.to_bits() {
+                slot.plugin.set_param(param.id, val);
+                *last = val;
+            }
+        }
+        return;
+    }
     if slot.applied.len() != ins.params.len() {
         slot.applied = vec![f32::NAN; ins.params.len()];
     }
-    for ((k, v), last) in ins.params.iter().zip(slot.applied.iter_mut()) {
-        let val = value(k, *v);
-        if val.to_bits() != last.to_bits() {
-            slot.plugin.set_param(k, val);
-            *last = val;
+    for (index, (parameter, v)) in ins.params.iter().enumerate() {
+        let val = value(parameter, *v);
+        if val.to_bits() != slot.applied[index].to_bits() {
+            slot.apply_channel_parameter(parameter, val);
+            slot.applied[index] = val;
         }
     }
 }
@@ -664,7 +1055,22 @@ mod apply_params_tests {
     fn recorder() -> (PluginSlot, Arc<Mutex<Vec<(String, f32)>>>) {
         let sets = Arc::new(Mutex::new(Vec::new()));
         let plugin = Box::new(Recorder { inner: soundcraft_dsp::create("gain").unwrap(), sets: Arc::clone(&sets) });
-        (PluginSlot { id: "gain".into(), ch: 2, plugin, applied: Vec::new(), lanes: Vec::new(), failed: false, retried: false }, sets)
+        (
+            PluginSlot {
+                id: "gain".into(),
+                ch: 2,
+                mono: None,
+                media_key: None,
+                plugin,
+                aux: Default::default(),
+                applied: Vec::new(),
+                lanes: Vec::new(),
+                key_alignment: Default::default(),
+                failed: false,
+                retried: false,
+            },
+            sets,
+        )
     }
 
     fn lane(slot: u8, param: &str, point: Option<f32>) -> AutomationLane {
@@ -693,12 +1099,12 @@ mod apply_params_tests {
             ins.params.insert(k.into(), v);
         }
         let (mut slot, sets) = recorder();
-        apply_params(&mut slot, &ins, tr, 0, 0);
+        apply_params(&mut slot, &ins, tr, 0, 0, &soundcraft_model::EditState::default());
         let got = sets.lock().unwrap().clone();
         let want: Vec<(String, f32)> = [("a", 1.0), ("b", 9.0), ("c", 3.0), ("d", 4.0)].iter().map(|(k, v)| (k.to_string(), *v)).collect();
         assert_eq!(got, want);
         // Unchanged values are not sent again.
-        apply_params(&mut slot, &ins, tr, 0, 0);
+        apply_params(&mut slot, &ins, tr, 0, 0, &soundcraft_model::EditState::default());
         assert_eq!(sets.lock().unwrap().len(), 4);
     }
 
@@ -715,7 +1121,7 @@ mod apply_params_tests {
         }
         let (mut slot, sets) = recorder();
         let start = std::time::Instant::now();
-        apply_params(&mut slot, &ins, tr, 0, 0);
+        apply_params(&mut slot, &ins, tr, 0, 0, &soundcraft_model::EditState::default());
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         let got = sets.lock().unwrap();
         assert_eq!(got.len(), n);

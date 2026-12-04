@@ -1,21 +1,172 @@
-use super::{BusId, Route, Session, Track, TrackKind};
-use std::collections::HashMap;
+use super::{BusId, Route, Session, Track, TrackId, TrackKind};
+use soundcraft_model::object_presentation::{self, ObjectPresentation};
+use soundcraft_model::surround_divergence::SurroundDivergence;
+use soundcraft_model::surround_path::{self, Mode, SurroundPath};
+use soundcraft_model::{
+    INSERT_SLOTS, plugin_aux, sidechain,
+    spatial_cluster::{self, SpatialCluster},
+};
+use soundcraft_model::{
+    side_contribution,
+    surround_height::{self, HeightMode},
+};
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::ops::Bound::{Included, Unbounded};
 use std::sync::Arc;
+
+#[derive(Default)]
+pub(crate) struct RouteSettings {
+    sends: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
+    inputs: HashSet<TrackId>,
+    outputs: HashSet<TrackId>,
+    surround_lfe_only: HashSet<TrackId>,
+    spatial_clusters: HashMap<TrackId, SpatialCluster>,
+    height_modes: HashMap<TrackId, HeightMode>,
+    side_contributions: HashMap<TrackId, f32>,
+    surround_divergence: HashMap<TrackId, SurroundDivergence>,
+    renderer_objects: HashSet<BusId>,
+    surround_paths: HashMap<TrackId, SurroundPath>,
+    object_presentations: HashMap<TrackId, ObjectPresentation>,
+    keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
+    plugin_aux: HashMap<TrackId, Vec<BusId>>,
+}
+
+impl RouteSettings {
+    pub(crate) fn sync(&mut self, s: &Session) {
+        self.sends.clear();
+        for (track, slot) in soundcraft_model::inactive_send_slots(&s.edit) {
+            self.sends.entry(track).or_default()[slot] = true;
+        }
+        self.inputs.clear();
+        self.inputs.extend(soundcraft_model::inactive_inputs(&s.edit));
+        self.outputs.clear();
+        self.outputs.extend(soundcraft_model::inactive_outputs(&s.edit));
+        self.surround_lfe_only.clear();
+        self.surround_lfe_only.extend(soundcraft_model::surround_lfe_only_tracks(&s.edit));
+        self.plugin_aux.clear();
+        for route in plugin_aux::routes(&s.edit) {
+            if s.track(route.track).is_some_and(|track| {
+                let insert = route.slot.map_or(track.instrument.as_ref(), |slot| track.mixer.inserts.get(slot).and_then(Option::as_ref));
+                insert.is_some_and(|insert| insert.active && insert.plugin == route.plugin)
+            }) && s.bus(route.bus).is_some()
+            {
+                self.plugin_aux.entry(route.track).or_default().push(route.bus);
+            }
+        }
+        self.surround_divergence.clear();
+        for track in SurroundDivergence::configured_tracks(&s.edit) {
+            self.surround_divergence.entry(track).or_insert_with(|| SurroundDivergence::read(&s.edit, track));
+        }
+        self.renderer_objects.clear();
+        self.renderer_objects.extend(soundcraft_model::renderer_inputs::inputs(s).filter(|(address, _)| *address > 0).map(|(_, bus)| bus.id));
+        self.surround_paths.clear();
+        for id in surround_path::active_tracks(&s.edit) {
+            let path = SurroundPath::read(&s.edit, id);
+            if path.mode != Mode::Free {
+                self.surround_paths.insert(id, path);
+            }
+        }
+        self.side_contributions.clear();
+        self.side_contributions.extend(side_contribution::overrides(&s.edit));
+        self.height_modes.clear();
+        self.height_modes.extend(surround_height::active_modes(&s.edit));
+        self.spatial_clusters.clear();
+        for id in spatial_cluster::enabled_tracks(&s.edit) {
+            if let Some(track) = s.track(id).filter(|track| SpatialCluster::supports(track.format)) {
+                self.spatial_clusters.insert(id, SpatialCluster::read(&s.edit, id, track.format));
+            }
+        }
+        self.object_presentations.clear();
+        for id in object_presentation::configured_tracks(&s.edit).filter(|&id| object_presentation::is_object(&s.edit, id)) {
+            self.object_presentations.entry(id).or_insert_with(|| ObjectPresentation::read(&s.edit, id));
+        }
+        self.keys.clear();
+        for (track, slot, bus) in sidechain::insert_keys(&s.edit) {
+            if s.track(track).is_some_and(|t| {
+                t.mixer.inserts.get(slot).and_then(Option::as_ref).is_some_and(|ins| sidechain::supports_insert_key(t.kind, &ins.plugin))
+            }) {
+                self.keys.entry(track).or_default()[slot].get_or_insert(bus);
+            }
+        }
+    }
+
+    pub(crate) fn keys(&self, track: TrackId) -> [Option<BusId>; INSERT_SLOTS] {
+        self.keys.get(&track).copied().unwrap_or_default()
+    }
+
+    fn read_busses(&self, track: &Track) -> impl Iterator<Item = BusId> + '_ {
+        let program = match track.mixer.input {
+            Route::Bus(bus) if !self.input(track.id) => Some(bus),
+            _ => None,
+        };
+        program.into_iter().chain(self.keys.get(&track.id).into_iter().flatten().flatten().copied())
+    }
+
+    pub(crate) fn sends(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
+        self.sends.get(&track).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn output(&self, track: TrackId) -> bool {
+        self.outputs.contains(&track)
+    }
+
+    pub(crate) fn input(&self, track: TrackId) -> bool {
+        self.inputs.contains(&track)
+    }
+
+    pub(crate) fn object_presentation(&self, track: TrackId) -> Option<ObjectPresentation> {
+        self.object_presentations.get(&track).copied()
+    }
+
+    pub(crate) fn surround_divergence(&self, track: TrackId) -> Option<SurroundDivergence> {
+        self.surround_divergence.get(&track).copied().filter(|value| *value != SurroundDivergence::default())
+    }
+
+    pub(crate) fn surround_path(&self, track: TrackId) -> Option<SurroundPath> {
+        self.surround_paths.get(&track).copied()
+    }
+
+    pub(crate) fn is_renderer_object(&self, bus: BusId) -> bool {
+        self.renderer_objects.contains(&bus)
+    }
+
+    pub(crate) fn side_contribution(&self, track: TrackId) -> Option<f32> {
+        self.side_contributions.get(&track).copied().filter(|percent| *percent < 100.0)
+    }
+
+    pub(crate) fn height_mode(&self, track: TrackId) -> HeightMode {
+        self.height_modes.get(&track).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn spatial_cluster(&self, track: TrackId) -> Option<&SpatialCluster> {
+        self.spatial_clusters.get(&track)
+    }
+
+    pub(crate) fn surround_lfe_only(&self, track: TrackId) -> bool {
+        self.surround_lfe_only.contains(&track)
+    }
+}
 
 /// Hash of everything `sync`/`processing_order` depend on (tracks, kinds, routing, plugins, sends).
 pub(crate) fn structure_fingerprint(s: &Session) -> usize {
-    use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for t in &s.tracks {
         t.id.hash(&mut h);
         t.kind.hash(&mut h);
         t.format.hash(&mut h);
         t.inactive.hash(&mut h);
+        t.frozen.hash(&mut h);
         t.mixer.inserts.len().hash(&mut h);
         t.mixer.input.hash(&mut h);
+        if t.kind == TrackKind::Audio && matches!(t.mixer.input, Route::Bus(_)) {
+            t.mixer.record_arm.hash(&mut h);
+            t.mixer.input_monitor.hash(&mut h);
+        }
         t.mixer.output.hash(&mut h);
         for i in &t.mixer.inserts {
-            i.as_ref().map(|x| x.plugin.as_str()).hash(&mut h);
+            i.as_ref().map(|x| (x.plugin.as_str(), x.active)).hash(&mut h);
+            i.as_ref().and_then(|insert| super::instances::insert_media(s, insert)).map(|audio| Arc::as_ptr(audio) as usize).hash(&mut h);
         }
         for snd in t.mixer.sends.iter().flatten() {
             snd.target.hash(&mut h);
@@ -25,48 +176,143 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         sample.hash(&mut h);
         // Which decoded audio it is, so new audio under the same id (another session) re-syncs.
         sample.and_then(|id| s.pool.get(id)).map(|a| Arc::as_ptr(a) as usize).hash(&mut h);
+        if let Some(instrument) = t.instrument.as_ref().filter(|i| i.plugin == soundcraft_model::drum_samples::DRUM_SYNTH_ID) {
+            soundcraft_model::drum_samples::drum_round_robin_pads(instrument).hash(&mut h);
+            for (layer, sample) in soundcraft_model::drum_samples::drum_samples(instrument) {
+                (layer, sample.source, sample.gain.to_bits(), s.pool.get(sample.source).map(Arc::as_ptr)).hash(&mut h);
+            }
+        }
     }
     for b in &s.busses {
         b.id.hash(&mut h);
         b.format.hash(&mut h);
     }
     s.main_format().hash(&mut h);
+    for slot in soundcraft_model::inactive_send_slots(&s.edit) {
+        slot.hash(&mut h);
+    }
+    "inactive_inputs".hash(&mut h);
+    for track in soundcraft_model::inactive_inputs(&s.edit) {
+        track.hash(&mut h);
+    }
+    "inactive_outputs".hash(&mut h);
+    for track in soundcraft_model::inactive_outputs(&s.edit) {
+        track.hash(&mut h);
+    }
+    "surround_lfe_only".hash(&mut h);
+    for track in soundcraft_model::surround_lfe_only_tracks(&s.edit) {
+        track.hash(&mut h);
+    }
+    "ignored_reported_delays".hash(&mut h);
+    for track in soundcraft_model::ignored_reported_delays(&s.edit) {
+        track.hash(&mut h);
+    }
+    "manual_delay_offsets".hash(&mut h);
+    for offset in soundcraft_model::manual_delay_offsets(&s.edit) {
+        offset.hash(&mut h);
+    }
+    "bypassed_manual_delays".hash(&mut h);
+    for track in soundcraft_model::bypassed_manual_delays(&s.edit) {
+        track.hash(&mut h);
+    }
+    "console_post_insert_tracks".hash(&mut h);
+    for track in soundcraft_model::console::post_insert_tracks(&s.edit) {
+        track.hash(&mut h);
+    }
+    "console_bypassed_tracks".hash(&mut h);
+    for track in soundcraft_model::console::bypassed_tracks(&s.edit) {
+        track.hash(&mut h);
+    }
+    for cache in soundcraft_model::freeze::caches(&s.edit) {
+        cache.hash(&mut h);
+        s.pool.get(cache.1.source).map(|audio| Arc::as_ptr(audio) as usize).hash(&mut h);
+    }
+    for route in plugin_aux::routes(&s.edit) {
+        route.hash(&mut h);
+    }
+    for key in sidechain::insert_keys(&s.edit) {
+        key.hash(&mut h);
+    }
+    hash_spatial_settings(s, &mut h);
     h.finish() as usize
 }
 
+fn hash_spatial_settings(session: &Session, hash: &mut impl Hasher) {
+    for prefix in ["mix.surround.", "mix.spatial_cluster.", "mix.object."] {
+        for (key, value) in session.edit.values.range::<str, _>((Included(prefix), Unbounded)).take_while(|(key, _)| key.starts_with(prefix)) {
+            key.hash(hash);
+            value.to_bits().hash(hash);
+        }
+    }
+    for prefix in ["mix.spatial_cluster.", "object.", "renderer.local.input."] {
+        for key in session.edit.flags.range::<str, _>((Included(prefix), Unbounded)).take_while(|key| key.starts_with(prefix)) {
+            key.hash(hash);
+        }
+    }
+}
+
 /// Audio/instrument tracks first, then auxes ordered so bus producers come before consumers.
-pub(crate) fn processing_order(s: &Session) -> Vec<usize> {
-    let mut order: Vec<usize> =
-        (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| !matches!(t.kind, TrackKind::Aux | TrackKind::Folder))).collect();
-    let mut auxes: Vec<usize> =
-        (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| matches!(t.kind, TrackKind::Aux | TrackKind::Folder))).collect();
-    if let Some(depths) = acyclic_aux_depths(s, &auxes) {
+pub(crate) fn processing_order(s: &Session, inactive: &RouteSettings, monitor: Option<bool>) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| !super::reads_bus(t, monitor))).collect();
+    let mut auxes: Vec<usize> = (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| super::reads_bus(t, monitor))).collect();
+    if let Some(depths) = acyclic_aux_depths(s, &auxes, inactive) {
         // Stable sorting preserves session order among auxes at the same longest-path depth.
         auxes.sort_by_key(|&i| depths.get(i).copied().unwrap_or(0));
     } else {
         // A cycle keeps the existing bounded ordering for the entire graph, including any
         // independent acyclic branches. Feedback does not have a finite longest-path depth.
-        let depths = bounded_aux_depths(s);
+        let depths = bounded_aux_depths(s, inactive, monitor);
         auxes.sort_by_key(|&i| depths.get(i).copied().unwrap_or(0));
     }
     order.extend(auxes);
     order
 }
 
+#[derive(Default)]
+struct BusDependencies {
+    remaining: usize,
+    depth: usize,
+    last_producer: Option<usize>,
+    last_processed: Option<usize>,
+    consumers: Vec<usize>,
+}
+
+impl BusDependencies {
+    fn producer_finished(
+        &mut self,
+        producer: usize,
+        depth: usize,
+        depths: &mut [usize],
+        waiting: &mut [usize],
+        ready: &mut Vec<usize>,
+    ) -> Option<()> {
+        if self.last_processed == Some(producer) {
+            return Some(());
+        }
+        self.last_processed = Some(producer);
+        self.depth = self.depth.max(depth);
+        self.remaining = self.remaining.checked_sub(1)?;
+        if self.remaining == 0 {
+            for &consumer in &self.consumers {
+                let depth = depths.get_mut(consumer)?;
+                *depth = (*depth).max(self.depth);
+                let pending = waiting.get_mut(consumer)?;
+                *pending = pending.checked_sub(1)?;
+                if *pending == 0 {
+                    ready.push(consumer);
+                }
+            }
+        }
+        Some(())
+    }
+}
+
 /// Exact aux-hop depths when the whole Aux/Folder graph is acyclic. Bus joins retain only
 /// producer counts and consumers, avoiding a producer-by-consumer adjacency matrix.
-fn acyclic_aux_depths(s: &Session, auxes: &[usize]) -> Option<Vec<usize>> {
-    #[derive(Default)]
-    struct BusDependencies {
-        remaining: usize,
-        depth: usize,
-        last_producer: Option<usize>,
-        last_processed: Option<usize>,
-        consumers: Vec<usize>,
-    }
+fn acyclic_aux_depths(s: &Session, auxes: &[usize], inactive: &RouteSettings) -> Option<Vec<usize>> {
     let mut busses = HashMap::<BusId, BusDependencies>::new();
     for &i in auxes {
-        for bus in aux_output_busses(s.tracks.get(i)?) {
+        for bus in aux_output_busses(s.tracks.get(i)?, inactive) {
             let dependency = busses.entry(bus).or_default();
             // Output and multiple sends from this producer may name the same bus.
             if dependency.last_producer != Some(i) {
@@ -77,43 +323,45 @@ fn acyclic_aux_depths(s: &Session, auxes: &[usize]) -> Option<Vec<usize>> {
     }
     let mut depths = vec![0usize; s.tracks.len()];
     let mut ready = Vec::with_capacity(auxes.len());
+    let mut waiting = vec![0usize; s.tracks.len()];
     for &i in auxes {
-        if let Route::Bus(bus) = &s.tracks.get(i)?.mixer.input {
-            let dependency = busses.entry(*bus).or_default();
-            dependency.consumers.push(i);
+        let pending = waiting.get_mut(i)?;
+        for bus in inactive.read_busses(s.tracks.get(i)?) {
+            let dependency = busses.entry(bus).or_default();
             if dependency.remaining > 0 {
-                continue;
+                dependency.consumers.push(i);
+                *pending = pending.checked_add(1)?;
             }
         }
-        ready.push(i);
+        if *pending == 0 {
+            ready.push(i);
+        }
     }
     let mut processed = 0usize;
     while let Some(&i) = ready.get(processed) {
         processed = processed.checked_add(1)?;
         let next_depth = depths.get(i)?.checked_add(1)?;
-        for bus in aux_output_busses(s.tracks.get(i)?) {
-            let dependency = busses.get_mut(&bus)?;
-            if dependency.last_processed == Some(i) {
-                continue;
-            }
-            dependency.last_processed = Some(i);
-            dependency.depth = dependency.depth.max(next_depth);
-            dependency.remaining = dependency.remaining.checked_sub(1)?;
-            if dependency.remaining == 0 {
-                for &consumer in &dependency.consumers {
-                    *depths.get_mut(consumer)? = dependency.depth;
-                    ready.push(consumer);
-                }
-            }
+        for bus in aux_output_busses(s.tracks.get(i)?, inactive) {
+            busses.get_mut(&bus)?.producer_finished(i, next_depth, &mut depths, &mut waiting, &mut ready)?;
         }
     }
     (processed == auxes.len()).then_some(depths)
 }
 
-fn aux_output_busses(t: &Track) -> impl Iterator<Item = BusId> + '_ {
-    std::iter::once(&t.mixer.output)
-        .chain(t.mixer.sends.iter().flatten().map(|send| &send.target))
+fn aux_output_busses<'a>(t: &'a Track, inactive: &'a RouteSettings) -> impl Iterator<Item = BusId> + 'a {
+    let mask = inactive.sends(t.id);
+    (!inactive.output(t.id))
+        .then_some(&t.mixer.output)
+        .into_iter()
+        .chain(
+            t.mixer
+                .sends
+                .iter()
+                .enumerate()
+                .filter_map(move |(slot, send)| send.as_ref().filter(|_| !mask.get(slot).copied().unwrap_or_default()).map(|send| &send.target)),
+        )
         .filter_map(|route| if let Route::Bus(bus) = route { Some(*bus) } else { None })
+        .chain(inactive.plugin_aux.get(&t.id).into_iter().flatten().copied())
 }
 
 /// Hop cap for the bounded depth used when the aux graph has a cycle.
@@ -124,8 +372,8 @@ const MAX_BOUNDED_DEPTH: usize = 8;
 /// writes), capped at [`MAX_BOUNDED_DEPTH`] hops. One pass per hop over the tracks and their bus
 /// writes, so the cost is linear in the routing, not a fresh feeder search per track per
 /// sort comparison.
-fn bounded_aux_depths(s: &Session) -> Vec<usize> {
-    let is_aux = |t: &Track| matches!(t.kind, TrackKind::Aux | TrackKind::Folder);
+fn bounded_aux_depths(s: &Session, inactive: &RouteSettings, monitor: Option<bool>) -> Vec<usize> {
+    let is_aux = |t: &Track| super::reads_bus(t, monitor);
     // Tracks with a feeder chain of the current length ending at them (length 0: every aux).
     let mut reached: Vec<bool> = s.tracks.iter().map(is_aux).collect();
     let mut depths = vec![0usize; s.tracks.len()];
@@ -133,11 +381,11 @@ fn bounded_aux_depths(s: &Session) -> Vec<usize> {
     for hop in 1..=MAX_BOUNDED_DEPTH {
         fed.clear();
         for (t, _) in s.tracks.iter().zip(&reached).filter(|(t, r)| **r && is_aux(t)) {
-            fed.extend(aux_output_busses(t));
+            fed.extend(aux_output_busses(t, inactive));
         }
         let mut any = false;
         for ((t, r), d) in s.tracks.iter().zip(reached.iter_mut()).zip(depths.iter_mut()) {
-            *r = matches!(&t.mixer.input, Route::Bus(b) if fed.contains(b));
+            *r = inactive.read_busses(t).any(|bus| fed.contains(&bus));
             if *r {
                 *d = hop;
                 any = true;
@@ -153,9 +401,17 @@ fn bounded_aux_depths(s: &Session) -> Vec<usize> {
 /// Implicit solo: an aux is not muted when a soloed track feeds its input bus.
 pub(crate) fn receives_solo(s: &Session, t: &Track) -> bool {
     let Route::Bus(b) = &t.mixer.input else { return false };
-    s.tracks
-        .iter()
-        .any(|o| (o.mixer.output == Route::Bus(*b) || o.mixer.sends.iter().flatten().any(|sn| sn.target == Route::Bus(*b))) && solo_source(s, o))
+    if soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id) {
+        return false;
+    }
+    s.tracks.iter().any(|source| {
+        ((source.mixer.output == Route::Bus(*b) && !soundcraft_model::inactive_outputs(&s.edit).any(|track| track == source.id))
+            || source.mixer.sends.iter().enumerate().any(|(slot, send)| {
+                send.as_ref().is_some_and(|send| send.target == Route::Bus(*b))
+                    && !soundcraft_model::inactive_send_slots(&s.edit).any(|inactive| inactive == (source.id, slot))
+            }))
+            && solo_source(s, source)
+    })
 }
 
 /// A track's own solo, or the solo of the active VCA master it belongs to: soloing a VCA solos its members.
@@ -214,7 +470,7 @@ mod processing_order_tests {
         folder.mixer.output = Route::Bus(join);
         folder.mixer.sends[0] = Some(SendSlot::new(Route::Bus(join)));
 
-        assert_eq!(processing_order(&s), vec![0, 2, 3, 4, 1]);
+        assert_eq!(processing_order(&s, &RouteSettings::default(), None), vec![0, 2, 3, 4, 1]);
     }
 
     #[test]
@@ -227,7 +483,7 @@ mod processing_order_tests {
             track.mixer.input = Route::Bus(busses[i]);
             track.mixer.output = if i == 0 { Route::Main } else { Route::Bus(busses[i - 1]) };
         }
-        assert_eq!(processing_order(&s), vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(processing_order(&s, &RouteSettings::default(), None), vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
         let cycle_bus = s.add_bus("Feedback", ChannelFormat::Stereo);
         let cycle = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
         let track = s.track_mut(cycle).unwrap();
@@ -235,7 +491,25 @@ mod processing_order_tests {
         track.mixer.output = Route::Bus(cycle_bus);
 
         // Both deepest independent returns tie with the cycle at the legacy eight-hop cap.
-        assert_eq!(processing_order(&s), vec![9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 10]);
+        assert_eq!(processing_order(&s, &RouteSettings::default(), None), vec![9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 10]);
+    }
+
+    #[test]
+    fn an_inactive_aux_output_removes_only_its_own_graph_edge() {
+        let mut s = Session::default();
+        let bus = s.add_bus("Aux join", ChannelFormat::Stereo);
+        let receiver = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+        let producer = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
+        s.track_mut(receiver).unwrap().mixer.input = Route::Bus(bus);
+        s.track_mut(producer).unwrap().mixer.output = Route::Bus(bus);
+        let mut inactive = RouteSettings::default();
+        assert_eq!(processing_order(&s, &inactive, None), [1, 0]);
+
+        s.edit.set_flag(&soundcraft_model::inactive_output_flag(producer), true);
+        inactive.sync(&s);
+        assert_eq!(processing_order(&s, &inactive, None), [0, 1]);
+        s.track_mut(producer).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+        assert_eq!(processing_order(&s, &inactive, None), [1, 0]);
     }
 
     /// The per-track feeder search `bounded_aux_depths` replaced, kept as its reference.
@@ -288,7 +562,7 @@ mod processing_order_tests {
                 t.mixer.sends[0] = Some(SendSlot::new(send));
             }
         }
-        let depths = bounded_aux_depths(&s);
+        let depths = bounded_aux_depths(&s, &RouteSettings::default(), None);
         for (i, (t, depth)) in s.tracks.iter().zip(&depths).enumerate() {
             if matches!(t.kind, TrackKind::Aux | TrackKind::Folder) {
                 assert_eq!(*depth, reference_depth(&s, i), "track {i}");
@@ -310,7 +584,7 @@ mod processing_order_tests {
             t.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
         }
         let start = std::time::Instant::now();
-        let order = processing_order(&s);
+        let order = processing_order(&s, &RouteSettings::default(), None);
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         assert_eq!(order, (0..3000).collect::<Vec<_>>());
     }

@@ -7,25 +7,37 @@
 
 pub mod aaf;
 pub mod autosave;
+pub mod captured_clips;
 pub mod catalog;
 pub mod catalog_more;
 pub mod clip_group_file;
 pub mod cmd;
+pub mod deck;
 pub mod demo;
 mod dirty;
 pub mod edit;
 pub mod feature_names;
 pub mod file_access;
+pub mod group_keys;
+pub mod group_links;
 pub mod inspect;
 pub mod io;
+mod midi_mirror;
 pub mod no_input;
 pub mod score;
+pub mod session_metadata;
+pub mod tap_tempo;
+pub mod tempo_draw;
+pub mod track_names;
+pub mod transcript;
+pub mod window_layouts;
 
 use serde_json::{Value, json};
-use soundcraft_model::{Clip, Session, TrackId, ZoomState};
+use soundcraft_model::{BeatAnchors, ChannelFormat, Clip, Session, SourceId, TrackId, TrackKind, ZoomState};
 use soundcraft_time::Samples;
 use std::cell::Cell;
 use std::sync::Arc;
+use web_time::SystemTime;
 
 use dirty::same_document;
 
@@ -81,6 +93,15 @@ pub enum EngineError {
 
 pub type Result<T> = std::result::Result<T, EngineError>;
 
+fn record_safe_flag(track: TrackId) -> String {
+    format!("mix.record_safe.{}", track.0)
+}
+
+/// Whether this track is protected from record enable.
+pub fn record_safe(edit: &soundcraft_model::EditState, track: TrackId) -> bool {
+    !edit.flags.is_empty() && edit.flag(&record_safe_flag(track))
+}
+
 /// Requests for the transport/audio engine, drained by the host app each frame.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum TransportRequest {
@@ -93,11 +114,39 @@ pub enum TransportRequest {
     TogglePlay,
     Record,
     Locate(Samples),
+    /// Start only after the external deck has acknowledged following local alignment.
+    DeckPlay {
+        from: Samples,
+        end: Option<Samples>,
+    },
+    RemoteDeck(deck::RemoteAction),
+    RemoteAutoEdit {
+        range: soundcraft_time::Range,
+        policy: u64,
+    },
     PlaySelection,
+    /// Send an addressed transport command to a MIDI output without moving the local transport.
+    MidiMachineControl {
+        destination: String,
+        device: u8,
+        play: bool,
+    },
     Pause,
     HalfSpeed,
     Scrub(Samples),
+    /// Audition audio prepared from a private snapshot of the current edit.
+    OfflinePreview(#[serde(skip)] Arc<OfflinePreview>),
+    OfflinePreviewBypass(bool),
+    StopOfflinePreview,
     AllNotesOff,
+}
+
+/// Time-aligned dry and processed audio for one audition. The player chooses which to monitor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OfflinePreview {
+    pub dry: craft_audio::AudioBuffer,
+    pub processed: craft_audio::AudioBuffer,
+    pub bypass: bool,
 }
 
 /// Snapshot of the transport reported back by the host (playback position etc.).
@@ -105,10 +154,19 @@ pub enum TransportRequest {
 pub struct TransportStatus {
     pub playing: bool,
     pub recording: bool,
+    pub record_ready: bool,
     pub position: Samples,
 }
 
-/// Clipboard contents: per-track clip copies relative to the copied range start.
+/// A copied tempo event anchored by a tick offset, independent of the source session's tempo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CopiedTempo {
+    pub offset: i64,
+    pub bpm: f64,
+    pub unit: soundcraft_model::BeatUnit,
+}
+
+/// Clipboard contents relative to the copied range or tempo selection start.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Clipboard {
     pub length: Samples,
@@ -116,11 +174,14 @@ pub struct Clipboard {
     /// Visible duration at copy time. An ordinary paste keeps the underlying clip's trim handles,
     /// whereas merging materializes only its selected MIDI events, even after a tempo change.
     pub midi_tick_lengths: std::collections::BTreeMap<soundcraft_model::ClipId, i64>,
+    pub tempos: Vec<CopiedTempo>,
     pub automation: Vec<Vec<soundcraft_model::AutomationLane>>,
     /// Copy Special › Clip Gain: per track, (offset from the copied range start, dB) breakpoints.
     pub clip_gain: Vec<Vec<(Samples, f32)>>,
     /// Copy Special › Clip Effects: clip-effect settings (`param` → value) of the first copied clip.
     pub clip_effects: Vec<(String, f64)>,
+    /// Plug-in parameters and hosted state captured by the editor’s Copy Settings action.
+    pub plugin_settings: Option<soundcraft_model::Insert>,
     /// Markers inside the copied range (starts relative to it), for Paste Special › Merge Markers.
     pub markers: Vec<soundcraft_model::MemoryLocation>,
     /// How far the copied range started after a grid line; Relative Grid pastes keep it.
@@ -190,11 +251,20 @@ impl Clipboard {
 #[derive(Debug, Clone)]
 struct HistoryEntry {
     label: String,
+    created: SystemTime,
     doc: Arc<Session>,
 }
 
 /// Most decoded imports [`Engine::offer_import`] holds at once (each can be gigabytes).
 const MAX_OFFERED_IMPORTS: usize = 4;
+
+/// One control in a captured automation snapshot.
+#[derive(Clone)]
+struct CapturedAutomation {
+    track: TrackId,
+    param: soundcraft_model::AutoParam,
+    value: f32,
+}
 
 /// Engine state: the document, history, clipboard and transport plumbing.
 pub struct Engine {
@@ -202,9 +272,13 @@ pub struct Engine {
     undo: Vec<HistoryEntry>,
     redo: Vec<HistoryEntry>,
     pub history_limit: usize,
+    /// How many numbered historical saves the native writer keeps for each session file.
+    pub session_backup_limit: usize,
     pub clipboard: Clipboard,
+    automation_capture: Arc<[CapturedAutomation]>,
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
+    deck: deck::DeckControl,
     /// Command journal (id, params) for macro recording / agents. Ring buffer: capped at
     /// [`MAX_JOURNAL_ENTRIES`] entries of up to [`MAX_JOURNAL_ENTRY_BYTES`] params each.
     pub journal: std::collections::VecDeque<(String, Value)>,
@@ -226,8 +300,15 @@ pub struct Engine {
     /// The edit selection (range, tracks) before the last change, for Restore Last Selection.
     /// Kept out of the document so selecting never marks the session modified.
     pub last_selection: Option<(soundcraft_time::Range, Vec<TrackId>)>,
+    /// Horizontal scale last used inside Zoom Toggle for the current session.
+    last_zoom_toggle_scale: Option<f64>,
+    /// The most recently created track's settings for direct track creation.
+    last_track_settings: Option<(TrackKind, ChannelFormat, bool)>,
+    playlist_range_preview: Option<edit::playlist_cycle::RangePreview>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
+    /// Recently used source frame timestamps, independent of undoable session data.
+    video_timing: Vec<(SourceId, String, io::VideoTiming)>,
 }
 
 impl Default for Engine {
@@ -240,6 +321,7 @@ impl Engine {
     pub fn new(mut session: Session) -> Self {
         install_panic_hook();
         no_input::upgrade_legacy_inputs(&mut session);
+        soundcraft_model::header_selection::initialize(&mut session.edit);
         let doc = Arc::new(session);
         Engine {
             saved: Arc::clone(&doc),
@@ -247,9 +329,12 @@ impl Engine {
             undo: Vec::new(),
             redo: Vec::new(),
             history_limit: 200,
+            session_backup_limit: io::DEFAULT_SESSION_BACKUP_LIMIT,
             clipboard: Clipboard::default(),
+            automation_capture: Arc::default(),
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),
+            deck: deck::DeckControl::default(),
             journal: std::collections::VecDeque::new(),
             path: None,
             revision: 1,
@@ -259,7 +344,11 @@ impl Engine {
             merge_hold: None,
             messages: Vec::new(),
             last_selection: None,
+            last_zoom_toggle_scale: None,
+            last_track_settings: None,
+            playlist_range_preview: None,
             imports: Vec::new(),
+            video_timing: Vec::new(),
         }
     }
 
@@ -290,12 +379,116 @@ impl Engine {
         &self.doc
     }
 
+    pub fn deck_status(&mut self) -> &deck::DeckStatus {
+        self.deck.status()
+    }
+
+    pub fn deck_servo_preroll(&self, device: &std::path::Path) -> u32 {
+        self.deck.servo_preroll(device)
+    }
+
+    /// Advance a pending play handshake using the transport's last applied position.
+    pub fn advance_deck_transport(&mut self, available: bool) -> bool {
+        use deck::Advance;
+        if !cmd::serial_deck_online(self.session()) {
+            self.take_serial_deck_offline();
+        }
+        let clock = deck::DeckClock::from(self.session());
+        let available = available && !self.online_midi_clock_configured();
+        let accept_remote = available && !self.transport.recording;
+        let stopped_clock = (accept_remote && !self.transport.playing).then_some(clock);
+        let arms = self.deck.forward_remote(accept_remote, stopped_clock, &mut self.transport_requests);
+        if !arms.is_empty() {
+            self.apply_deck_record_enables(&arms);
+        }
+        match self.deck.drive(clock, self.transport, available) {
+            Some(Advance::Locate { at, .. }) => {
+                self.session_mut().edit.playhead = at;
+                self.transport_requests.push(TransportRequest::Locate(at));
+            }
+            Some(Advance::Play { at, end, .. }) => self.transport_requests.push(TransportRequest::DeckPlay { from: at, end }),
+            _ => {}
+        }
+        self.deck.starting() || !self.transport_requests.is_empty()
+    }
+
+    pub fn cancel_deck_transport(&mut self) {
+        self.deck.cancel_playback();
+    }
+
+    pub fn deck_transport_pending(&self) -> bool {
+        self.deck.starting() || self.transport_requests.iter().any(|request| matches!(request, TransportRequest::DeckPlay { .. }))
+    }
+
+    pub fn deck_remote_status(&self) -> deck::RemoteStatus {
+        self.deck.remote_status()
+    }
+
+    pub fn deck_remote_connected(&self) -> bool {
+        self.deck.remote_connected()
+    }
+
+    pub fn deck_ignores_remote_arm(&self) -> bool {
+        !self.deck.allow_remote_arm()
+    }
+
+    fn apply_deck_record_enables(&mut self, arms: &[deck::RemoteArm]) {
+        let profiles = deck::DeckChannelProfiles::from_session(self.session());
+        let Some(map) = profiles.selected.as_ref().and_then(|name| profiles.profiles.get(name)) else { return };
+        let changes: Vec<_> = map
+            .iter()
+            .filter_map(|(&id, &channel)| {
+                let track = self.session().track(id)?;
+                let armed = arms.iter().rev().find(|arm| arm.targets(channel))?.armed;
+                let armed = armed && !crate::record_safe(&self.session().edit, id);
+                (track.mixer.record_arm != armed).then_some((id, armed))
+            })
+            .collect();
+        if !changes.is_empty() {
+            let session = self.runtime_session_mut();
+            for (id, armed) in changes {
+                if let Some(track) = session.track_mut(id) {
+                    track.mixer.record_arm = armed;
+                }
+            }
+        }
+    }
+
+    pub fn use_local_deck_transport(&mut self) {
+        self.deck.follow_local();
+        self.transport_requests.retain(|request| !matches!(request, TransportRequest::RemoteDeck(_) | TransportRequest::RemoteAutoEdit { .. }));
+    }
+
+    pub(crate) fn take_serial_deck_offline(&mut self) {
+        self.deck.take_offline();
+        self.transport_requests.retain(|request| {
+            !matches!(request, TransportRequest::RemoteDeck(_) | TransportRequest::DeckPlay { .. } | TransportRequest::RemoteAutoEdit { .. })
+        });
+    }
+
+    pub fn deck_auto_edit_enabled(&self) -> bool {
+        self.deck.allow_auto_edit()
+    }
+
+    pub fn deck_auto_edit_status(&self) -> deck::AutoEditStatus {
+        self.deck.auto_edit_status()
+    }
+
+    pub fn deck_auto_edit_permitted(&self, policy: u64) -> bool {
+        cmd::serial_deck_online(self.session()) && !self.online_midi_clock_configured() && self.deck.permits_auto_edit(policy)
+    }
+
+    fn online_midi_clock_configured(&self) -> bool {
+        self.session().edit.flag("options.transport_online") && cmd::midi_timecode_source(self.session()).is_some()
+    }
+
     pub fn session_arc(&self) -> Arc<Session> {
         Arc::clone(&self.doc)
     }
 
     /// Mutable access (copy-on-write). Callers outside commands should prefer `execute`.
     pub fn session_mut(&mut self) -> &mut Session {
+        self.playlist_range_preview = None;
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
         Arc::make_mut(&mut self.doc)
@@ -304,6 +497,7 @@ impl Engine {
     /// Mutable access for live state that redraws and reaches playback but is not part of the
     /// saved document. Callers must also keep the fields out of serialization and Undo/Redo.
     pub(crate) fn runtime_session_mut(&mut self) -> &mut Session {
+        self.playlist_range_preview = None;
         self.revision = self.revision.wrapping_add(1);
         Arc::make_mut(&mut self.doc)
     }
@@ -317,17 +511,28 @@ impl Engine {
     /// Replace the whole document (open / new); clears history. A session saved before "no
     /// input" existed is upgraded ([`no_input::upgrade_legacy_inputs`]).
     pub fn replace_session(&mut self, mut s: Session) {
+        self.cancel_deck_transport();
+        self.use_local_deck_transport();
         no_input::upgrade_legacy_inputs(&mut s);
+        soundcraft_model::header_selection::initialize(&mut s.edit);
         self.transport = TransportStatus { position: s.edit.selection.start.max(0), ..TransportStatus::default() };
         self.transport_requests.clear();
         self.transport_requests.push(TransportRequest::ResetSession);
         self.doc = Arc::new(s);
         self.saved = Arc::clone(&self.doc);
-        self.undo.clear();
-        self.redo.clear();
+        self.clear_history();
         self.last_selection = None;
+        self.playlist_range_preview = None;
+        self.last_zoom_toggle_scale = None;
+        self.automation_capture = Arc::default();
+        self.video_timing.clear();
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
+    }
+
+    /// Number of controls in the current automation snapshot.
+    pub fn captured_automation_count(&self) -> usize {
+        self.automation_capture.len()
     }
 
     /// Whether the document changed since it was opened or saved. Selecting, locating and zooming
@@ -365,6 +570,29 @@ impl Engine {
         self.undo.iter().map(|h| h.label.clone()).collect()
     }
 
+    /// Undo history in creation order, with the original edit time for each entry.
+    pub fn timed_undo_history(&self) -> Vec<(String, SystemTime)> {
+        self.undo.iter().map(|entry| (entry.label.clone(), entry.created)).collect()
+    }
+
+    /// The next redo entry and the time of its original edit.
+    pub fn timed_redo_entry(&self) -> Option<(&str, SystemTime)> {
+        self.redo.last().map(|entry| (entry.label.as_str(), entry.created))
+    }
+
+    /// Redo history in playback order, starting with the next available edit.
+    pub fn timed_redo_history(&self) -> Vec<(String, SystemTime)> {
+        self.redo.iter().rev().map(|entry| (entry.label.clone(), entry.created)).collect()
+    }
+
+    /// Discard both histories while retaining the active document and its saved baseline.
+    pub fn clear_history(&mut self) -> usize {
+        let count = self.undo.len() + self.redo.len();
+        self.undo.clear();
+        self.redo.clear();
+        count
+    }
+
     /// Bound Undo and Redo together, dropping farthest redo entries before oldest undo entries.
     pub fn set_history_limit(&mut self, limit: usize) {
         let limit = limit.max(1);
@@ -377,11 +605,12 @@ impl Engine {
 
     /// Restore the previous document while retaining current edit mode and live input flags.
     pub fn undo(&mut self) -> bool {
-        let Some(h) = self.undo.pop() else { return false };
-        let cur = std::mem::replace(&mut self.doc, h.doc);
-        self.keep_edit_mode(&cur);
-        self.keep_runtime_track_states(&cur);
-        self.redo.push(HistoryEntry { label: h.label, doc: cur });
+        let Some(mut h) = self.undo.pop() else { return false };
+        self.playlist_range_preview = None;
+        std::mem::swap(&mut self.doc, &mut h.doc);
+        self.keep_edit_mode(&h.doc);
+        self.keep_runtime_track_states(&h.doc);
+        self.redo.push(h);
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
         true
@@ -389,20 +618,21 @@ impl Engine {
 
     /// Restore the next document while retaining current edit mode and live input flags.
     pub fn redo(&mut self) -> bool {
-        let Some(h) = self.redo.pop() else { return false };
-        let cur = std::mem::replace(&mut self.doc, h.doc);
-        self.keep_edit_mode(&cur);
-        self.keep_runtime_track_states(&cur);
-        self.undo.push(HistoryEntry { label: h.label, doc: cur });
+        let Some(mut h) = self.redo.pop() else { return false };
+        self.playlist_range_preview = None;
+        std::mem::swap(&mut self.doc, &mut h.doc);
+        self.keep_edit_mode(&h.doc);
+        self.keep_runtime_track_states(&h.doc);
+        self.undo.push(h);
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
         true
     }
 
-    /// Undo and Redo never change the Edit mode or its settings (Shuffle Lock above all).
+    /// Undo and Redo retain the current Edit mode, its settings and the timeline view scale.
     fn keep_edit_mode(&mut self, from: &Session) {
         use edit::{RELATIVE_GRID, SHUFFLE_LOCK, SNAP_TO_GRID};
-        let flags = [SNAP_TO_GRID, SHUFFLE_LOCK, RELATIVE_GRID];
+        let flags = [SNAP_TO_GRID, SHUFFLE_LOCK, RELATIVE_GRID, soundcraft_model::MUSICAL_TIMELINE];
         let ed = &self.doc.edit;
         if ed.edit_mode != from.edit.edit_mode || flags.iter().any(|f| ed.flag(f) != from.edit.flag(f)) {
             let ed = &mut Arc::make_mut(&mut self.doc).edit;
@@ -422,22 +652,30 @@ impl Engine {
             .filter(|track| track.mixer.record_arm || track.mixer.input_monitor)
             .map(|track| (track.id, (track.mixer.record_arm, track.mixer.input_monitor)))
             .collect();
-        let state = |id| states.get(&id).copied().unwrap_or((false, false));
+        let state = |edit: &soundcraft_model::EditState, id| {
+            let (armed, monitor) = states.get(&id).copied().unwrap_or((false, false));
+            (armed && !crate::record_safe(edit, id), monitor)
+        };
         // Keep shared snapshots untouched when the restored flags already match.
-        if self.doc.tracks.iter().all(|track| (track.mixer.record_arm, track.mixer.input_monitor) == state(track.id)) {
+        if self.doc.tracks.iter().all(|track| (track.mixer.record_arm, track.mixer.input_monitor) == state(&self.doc.edit, track.id)) {
             return;
         }
-        for track in &mut Arc::make_mut(&mut self.doc).tracks {
-            (track.mixer.record_arm, track.mixer.input_monitor) = state(track.id);
+        let session = Arc::make_mut(&mut self.doc);
+        for track in &mut session.tracks {
+            (track.mixer.record_arm, track.mixer.input_monitor) = state(&session.edit, track.id);
         }
     }
 
     /// Record an undo point manually (for interactive gestures committed by the UI).
     pub fn push_undo(&mut self, label: &str, before: Arc<Session>) {
+        self.push_undo_at(label, before, SystemTime::now());
+    }
+
+    fn push_undo_at(&mut self, label: &str, before: Arc<Session>, created: SystemTime) {
         if Arc::ptr_eq(&before, &self.doc) {
             return;
         }
-        self.undo.push(HistoryEntry { label: label.to_string(), doc: before });
+        self.undo.push(HistoryEntry { label: label.to_string(), created, doc: before });
         self.redo.clear();
         if self.undo.len() > self.history_limit {
             let excess = self.undo.len() - self.history_limit;
@@ -472,24 +710,59 @@ impl Engine {
         let before = Arc::clone(&self.doc);
         let rev = self.revision;
         let dirty = self.dirty;
-        let side_effects = (self.clipboard.clone(), self.messages.clone(), self.transport_requests.clone(), self.last_selection.clone());
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (spec.run)(self, params)));
+        let side_effects = (
+            self.clipboard.clone(),
+            self.messages.clone(),
+            self.transport_requests.clone(),
+            self.last_selection.clone(),
+            Arc::clone(&self.automation_capture),
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = (spec.run)(self, params)?;
+            if !Arc::ptr_eq(&before, &self.doc) {
+                midi_mirror::reconcile(self, &before, id)?;
+            }
+            Ok(result)
+        }));
         let result = match result {
             Ok(r) => r,
             Err(p) => {
                 self.doc = before;
                 self.revision = rev.wrapping_add(1);
                 self.dirty = dirty;
-                (self.clipboard, self.messages, self.transport_requests, self.last_selection) = side_effects;
+                (self.clipboard, self.messages, self.transport_requests, self.last_selection, self.automation_capture) = side_effects;
                 return Err(EngineError::Internal(id.to_string(), panic_message(&*p)));
             }
         };
-        if !Arc::ptr_eq(&before, &self.doc) {
+        let mut protected_edit_rejected = false;
+        let result = result.and_then(|value| {
+            let s = &self.doc;
+            if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close")
+                && !Arc::ptr_eq(&before, s)
+                && s.has_beat_anchors()
+                && (s.tempo != before.tempo || s.sample_rate != before.sample_rate)
+                && s.beat_anchors().iter().any(|a| s.tempo.tick_to_samples(a.tick, s.sample_rate) != a.sample)
+            {
+                return Err(cmd::bad(id, "this edit would detach a saved beat anchor"));
+            }
+            if !matches!(id, "session.open" | "session.new" | "session.revert" | "session.close" | "session.save" | "session.save_as")
+                && !Arc::ptr_eq(&before, s)
+                && let Some(reason) = io::freeze::invalidated(&before, s).or_else(|| cmd::locked_picture_edit(&before, s))
+            {
+                protected_edit_rejected = true;
+                return Err(cmd::bad(id, reason));
+            }
+            Ok(value)
+        });
+        if !protected_edit_rejected && !Arc::ptr_eq(&before, &self.doc) {
             // Only a change to the document ends a gesture, so Stop doesn't split the pass it ends.
             self.merge_key = None;
         }
         match result {
             Ok(v) => {
+                if !Arc::ptr_eq(&before, &self.doc) && before.tempo.tempos() != self.doc.tempo.tempos() {
+                    cmd::project_musical_markers(self);
+                }
                 cmd::remember_selection(self, &before);
                 if spec.undoable && !Arc::ptr_eq(&before, &self.doc) {
                     self.push_undo(spec.label, before);
@@ -505,6 +778,9 @@ impl Engine {
                     self.doc = before;
                     self.revision = self.revision.wrapping_add(1);
                     self.dirty = dirty;
+                }
+                if protected_edit_rejected {
+                    (self.clipboard, self.messages, self.transport_requests, self.last_selection, self.automation_capture) = side_effects;
                 }
                 Err(e)
             }
@@ -584,6 +860,11 @@ impl Engine {
         if self.messages.len() > 100 {
             self.messages.remove(0);
         }
+    }
+
+    /// Track headers selected for mixer and whole-track commands, in session order.
+    pub fn header_tracks(&self) -> Vec<TrackId> {
+        soundcraft_model::header_selection::tracks(self.session())
     }
 
     /// Tracks targeted by an edit: the selected tracks, or all tracks with playlists if none.
@@ -747,6 +1028,27 @@ mod merge_tests {
 #[cfg(test)]
 mod dirty_tests {
     use super::*;
+
+    #[test]
+    fn undo_and_redo_preserve_original_history_times() {
+        use std::time::Duration;
+
+        let mut e = Engine::default();
+        let first = SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        let second = SystemTime::UNIX_EPOCH + Duration::from_secs(2);
+        for (name, time) in [("First edit", first), ("Second edit", second)] {
+            let before = e.session_arc();
+            e.session_mut().name = name.into();
+            e.push_undo_at(name, before, time);
+        }
+        let history = [(String::from("First edit"), first), (String::from("Second edit"), second)];
+        assert_eq!(e.timed_undo_history(), history);
+        assert!(e.undo());
+        assert_eq!(e.timed_undo_history(), history[..1]);
+        assert_eq!(e.timed_redo_entry(), Some(("Second edit", second)));
+        assert!(e.redo());
+        assert_eq!(e.timed_undo_history(), history);
+    }
 
     /// Lowering the cap immediately removes the oldest retained Undo steps.
     #[test]

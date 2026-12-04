@@ -1,4 +1,5 @@
-use super::{Rect, Samples, Session, Track, pos2};
+use super::{Rect, Samples, Session, Track, TrackId, pos2};
+use soundcraft_model::{EditState, TimelineAxis, TimelineScale, playlist_lane};
 
 pub const HEADER_W: f32 = 136.0;
 
@@ -67,11 +68,18 @@ pub const RULER_H: f32 = 17.0;
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct EditLayout {
     pub timeline: [f32; 4],
+    pub tempo_editor: super::tempo_editor::Editor,
     pub rows: Vec<(u64, [f32; 4])>,
     pub scroll_y: f32,
     pub content_h: f32,
+    pub(crate) zoom_once: bool,
+    #[serde(skip)]
+    pub(super) zoom_drag: Option<super::zoom_drag::ZoomDrag>,
     /// While Zoom Toggle is on: the vertical scroll to go back to.
     pub(super) zoom_back: Option<f32>,
+    /// Fitted tracks on the previous frame.
+    #[serde(skip)]
+    pub(super) zoom_tracks: Vec<TrackId>,
     /// Follow-hold: the view was moved by something other than the playhead
     /// follow (a manual pan, scrollbar, universe jump, or programmatic
     /// scroll) during playback, so timeline auto-scroll stays paused until
@@ -92,6 +100,10 @@ pub struct EditLayout {
 }
 
 impl EditLayout {
+    pub(crate) fn discard_zoom_drag(&mut self) {
+        self.zoom_drag = None;
+    }
+
     pub fn scroll_by(&mut self, dy: f32, view_h: f32) {
         self.scroll_y = (self.scroll_y + dy).clamp(0.0, (self.content_h - view_h + 40.0).max(0.0));
     }
@@ -99,6 +111,7 @@ impl EditLayout {
     /// Clears the vertical scroll position Zoom Toggle would restore, so Cancel Zoom Toggle keeps the current scroll.
     pub(crate) fn forget_zoom_back(&mut self) {
         self.zoom_back = None;
+        self.zoom_tracks.clear();
     }
 }
 
@@ -111,16 +124,45 @@ pub(super) fn lane_rect(track: &Track, row: Rect, tl: Rect) -> Rect {
 }
 
 pub fn x_of(s: &Session, tl: Rect, at: Samples) -> f32 {
-    tl.min.x + ((at - s.edit.zoom.scroll) as f64 / s.edit.zoom.samples_per_px.max(0.01)) as f32
+    let axis = TimelineAxis::new(s);
+    tl.min.x + ((axis.project(at) - axis.project(s.edit.zoom.scroll)) / s.edit.zoom.samples_per_px.max(0.01)) as f32
 }
 
 pub fn sample_at(s: &Session, tl: Rect, x: f32) -> Samples {
-    s.edit.zoom.scroll + soundcraft_time::to_samples(f64::from(x - tl.min.x) * s.edit.zoom.samples_per_px)
+    let offset = f64::from(x - tl.min.x) * s.edit.zoom.samples_per_px;
+    if TimelineScale::for_session(s) == TimelineScale::Samples {
+        s.edit.zoom.scroll.saturating_add(soundcraft_time::to_samples(offset))
+    } else {
+        let axis = TimelineAxis::new(s);
+        axis.unproject(axis.project(s.edit.zoom.scroll) + offset)
+    }
 }
 
-pub const LANE_H: f32 = 46.0;
+pub(super) fn pixel_span(s: &Session, start: Samples, end: Samples) -> f64 {
+    let axis = TimelineAxis::new(s);
+    (axis.project(end) - axis.project(start)) / s.edit.zoom.samples_per_px.max(0.01)
+}
 
+pub const LANE_H: f32 = playlist_lane::DEFAULT_HEIGHT;
+
+/// Full unfiltered height of a track and its alternate lanes.
 pub fn track_height(t: &Track) -> f32 {
     let alt = if t.view == "playlists" { t.playlists.len().saturating_sub(1) as f32 * LANE_H } else { 0.0 };
     t.height.points() + alt
+}
+
+pub(super) fn playlist_track_height(track: &Track, edit: &EditState, shown: impl Fn(usize) -> bool) -> f32 {
+    let alt: f32 = if track.view == "playlists" {
+        (0..track.playlists.len())
+            .filter(|&index| index != track.active_playlist && shown(index))
+            .map(|index| playlist_lane::height(edit, track.id, index))
+            .sum()
+    } else {
+        0.0
+    };
+    track.height.points() + alt
+}
+
+pub(super) fn displayed_track_height(track: &Track, visibility: &super::PlaylistVisibility, edit: &EditState) -> f32 {
+    playlist_track_height(track, edit, |index| visibility.lane_is_shown(track, index, edit.selection))
 }

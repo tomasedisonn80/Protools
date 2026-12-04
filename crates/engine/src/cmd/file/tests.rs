@@ -12,6 +12,443 @@ fn tone_wav(dir: &std::path::Path, name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
+fn score_print_fixture() -> Engine {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Piano"));
+    let clip = s.new_clip_id();
+    let notes = [(0, 60), (960, 67), (4_800, 72)]
+        .into_iter()
+        .map(|(start, pitch)| Note { start, pitch, length: 960, velocity: 90, release_velocity: 64, channel: 0 })
+        .collect();
+    let sequence = Sequence { notes, ..Default::default() };
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Original phrase", 0, 192_000, sequence));
+    Engine::new(s)
+}
+
+#[test]
+fn print_score_uses_saved_page_size_and_orientation() {
+    let dir = std::env::temp_dir().join(format!("sc-score-paper-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = score_print_fixture();
+    e.execute("file.score_setup", &json!({"title": "Paper size fixture"})).unwrap();
+
+    let print = |e: &mut Engine, stem| {
+        let path = dir.join(format!("{stem}.svg"));
+        e.execute("file.print_score", &json!({"path": path})).unwrap();
+        std::fs::read_to_string(path).unwrap()
+    };
+    let automatic = print(&mut e, "automatic");
+    for (stem, page, orientation, dimensions) in
+        [("a4", "a4", "portrait", "width=\"210mm\" height=\"297mm\""), ("letter", "letter", "landscape", "width=\"279.4mm\" height=\"215.9mm\"")]
+    {
+        e.execute("file.score_setup", &json!({"paper_size": page, "orientation": orientation})).unwrap();
+        assert!(e.execute("file.score_setup", &json!({"paper_size": "automatic", "orientation": "invalid"})).is_err());
+        let session_path = dir.join(format!("{stem}.scraft"));
+        e.execute("session.save_as", &json!({"path": session_path})).unwrap();
+        let mut reopened = Engine::default();
+        reopened.execute("session.open", &json!({"path": session_path})).unwrap();
+        let settings = reopened.execute("file.score_setup", &json!({})).unwrap();
+        assert_eq!(settings["paper_size"], page);
+        assert_eq!(settings["orientation"], orientation);
+
+        let output = print(&mut reopened, stem);
+        let (header, drawing) = output.split_once('\n').unwrap();
+        let (original_header, original_drawing) = automatic.split_once('\n').unwrap();
+        assert!(header.contains(dimensions), "{header}");
+        assert!(header.contains("preserveAspectRatio=\"xMidYMid meet\""));
+        assert_eq!(header.split_once("viewBox=").unwrap().1, original_header.split_once("viewBox=").unwrap().1);
+        assert_eq!(drawing, original_drawing);
+        assert!(drawing.contains("<ellipse"));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn print_score_preserves_physical_staff_height_and_asymmetric_margins() {
+    let dir = std::env::temp_dir().join(format!("sc-score-margins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("score.scraft");
+    let mut e = score_print_fixture();
+    let margins = json!({"top": 13.0, "bottom": 29.0, "left": 11.0, "right": 19.0});
+    e.execute("file.score_setup", &json!({"paper_size": "a4", "margins_mm": margins, "staff_height_mm": 5.6})).unwrap();
+    assert!(e.execute("file.score_setup", &json!({"margins_mm": {"left": 191.0}})).is_err());
+    e.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let settings = reopened.execute("file.score_setup", &json!({"units": "in"})).unwrap();
+    assert_eq!(settings["margins_mm"], margins);
+    assert_eq!(settings["staff_height_mm"], 5.6);
+    assert_eq!(settings["units"], "in");
+
+    let output = dir.join("printed.svg");
+    reopened.execute("file.print_score", &json!({"path": output})).unwrap();
+    let svg = std::fs::read_to_string(&output).unwrap();
+    let inner = svg.lines().filter(|line| line.starts_with("<svg ")).nth(1).unwrap();
+    let number_after = |line: &str, key: &str| line.split_once(key).unwrap().1.split_once('"').unwrap().0.parse::<f64>().unwrap();
+    let x = number_after(inner, " x=\"");
+    let y = number_after(inner, " y=\"");
+    let width = number_after(inner, " width=\"");
+    let height = number_after(inner, " height=\"");
+    assert!(x >= 11.0 && 210.0 - x - width >= 19.0);
+    assert!(y >= 13.0 && 297.0 - y - height >= 29.0);
+    assert!((x - (210.0 - x - width) - (11.0 - 19.0)).abs() < 1e-8);
+    assert!((y - (297.0 - y - height) - (13.0 - 29.0)).abs() < 1e-8);
+    let lines: Vec<_> = svg.lines().filter(|line| line.starts_with("<line ")).take(5).map(|line| number_after(line, " y1=\"")).collect();
+    assert_eq!(lines.len(), 5);
+    let view_width = inner.split_once("viewBox=\"0 0 ").unwrap().1.split_whitespace().next().unwrap().parse::<f64>().unwrap();
+    assert!(((lines[4] - lines[0]) * width / view_width - 5.6).abs() < 1e-8);
+
+    reopened.execute("file.score_setup", &json!({"staff_height_mm": 20.0})).unwrap();
+    assert!(reopened.execute("file.print_score", &json!({"path": output})).is_err());
+    assert_eq!(std::fs::read_to_string(output).unwrap(), svg);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn print_score_controls_staff_and_system_spacing_independently() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-score-spacing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    for (name, pitch) in [("Upper", 67), ("Lower", 55)] {
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+        let id = s.new_clip_id();
+        let notes = [(0, 960), (3840, 480), (7680, 1920)]
+            .into_iter()
+            .map(|(start, length)| Note { start, length, pitch, velocity: 90, release_velocity: 64, channel: 0 })
+            .collect();
+        let sequence = Sequence { notes, ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Three bars", 0, 288_000, sequence));
+    }
+    let authored_tracks = s.tracks.clone();
+    let mut e = Engine::new(s);
+    let margins = json!({"top": 13.0, "bottom": 29.0, "left": 11.0, "right": 19.0});
+    e.execute(
+        "file.score_setup",
+        &json!({
+            "paper_size": "a4", "margins_mm": margins, "staff_height_mm": 5.6, "bars_per_system": 1, "staff_gap_mm": 5.0, "system_gap_mm": 10.0,
+        }),
+    )
+    .unwrap();
+
+    let print = |e: &mut Engine, stem| {
+        let output = dir.join(format!("{stem}.svg"));
+        e.execute("file.print_score", &json!({"path": output})).unwrap();
+        std::fs::read_to_string(output).unwrap()
+    };
+    let before = print(&mut e, "before");
+    e.execute("file.score_setup", &json!({"staff_gap_mm": 12.0})).unwrap();
+    let staff_changed = print(&mut e, "staff");
+    e.execute("file.score_setup", &json!({"system_gap_mm": 18.0})).unwrap();
+    let saved = dir.join("score.scraft");
+    e.execute("session.save_as", &json!({"path": saved})).unwrap();
+    let mut opened = Engine::default();
+    opened.execute("session.open", &json!({"path": saved})).unwrap();
+    let settings = opened.execute("file.score_setup", &json!({})).unwrap();
+    assert_eq!(settings["staff_gap_mm"], 12.0);
+    assert_eq!(settings["system_gap_mm"], 18.0);
+    assert_eq!(settings["staff_height_mm"], 5.6);
+    assert_eq!(settings["margins_mm"], margins);
+    let system_changed = print(&mut opened, "system");
+
+    for (svg, staff_gap, system_gap) in [(&before, 5.0, 10.0), (&staff_changed, 12.0, 10.0), (&system_changed, 12.0, 18.0)] {
+        assert_printed_score_gaps(svg, staff_gap, system_gap);
+    }
+    // Removing the page and staff placement wrappers leaves the exact local pitch and rhythm engraving.
+    let notation = score_spacing_engraving(&before);
+    assert_eq!(score_spacing_engraving(&staff_changed), notation);
+    assert_eq!(score_spacing_engraving(&system_changed), notation);
+    assert_eq!(opened.session().tracks, authored_tracks);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn score_spacing_engraving(svg: &str) -> Vec<&str> {
+    svg.lines().filter(|line| !line.starts_with("<svg ") && !line.starts_with("<g transform=\"translate(0 ")).collect()
+}
+
+fn assert_printed_score_gaps(svg: &str, staff_gap: f64, system_gap: f64) {
+    let number_after = |line: &str, key: &str| {
+        line.split_once(key).unwrap().1.split(|ch: char| ch == '"' || ch == ')' || ch.is_whitespace()).next().unwrap().parse::<f64>().unwrap()
+    };
+    let inner = svg.lines().filter(|line| line.starts_with("<svg ")).nth(1).unwrap();
+    let width = number_after(inner, " width=\"");
+    let scale = width / number_after(inner, "viewBox=\"0 0 ");
+    let x = number_after(inner, " x=\"");
+    let y = number_after(inner, " y=\"");
+    assert!(x >= 11.0 && 210.0 - x - width >= 19.0);
+    assert!(y >= 13.0 && 297.0 - y - number_after(inner, " height=\"") >= 29.0);
+
+    let staff_edges: Vec<_> = svg
+        .split("<g transform=\"translate(0 ")
+        .skip(1)
+        .map(|staff| {
+            let shift = staff.split_once(')').unwrap().0.parse::<f64>().unwrap();
+            let mut lines =
+                staff.lines().filter(|line| line.starts_with("<line ")).take(5).map(|line| (number_after(line, " y1=\"") + shift) * scale + y);
+            let top = lines.next().unwrap();
+            let bottom = lines.last().unwrap();
+            assert!((bottom - top - 5.6).abs() < 1e-8);
+            (top, bottom)
+        })
+        .collect();
+    assert_eq!(staff_edges.len(), 6);
+    for (i, pair) in staff_edges.windows(2).enumerate() {
+        let expected = if i % 2 == 0 { staff_gap } else { system_gap };
+        assert!((pair[1].0 - pair[0].1 - expected).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn export_writes_a_b_flat_parts_transposition_without_changing_playback_notes() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-written-transposition-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    s.key_signatures.extend([(0, "Bb major".into()), (96_000, "Eb major".into())]);
+    let pitches = vec![
+        Note { start: 960, length: 480, pitch: 58, velocity: 96, release_velocity: 64, channel: 0 },
+        Note { start: 4800, length: 480, pitch: 58, velocity: 89, release_velocity: 50, channel: 0 },
+    ];
+    let mut tracks = Vec::new();
+    let mut clips = Vec::new();
+    for name in ["Clarinet", "Piano"] {
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+        let clip = s.new_clip_id();
+        let sequence = Sequence { notes: pitches.clone(), ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Unison", 0, 192_000, sequence));
+        tracks.push(track);
+        clips.push(clip);
+    }
+    let mut e = Engine::new(s);
+    let printed_heads = |engine: &mut Engine, name| {
+        let path = dir.join(format!("{name}.svg"));
+        engine.execute("file.print_score", &json!({"path": path})).unwrap();
+        std::fs::read_to_string(path)
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("<ellipse "))
+            .map(|line| line.split_once(" cy=\"").unwrap().1.split_once('"').unwrap().0.parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let concert_heads = printed_heads(&mut e, "concert");
+    e.execute("file.score_transposition", &json!({"track": tracks[0].0, "transposition": "bb"})).unwrap();
+    let saved = dir.join("score.scraft");
+    e.execute("session.save_as", &json!({"path": saved})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": saved})).unwrap();
+    let settings = |engine: &mut Engine, track: TrackId| {
+        engine.execute("file.score_transposition", &json!({"track": track.0})).unwrap()["transposition"].clone()
+    };
+    assert_eq!(settings(&mut reopened, tracks[0]), "bb");
+    assert_eq!(settings(&mut reopened, tracks[1]), "concert");
+
+    let xml_path = dir.join("parts.musicxml");
+    reopened.execute("file.export_sibelius", &json!({"path": xml_path})).unwrap();
+    let xml = std::fs::read_to_string(xml_path).unwrap();
+    let clarinet = xml.split_once("<part id=\"P1\">").unwrap().1.split_once("</part>").unwrap().0;
+    let piano = xml.split_once("<part id=\"P2\">").unwrap().1.split_once("</part>").unwrap().0;
+    assert_eq!(clarinet.matches("<pitch><step>C</step><octave>4</octave></pitch>").count(), 2);
+    assert!(clarinet.contains("<fifths>0</fifths><mode>major</mode>"));
+    assert!(clarinet.contains("<fifths>-1</fifths><mode>major</mode>"));
+    assert!(clarinet.contains("<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>"));
+    assert_eq!(piano.matches("<pitch><step>A</step><alter>1</alter><octave>3</octave></pitch>").count(), 2);
+    assert!(!piano.contains("<transpose>"));
+
+    let written_heads = printed_heads(&mut reopened, "written");
+    assert_eq!(concert_heads.len(), 4);
+    assert_eq!(written_heads.len(), 4);
+    assert!(written_heads[..2].iter().zip(&concert_heads[..2]).all(|(written, concert)| written < concert));
+    assert_eq!(written_heads[2..], concert_heads[2..]);
+
+    for id in clips {
+        let (_, clip) = reopened.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+        assert_eq!(sequence.notes, pitches);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn score_exports_independent_written_clefs_after_reopening() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-score-clefs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::default();
+    let mut tracks = Vec::new();
+    let mut clips = Vec::new();
+    let note = Note { start: 960, length: 480, pitch: 48, velocity: 93, release_velocity: 61, channel: 0 };
+    for name in ["Upper", "Lower"] {
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+        let id = s.new_clip_id();
+        let sequence = Sequence { notes: vec![note], ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Unison", 0, 96_000, sequence));
+        tracks.push(track);
+        clips.push(id);
+    }
+    let mut e = Engine::new(s);
+    assert!(crate::score::layout(e.session(), &[]).iter().all(|part| part.bass));
+    for (track, clef) in [(tracks[0], "treble"), (tracks[1], "bass")] {
+        e.execute("file.score_clef", &json!({"track": track.0, "clef": clef})).unwrap();
+    }
+    let path = dir.join("score.scraft");
+    e.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut opened = Engine::default();
+    opened.execute("session.open", &json!({"path": path})).unwrap();
+    for (track, clef) in [(tracks[0], "treble"), (tracks[1], "bass")] {
+        assert_eq!(opened.execute("file.score_clef", &json!({"track": track.0})).unwrap()["clef"], clef);
+    }
+
+    let xml_path = dir.join("score.musicxml");
+    opened.execute("file.export_sibelius", &json!({"path": xml_path})).unwrap();
+    let xml = std::fs::read_to_string(xml_path).unwrap();
+    for (part, sign) in [("P1", "<sign>G</sign><line>2</line>"), ("P2", "<sign>F</sign><line>4</line>")] {
+        let body = xml.split_once(&format!("<part id=\"{part}\">")).unwrap().1.split_once("</part>").unwrap().0;
+        assert!(body.contains(sign));
+        assert!(body.contains("<pitch><step>C</step><octave>3</octave></pitch>"));
+    }
+
+    let svg_path = dir.join("score.svg");
+    opened.execute("file.print_score", &json!({"path": svg_path})).unwrap();
+    let svg = std::fs::read_to_string(svg_path).unwrap();
+    assert_eq!(svg.matches("𝄞").count(), 1);
+    assert_eq!(svg.matches("𝄢").count(), 1);
+    assert!(svg.find("𝄞").unwrap() < svg.find("𝄢").unwrap());
+    for id in clips {
+        let (_, clip) = opened.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+        assert_eq!(sequence.notes, [note]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn score_exports_only_the_chosen_parts_saved_display_quantization() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::{Clip, Insert};
+
+    let dir = std::env::temp_dir().join(format!("sc-score-display-grid-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = Note { start: 620, length: 480, pitch: 60, velocity: 91, release_velocity: 63, channel: 0 };
+    let mut s = Session::default();
+    let mut tracks = Vec::new();
+    let mut clips = Vec::new();
+    for name in ["Lead", "Counterline"] {
+        let track = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some(name));
+        let id = s.new_clip_id();
+        let sequence = Sequence { notes: vec![original], ..Default::default() };
+        let instrument = s.track_mut(track).unwrap();
+        instrument.instrument = Some(Insert::new("subtractive_synth"));
+        instrument.playlist_mut().unwrap().clips.push(Clip::midi(id, "Passage", 0, 96_000, sequence));
+        tracks.push(track);
+        clips.push(id);
+    }
+    let mut engine = Engine::new(s);
+    let export = |engine: &mut Engine, stem| {
+        let output = dir.join(format!("{stem}.musicxml"));
+        engine.execute("file.export_sibelius", &json!({"path": output})).unwrap();
+        std::fs::read_to_string(output).unwrap()
+    };
+    let render = |engine: &mut Engine, stem| {
+        let path = dir.join(format!("{stem}.wav"));
+        engine.execute("file.bounce_mix", &json!({"path": path, "start": 0, "end": 96000, "dither": false})).unwrap();
+        let (_, audio) = craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+        audio.channels
+    };
+    let before = export(&mut engine, "before");
+    let sounding = render(&mut engine, "before");
+    assert!(sounding.iter().flatten().any(|sample| sample.abs() > 1e-3));
+    engine.execute("file.score_display_grid", &json!({"track": tracks[0].0, "grid": "1/4"})).unwrap();
+    let path = dir.join("score.scraft");
+    engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(reopened.execute("file.score_display_grid", &json!({"track": tracks[0].0})).unwrap()["grid"], "1/4");
+    assert_eq!(reopened.execute("file.score_display_grid", &json!({"track": tracks[1].0})).unwrap()["grid"], "source");
+
+    let written = export(&mut reopened, "written");
+    assert_eq!(render(&mut reopened, "written"), sounding);
+    let lead = |xml: &str| xml.split_once("<part id=\"P1\">").unwrap().1.split_once("</part>").unwrap().0.to_owned();
+    let other = |xml: &str| xml.split_once("<part id=\"P2\">").unwrap().1.split_once("</part>").unwrap().0.to_owned();
+    assert_eq!(other(&before), other(&written));
+    let pitch = "<pitch><step>C</step><octave>4</octave></pitch>";
+    let (before_lead, written_lead) = (lead(&before), lead(&written));
+    assert!(before_lead.split_once(pitch).unwrap().0.contains("<rest/><duration>3</duration>"));
+    assert!(written_lead.split_once(pitch).unwrap().0.contains("<rest/><duration>4</duration>"));
+    assert!(before_lead.contains(&format!("{pitch}<duration>2</duration><voice>1</voice><type>eighth</type>")));
+    assert!(written_lead.contains(&format!("{pitch}<duration>4</duration><voice>1</voice><type>quarter</type>")));
+    for id in clips {
+        let (_, clip) = reopened.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected MIDI clip") };
+        assert_eq!(sequence.notes, [original]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn score_setup_default_grid_updates_only_inheriting_parts_after_reopening() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::Clip;
+
+    let dir = std::env::temp_dir().join(format!("sc-score-grid-default-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let note = Note { start: 620, length: 480, pitch: 60, velocity: 91, release_velocity: 63, channel: 0 };
+    let mut s = Session::default();
+    let mut parts = Vec::new();
+    for name in ["Lead", "Counterline", "Solo"] {
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some(name));
+        let id = s.new_clip_id();
+        let sequence = Sequence { notes: vec![note], ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Passage", 0, 96_000, sequence));
+        parts.push((track, id));
+    }
+    let mut e = Engine::new(s);
+    e.execute("file.score_setup", &json!({"display_grid": "1/8"})).unwrap();
+    e.execute("file.score_display_grid", &json!({"track": parts[2].0, "grid": "source"})).unwrap();
+    let export = |e: &mut Engine, stem| {
+        let path = dir.join(format!("{stem}.musicxml"));
+        e.execute("file.export_sibelius", &json!({"path": path})).unwrap();
+        let xml = std::fs::read_to_string(path).unwrap();
+        let read_part = |index| xml.split_once(&format!("<part id=\"P{index}\">")).unwrap().1.split_once("</part>").unwrap().0.to_owned();
+        [read_part(1), read_part(2), read_part(3)]
+    };
+    let before = export(&mut e, "before");
+    e.execute("file.score_setup", &json!({"display_grid": "1/4"})).unwrap();
+    let path = dir.join("score.scraft");
+    e.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut opened = Engine::default();
+    opened.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(opened.execute("file.score_setup", &json!({})).unwrap()["display_grid"], "1/4");
+
+    let written = export(&mut opened, "written");
+    let pitch = "<pitch><step>C</step><octave>4</octave></pitch>";
+    for index in 0..2 {
+        assert!(before[index].split_once(pitch).unwrap().0.contains("<rest/><duration>2</duration>"));
+        assert!(written[index].split_once(pitch).unwrap().0.contains("<rest/><duration>4</duration>"));
+        assert!(before[index].contains(&format!("{pitch}<duration>2</duration>")));
+        assert!(written[index].contains(&format!("{pitch}<duration>4</duration>")));
+    }
+    assert_eq!(written[2], before[2]);
+    for (index, (track, id)) in parts.into_iter().enumerate() {
+        let settings = opened.execute("file.score_display_grid", &json!({"track": track})).unwrap();
+        let expected = if index == 2 { ("source", "source") } else { ("1/4", "inherit") };
+        assert_eq!(settings["grid"], expected.0);
+        assert_eq!(settings["override"], expected.1);
+        let (_, clip) = opened.session().find_clip(id).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+        assert_eq!(sequence.notes, [note]);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Issue #597: the app decodes on a worker thread and hands the audio over; the command then
 /// only places it. Audio decoded for another rate is ignored and the file is read again.
 #[test]
@@ -84,6 +521,102 @@ fn export_session_text_needs_replace_to_overwrite() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep me");
     e.execute("file.export_session_text", &json!({"path": path_str, "replace": true})).unwrap();
     assert_ne!(std::fs::read_to_string(&path).unwrap(), "keep me");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults() {
+    let mut e = Engine::default();
+    e.execute("track.new", &json!({"name": "Voice"})).unwrap();
+    e.execute("track.new", &json!({"name": "Room"})).unwrap();
+    let id = "file.export_session_text";
+    let default = e.execute(id, &json!({})).unwrap();
+    assert_eq!(default["text"], crate::inspect::session_text(&e));
+    let scoped = e.execute(id, &json!({"tracks": [], "include_markers": false})).unwrap();
+    let scoped = scoped["text"].as_str().unwrap();
+    assert!(!scoped.contains("TRACK NAME:"));
+    assert!(!scoped.contains("M A R K E R S"));
+    assert!(e.execute(id, &json!({"tracks": "Room"})).is_err());
+}
+
+#[test]
+fn export_session_text_round_trips_subframes_and_the_independent_user_timestamp() {
+    use soundcraft_model::{Clip, FileFormat};
+    use soundcraft_time::{FrameRate, TimeFormat, Timecode};
+
+    let dir = std::env::temp_dir().join(format!("sc-subframe-report-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let report_path = dir.join("edits.txt");
+    let session_path = dir.join("off-frame.scraft");
+    // First frame after a drop-frame minute boundary.
+    let mut session = Session { frame_rate: FrameRate::Fps29_97Drop, timecode_start: 2_882_880, ..Session::default() };
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Timestamp fixture"));
+    let source = crate::io::add_source(
+        &mut session,
+        "Generated source",
+        AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.125; 2048]] },
+        None,
+        FileFormat::Wav,
+    );
+    session.sources[0].time_reference = 58_001;
+    let id = session.new_clip_id();
+    let start = 1729;
+    let length = 137;
+    let offset = 13;
+    crate::edit::place_clip(&mut session, track, Clip::audio(id, "Off frame", source, offset, start, length));
+    let mut e = Engine::new(session);
+    // A negative stamp also exercises signed subframe parsing.
+    let stamp = -273_551;
+    e.execute("clip.set_user_timestamp", &json!({"source": source, "timestamp": stamp})).unwrap();
+    e.execute("clip.set_user_timestamp", &json!({"source": source, "timestamp": null})).unwrap();
+    assert!(e.undo());
+    e.execute("setup.reset_edit_state", &json!({})).unwrap();
+    e.execute("session.save_as", &json!({"path": session_path})).unwrap();
+    let mut e = Engine::default();
+    e.execute("session.open", &json!({"path": session_path})).unwrap();
+    assert_eq!(e.session().sources[0].time_reference, 58_001);
+
+    let legacy = e.execute("file.export_session_text", &json!({})).unwrap();
+    let legacy = legacy["text"].as_str().unwrap();
+    assert!(!legacy.contains("USER TIMESTAMP") && !legacy.contains("TIMECODE START SAMPLES"));
+    let edit_fields = |line: &str| line.split('\t').map(str::to_owned).collect::<Vec<_>>();
+    let legacy_row = edit_fields(legacy.lines().find(|line| line.contains("\tOff frame\t")).unwrap());
+    assert_eq!(legacy_row.len(), 7);
+    assert_eq!(legacy_row[3], e.session().format_position(start, TimeFormat::MinSecs));
+
+    e.execute("file.export_session_text", &json!({"path": report_path, "timecode_subframes": true, "include_user_timestamps": true})).unwrap();
+    let report = std::fs::read_to_string(&report_path).unwrap();
+    let header =
+        |field: &str| report.lines().find_map(|line| line.split_once(":\t").filter(|(key, _)| *key == field).map(|(_, value)| value)).unwrap();
+    let sample_rate: i64 = header("SAMPLE RATE").parse().unwrap();
+    let origin: i64 = header("TIMECODE START SAMPLES").parse().unwrap();
+    let rate = FrameRate::ALL.into_iter().find(|rate| rate.label() == header("TIMECODE FORMAT")).unwrap();
+    let row = edit_fields(report.lines().find(|line| line.contains("\tOff frame\t")).unwrap());
+    assert_eq!(row.len(), 8);
+    assert!(report.contains("\tSTATE\tUSER TIMESTAMP\n") && row[3].contains(';'));
+    let parse = |value: &str| {
+        let (timecode, tail) = value.rsplit_once('.').unwrap();
+        let (subframe, samples) = tail.split_once('+').unwrap();
+        let subframe = subframe.parse::<i64>().unwrap();
+        assert!((1..100).contains(&subframe));
+        let frame = Timecode::parse(timecode).unwrap().to_frames(rate);
+        let (num, den) = rate.rational();
+        let divisor = 100 * num;
+        let dividend = (100 * frame + subframe) * sample_rate * den;
+        let ceil = dividend.div_euclid(divisor) + i64::from(dividend.rem_euclid(divisor) != 0);
+        ceil + samples.parse::<i64>().unwrap()
+    };
+    assert_eq!(parse(&row[3]) - origin, start);
+    assert_eq!(parse(&row[4]) - origin, start + length);
+    assert_eq!(parse(&row[5]), length);
+    assert_eq!(parse(&row[7]), stamp + offset);
+    assert_ne!(parse(&row[7]), 58_001 + offset);
+
+    e.execute("clip.set_user_timestamp", &json!({"source": source, "timestamp": null})).unwrap();
+    let without_stamp = e.execute("file.export_session_text", &json!({"include_user_timestamps": true})).unwrap();
+    let row = edit_fields(without_stamp["text"].as_str().unwrap().lines().find(|line| line.contains("\tOff frame\t")).unwrap());
+    assert_eq!(row[7], "");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -205,14 +738,17 @@ fn bounce_refuses_formats_it_cannot_write() {
     let mut e = Engine::default();
     let dir = std::env::temp_dir().join(format!("sc-bounce-ext-{}", std::process::id()));
     assert!(std::fs::create_dir_all(&dir).is_ok());
-    for name in ["mix.mp3", "mix.ogg", "mix.xyz"] {
+    for name in ["mix.ogg", "mix.xyz"] {
         let path = dir.join(name);
         let err = e.execute("file.bounce_mix", &json!({"path": path.to_string_lossy(), "start": 0, "end": 480})).map(|_| ()).unwrap_err();
         assert!(err.to_string().contains("supported: wav"), "{name}: {err}");
         assert!(!path.exists(), "{name} must not be written");
     }
-    let ok = dir.join("mix.flac");
-    assert!(e.execute("file.bounce_mix", &json!({"path": ok.to_string_lossy(), "start": 0, "end": 480})).is_ok());
+    for name in ["mix.flac", "mix.mp3"] {
+        let target = dir.join(name);
+        assert!(e.execute("file.bounce_mix", &json!({"path": target, "start": 0, "end": 480})).is_ok());
+        assert!(target.is_file(), "{name} must be written");
+    }
     assert!(std::fs::remove_dir_all(&dir).is_ok());
 }
 
@@ -254,13 +790,38 @@ fn bounce_source_renders_the_named_bus() {
     assert!(main_peak - stem_peak > 6.0 && main_peak - stem_peak < 18.0, "main {main_peak} stem {stem_peak}");
     assert_ne!(empty_bytes, main_bytes);
     assert!(empty_peak < -100.0, "{empty_peak}");
+    let by_id = dir.join("stem-by-id.wav");
+    e.execute("file.bounce_mix", &json!({"path": by_id, "source": stem.0, "start": 0, "end": 4800, "bit_depth": "32f", "dither": false})).unwrap();
+    assert_eq!(std::fs::read(by_id).unwrap(), stem_bytes);
     let missing = dir.join("missing.wav");
     let err = e
         .execute("file.bounce_mix", &json!({"path": missing.to_string_lossy(), "source": "NoSuchBus", "start": 0, "end": 4800, "dither": false}))
         .unwrap_err();
     assert!(err.to_string().contains("unknown bus"), "{err}");
+    let invalid = e.execute("file.bounce_mix", &json!({"path": missing, "source": u64::MAX, "start": 0, "end": 4800})).unwrap_err();
+    assert!(invalid.to_string().contains("unknown bus ID"), "{invalid}");
     assert!(!missing.exists());
     assert!(std::fs::remove_dir_all(&dir).is_ok());
+}
+
+#[test]
+fn bounce_frame_padding_preserves_an_exact_exclusive_end_at_fractional_rates() {
+    let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Bounce-Frames").unwrap();
+    let file = dir.join("Fractional.wav");
+    let mut e = Engine::default();
+    e.session_mut().frame_rate = soundcraft_time::FrameRate::Fps29_97Drop;
+    // 48 kHz at 30000/1001 fps has sample boundaries 0, 1602, 3204, 4805 and so on.
+    let result = e
+        .execute("file.bounce_mix", &json!({"path": file, "start": 1650, "end": 3204, "pad_to_frame": true, "normalize": true, "dither": false}))
+        .unwrap();
+    assert_eq!(result["requested_range"], json!({"start": 1650, "end": 3204}));
+    assert_eq!(result["delivery_range"], json!({"start": 1602, "end": 3204}));
+    assert_eq!(result["padding"], json!({"before_samples": 48, "after_samples": 0}));
+    let bytes = std::fs::read(&file).unwrap();
+    let (_, audio) = craft_audio::decode(&bytes, Some("wav")).unwrap();
+    assert_eq!(audio.frames(), 1602);
+    assert_eq!(craft_audio::probe(&bytes, None).unwrap().bwf.unwrap().time_reference, 1602);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn remove_media(dir: &std::path::Path) {

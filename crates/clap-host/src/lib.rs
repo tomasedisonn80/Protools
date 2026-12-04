@@ -73,6 +73,54 @@ pub struct ClapDescriptor {
     pub path: PathBuf,
 }
 
+/// A CLAP audio port, addressed by its stable id rather than its list index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioPort {
+    pub id: u32,
+    pub name: String,
+    pub channels: u32,
+    pub main: bool,
+}
+
+/// Auxiliary outputs advertised by a CLAP plug-in, excluding the host's chosen main port.
+pub fn auxiliary_outputs(id: &str) -> Vec<AudioPort> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        registry::auxiliary_outputs(id)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = id;
+        Vec::new()
+    }
+}
+
+/// Whether the CLAP instrument advertises SoundCraft's edited audio sample input extension.
+pub fn supports_sample_input(id: &str) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        registry::supports_sample_input(id)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = id;
+        false
+    }
+}
+
+/// Validate an edited sample on a separate initialized instance before assigning session media.
+pub fn accepts_sample(id: &str, sample: &dyn soundcraft_dsp::SampleSource) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        registry::accepts_sample(id, sample)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (id, sample);
+        false
+    }
+}
+
 /// Why a CLAP operation failed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ClapError {

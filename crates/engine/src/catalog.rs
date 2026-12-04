@@ -20,8 +20,6 @@ pub const ALIASES: &[(&str, &str)] = &[
     ("Edit > Selection > Change Edit to Match Timeline", "edit.timeline_to_selection"),
     ("Edit > Copy Selection to... > New Playlist", "edit.copy_to_new_playlist"),
     ("Edit > Paste Special > Repeat to Fill Selection", "edit.paste_repeat_to_fill"),
-    ("Edit > Trim > Start to Fill Selection", "edit.trim_to_fill_selection"),
-    ("Edit > Trim > End to Fill Selection", "edit.trim_to_fill_selection"),
     ("Edit > Trim > To File Start", "edit.trim_to_file_boundaries"),
     ("Edit > Trim > To File End", "edit.trim_to_file_boundaries"),
     ("Edit > Automation > Glide to Current", "automation.write_range"),
@@ -72,6 +70,7 @@ const LEGACY_LABEL_ALIASES: &[(&str, &str)] = &[
     ("Clip > Elastic Properties", "clip.elastic_properties"),
     ("Options > QuickPunch", "options.quickpunch"),
     ("Options > TrackPunch", "options.trackpunch"),
+    ("Options > Activate HEAT", "options.analog_saturation"),
     ("View > Transport > Ableton Link", "view.transport_ableton_link"),
     ("Event > Beat Detective", "event.beat_detective"),
     ("File > Export > Sibelius...", "file.export_sibelius"),
@@ -83,13 +82,7 @@ const LEGACY_LABEL_ALIASES: &[(&str, &str)] = &[
 /// disabled with a "Not available yet." hover until the behaviour exists, as Preferences does for
 /// settings without a backend. Naming the place does not claim the protocol, plug-in format or
 /// processor behind it.
-pub const PLACEHOLDERS: &[&str] = &[
-    "View > Transport > Ableton Link",
-    "Track > ARA Plugins > Melodyne",
-    "Clip > ARA Plugins > Melodyne",
-    "View > Mix Window Views > HEAT",
-    "Options > Activate HEAT",
-];
+pub const PLACEHOLDERS: &[&str] = &["View > Transport > Ableton Link", "Track > ARA Plugins > Melodyne", "Clip > ARA Plugins > Melodyne"];
 
 /// Whether `path` is a catalog leaf kept as a placeholder for a feature we do not have.
 pub fn is_placeholder(path: &str) -> bool {
@@ -120,7 +113,6 @@ pub const HEADLESS: &[(&str, &str, &str, &str)] = &[
     ("Track > ARA Plugins > ", "no", "engine-gap", "no plug-in extension host in the engine yet"),
     ("Clip > ARA Plugins > ", "no", "engine-gap", "no plug-in extension host in the engine yet"),
     ("AudioSuite > ", "no", "engine-gap", "offline processing over the crates/dsp plug-ins could be commands"),
-    ("Options > Activate HEAT", "no", "engine-gap", "the processor could be an engine option"),
     ("Setup > Machine Track Arming Profiles...", "no", "os", "external machine control hardware"),
     ("Window > ", "no", "window", "opens or arranges a desktop window"),
     ("Window > Collaboration > ", "no", "os", "online collaboration service"),

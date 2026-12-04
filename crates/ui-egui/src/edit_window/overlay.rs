@@ -23,6 +23,7 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
     let mut scroll_to: Option<Samples> = None;
     let s = app.engine.session();
     let painter = ui.painter().with_clip_rect(area);
+    paint_beat_triggers(app, &painter, tl, area, &t);
     if s.edit.flag("view.marker.ruler_lines") {
         for m in &s.markers {
             let x = x_of(s, tl, m.start);
@@ -59,6 +60,10 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         }
         ui.ctx().request_repaint_after_secs(((1.0 - phase.fract()) / 2.0) as f32);
     }
+    if let Some(Gesture::Scrub { last, .. }) = app.gesture {
+        let x = x_of(s, tl, last);
+        painter.line_segment([pos2(x, area.min.y), pos2(x, area.max.y)], Stroke::new(1.5, playhead_colour(&t, false)));
+    }
     if app.is_playing() {
         let x = x_of(s, tl, app.position());
         painter.line_segment([pos2(x, area.min.y), pos2(x, area.max.y)], Stroke::new(1.5, playhead_colour(&t, app.engine.transport.recording)));
@@ -85,7 +90,7 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         scroll_to = follow_to;
     }
     // Ghost of a clip move.
-    if let Some(Gesture::MoveClips { clips, delta, from_track, to_track, grab_at }) = &app.gesture
+    if let Some(Gesture::MoveClips { clips, delta, from_track, to_track, grab_at, midi_drop: None }) = &app.gesture
         && let plan = drag_plan(ui.ctx(), s, app.engine.revision, clips, (*from_track, *to_track), *grab_at)
         && let Some(dest) = &plan.dest
     {
@@ -108,6 +113,19 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
             }
         }
     }
+    if let Some(Gesture::MoveClips { midi_drop: Some((track, range)), .. }) = &app.gesture
+        && let Some((_, row)) = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0)
+    {
+        let ghost = Rect::from_min_max(pos2(x_of(s, tl, range.start), row[1] + 1.0), pos2(x_of(s, tl, range.end), row[3] - 1.0));
+        painter.rect_stroke(ghost, 2.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
+    }
+    if let Some(Gesture::RenderMidiClip { clip, landing: Some((track, start)), .. }) = &app.gesture
+        && let Some((_, clip)) = s.find_clip(*clip)
+        && let Some((_, row)) = app.edit_layout.rows.iter().find(|(id, _)| *id == track.0)
+    {
+        let ghost = Rect::from_min_max(pos2(x_of(s, tl, *start), row[1] + 1.0), pos2(x_of(s, tl, start.saturating_add(clip.length)), row[3] - 1.0));
+        painter.rect_stroke(ghost, 2.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
+    }
     if let Some(Gesture::MidiClip { track, from, to }) = &app.gesture
         && let Some(r) = midi_clip_span(s, *track, *from, *to)
         && let Some((_, row)) = app.edit_layout.rows.iter().find(|(i, _)| *i == track.0)
@@ -115,7 +133,7 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         let ghost = Rect::from_min_max(pos2(x_of(s, tl, r.start), row[1] + 1.0), pos2(x_of(s, tl, r.end), row[3] - 1.0));
         painter.rect_stroke(ghost, 2.0, Stroke::new(2.0, Color32::WHITE), StrokeKind::Inside);
     }
-    if let Some(Gesture::TrimStart { to, clip, .. } | Gesture::TrimEnd { to, clip, .. }) = &app.gesture
+    if let Some(Gesture::TrimStart { to, clip, .. } | Gesture::TrimEnd { to, clip, .. } | Gesture::StretchEdge { to, clip, .. }) = &app.gesture
         && let Some((tid, _)) = s.find_clip(*clip)
         && let Some((_, r)) = app.edit_layout.rows.iter().find(|(i, _)| *i == tid.0)
     {
@@ -129,5 +147,16 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
     } else if matches!(app.gesture, Some(Gesture::FadeCurve { .. })) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+}
+
+fn paint_beat_triggers(app: &SoundApp, painter: &egui::Painter, timeline: Rect, area: Rect, tokens: &Tokens) {
+    let session = app.engine.session();
+    for (sample, on_beat) in crate::ops_windows::timeline_triggers(app) {
+        let x = x_of(session, timeline, sample);
+        if (timeline.min.x..=timeline.max.x).contains(&x) {
+            let stroke = if on_beat { Stroke::new(1.25, tokens.accent) } else { Stroke::new(0.75, tokens.accent.gamma_multiply(0.6)) };
+            painter.line_segment([pos2(x, area.min.y), pos2(x, timeline.max.y)], stroke);
+        }
     }
 }

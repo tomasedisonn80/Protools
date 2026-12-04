@@ -45,8 +45,9 @@ fn the_status_names_a_plugin_the_engine_took_out() {
 fn replacing_the_session_drops_the_midi_note_selection() {
     for command in ["session.new", "session.close"] {
         let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
-        app.midi.selected = vec![0, 1];
-        app.midi.clip = Some(soundcraft_model::ClipId(1));
+        let clip = soundcraft_model::ClipId(1);
+        app.midi.selected = [0, 1].map(|index| crate::midi_editor::NoteRef { clip, index }).to_vec();
+        app.midi.clip = Some(clip);
         app.run(command, json!({})).unwrap();
         assert!(app.midi.selected.is_empty() && app.midi.clip.is_none(), "{command}");
     }
@@ -127,6 +128,109 @@ fn a_hidden_window_still_autosaves() {
     let _ = egui::Context::default().run_logic(&raw, |ctx| app.logic(ctx));
     assert!(app.latest_autosave().is_some());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scheduled_checkpoints_keep_dirty_history_and_stop_when_disabled() {
+    use soundcraft_engine::{Engine, autosave, io};
+    use soundcraft_model::Session;
+    use std::time::Duration;
+
+    let dir = autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-checkpoints-test").unwrap();
+    let ctx = egui::Context::default();
+    let mut app = SoundApp::new(Engine::new(Session::default()), None, Services::default());
+    app.autosave_dir = Some(dir.clone());
+    let tick = |app: &mut SoundApp, seconds| {
+        app.advance_test_clock(Duration::from_secs(seconds));
+        let _ = ctx.run_logic(&egui::RawInput::default(), |ctx| app.logic(ctx));
+        if let Some(writer) = &app.autosaver {
+            writer.flush().unwrap();
+        }
+    };
+    let history = || {
+        let root = dir.join("Checkpoints");
+        if !root.is_dir() {
+            return Vec::new();
+        }
+        let mut counts: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path().join("session.scraft");
+                let mut reopened = Engine::new(Session::default());
+                assert!(io::open_session(&mut reopened, path).unwrap().is_empty());
+                reopened.session().tracks.len()
+            })
+            .collect();
+        counts.sort_unstable();
+        counts
+    };
+    assert_eq!(app.run("ui.session_checkpoints", json!({})).unwrap(), json!({"enabled": false, "minutes": 5, "keep_backups": 10}));
+    assert!(app.run("ui.session_checkpoints", json!({"enabled": true, "minutes": 0})).is_err());
+    assert!(!app.ui.historical_checkpoints.enabled);
+    app.run("ui.session_checkpoints", json!({"enabled": true, "minutes": 1})).unwrap();
+    let saved: crate::UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
+    assert_eq!(saved.historical_checkpoints, app.ui.historical_checkpoints);
+    let starting_tracks = app.engine.session().tracks.len();
+    app.run("track.new", json!({"name": "First checkpoint"})).unwrap();
+    tick(&mut app, 0);
+    tick(&mut app, 59);
+    assert!(history().is_empty());
+    tick(&mut app, 1);
+    assert_eq!(history(), [starting_tracks + 1]);
+    app.run("track.new", json!({"name": "Second checkpoint"})).unwrap();
+    tick(&mut app, 60);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    tick(&mut app, 60);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    app.run("ui.session_checkpoints", json!({"enabled": false})).unwrap();
+    app.run("track.new", json!({"name": "After disabling"})).unwrap();
+    tick(&mut app, 120);
+    assert_eq!(history(), [starting_tracks + 1, starting_tracks + 2]);
+    assert!(app.engine.is_dirty());
+    assert!(app.engine.path.is_none());
+    drop(app);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn numbered_session_backups_keep_the_configured_latest_versions() {
+    use soundcraft_engine::{Engine, autosave};
+    use soundcraft_model::Session;
+
+    let dir = autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-backup-retention-test").unwrap();
+    let path = dir.join("Song.scraft");
+    let backups = dir.join("Backups");
+    std::fs::create_dir(&backups).unwrap();
+    std::fs::write(backups.join("Other backup 1.scraft"), "other project").unwrap();
+    std::fs::write(backups.join("Song backup 0001.scraft"), "unmanaged file").unwrap();
+    let mut app = SoundApp::new(Engine::new(Session::default()), None, Services::default());
+    assert_eq!(app.run("ui.session_checkpoints", json!({"keep_backups": 3})).unwrap()["keep_backups"], 3);
+    assert!(app.run("ui.session_checkpoints", json!({"keep_backups": 0})).is_err());
+    let saved: crate::UiState = serde_json::from_str(&serde_json::to_string(&app.ui).unwrap()).unwrap();
+    assert_eq!(saved.historical_checkpoints.keep_backups, 3);
+
+    app.run("session.save_as", json!({"path": path})).unwrap();
+    let old = std::fs::read(&path).unwrap();
+    let mut versions = vec![old];
+    for number in 1..=5 {
+        app.run("track.new", json!({"name": format!("Version {number}")})).unwrap();
+        app.run("session.save", json!({})).unwrap();
+        versions.push(std::fs::read(&path).unwrap());
+    }
+
+    for number in 2..=6 {
+        let backup = backups.join(format!("Song backup {number}.scraft"));
+        if number >= 4 {
+            assert_eq!(std::fs::read(backup).unwrap(), versions[number - 2]);
+        } else {
+            assert!(!backup.exists());
+        }
+    }
+    assert_eq!(std::fs::read_to_string(backups.join("Other backup 1.scraft")).unwrap(), "other project");
+    assert_eq!(std::fs::read_to_string(backups.join("Song backup 0001.scraft")).unwrap(), "unmanaged file");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// A clean demo session with its autosave folder, and an editor gesture still open on Keys
@@ -272,6 +376,457 @@ fn a_pass_and_the_fader_ride_driving_it_are_one_undo_step() {
     app.handle_transport(0.0);
     app.write_automation();
     assert_eq!(app.engine.undo_history().len(), steps + 1);
+}
+
+#[test]
+fn automation_write_pass_switches_only_tracks_that_wrote() {
+    use soundcraft_model::{AutoParam, AutomationMode};
+    for (setting, expected) in [("touch", AutomationMode::Touch), ("latch", AutomationMode::Latch), ("no_change", AutomationMode::Write)] {
+        let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+        app.run("ui.set", json!({"after_write": setting})).unwrap();
+        app.run("mix.automation_mode", json!({"tracks": ["Kick", "Snare"], "mode": "write"})).unwrap();
+        app.run("track.make_inactive", json!({"track": "Snare", "inactive": true})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        let start = app.engine.undo_history().len();
+        app.handle_transport(0.1);
+        app.write_automation();
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let kick = app.engine.session().track_by_name("Kick").unwrap();
+        let snare = app.engine.session().track_by_name("Snare").unwrap();
+        assert_eq!(kick.mixer.automation_mode, expected);
+        assert_eq!(snare.mixer.automation_mode, AutomationMode::Write);
+        assert!(snare.lane(&AutoParam::Volume).is_none());
+        assert_eq!(app.engine.undo_history().len(), start + 1);
+    }
+}
+
+#[test]
+fn automation_suspend_blocks_pass_writes_and_resumes_without_bridging_the_gap() {
+    use soundcraft_model::{AutoParam, AutomationMode};
+    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+    let kick = app.engine.session().track_by_name("Kick").unwrap().id;
+    app.run("mix.automation_mode", json!({"track": kick.0, "mode": "touch"})).unwrap();
+    let gap = app.engine.session().sample_rate.samples(0.2);
+    app.run("automation.set_point", json!({"track": kick.0, "at": gap, "value": -20.0})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.pointer_down = true;
+    app.gesture = Some(super::Gesture::Fader { track: kick, start_db: 0.0 });
+    app.handle_transport(0.1);
+    app.write_automation();
+
+    app.run("automation.suspend", json!({"value": true})).unwrap();
+    let lane = app.engine.session().track(kick).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    app.run("mix.volume", json!({"track": kick.0, "db": -6.0})).unwrap();
+    app.handle_transport(0.2);
+    app.write_automation();
+    let track = app.engine.session().track(kick).unwrap();
+    assert_eq!(track.lane(&AutoParam::Volume).unwrap(), &lane);
+    assert_eq!(track.mixer.automation_mode, AutomationMode::Touch);
+    assert_eq!(app.run("automation.suspend", json!({})).unwrap()["value"], true);
+
+    app.run("automation.suspend", json!({"value": false})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    let resumed = app.engine.session().track(kick).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert!(resumed.points.iter().any(|p| p.at > gap && p.value == -6.0));
+    assert!(resumed.points.iter().any(|p| p.at == gap && p.value == -20.0));
+}
+
+#[test]
+fn automation_write_enable_disarms_one_type_without_interleaving_or_stopping_the_other() {
+    use soundcraft_model::AutoParam;
+    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+    let lead = app.engine.session().track_by_name("Lead").unwrap().id;
+    let gap = app.engine.session().sample_rate.samples(0.3);
+    app.run("automation.set_point", json!({"track": lead.0, "param": "volume", "at": gap, "value": -23.0})).unwrap();
+    app.run("mix.automation_mode", json!({"track": lead.0, "mode": "write"})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    let step = |app: &mut SoundApp| {
+        app.handle_transport(0.1);
+        app.write_automation();
+    };
+    let lane = |app: &SoundApp, param: AutoParam| app.engine.session().track(lead).unwrap().lane(&param).unwrap().clone();
+    step(&mut app);
+    let volume = lane(&app, AutoParam::Volume);
+    let send = lane(&app, AutoParam::SendLevel(0));
+    let disabled_at = app.engine.transport.position;
+    app.run("automation.write_enable", json!({"type": "volume", "value": false})).unwrap();
+    assert_eq!(app.run("automation.write_enable", json!({"type": "volume"})).unwrap()["value"], false);
+    step(&mut app);
+    step(&mut app);
+    step(&mut app);
+    assert!(app.is_playing());
+    assert!(app.engine.transport.position > disabled_at);
+    assert_eq!(lane(&app, AutoParam::Volume), volume);
+    assert!(lane(&app, AutoParam::SendLevel(0)).points.len() > send.points.len());
+
+    app.run("automation.write_enable", json!({"type": "volume", "value": true})).unwrap();
+    step(&mut app);
+    let resumed_volume = lane(&app, AutoParam::Volume);
+    assert!(resumed_volume.points.iter().any(|p| p.at > gap));
+    assert!(resumed_volume.points.iter().any(|p| p.at == gap && p.value == -23.0));
+}
+
+#[test]
+fn automation_thins_only_written_data_within_tolerance_and_one_undo() {
+    use soundcraft_model::AutoParam;
+    let tolerance = 0.12;
+    let mut results = Vec::new();
+    for enabled in [false, true] {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("track.new", json!({"format": "mono"})).unwrap();
+        let track = app.engine.session().tracks[0].id;
+        let sr = app.engine.session().sample_rate;
+        for time in [0.0, 0.01, 0.04, 1.0, 1.1, 1.2] {
+            app.run("automation.set_point", json!({"track": track.0, "param": "volume", "at": sr.samples(time), "value": -24.0})).unwrap();
+        }
+        for time in [0.1, 0.2, 0.3] {
+            app.run("automation.set_point", json!({"track": track.0, "param": "pan", "at": sr.samples(time), "value": 0.5})).unwrap();
+        }
+        let lane = |app: &SoundApp, param: AutoParam| app.engine.session().track(track).unwrap().lane(&param).unwrap().clone();
+        let old_volume = lane(&app, AutoParam::Volume);
+        let old_pan = lane(&app, AutoParam::Pan(0));
+        app.run("ui.set", json!({"thin_automation_after_pass": enabled, "automation_thin_tolerance": tolerance})).unwrap();
+        app.run("mix.automation_mode", json!({"track": track.0, "mode": "write"})).unwrap();
+        app.run("mix.volume", json!({"track": track.0, "db": -6.0})).unwrap();
+        let history = app.engine.undo_history().len();
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.1);
+        app.write_automation();
+        let start = app.engine.transport.position;
+        for db in [-6.0, -5.94, -6.02, -5.95, -6.0, -5.96, -6.0] {
+            app.engine.execute_merged("mix.volume", &json!({"track": track.0, "db": db}), "fader").unwrap();
+            app.handle_transport(0.05);
+            app.write_automation();
+        }
+        let end = app.engine.transport.position;
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let volume = lane(&app, AutoParam::Volume);
+        assert_eq!(lane(&app, AutoParam::Pan(0)), old_pan);
+        assert!(old_volume.points.iter().filter(|point| point.at < start || point.at > end).all(|point| volume.points.contains(point)));
+        assert_eq!(app.engine.undo_history().len(), history + 1);
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(lane(&app, AutoParam::Volume), old_volume);
+        results.push(volume);
+    }
+    let raw = &results[0];
+    let thinned = &results[1];
+    assert!(thinned.points.len() < raw.points.len());
+    // Both curves are linear between breakpoints and thinning only removes points,
+    // so checking every original breakpoint bounds the error everywhere.
+    for point in &raw.points {
+        let error = f64::from((thinned.value_at(point.at, 0.0) - point.value).abs());
+        assert!(error <= tolerance, "curve error {error} at {}", point.at);
+    }
+}
+
+#[test]
+fn automation_auto_arm_applies_only_to_eligible_controls_in_new_inserts() {
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"format": "mono"})).unwrap();
+    let track = app.engine.session().tracks[0].id;
+    app.run("ui.set", json!({"auto_arm_plugin_automation": true})).unwrap();
+    app.run("mix.insert", json!({"track": track.0, "slot": 0, "plugin": "eq_1band"})).unwrap();
+
+    let armed = |app: &mut SoundApp, slot, param| {
+        app.run("automation.plugin_arm", json!({"track": track.0, "slot": slot, "param": param})).unwrap()["value"] == true
+    };
+    assert!(armed(&mut app, 0, "output_gain"));
+    assert!(armed(&mut app, 0, "q"));
+    let discrete_flag = soundcraft_model::plugin_automation_arm_flag(track, 0, "type");
+    assert!(!app.engine.session().edit.flag(&discrete_flag));
+
+    app.run("ui.set", json!({"auto_arm_plugin_automation": false})).unwrap();
+    app.run("mix.insert", json!({"track": track.0, "slot": 1, "plugin": "eq_1band"})).unwrap();
+    assert!(!armed(&mut app, 1, "output_gain"));
+    assert!(!armed(&mut app, 1, "q"));
+    assert!(armed(&mut app, 0, "output_gain"));
+    assert!(armed(&mut app, 0, "q"));
+}
+
+fn automation_plugin_test_track() -> (SoundApp, TrackId, soundcraft_time::SampleRate, i64) {
+    use soundcraft_model::{Clip, FileFormat};
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"format": "mono"})).unwrap();
+    let track = app.engine.session().tracks[0].id;
+    let sr = app.engine.session().sample_rate;
+    let duration = sr.samples(0.6);
+    let s = app.engine.session_mut();
+    let source = soundcraft_engine::io::add_source(
+        s,
+        "Test tone",
+        craft_audio::AudioBuffer { sample_rate: sr.hz(), channels: vec![vec![0.25; duration as usize]] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Test tone", source, 0, 0, duration);
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    (app, track, sr, duration)
+}
+
+#[test]
+fn automation_safe_track_keeps_playing_its_lane_while_another_track_writes() {
+    use soundcraft_model::{AutoParam, AutomationMode, Clip, automation_write_safe};
+    use soundcraft_time::Range;
+
+    let (mut app, protected, sr, duration) = automation_plugin_test_track();
+    let source = app.engine.session().track(protected).unwrap().clips()[0].source().unwrap();
+    app.run("track.new", json!({"format": "mono", "name": "Writer"})).unwrap();
+    let writer = app.engine.session().track_by_name("Writer").unwrap().id;
+    let session = app.engine.session_mut();
+    let clip = Clip::audio(session.new_clip_id(), "Same test tone", source, 0, 0, duration);
+    session.track_mut(writer).unwrap().playlist_mut().unwrap().clips.push(clip);
+    session.track_mut(protected).unwrap().mixer.pan = vec![-1.0];
+    session.track_mut(writer).unwrap().mixer.pan = vec![1.0];
+    app.run("mix.automation_mode", json!({"tracks": [protected, writer], "mode": "write"})).unwrap();
+    for (at, value) in [(0, -18.0), (sr.samples(0.5), -6.0)] {
+        app.run("automation.set_point", json!({"track": protected, "at": at, "value": value})).unwrap();
+    }
+    let lane = |app: &SoundApp, id| app.engine.session().track(id).unwrap().lane(&AutoParam::Volume).cloned();
+    let original = lane(&app, protected).unwrap();
+    app.run("automation.track_safe", json!({"track": protected, "value": true})).unwrap();
+    app.run("transport.play", json!({"from": 0})).unwrap();
+    for level in [-7.0, -11.0] {
+        app.handle_transport(0.1);
+        app.run("mix.volume", json!({"track": writer, "db": level})).unwrap();
+        app.write_automation();
+        let protected_track = app.engine.session().track(protected).unwrap();
+        let expected = original.value_at(app.position(), protected_track.mixer.volume_db);
+        assert_eq!(app.displayed_volume(protected_track), expected);
+    }
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert_eq!(lane(&app, protected).unwrap(), original);
+    let written = lane(&app, writer).unwrap();
+    assert!(written.points.iter().any(|p| p.value == -7.0));
+    assert!(written.points.iter().any(|p| p.value == -11.0));
+    let session = app.engine.session();
+    assert!(automation_write_safe(&session.edit, protected));
+    assert_eq!(session.track(protected).unwrap().mixer.automation_mode, AutomationMode::Write);
+    let rendered = soundcraft_mix::render_range(session, Range::new(0, duration), 257);
+    for at in [sr.samples(0.05), sr.samples(0.25), sr.samples(0.5)] {
+        let expected = 0.25 * soundcraft_dsp::db_to_gain(original.value_at(at, 0.0));
+        assert!((rendered[0][at as usize] - expected).abs() < 1e-6, "the stored lane must remain audible in Write");
+    }
+}
+
+#[test]
+fn releasing_automation_safe_does_not_bridge_across_the_protected_interval() {
+    use soundcraft_model::AutoParam;
+
+    let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
+    let first = app.engine.session().tracks[0].id;
+    let second = app.engine.session().tracks[1].id;
+    let sr = app.engine.session().sample_rate;
+    let marker = sr.samples(0.15);
+    app.run("mix.automation_mode", json!({"tracks": [first, second], "mode": "write"})).unwrap();
+    for id in [first, second] {
+        app.run("automation.set_point", json!({"track": id, "at": marker, "value": -30.0})).unwrap();
+    }
+    app.run("transport.play", json!({"from": 0})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    app.run("automation.track_safe", json!({"track": first, "value": true})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    app.run("automation.track_safe", json!({"track": first, "value": false})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    let contains_marker = |id| {
+        let lane = app.engine.session().track(id).unwrap().lane(&AutoParam::Volume).unwrap();
+        lane.points.iter().any(|point| point.at == marker && point.value == -30.0)
+    };
+    assert!(contains_marker(first));
+    assert!(!contains_marker(second));
+}
+
+#[test]
+fn automation_protect_keeps_the_curve_playing_while_another_insert_writes() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    let (mut app, track, _, duration) = automation_plugin_test_track();
+    for slot in [0, 1] {
+        app.run("mix.insert", json!({"track": track.0, "slot": slot, "plugin": "eq_1band", "auto_arm": true})).unwrap();
+    }
+    let protected = AutoParam::Plugin { slot: 0, param: "output_gain".into() };
+    let other = AutoParam::Plugin { slot: 1, param: "output_gain".into() };
+    app.run("automation.set_point", json!({"track": track.0, "param": "plugin:a:output_gain", "at": 0, "value": -18.0})).unwrap();
+    app.run("automation.plugin_protect", json!({"track": track.0, "slot": 0, "value": true})).unwrap();
+    app.run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
+    let original = app.engine.session().track(track).unwrap().lane(&protected).unwrap().clone();
+
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.1);
+    app.move_insert_parameter(track, 0, "output_gain", 6.0, true);
+    app.move_insert_parameter(track, 1, "output_gain", -3.0, true);
+    app.handle_transport(0.1);
+    app.move_insert_parameter(track, 1, "output_gain", -6.0, true);
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+
+    let s = app.engine.session();
+    let tr = s.track(track).unwrap();
+    assert_eq!(tr.lane(&protected).unwrap(), &original);
+    assert_eq!(tr.lane(&other).unwrap().points.iter().map(|p| p.value).collect::<Vec<_>>(), [-3.0, -6.0]);
+    let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration), 128);
+    let observed = render(s);
+    let mut unprotected = s.clone();
+    unprotected.edit.set_flag(&soundcraft_model::plugin_automation_protected_flag(track, 0), false);
+    assert_eq!(observed, render(&unprotected));
+    unprotected.track_mut(track).unwrap().automation.retain(|lane| lane.param != protected);
+    assert_ne!(observed, render(&unprotected), "the protected curve still affects playback");
+}
+
+#[test]
+fn automation_armed_insert_gesture_records_and_replays_after_reopen() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    let (mut app, track, sr, duration) = automation_plugin_test_track();
+    app.run("mix.insert", json!({"track": track.0, "slot": 0, "plugin": "eq_1band"})).unwrap();
+    app.run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
+    app.run("automation.plugin_arm", json!({"track": track.0, "slot": 0, "param": "output_gain", "value": true})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.1);
+    app.move_insert_parameter(track, 0, "output_gain", -18.0, true);
+    app.move_insert_parameter(track, 0, "q", 3.0, true);
+    app.handle_transport(0.25);
+    app.move_insert_parameter(track, 0, "output_gain", 6.0, true);
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    // Make the static value different at both ends to distinguish curve playback from a preset.
+    app.run("mix.insert_param", json!({"track": track.0, "slot": 0, "param": "output_gain", "value": 0.0})).unwrap();
+
+    let (bytes, _) = soundcraft_engine::io::session_bundle(app.engine.session()).unwrap();
+    let mut reopened = soundcraft_engine::Engine::default();
+    assert!(soundcraft_engine::io::open_session_bytes(&mut reopened, "Automation", &bytes).unwrap().is_empty());
+    assert_eq!(reopened.execute("automation.plugin_arm", &json!({"track": track.0, "slot": 0, "param": "output_gain"})).unwrap()["value"], true);
+    let tr = reopened.session().track(track).unwrap();
+    assert!(tr.lane(&AutoParam::Plugin { slot: 0, param: "q".into() }).is_none());
+    let gain = tr.lane(&AutoParam::Plugin { slot: 0, param: "output_gain".into() }).unwrap();
+    assert_eq!(gain.points.iter().map(|p| p.value).collect::<Vec<_>>(), [-18.0, 6.0]);
+
+    let render = |e: &soundcraft_engine::Engine| {
+        let pcm = soundcraft_mix::render_range(e.session(), Range::new(0, duration), 128);
+        let mean = |first, last| {
+            pcm[0][sr.samples(first) as usize..sr.samples(last) as usize].iter().map(|v| v.abs()).sum::<f32>()
+                / (sr.samples(last) - sr.samples(first)) as f32
+        };
+        (mean(0.05, 0.09), mean(0.45, 0.5))
+    };
+    let (early, late) = render(&reopened);
+    assert!(early > 0.0 && 2.0 * early < late);
+    reopened.execute("mix.insert_bypass", &json!({"track": track.0, "slot": 0, "value": true})).unwrap();
+    let (early, late) = render(&reopened);
+    assert!(early > 0.0 && (early - late).abs() < 0.001);
+}
+
+#[test]
+fn automation_touch_release_matches_the_old_curve_over_the_configured_time() {
+    use soundcraft_model::AutoParam;
+    for ms in [80, 250] {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("track.new", json!({"format": "mono"})).unwrap();
+        let track = app.engine.session().tracks[0].id;
+        let sr = app.engine.session().sample_rate;
+        for (time, value) in [(0.0, -24.0), (0.14, -25.0), (0.3, -30.0), (0.5, -36.0), (0.8, -42.0)] {
+            app.run("automation.set_point", json!({"track": track.0, "at": sr.samples(time), "value": value})).unwrap();
+        }
+        let before = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+        app.run("ui.set", json!({"automation_match_ms": ms})).unwrap();
+        app.run("mix.automation_mode", json!({"track": track.0, "mode": "touch"})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        app.pointer_down = true;
+        app.gesture = Some(super::Gesture::Fader { track, start_db: -24.0 });
+        app.run("mix.volume", json!({"track": track.0, "db": -6.0})).unwrap();
+        app.handle_transport(0.1);
+        app.write_automation();
+        app.handle_transport(0.05);
+        app.write_automation();
+
+        app.pointer_down = false;
+        app.gesture = None;
+        app.handle_transport(0.006);
+        let release = app.engine.transport.position;
+        app.write_automation();
+        let end = release + sr.samples(f64::from(ms) / 1000.0);
+        let after = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+        let goal = before.value_at(end, 0.0);
+        assert_eq!(after.value_at(release, 0.0), -6.0);
+        assert_eq!(after.value_at(end, 0.0), goal);
+        let mid = after.value_at((release + end) / 2, 0.0);
+        assert!((goal..-6.0).contains(&mid));
+        assert!(before.points.iter().filter(|p| p.at > end).all(|p| after.points.contains(p)));
+        assert_eq!(after.value_at(sr.samples(0.45), 0.0), before.value_at(sr.samples(0.45), 0.0));
+        app.engine.transport.position = (release + end) / 2;
+        assert_eq!(app.displayed_volume(app.engine.session().track(track).unwrap()), mid);
+    }
+}
+
+#[test]
+fn automation_touch_latch_releases_main_fader_while_send_writes_to_stop() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Route, SendSlot, Session, TrackKind};
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Touch/Latch source"));
+    let bus = s.add_bus("Send", ChannelFormat::Stereo);
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.automation_mode = AutomationMode::TouchLatch;
+    tr.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+    tr.lane_mut(&AutoParam::Volume).set_point(0, -18.0);
+    tr.lane_mut(&AutoParam::Volume).set_point(48_000, -18.0);
+    tr.lane_mut(&AutoParam::SendLevel(0)).set_point(48_000, -30.0);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("ui.set", json!({"automation_match_ms": 50, "allow_latch_prime_in_stop": true})).unwrap();
+    assert!(app.run("automation.latch_prime", json!({"action": "prime", "track": track.0, "param": "volume"})).is_err());
+    app.run("transport.play", json!({"from": 1200})).unwrap();
+    app.handle_transport(0.0);
+
+    app.pointer_down = true;
+    app.move_track_fader(track, -6.0, true);
+    app.handle_transport(0.05);
+    app.write_automation();
+    let touched = app.engine.transport.position;
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().value_at(touched, 0.0), -6.0);
+
+    // The main fader is released while the send fader takes over.
+    app.gesture = Some(super::Gesture::SendFader { track, slot: 0 });
+    app.run("mix.send_level", json!({"track": track.0, "slot": 0, "db": -9.0})).unwrap();
+    app.handle_transport(0.05);
+    let release = app.engine.transport.position;
+    app.write_automation();
+    let match_at = release + app.engine.session().sample_rate.samples(0.05);
+    let main = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    assert_eq!(main.value_at(release, 0.0), -6.0);
+    assert_eq!(main.value_at(match_at, 0.0), -18.0);
+
+    app.pointer_down = false;
+    app.gesture = None;
+    app.handle_transport(0.12);
+    app.write_automation();
+    let after_release = app.engine.transport.position;
+    let tr = app.engine.session().track(track).unwrap();
+    assert_eq!(app.displayed_volume(tr), -18.0);
+    assert_eq!(tr.lane(&AutoParam::Volume), Some(&main));
+    let send = tr.lane(&AutoParam::SendLevel(0)).unwrap();
+    assert_eq!(send.value_at(after_release, 0.0), -9.0);
+    assert!(send.points.iter().any(|point| point.at == after_release && point.value == -9.0));
+
+    app.handle_transport(0.05);
+    let stop = app.engine.transport.position;
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    let tr = app.engine.session().track(track).unwrap();
+    let send = tr.lane(&AutoParam::SendLevel(0)).unwrap().clone();
+    assert!(send.points.iter().any(|point| point.at == stop && point.value == -9.0));
+    assert_eq!(tr.lane(&AutoParam::Volume), Some(&main));
+
+    app.run("transport.play", json!({"from": stop + 4800})).unwrap();
+    app.handle_transport(0.05);
+    app.write_automation();
+    let tr = app.engine.session().track(track).unwrap();
+    assert_eq!(tr.lane(&AutoParam::SendLevel(0)), Some(&send));
+    assert_eq!(tr.lane(&AutoParam::Volume), Some(&main));
 }
 
 /// #1146: a send's level writes its own automation lane, by the track's mode like its fader: Touch
@@ -1712,4 +2267,876 @@ fn assert_history_unchanged(
     assert_eq!(app.engine.undo_history().len(), undo);
     assert_eq!(app.engine.undo_history(), history);
     assert_eq!(&app.engine.journal, journal);
+}
+
+#[test]
+fn automation_latch_prime_starts_only_prepared_sends_and_stop_clears_them() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Route, SendSlot, Session, TrackKind};
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch source"));
+    let bus = s.add_bus("Send", ChannelFormat::Stereo);
+    let t = s.track_mut(track).unwrap();
+    t.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+    t.mixer.sends[1] = Some(SendSlot::new(Route::Bus(bus)));
+    t.lane_mut(&AutoParam::SendLevel(1)).set_point(45, -18.0);
+    t.lane_mut(&AutoParam::Volume).set_point(60, -10.0);
+    let other_send = t.lane(&AutoParam::SendLevel(1)).unwrap().clone();
+    let main_volume = t.lane(&AutoParam::Volume).unwrap().clone();
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("mix.automation_mode", json!({"track": track.0, "mode": "latch"})).unwrap();
+    let prime = json!({"action": "prime", "track": track.0, "param": "send_a_level"});
+    assert!(app.run("automation.latch_prime", prime.clone()).is_err());
+    app.run("ui.set", json!({"allow_latch_prime_in_stop": true})).unwrap();
+    app.run("mix.send_level", json!({"track": track.0, "slot": 0, "db": -6.0})).unwrap();
+    app.gesture = Some(super::Gesture::SendFader { track, slot: 0 });
+    app.remember_stopped_latch_gesture();
+    app.gesture = None;
+    let status = app.run("automation.latch_prime", json!({"action": "list"})).unwrap();
+    assert_eq!(status["primed"], json!([{"track": track.0, "param": "send_a_level"}]));
+    assert!(app.engine.session().track(track).unwrap().lane(&AutoParam::SendLevel(0)).is_none());
+
+    let start = 4800;
+    app.run("transport.play", json!({"from": start})).unwrap();
+    app.handle_transport(0.03);
+    app.write_automation();
+    let t = app.engine.session().track(track).unwrap();
+    let prepared = t.lane(&AutoParam::SendLevel(0)).unwrap();
+    assert_eq!(prepared.points.first().unwrap().at, start);
+    assert!(prepared.points.iter().any(|p| p.at > start && p.value == -6.0));
+    assert_eq!(t.lane(&AutoParam::SendLevel(1)), Some(&other_send));
+    assert_eq!(t.lane(&AutoParam::Volume), Some(&main_volume));
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    let prepared = app.engine.session().track(track).unwrap().lane(&AutoParam::SendLevel(0)).unwrap().clone();
+
+    for clear in ["transport.stop", "automation.latch_prime"] {
+        app.run("automation.latch_prime", prime.clone()).unwrap();
+        app.run(clear, json!({"action": "clear"})).unwrap();
+        app.handle_transport(0.0);
+        assert_eq!(app.run("automation.latch_prime", json!({})).unwrap()["primed"], json!([]));
+    }
+    app.run("transport.play", json!({"from": start + 10_000})).unwrap();
+    app.handle_transport(0.1);
+    app.write_automation();
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::SendLevel(0)), Some(&prepared));
+}
+
+#[test]
+fn automation_latch_punch_preserves_preroll_and_writes_at_the_exact_boundary() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch punch"));
+    let mixer = &mut s.track_mut(track).unwrap().mixer;
+    mixer.volume_db = -6.0;
+    mixer.automation_mode = soundcraft_model::AutomationMode::Latch;
+    let volume = s.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+    for (at, db) in [(0, -18.0), (3_000, -24.0), (8_000, -30.0), (20_000, -36.0)] {
+        volume.set_point(at, db);
+    }
+    let original = volume.clone();
+    let punch = 7_003;
+    s.edit.selection = Range::new(punch, 20_000);
+    s.edit.pre_post_roll = true;
+    s.edit.pre_roll = 6_000;
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("ui.set", json!({"allow_latch_prime_in_stop": true})).unwrap();
+    app.run("automation.latch_prime", json!({"action": "prime", "track": track.0, "param": "volume"})).unwrap();
+    assert_eq!(app.run("automation.latch_prime", json!({"action": "set_punch"})).unwrap()["punch_at"], punch);
+    let lane = |app: &SoundApp| app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.03);
+    app.write_automation();
+    // A movement during preroll updates the prepared value but cannot start recording early.
+    app.pointer_down = true;
+    app.gesture = Some(super::Gesture::Fader { track, start_db: -6.0 });
+    app.run("mix.volume", json!({"track": track.0, "db": -8.0})).unwrap();
+    app.handle_transport(0.04);
+    app.write_automation();
+    assert!(app.engine.transport.position < punch);
+    assert_eq!(lane(&app), original);
+    app.pointer_down = false;
+    app.gesture = None;
+
+    app.handle_transport(0.08);
+    let sampled = app.engine.transport.position;
+    assert!(sampled > punch);
+    app.write_automation();
+    let after = lane(&app);
+    for at in [0, 3_001, punch - 2, punch - 1] {
+        assert!((after.value_at(at, 0.0) - original.value_at(at, 0.0)).abs() < 1e-5, "changed preroll at {at}");
+    }
+    assert_eq!(after.value_at(punch, 0.0), -8.0);
+    assert!(after.points.iter().any(|point| point.at == punch && point.value == -8.0));
+    assert!(after.points.iter().any(|point| point.at == sampled && point.value == -8.0));
+    assert!(after.points.contains(original.points.last().unwrap()));
+    assert_eq!(app.run("automation.latch_prime", json!({"action": "list"})).unwrap()["punch_at"], serde_json::Value::Null);
+}
+
+#[test]
+fn resume_last_latch_rejoins_the_saved_punch_without_changing_preroll_pcm() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut s = Session::default();
+    let lead = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch lead"));
+    let other = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unlatched fader"));
+    for id in [lead, other] {
+        let track = s.track_mut(id).unwrap();
+        track.mixer.volume_db = -6.0;
+        track.mixer.automation_mode = AutomationMode::Latch;
+        for (at, db) in [(0, -22.0), (4_000, -18.0), (18_000, -26.0)] {
+            track.lane_mut(&AutoParam::Volume).set_point(at, db);
+        }
+    }
+    let audio = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; 20_000]] };
+    let source = soundcraft_engine::io::add_source(&mut s, "Generated latch tone", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Latch tone", source, 0, 0, 20_000);
+    soundcraft_engine::edit::place_clip(&mut s, lead, clip);
+    let punch = 7_003;
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    let lane = |app: &SoundApp, id| app.engine.session().track(id).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    let render = |app: &SoundApp| soundcraft_mix::render_range(app.engine.session(), Range::new(0, 12_000), 128);
+    let untouched = lane(&app, other);
+    app.run("ui.set", json!({"allow_latch_prime_in_stop": true})).unwrap();
+    app.run("automation.latch_prime", json!({"action": "prime", "track": lead, "param": "volume"})).unwrap();
+    app.run("automation.latch_prime", json!({"action": "set_punch", "at": punch})).unwrap();
+    app.run("transport.play", json!({"from": 1_000})).unwrap();
+    app.handle_transport(0.2);
+    app.write_automation();
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert!(app.can_prepare_saved_latch());
+    let first_pass = lane(&app, lead);
+    assert_eq!(first_pass.value_at(punch, 0.0), -6.0);
+    let first_pcm = render(&app);
+
+    app.run("mix.volume", json!({"track": lead, "db": -12.0})).unwrap();
+    app.run("window.automation", json!({})).unwrap();
+    let mut h = Harness::builder()
+        .with_context_setup(crate::framework::install_headless)
+        .with_size(egui::vec2(1_400.0, 1_050.0))
+        .build_ui_state(|ui, app| crate::panels::windows::show(app, ui.ctx()), app);
+    h.run_steps(4);
+    h.get_by_label("Resume Last Latch Pass").click();
+    h.run_steps(2);
+    let app = h.state_mut();
+    let prepared = app.run("automation.latch_prime", json!({"action": "list"})).unwrap();
+    assert_eq!(prepared["punch_at"], punch);
+    assert_eq!(prepared["primed"], json!([{"track": lead, "param": "volume"}]));
+    app.run("transport.play", json!({"from": 1_200})).unwrap();
+    app.handle_transport(0.03);
+    app.write_automation();
+    assert!(app.engine.transport.position < punch);
+    assert_eq!(lane(app, lead), first_pass);
+    app.handle_transport(0.15);
+    app.write_automation();
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert_eq!(lane(app, lead).value_at(punch, 0.0), -12.0);
+    assert_eq!(lane(app, other), untouched);
+    let resumed_pcm = render(app);
+    assert_eq!(&resumed_pcm[0][..punch as usize], &first_pcm[0][..punch as usize]);
+    assert!((resumed_pcm[0][9_000] / first_pcm[0][9_000] - 10_f32.powf(-6.0 / 20.0)).abs() < 1e-6);
+}
+
+fn touch_mute_playback_fixture(points: &[(i64, f32)]) -> (soundcraft_model::Session, TrackId, usize) {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Clip, Session, SourceAudio, SourceId, TrackKind};
+    use std::sync::Arc;
+    let mut s = Session::default();
+    let duration = 2_048;
+    let source = SourceId(70);
+    s.pool.insert(
+        source,
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; duration]] })),
+    );
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Tone"));
+    let clip = Clip::audio(s.new_clip_id(), "Steady tone", source, 0, 0, duration as i64);
+    let t = s.track_mut(track).unwrap();
+    t.playlist_mut().unwrap().clips.push(clip);
+    t.mixer.automation_mode = AutomationMode::Touch;
+    let mute = t.lane_mut(&AutoParam::Mute);
+    for &(at, value) in points {
+        mute.set_point(at, value);
+    }
+    (s, track, duration)
+}
+
+#[test]
+fn automation_fader_preview_auditions_cancels_and_commits_one_edit() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    let (mut s, track, duration) = touch_mute_playback_fixture(&[]);
+    let target = s.track_mut(track).unwrap();
+    target.lane_mut(&AutoParam::Volume).set_point(0, -18.0);
+    target.lane_mut(&AutoParam::Volume).set_point(duration as i64, -18.0);
+    let unrelated = s.add_track(soundcraft_model::TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Untouched"));
+    let tr = s.track_mut(unrelated).unwrap();
+    tr.mixer.automation_mode = soundcraft_model::AutomationMode::Write;
+    tr.lane_mut(&AutoParam::Volume).set_point(100, -9.0);
+    let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let original = render(&s);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("edit.select", json!({"track": track.0, "start": 640, "end": 1280})).unwrap();
+    app.run("transport.play", json!({"from": 640})).unwrap();
+    app.handle_transport(0.0);
+    let doc = app.engine.session_arc();
+    let history = app.engine.undo_history().len();
+
+    app.run("automation.preview", json!({"action": "begin"})).unwrap();
+    app.move_track_fader(track, -6.0, true);
+    app.handle_transport(0.005);
+    app.write_automation();
+    assert_eq!(app.displayed_volume(doc.track(track).unwrap()), -6.0);
+    let preview = render(&app.playback_session());
+    let (stored, louder) = original.iter().flatten().zip(preview.iter().flatten()).find(|(stored, _)| stored.abs() > 0.01).unwrap();
+    assert!((louder / stored - 10.0_f32.powf(12.0 / 20.0)).abs() < 1e-4);
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.engine.session_arc()));
+    assert_eq!(app.engine.undo_history().len(), history);
+    app.run("automation.preview", json!({"action": "cancel"})).unwrap();
+    assert_eq!(render(&app.playback_session()), original);
+    assert!(std::sync::Arc::ptr_eq(&doc, &app.engine.session_arc()));
+
+    app.run("automation.preview", json!({"action": "begin"})).unwrap();
+    app.run("mix.volume", json!({"track": track.0, "db": -6.0})).unwrap();
+    app.run("automation.preview", json!({"action": "commit"})).unwrap();
+    let session = app.engine.session();
+    let lane = session.track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(640, 0.0), -6.0);
+    assert_eq!(lane.value_at(1279, 0.0), -6.0);
+    assert_eq!(lane.value_at(639, 0.0), -18.0);
+    assert_eq!(lane.value_at(1280, 0.0), -18.0);
+    assert_eq!(session.track(track).unwrap().mixer.volume_db, doc.track(track).unwrap().mixer.volume_db);
+    assert_eq!(session.track(unrelated).unwrap().automation, doc.track(unrelated).unwrap().automation);
+    assert_eq!(app.engine.undo_history().len(), history + 1);
+    assert!(app.engine.undo());
+    assert_eq!(render(&app.playback_session()), original);
+}
+
+#[test]
+fn automation_preview_audition_switch_preserves_proposals_for_commit() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    let (mut s, track, duration) = touch_mute_playback_fixture(&[]);
+    let lane = s.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+    lane.set_point(0, -18.0);
+    lane.set_point(duration as i64, -18.0);
+    let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let stored_pcm = render(&s);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    app.run("edit.select", json!({"track": track.0, "start": 640, "end": 1280})).unwrap();
+    app.run("transport.play", json!({"from": 640})).unwrap();
+    app.handle_transport(0.0);
+
+    app.run("automation.preview", json!({"action": "begin"})).unwrap();
+    app.move_track_fader(track, -6.0, true);
+    let proposed_pcm = render(&app.playback_session());
+    assert_ne!(proposed_pcm, stored_pcm);
+    let original = app.engine.session_arc();
+    let rev = app.engine.revision;
+    let history = app.engine.undo_history().len();
+
+    for _ in 0..2 {
+        let status = app.run("automation.preview", json!({"action": "audition_stored"})).unwrap();
+        assert_eq!(status, json!({"active": true, "controls": 1, "audition": "stored"}));
+        assert_eq!(app.displayed_volume(original.track(track).unwrap()), -18.0);
+        assert_eq!(render(&app.playback_session()), stored_pcm);
+        app.write_automation();
+
+        let status = app.run("automation.preview", json!({"action": "audition_proposed"})).unwrap();
+        assert_eq!(status, json!({"active": true, "controls": 1, "audition": "proposed"}));
+        assert_eq!(app.displayed_volume(original.track(track).unwrap()), -6.0);
+        assert_eq!(render(&app.playback_session()), proposed_pcm);
+        app.write_automation();
+
+        assert!(std::sync::Arc::ptr_eq(&original, &app.engine.session_arc()));
+        assert_eq!(app.engine.revision, rev);
+        assert_eq!(app.engine.undo_history().len(), history);
+    }
+
+    app.run("automation.preview", json!({"action": "audition_stored"})).unwrap();
+    app.run("automation.preview", json!({"action": "commit"})).unwrap();
+    let lane = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(640, 0.0), -6.0);
+    assert_eq!(lane.value_at(1279, 0.0), -6.0);
+    assert_eq!(lane.value_at(1280, 0.0), -18.0);
+    assert_eq!(app.engine.undo_history().len(), history + 1);
+    assert!(app.engine.undo());
+    assert_eq!(render(&app.playback_session()), stored_pcm);
+}
+
+#[test]
+fn automation_mute_touch_hold_renders_the_held_samples_and_preserves_other_events() {
+    use soundcraft_time::Range;
+    let (s, track, duration) = touch_mute_playback_fixture(&[(0, 0.0), (250, 1.0), (400, 0.0), (1300, 1.0), (1500, 0.0)]);
+    let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+    let original = render(&s);
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    let start = 640;
+    app.run("transport.play", json!({"from": start})).unwrap();
+    app.handle_transport(0.0);
+    app.run("automation.mute_hold", json!({"track": track.0, "action": "begin"})).unwrap();
+    assert!(render(&app.playback_session()).iter().flatten().all(|sample| *sample == 0.0));
+    assert_eq!(render(app.engine.session()), original, "a pending hold changes monitoring without editing the document");
+
+    app.handle_transport(0.01);
+    let end = app.engine.transport.position;
+    assert!(end > start && end < 1300);
+    app.run("automation.mute_hold", json!({"track": track.0, "action": "end"})).unwrap();
+    assert!(!app.engine.session().track(track).unwrap().mixer.mute);
+    let after = render(app.engine.session());
+    for (before, after) in original.iter().zip(after) {
+        for (at, (before, after)) in before.iter().zip(after).enumerate() {
+            assert_eq!(after, if (start..end).contains(&(at as i64)) { 0.0 } else { *before }, "frame {at}");
+        }
+    }
+    assert!(app.engine.undo());
+    assert_eq!(render(app.engine.session()), original);
+}
+
+#[test]
+fn automation_mute_overwrite_holds_the_start_state_across_old_transitions() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+    for (start, held) in [(150, false), (550, true)] {
+        let (s, track, duration) = touch_mute_playback_fixture(&[(0, 0.0), (300, 1.0), (750, 0.0), (1500, 1.0), (1750, 0.0)]);
+        let render = |s: &soundcraft_model::Session| soundcraft_mix::render_range(s, Range::new(0, duration as i64), 64);
+        let original = render(&s);
+        let original_lane = s.track(track).unwrap().lane(&AutoParam::Mute).unwrap().clone();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+        app.run("transport.play", json!({"from": start})).unwrap();
+        app.handle_transport(0.0);
+        app.run("automation.mute_hold", json!({"track": track.0, "action": "begin", "mode": "overwrite"})).unwrap();
+        let preview = render(&app.playback_session());
+        assert!(preview.iter().all(|channel| channel[256..1000].iter().all(|sample| (*sample == 0.0) == held)));
+        app.handle_transport(0.01);
+        let end = app.engine.transport.position;
+        app.run("automation.mute_hold", json!({"track": track.0, "action": "end"})).unwrap();
+
+        let rendered = render(app.engine.session());
+        let result = app.engine.session().track(track).unwrap().lane(&AutoParam::Mute).unwrap();
+        assert!(result.points.contains(original_lane.points.last().unwrap()));
+        let mut changed = false;
+        for (at, (prior, current)) in original[0].iter().zip(&rendered[0]).enumerate() {
+            if (start..end).contains(&(at as i64)) {
+                assert_eq!(*current == 0.0, held, "frame {at}");
+                changed |= prior != current;
+            } else {
+                assert_eq!(prior, current, "frame {at} should retain the old state");
+            }
+        }
+        assert!(changed, "a scheduled transition was overwritten");
+    }
+}
+
+#[test]
+fn automation_write_to_end_extends_only_the_terminal_lane_once_and_preserves_later_points() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let endpoint = 10_000;
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch"));
+    s.edit.selection = Range::new(0, endpoint);
+    let t = s.track_mut(track).unwrap();
+    t.mixer.automation_mode = AutomationMode::Latch;
+    t.mixer.volume_db = -6.0;
+    t.lane_mut(&AutoParam::Pan(0)).set_point(6000, 0.25);
+    let pan = t.lane(&AutoParam::Pan(0)).unwrap().clone();
+    let volume = t.lane_mut(&AutoParam::Volume);
+    for (at, value) in [(0, -20.0), (8000, -12.0), (12_000, -18.0), (20_000, -24.0)] {
+        volume.set_point(at, value);
+    }
+    let old_volume = volume.clone();
+    let play_and_stop = |app: &mut SoundApp, from| {
+        app.run("transport.play", json!({"from": from})).unwrap();
+        app.handle_transport(0.03);
+        app.pointer_down = true;
+        app.gesture = Some(super::Gesture::Fader { track, start_db: -6.0 });
+        app.write_automation();
+        app.pointer_down = false;
+        app.gesture = None;
+        app.handle_transport(0.07);
+        app.write_automation();
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        app.engine.transport.position
+    };
+
+    let mut baseline = SoundApp::new(soundcraft_engine::Engine::new(s.clone()), None, Services::default());
+    let stop = play_and_stop(&mut baseline, 1000);
+    assert!(stop < 8000);
+    let unextended = baseline.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    assert_eq!(app.run("automation.write_to_end_on_stop", json!({"value": true})).unwrap()["end"], endpoint);
+    assert_eq!(play_and_stop(&mut app, 1000), stop);
+    let status = app.run("automation.write_to_end_on_stop", json!({})).unwrap();
+    assert!(status["end"].is_null());
+    let t = app.engine.session().track(track).unwrap();
+    let lane = t.lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(stop, 0.0), -6.0);
+    assert_eq!(lane.value_at(8000, 0.0), -6.0);
+    assert_eq!(lane.value_at(endpoint, 0.0), -6.0);
+    assert_eq!(lane.value_at(endpoint + 1, 0.0), unextended.value_at(endpoint + 1, 0.0));
+    assert!((lane.value_at(11_000, 0.0) - unextended.value_at(11_000, 0.0)).abs() < 1e-5);
+    assert_eq!(&lane.points[lane.points.partition_point(|point| point.at < 12_000)..], &old_volume.points[2..]);
+    assert_eq!(t.lane(&AutoParam::Pan(0)), Some(&pan));
+    assert_eq!(app.engine.undo_history().len(), 1);
+    let extended = lane.clone();
+
+    app.run("mix.volume", json!({"track": track.0, "db": -3.0})).unwrap();
+    let second_stop = play_and_stop(&mut app, 2000);
+    assert!(second_stop < endpoint);
+    let lane = app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(lane.value_at(second_stop, 0.0), -3.0);
+    assert_eq!(lane.value_at(endpoint, 0.0), extended.value_at(endpoint, 0.0));
+}
+
+#[test]
+fn automation_write_back_to_punch_holds_the_current_value_from_first_write_to_invocation() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Session, TrackKind};
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latch"));
+    let tr = s.track_mut(track).unwrap();
+    tr.mixer.automation_mode = AutomationMode::Latch;
+    tr.lane_mut(&AutoParam::Pan(0)).set_point(6_000, 0.25);
+    let pan = tr.lane(&AutoParam::Pan(0)).unwrap().clone();
+    let volume = tr.lane_mut(&AutoParam::Volume);
+    for (at, value) in [(500, -22.0), (1500, -20.0), (12_000, -18.0), (20_000, -24.0)] {
+        volume.set_point(at, value);
+    }
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, Services::default());
+    let lane = |app: &SoundApp| app.engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap().clone();
+    let move_fader = |app: &mut SoundApp, db| {
+        app.engine.execute_merged("mix.volume", &json!({"track": track.0, "db": db}), "fader").unwrap();
+    };
+    let command = "automation.write_back_to_punch";
+    app.run("transport.play", json!({"from": 1000})).unwrap();
+    app.handle_transport(0.05);
+    app.write_automation();
+    assert!(app.run(command, json!({})).is_err());
+    assert!(!app.engine.can_undo());
+
+    app.pointer_down = true;
+    app.gesture = Some(super::Gesture::Fader { track, start_db: 0.0 });
+    move_fader(&mut app, -11.0);
+    app.handle_transport(0.03);
+    app.write_automation();
+    let punch = app.engine.transport.position;
+    app.pointer_down = false;
+    app.gesture = None;
+    move_fader(&mut app, -8.0);
+    app.handle_transport(0.04);
+    app.write_automation();
+    let later = app.engine.transport.position;
+    // Invoke between write ticks. The command should read the current fader, not the last sample.
+    move_fader(&mut app, -3.0);
+    app.handle_transport(0.01);
+    let invoked = app.engine.transport.position;
+    assert!(invoked > later && later > punch);
+    let before = lane(&app);
+    assert_eq!(app.run(command, json!({})).unwrap()["lanes"], 1);
+    let after = lane(&app);
+    for at in [punch, punch + 1, later, invoked] {
+        assert_eq!(after.value_at(at, 0.0), -3.0);
+    }
+    assert_eq!(after.value_at(punch - 1, 0.0), before.value_at(punch - 1, 0.0));
+    assert_eq!(&after.points[..2], &before.points[..2]);
+    assert_eq!(after.value_at(invoked + 1, 0.0), before.value_at(invoked + 1, 0.0));
+    assert!(after.points.contains(before.points.last().unwrap()));
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::Pan(0)), Some(&pan));
+
+    move_fader(&mut app, -9.0);
+    app.handle_transport(0.04);
+    app.write_automation();
+    assert_eq!(lane(&app).value_at(invoked, 0.0), -3.0);
+    assert_eq!(app.engine.undo_history().len(), 1);
+}
+
+#[test]
+fn trim_fader_records_a_separate_relative_curve_over_playing_volume() {
+    use soundcraft_model::{AutoParam, volume_trim_lane};
+    use soundcraft_time::Range;
+
+    let (mut session, track, duration) = touch_mute_playback_fixture(&[]);
+    let base = session.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+    base.set_point(0, -18.0);
+    base.set_point(duration as i64, -6.0);
+    let base = base.clone();
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("mix.automation_mode", json!({"track": track, "mode": "trim"})).unwrap();
+    app.ui.automation_match_ms = 1;
+    app.ui.thin_automation_after_pass = false;
+    let render = |session: &soundcraft_model::Session| soundcraft_mix::render_range(session, Range::new(0, duration as i64), 64);
+    let original = render(app.engine.session());
+    let history = app.engine.undo_history().len();
+
+    app.run("edit.select", json!({"track": track, "start": 240, "end": 240})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert_eq!(app.displayed_volume(app.engine.session().track(track).unwrap()), 0.0);
+    app.pointer_down = true;
+    app.move_track_fader(track, 6.0, true);
+    let first = app.position();
+    let monitored = render(&app.playback_session());
+    assert!(monitored[0][500] > original[0][500] * 1.9);
+
+    app.handle_transport(0.01);
+    app.move_track_fader(track, -6.0, true);
+    let second = app.position();
+    app.handle_transport(0.01);
+    app.pointer_down = false;
+    app.write_automation();
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+
+    let session = app.engine.session();
+    let recorded = session.track(track).unwrap();
+    assert_eq!(recorded.lane(&AutoParam::Volume), Some(&base));
+    let trim = volume_trim_lane(recorded).unwrap();
+    assert!(trim.value_at(first, 0.0) > 0.0);
+    assert!(trim.value_at(second, 0.0) < 0.0);
+    let output = render(session);
+    for (at, expected) in [(first, 6.0), ((first + second) / 2, 0.0), (second, -6.0)] {
+        let ratio = output[0][at as usize] / original[0][at as usize];
+        assert!((ratio - 10.0f32.powf(expected / 20.0)).abs() < 0.01, "sample {at}: {ratio}");
+    }
+    assert!((output[0][first as usize - 1] - original[0][first as usize - 1]).abs() < 1e-6);
+    assert!((output[0][duration - 1] - original[0][duration - 1]).abs() < 1e-6);
+    assert_eq!(app.engine.undo_history().len(), history + 1);
+
+    // The normal volume lane remains editable while the independent trim curve still plays.
+    let trim = trim.clone();
+    app.run("automation.set_point", json!({"track": track, "param": "volume", "at": first, "value": -24.0})).unwrap();
+    let edited = app.engine.session();
+    assert_eq!(volume_trim_lane(edited.track(track).unwrap()), Some(&trim));
+    assert!(render(edited)[0][first as usize] < output[0][first as usize]);
+    assert!(app.engine.undo());
+    assert!(app.engine.undo());
+    assert_eq!(render(app.engine.session()), original);
+}
+
+#[test]
+fn trim_coalesces_only_at_the_selected_trigger_with_equivalent_playback() {
+    use soundcraft_model::{AutoParam, ChannelFormat, TrackKind, volume_trim_lane, volume_trim_param};
+    use soundcraft_time::Range;
+
+    for policy in ["after_pass", "exit_trim", "manual"] {
+        let (mut session, track, frames) = touch_mute_playback_fixture(&[]);
+        let base = session.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+        base.set_point(0, -4.0);
+        base.set_point(frames as i64, 12.0);
+        let original_base = base.clone();
+
+        let untouched = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Untouched"));
+        session.track_mut(untouched).unwrap().lane_mut(&volume_trim_param()).set_point(0, -2.0);
+        let untouched_trim = volume_trim_lane(session.track(untouched).unwrap()).unwrap().clone();
+
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+        app.run("ui.set", json!({"trim_coalesce": policy, "automation_match_ms": 1})).unwrap();
+        app.run("mix.automation_mode", json!({"track": track, "mode": "trim"})).unwrap();
+        app.run("edit.select", json!({"track": track, "start": 240, "end": 240})).unwrap();
+        let render = |session: &soundcraft_model::Session| soundcraft_mix::render_range(session, Range::new(0, frames as i64), 64);
+        let history = app.engine.undo_history().len();
+
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+        app.pointer_down = true;
+        app.move_track_fader(track, 4.0, true);
+        app.handle_transport(0.01);
+        app.move_track_fader(track, 9.0, true);
+        app.handle_transport(0.01);
+        app.pointer_down = false;
+        app.write_automation();
+
+        let before = app.engine.session().track(track).unwrap();
+        let trim = volume_trim_lane(before).unwrap().clone();
+        assert_eq!(before.lane(&AutoParam::Volume), Some(&original_base));
+        let mix_before = render(app.engine.session());
+        assert!((0..frames as i64).any(|at| original_base.value_at(at, 0.0) + trim.value_at(at, 0.0) > 12.0), "the two curves cross the fader limit");
+
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert_eq!(volume_trim_lane(app.engine.session().track(track).unwrap()).is_none(), policy == "after_pass");
+        assert_eq!(app.engine.undo_history().len(), history + 1, "recording and after-pass coalescing are one edit");
+
+        app.run("mix.automation_mode", json!({"track": track, "mode": "read"})).unwrap();
+        assert_eq!(volume_trim_lane(app.engine.session().track(track).unwrap()).is_none(), policy != "manual");
+        if policy == "manual" {
+            app.run("track.coalesce_trim", json!({"track": track})).unwrap();
+        }
+
+        let session = app.engine.session();
+        let merged = session.track(track).unwrap();
+        assert!(volume_trim_lane(merged).is_none());
+        assert_ne!(merged.lane(&AutoParam::Volume), Some(&original_base));
+        assert_eq!(volume_trim_lane(session.track(untouched).unwrap()), Some(&untouched_trim));
+        let mix_after = render(session);
+        for (before, after) in mix_before.iter().flatten().zip(mix_after.iter().flatten()) {
+            assert!((before - after).abs() < 1e-5, "{policy}: {before} before, {after} after");
+        }
+    }
+}
+
+#[test]
+fn send_trim_preference_gates_only_the_send_ride() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Route, SendSlot, send_trim_lane, volume_trim_lane};
+    use soundcraft_time::Range;
+
+    let (mut session, track, frames) = touch_mute_playback_fixture(&[]);
+    let bus = session.add_bus("Pre-fader return", ChannelFormat::Mono);
+    let target = session.track_mut(track).unwrap();
+    let mut send = SendSlot::new(Route::Bus(bus));
+    send.pre_fader = true;
+    target.mixer.sends[0] = Some(send);
+    let base = target.lane_mut(&AutoParam::SendLevel(0));
+    base.set_point(0, -18.0);
+    base.set_point(frames as i64, -9.0);
+    let base = base.clone();
+    let render = |session: &soundcraft_model::Session| soundcraft_mix::render_bus(session, bus, Range::new(0, frames as i64), 1);
+    let original_send = render(&session);
+    let mut main_curves = Vec::new();
+
+    for include in [false, true] {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session.clone()), None, Services::default());
+        app.run("ui.set", json!({"include_sends_in_trim": include, "trim_coalesce": "manual", "automation_match_ms": 1})).unwrap();
+        app.run("mix.automation_mode", json!({"track": track, "mode": "trim"})).unwrap();
+        app.run("edit.select", json!({"track": track, "start": 240, "end": 240})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+
+        app.pointer_down = true;
+        app.move_track_fader(track, 3.0, true);
+        app.handle_transport(0.005);
+        app.pointer_down = false;
+        app.write_automation();
+
+        app.handle_transport(0.005);
+        app.pointer_down = true;
+        app.move_send_fader(track, 0, -6.0, true);
+        let cut_at = app.position() as usize;
+        app.handle_transport(0.005);
+        app.move_send_fader(track, 0, 6.0, true);
+        let boost_at = app.position() as usize;
+        app.handle_transport(0.005);
+        app.pointer_down = false;
+        app.write_automation();
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+
+        let recorded = app.engine.session().track(track).unwrap();
+        main_curves.push(volume_trim_lane(recorded).unwrap().clone());
+        assert_eq!(recorded.lane(&AutoParam::SendLevel(0)), Some(&base));
+        assert_eq!(send_trim_lane(recorded, 0).is_some(), include);
+        let output = render(app.engine.session());
+        if include {
+            // Send gain is read at the beginning of each mixer block. Place a block at
+            // each written point rather than sampling a point within an earlier block.
+            let audible_at = |session: &soundcraft_model::Session, at: usize| {
+                let at = at as i64;
+                soundcraft_mix::render_bus(session, bus, Range::new(at, at + 1), 16)[0][0]
+            };
+            for (at, db) in [(cut_at, -6.0), (boost_at, 6.0)] {
+                let dry = audible_at(&session, at);
+                let ridden = audible_at(app.engine.session(), at);
+                let ratio = ridden / dry;
+                assert!(dry > 0.0 && (ratio - soundcraft_dsp::db_to_gain(db)).abs() < 1e-5, "sample {at}: {dry} dry, {ridden} ridden");
+            }
+            app.run("track.coalesce_trim", json!({"track": track})).unwrap();
+            let merged = app.engine.session();
+            assert!(send_trim_lane(merged.track(track).unwrap(), 0).is_none());
+            for (before, after) in output.iter().flatten().zip(render(merged).iter().flatten()) {
+                assert!((before - after).abs() < 1e-6);
+            }
+        } else {
+            assert_eq!(output, original_send);
+        }
+    }
+    assert_eq!(main_curves[0], main_curves[1]);
+}
+
+#[test]
+fn releasing_one_latch_matches_its_saved_curves_while_the_other_keeps_writing() {
+    use soundcraft_model::{AutoParam, AutomationMode, ChannelFormat, Route, SendSlot};
+    let mut engine = soundcraft_engine::demo::demo_engine();
+    let first = engine.session().track_by_name("Kick").unwrap().id;
+    let second = engine.session().track_by_name("Snare").unwrap().id;
+    let session = engine.session_mut();
+    let bus = session.add_bus("Latch test", ChannelFormat::Stereo);
+    let track = session.track_mut(first).unwrap();
+    track.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
+    for param in [AutoParam::Volume, AutoParam::SendLevel(0)] {
+        let lane = track.lane_mut(&param);
+        lane.set_point(0, -24.0);
+        lane.set_point(48_000, -12.0);
+        lane.set_point(96_000, -18.0);
+    }
+    let original_volume = track.lane(&AutoParam::Volume).unwrap().clone();
+    let original_send = track.lane(&AutoParam::SendLevel(0)).unwrap().clone();
+    let mut app = SoundApp::new(engine, None, crate::Services::default());
+    app.run("ui.set", json!({"automation_match_ms": 20, "thin_automation_after_pass": false})).unwrap();
+    app.run("mix.automation_mode", json!({"tracks": [first, second], "mode": "latch"})).unwrap();
+    app.run("edit.select", json!({"tracks": [first], "start": 0, "end": 0})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    app.pointer_down = true;
+    app.move_track_fader(first, -5.0, true);
+    app.write_automation();
+
+    app.handle_transport(0.03);
+    app.move_send_fader(first, 0, -8.0, true);
+    app.write_automation();
+    app.handle_transport(0.03);
+    app.move_track_fader(second, -3.0, true);
+    app.write_automation();
+    app.pointer_down = false;
+
+    app.handle_transport(0.03);
+    let release = app.run("automation.release_latched", json!({})).unwrap();
+    assert_eq!(release["tracks"], json!([first]));
+    assert_eq!(release["controls"], 2);
+    let at = release["at"].as_i64().unwrap();
+    let end = release["matched_at"].as_i64().unwrap();
+    let track = app.engine.session().track(first).unwrap();
+    let volume = track.lane(&AutoParam::Volume).unwrap().clone();
+    let send = track.lane(&AutoParam::SendLevel(0)).unwrap().clone();
+    for (lane, original, current) in [(&volume, &original_volume, -5.0), (&send, &original_send, -8.0)] {
+        let target = original.value_at(end, 0.0);
+        assert_eq!(lane.value_at(at, 0.0), current);
+        assert!((lane.value_at((at + end) / 2, 0.0) - (current + target) / 2.0).abs() < 0.02);
+        assert_eq!(lane.value_at(end, 0.0), target);
+        assert_eq!(lane.value_at(48_000, 0.0), original.value_at(48_000, 0.0));
+    }
+
+    app.handle_transport(0.03);
+    app.write_automation();
+    assert!(app.is_playing());
+    assert!(app.position() > end);
+    let session = app.engine.session();
+    let track = session.track(first).unwrap();
+    assert_eq!(track.mixer.automation_mode, AutomationMode::Latch);
+    assert_eq!(track.lane(&AutoParam::Volume), Some(&volume));
+    assert_eq!(track.lane(&AutoParam::SendLevel(0)), Some(&send));
+    assert!((app.displayed_volume(track) - original_volume.value_at(app.position(), 0.0)).abs() < 1e-5);
+    let other = session.track(second).unwrap().lane(&AutoParam::Volume).unwrap();
+    assert_eq!(other.points.last().unwrap().at, app.position());
+    assert_eq!(other.value_at(app.position(), 0.0), -3.0);
+}
+
+#[test]
+fn pan_lane_read_and_write_suspend_independently_of_volume() {
+    use soundcraft_model::AutoParam;
+    use soundcraft_time::Range;
+
+    let (mut session, track, _) = touch_mute_playback_fixture(&[]);
+    let target = session.track_mut(track).unwrap();
+    target.lane_mut(&AutoParam::Volume).set_point(0, -6.0);
+    target.lane_mut(&AutoParam::Pan(0)).set_point(0, -1.0);
+    let original_volume = target.lane(&AutoParam::Volume).unwrap().clone();
+    let original_pan = target.lane(&AutoParam::Pan(0)).unwrap().clone();
+    let output = |session: &soundcraft_model::Session| soundcraft_mix::render_range(session, Range::new(0, 128), 64);
+    let original = output(&session);
+    assert!(original[0][0] > 0.0 && original[1][0].abs() < 1e-6);
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("automation.lane_state", json!({"track": track, "param": "pan", "read": false, "write": false})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    app.set_pan_merged(track, 0, 1.0, "pan-test");
+    let suspended = output(app.engine.session());
+    assert!(suspended[0][0].abs() < 1e-6);
+    assert!((suspended[1][0] - original[0][0]).abs() < 1e-6, "volume automation still applies");
+    assert_eq!(app.engine.session().track(track).unwrap().lane(&AutoParam::Pan(0)), Some(&original_pan));
+
+    let state = app.run("automation.lane_state", json!({"track": track, "param": "pan", "read": true})).unwrap();
+    assert!(state["tracks"][0]["read"] == true && state["tracks"][0]["write"] == false);
+    assert_eq!(output(app.engine.session()), original);
+
+    app.run("automation.lane_state", json!({"track": track, "param": "pan", "read": false, "write": true})).unwrap();
+    app.handle_transport(0.02);
+    app.set_pan_merged(track, 0, 0.0, "pan-test");
+    let position = app.position();
+    let session = app.engine.session();
+    let target = session.track(track).unwrap();
+    let level = target.lane(&AutoParam::Pan(0)).unwrap();
+    assert!(level.points.iter().any(|point| point.at == position && point.value.abs() < f32::EPSILON));
+    assert_eq!(target.lane(&AutoParam::Volume), Some(&original_volume));
+    let center = output(session);
+    assert!((center[0][0] - center[1][0]).abs() < 1e-6, "the static panner still plays with reading suspended");
+
+    app.run("automation.lane_state", json!({"track": track, "param": "pan", "read": true})).unwrap();
+    let restored = output(app.engine.session());
+    assert!(restored[0][0] > restored[1][0], "the stored pan curve resumes on restoration");
+    assert!(app.is_playing());
+}
+
+#[test]
+fn a_vca_member_ride_holds_effective_pcm_while_the_other_member_follows_the_master() {
+    use soundcraft_model::{AutoParam, ChannelFormat, Clip, Route, SourceAudio, SourceId, TrackKind};
+    use soundcraft_time::Range;
+    use std::sync::Arc;
+
+    let frames = 12_000;
+    let mut session = soundcraft_model::Session::default();
+    let source = SourceId(70);
+    session.pool.insert(
+        source,
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.25; frames]] })),
+    );
+    let vca = session.add_track(TrackKind::Vca, ChannelFormat::Mono, Some("Controller"));
+    let held = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Ridden"));
+    let untouched = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Untouched"));
+    let held_bus = session.add_bus("Ridden meter", ChannelFormat::Mono);
+    let untouched_bus = session.add_bus("Untouched meter", ChannelFormat::Mono);
+    for (id, bus) in [(held, held_bus), (untouched, untouched_bus)] {
+        let clip = Clip::audio(session.new_clip_id(), "Tone", source, 0, 0, frames as i64);
+        let member = session.track_mut(id).unwrap();
+        member.playlist_mut().unwrap().clips.push(clip);
+        member.mixer.vca = Some(vca.0);
+        member.mixer.output = Route::Bus(bus);
+    }
+    let master = session.track_mut(vca).unwrap().lane_mut(&AutoParam::Volume);
+    for (at, db) in [(0, -6.0), (4_700, -4.0), (8_000, 0.0)] {
+        master.set_point(at, db);
+    }
+    let original = master.clone();
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run("automation.vca_compensate", json!({"track": held, "value": true})).unwrap();
+    app.run("mix.automation_mode", json!({"track": held, "mode": "latch"})).unwrap();
+    app.run("edit.select", json!({"tracks": [held], "start": 0, "end": 0})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    app.pointer_down = true;
+    app.move_track_fader(held, -9.0, true);
+    app.write_automation();
+
+    let audible = |session: &soundcraft_model::Session, bus| soundcraft_mix::render_bus(session, bus, Range::new(0, 9_000), 127);
+    let monitor = audible(&app.playback_session(), held_bus);
+    assert!(monitor[0][0] > 0.0);
+    assert!((monitor[0][8_000] - monitor[0][0]).abs() < 1e-6);
+
+    app.pointer_down = false;
+    for _ in 0..8 {
+        app.handle_transport(0.025);
+        app.write_automation();
+    }
+    app.run("transport.stop", json!({})).unwrap();
+    app.handle_transport(0.0);
+
+    let session = app.engine.session();
+    let member = session.track(held).unwrap();
+    let fitted = member.lane(&AutoParam::Volume).unwrap();
+    assert_eq!(member.mixer.volume_db, 0.0, "the effective target belongs to the recorded curve");
+    assert!(fitted.value_at(0, 0.0) > fitted.value_at(8_000, 0.0));
+    assert!(fitted.points.iter().any(|point| point.at == 4_700), "the member follows the controller's bend between writer ticks");
+    assert!(session.track(untouched).unwrap().lane(&AutoParam::Volume).is_none());
+    assert_eq!(session.track(vca).unwrap().lane(&AutoParam::Volume), Some(&original));
+    let held = audible(session, held_bus);
+    let untouched = audible(session, untouched_bus);
+    assert!(held[0][0] > 0.0 && untouched[0][0] > 0.0);
+    assert!(held[0].iter().all(|&sample| (sample - held[0][0]).abs() < 1e-5));
+    assert!(untouched[0][8_000] > untouched[0][0] * 1.9);
 }

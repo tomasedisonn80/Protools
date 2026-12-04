@@ -60,11 +60,14 @@ pub(super) struct Reader<'a> {
 }
 
 impl<'a> Reader<'a> {
-    pub(super) fn for_send(t: &'a Track, param: fn(u8) -> AutoParam, slot: usize, pos: Samples) -> Option<Self> {
+    pub(super) fn for_send(t: &'a Track, param: fn(u8) -> AutoParam, slot: usize, pos: Samples, edit: &soundcraft_model::EditState) -> Option<Self> {
         if !t.mixer.automation_mode.reads() {
             return None;
         }
         let param = param(u8::try_from(slot).ok()?);
+        if !soundcraft_model::automation_lane_enabled(edit, soundcraft_model::AutomationLaneAccess::Read, t.id, &param) {
+            return None;
+        }
         let lane = t.lane(&param)?;
         let points = &lane.points;
         if points.is_empty() || points.iter().any(|p| !p.value.is_finite()) || points.windows(2).any(|p| p[0].at > p[1].at) {
@@ -210,7 +213,7 @@ mod tests {
     #[test]
     fn wide_interpolation_does_not_overflow() {
         let t = track(&[(i64::MIN, -1.0), (i64::MAX, 1.0)], false);
-        let mut r = Reader::for_send(&t, AutoParam::SendPan, 0, i64::MIN).unwrap();
+        let mut r = Reader::for_send(&t, AutoParam::SendPan, 0, i64::MIN, &soundcraft_model::EditState::default()).unwrap();
         assert_eq!(r.value(i64::MIN), -1.0);
         assert!(r.value(0).abs() < 1e-7);
         assert_eq!(r.value(i64::MAX), 1.0);
@@ -219,27 +222,27 @@ mod tests {
     #[test]
     fn endpoints_duplicates_and_finite_extremes_are_deterministic() {
         let t = track(&[(3, -f32::MAX), (3, 0.25), (7, f32::MAX)], false);
-        let mut r = Reader::for_send(&t, AutoParam::SendPan, 0, 0).unwrap();
+        let mut r = Reader::for_send(&t, AutoParam::SendPan, 0, 0, &soundcraft_model::EditState::default()).unwrap();
         assert_eq!(r.value(0), -1.0);
         assert_eq!(r.value(3), 0.25);
         assert_eq!(r.value(5), 0.625);
         assert_eq!(r.value(9), 1.0);
         let t = track(&[(i64::MIN, -f32::MAX), (i64::MAX, f32::MAX)], true);
-        let mut r = Reader::for_send(&t, AutoParam::SendMute, 0, i64::MIN).unwrap();
+        let mut r = Reader::for_send(&t, AutoParam::SendMute, 0, i64::MIN, &soundcraft_model::EditState::default()).unwrap();
         assert_eq!(r.value(0), 0.0);
         assert_eq!(r.value(i64::MAX), 1.0);
     }
     #[test]
     fn short_buffers_and_saturating_positions_do_not_panic() {
         let t = track(&[(i64::MIN, 0.0), (i64::MAX, 1.0)], true);
-        let r = Reader::for_send(&t, AutoParam::SendMute, 0, i64::MAX - 1).unwrap();
+        let r = Reader::for_send(&t, AutoParam::SendMute, 0, i64::MAX - 1, &soundcraft_model::EditState::default()).unwrap();
         let mut dst = vec![vec![0.0; 1]];
         let mut matrix = [[0.0; MAX_CHANNELS]; MAX_CHANNELS];
         matrix[0][0] = 1.0;
         apply_gated(&[vec![0.25; 2]], 4, &mut dst, &matrix, 1.0, i64::MAX - 1, r);
         assert_eq!(dst, vec![vec![0.25]]);
         let t = track(&[(i64::MIN, -1.0), (i64::MAX, 1.0)], false);
-        let r = Reader::for_send(&t, AutoParam::SendPan, 0, i64::MAX - 1).unwrap();
+        let r = Reader::for_send(&t, AutoParam::SendPan, 0, i64::MAX - 1, &soundcraft_model::EditState::default()).unwrap();
         apply_mono_stereo(&[vec![0.25; 2]], 4, &mut [], 1.0, PanLaw::Minus3, i64::MAX - 1, r, None);
     }
 
@@ -257,7 +260,7 @@ mod tests {
     fn delayed_reader_seed_and_gate_advancement_use_the_same_clock() {
         let t = track(&[(0, 0.0), (30, 1.0), (40, 0.0)], true);
         let clock = Clock::new(45, 25);
-        let reader = Reader::for_send(&t, AutoParam::SendMute, 0, clock.at(0)).unwrap();
+        let reader = Reader::for_send(&t, AutoParam::SendMute, 0, clock.at(0), &soundcraft_model::EditState::default()).unwrap();
         let mut matrix = [[0.0; MAX_CHANNELS]; MAX_CHANNELS];
         matrix[0][0] = 1.0;
         let mut destination = vec![vec![0.0; 25]];

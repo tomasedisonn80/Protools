@@ -5,20 +5,53 @@
 //! the control channel still run synchronously.
 
 use crate::SoundApp;
-use serde_json::Value;
+use serde_json::{Value, json};
+use soundcraft_engine::file_access::{self, AutomationRoots};
 use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct ImportLaunch {
+    pub document: u64,
+    pub roots: Option<Arc<AutomationRoots>>,
+}
+
+/// Work deferred to a different frame or thread keeps the authority at launch.
+pub(crate) fn with_launch_access<T>(roots: Option<&Arc<AutomationRoots>>, run: impl FnOnce() -> T) -> T {
+    match roots {
+        Some(roots) => file_access::confine(Some(roots), run),
+        None => file_access::unconfined(run),
+    }
+}
+
+struct Request {
+    params: Value,
+    launch: Option<ImportLaunch>,
+    bounced: bool,
+}
+
+impl Request {
+    fn belongs_to(&self, app: &SoundApp) -> bool {
+        self.launch.as_ref().is_none_or(|launch| launch.document == app.doc_epoch)
+    }
+}
+
+fn failure(bounced: bool, error: String) -> String {
+    if bounced { crate::localized_format!("Bounce saved, but audio import failed: {error}", error = error) } else { error }
+}
 
 /// Imports waiting and the one decoding now. One file decodes at a time: each can take gigabytes.
 #[derive(Default)]
 pub struct Imports {
-    queue: VecDeque<Value>,
+    queue: VecDeque<Request>,
     #[cfg(not(target_arch = "wasm32"))]
     running: Option<Running>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 struct Running {
-    params: Value,
+    request: Request,
     name: String,
     /// The session rate the audio is decoded for.
     rate: u32,
@@ -47,7 +80,13 @@ impl Imports {
 
 /// Imports the audio file `params["path"]` names (the `file.import_audio` params) in the
 /// background; several `paths` queue one import each. Anything else (no path, the browser) runs the command now.
-pub fn start(app: &mut SoundApp, params: Value) {
+pub fn start(app: &mut SoundApp, mut params: Value) {
+    if app.ui.convert_imported_wav_to_bwf
+        && params.get("preserve_native").and_then(Value::as_bool) != Some(true)
+        && let Some(fields) = params.as_object_mut()
+    {
+        fields.entry("convert_to_bwf").or_insert(json!(true));
+    }
     // Several picked files: one queue entry each, so they decode one at a time and the app stays responsive.
     if !cfg!(target_arch = "wasm32")
         && params.get("path").is_none()
@@ -66,15 +105,57 @@ pub fn start(app: &mut SoundApp, params: Value) {
             })
             .collect();
         if !singles.is_empty() {
-            app.imports.queue.extend(singles);
+            for params in singles {
+                if let Some(request) = import_request(app, params) {
+                    app.imports.queue.push_back(request);
+                }
+            }
             return;
         }
     }
-    if cfg!(target_arch = "wasm32") || params.get("path").and_then(Value::as_str).is_none() {
-        run_now(app, params);
+    let Some(request) = import_request(app, params) else { return };
+    if cfg!(target_arch = "wasm32") || request.params.get("path").and_then(Value::as_str).is_none() {
+        run_now(app, request);
+    } else {
+        app.imports.queue.push_back(request);
+    }
+}
+
+fn import_request(app: &mut SoundApp, mut params: Value) -> Option<Request> {
+    let roots = &app.ui.workspace_transfer_only_roots;
+    let within_transfer_root = |path: &Path| {
+        if roots.is_empty() {
+            return false;
+        }
+        let canonical = std::fs::canonicalize(path).ok();
+        roots.iter().any(|root| path.starts_with(root) || canonical.as_ref().is_some_and(|path| path.starts_with(root)))
+    };
+    let marked = params.get("path").and_then(Value::as_str).map(Path::new).is_some_and(within_transfer_root);
+    let transfer = marked || params.get("transfer_only").and_then(Value::as_bool) == Some(true);
+    if transfer && app.engine.path.as_deref().map(Path::new).is_some_and(within_transfer_root) {
+        app.ui.status = crate::localization::text("Choose playback storage outside the transfer-only folder.").into();
+        return None;
+    }
+    if marked {
+        params["transfer_only"] = json!(true);
+    }
+    let launch = transfer.then(|| ImportLaunch { document: app.doc_epoch, roots: file_access::current() });
+    Some(Request { params, launch, bounced: false })
+}
+
+pub(crate) fn start_bounced(app: &mut SoundApp, path: &Path, start: i64, bounce: ImportLaunch) {
+    if bounce.document != app.doc_epoch || cfg!(target_arch = "wasm32") {
         return;
     }
-    app.imports.queue.push_back(params);
+    let path = match crate::dialogs::unicode(path) {
+        Ok(path) => path,
+        Err(e) => {
+            app.ui.status = failure(true, e.to_string());
+            return;
+        }
+    };
+    let params = json!({"path": path, "at": start.max(0), "source_offset": start.saturating_neg().max(0), "align_end": false});
+    app.imports.queue.push_back(Request { params, launch: Some(bounce), bounced: true });
 }
 
 /// Starts the next import, and places a finished one. Called every frame from `logic`.
@@ -82,39 +163,64 @@ pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         finish(app);
-        if app.imports.running.is_none()
-            && let Some(params) = app.imports.queue.pop_front()
+        while app.imports.running.is_none()
+            && let Some(request) = app.imports.queue.pop_front()
         {
-            spawn(app, params, ctx);
+            if request.belongs_to(app) {
+                spawn(app, request, ctx);
+                break;
+            }
         }
     }
     #[cfg(target_arch = "wasm32")]
     {
         let _ = ctx;
-        while let Some(params) = app.imports.queue.pop_front() {
-            run_now(app, params);
+        while let Some(request) = app.imports.queue.pop_front() {
+            run_now(app, request);
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn spawn(app: &mut SoundApp, params: Value, ctx: &egui::Context) {
-    let path = params.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
+fn spawn(app: &mut SoundApp, request: Request, ctx: &egui::Context) {
+    let path = request.params.get("path").and_then(Value::as_str).unwrap_or_default().to_string();
     let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     let rate = app.engine.session().sample_rate.hz();
+    let depth = (request.params.get("convert_bit_depth").and_then(Value::as_bool) == Some(true)).then_some(app.engine.session().bit_depth);
+    let reinterpret = request.params.get("reinterpret_sample_rate").and_then(Value::as_bool) == Some(true);
+    let dither = request.params.get("dither").and_then(Value::as_bool).unwrap_or(true);
+    let preserve_native = request.params.get("preserve_native").and_then(Value::as_bool).unwrap_or(false);
+    let quality =
+        request.params.get("resample_quality").and_then(Value::as_str).and_then(soundcraft_engine::io::ResampleQuality::parse).unwrap_or_default();
+    let launch = request.launch.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     let work = move || {
-        let r = soundcraft_engine::io::decode_import(&path, rate).map_err(|e| e.to_string());
+        let decode = || {
+            let mut decoded = if reinterpret && !preserve_native {
+                soundcraft_engine::io::decode_import_reinterpreted(&path, rate, quality)
+            } else {
+                soundcraft_engine::io::decode_import_with_quality(&path, rate, preserve_native, quality)
+            }
+            .map_err(|e| e.to_string())?;
+            if let Some(depth) = depth {
+                decoded.convert_depth(depth, dither);
+            }
+            Ok(decoded)
+        };
+        let r = match launch {
+            Some(launch) => with_launch_access(launch.roots.as_ref(), decode),
+            None => decode(),
+        };
         let _ = tx.send(r);
         ctx.request_repaint();
     };
     match std::thread::Builder::new().name("audio-import".into()).spawn(work) {
         // No status line here: it may hold the previous file's failure, and the progress note names this file.
-        Ok(_) => app.imports.running = Some(Running { params, name, rate, rx }),
+        Ok(_) => app.imports.running = Some(Running { request, name, rate, rx }),
         // No thread to spare: import the old way rather than not at all.
         Err(_) => {
-            run_now(app, params);
+            run_now(app, request);
         }
     }
 }
@@ -127,30 +233,47 @@ fn finish(app: &mut SoundApp) {
         Err(std::sync::mpsc::TryRecvError::Empty) => return,
         Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(format!("{}: the import stopped", r.name)),
     };
-    let Some(Running { params, name, rate, .. }) = app.imports.running.take() else { return };
+    let Some(Running { request, name, rate, .. }) = app.imports.running.take() else { return };
+    if !request.belongs_to(app) {
+        return;
+    }
     // The session changed rate meanwhile (another session was opened): decode again for it.
     if rate != app.engine.session().sample_rate.hz() {
-        app.imports.queue.push_front(params);
+        app.imports.queue.push_front(request);
         return;
     }
     match done {
         Ok(decoded) => {
+            let bounced = request.bounced;
             app.engine.offer_import(decoded);
-            if run_now(app, params) {
-                app.ui.status = crate::localized_format!("Imported {name}", name = name);
+            if run_now(app, request) {
+                app.ui.status = if bounced {
+                    crate::localized_format!("Bounced and imported {name}", name = name)
+                } else {
+                    crate::localized_format!("Imported {name}", name = name)
+                };
             }
             app.engine.drop_offered_imports();
         }
-        Err(e) => app.ui.status = e,
+        Err(e) => app.ui.status = failure(request.bounced, e),
     }
 }
 
 /// Runs `file.import_audio` on this thread; the status line shows a failure. True on success.
-fn run_now(app: &mut SoundApp, params: Value) -> bool {
-    match app.run("file.import_audio", params) {
+fn run_now(app: &mut SoundApp, request: Request) -> bool {
+    if !request.belongs_to(app) {
+        return false;
+    }
+    let bounced = request.bounced;
+    let apply = || app.run("file.import_audio", request.params);
+    let result = match request.launch {
+        Some(launch) => with_launch_access(launch.roots.as_ref(), apply),
+        None => apply(),
+    };
+    match result {
         Ok(_) => true,
         Err(e) => {
-            app.ui.status = e;
+            app.ui.status = failure(bounced, e);
             false
         }
     }

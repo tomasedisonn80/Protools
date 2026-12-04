@@ -14,6 +14,7 @@ default = []
 threads = ["craft-video/threads"]
 
 [dependencies]
+craft-audio = { workspace = true, features = ["aac-encode"] }
 craft-media.workspace = true
 craft-video.workspace = true
 thiserror.workspace = true

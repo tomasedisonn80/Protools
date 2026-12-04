@@ -16,6 +16,8 @@ macro_rules! toggle {
     };
 }
 
+pub(crate) const ALIGN_AUDIO_IMPORT_TAIL: &str = "options.align_audio_import_tail";
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         toggle!("options.loop_record", "Loop Record", ["Options"], Some("Alt+L"), loop_record),
@@ -23,9 +25,31 @@ pub fn specs() -> Vec<CommandSpec> {
         toggle!("options.pre_post_roll", "Pre/Post-Roll", ["Options"], Some("Cmd+K"), pre_post_roll),
         toggle!("options.loop_playback", "Loop Playback", ["Options"], Some("Cmd+Shift+L"), loop_playback),
         toggle!("options.link_timeline_edit", "Link Timeline and Edit Selection", ["Options"], Some("Shift+/"), link_timeline_edit),
-        toggle!("options.link_track_edit", "Link Track and Edit Selection", ["Options"], None, link_track_edit),
+        cmd!(noundo "options.link_track_edit", "Link Track and Edit Selection", ["Options"], None, "{value?: bool}", always, |e, p| {
+            let old = e.session().edit.link_track_edit;
+            let value = bool_or(p, "value", !old);
+            if value != old {
+                let edit = &mut e.session_mut().edit;
+                edit.link_track_edit = value;
+                if value {
+                    soundcraft_model::header_selection::clear(edit);
+                } else {
+                    let captured = edit.selected_tracks.clone();
+                    soundcraft_model::header_selection::set(edit, &captured);
+                }
+            }
+            Ok(json!({"value":value}))
+        }),
         toggle!("options.insertion_follows_playback", "Insertion Follows Playback", ["Options"], None, insertion_follows_playback),
         toggle!("options.tab_to_transient", "Tab to Transient", ["Options"], Some("Cmd+Alt+Tab"), tab_to_transient),
+        cmd!(noundo "options.align_audio_import_tail", "Align Imported Audio Tail to Edit Cursor", ["Options"], None, "{value?: bool}", always, |e, p| {
+            let old = e.session().edit.flag(ALIGN_AUDIO_IMPORT_TAIL);
+            let value = bool_or(p, "value", !old);
+            if value != old {
+                e.session_mut().edit.set_flag(ALIGN_AUDIO_IMPORT_TAIL, value);
+            }
+            Ok(json!({"value": value}))
+        }),
         toggle!("options.mirrored_midi", "Mirrored MIDI Editing", ["Options"], None, mirrored_midi),
         toggle!("options.automation_follows_edit", "Automation Follows Edit", ["Options"], None, automation_follows_edit),
         toggle!("options.markers_follow_edit", "Markers Follow Edit", ["Options"], None, markers_follow_edit),
@@ -33,6 +57,19 @@ pub fn specs() -> Vec<CommandSpec> {
         toggle!("options.click", "Click", ["Options"], None, click),
         toggle!("options.countoff", "Count Off", [], None, countoff),
         toggle!("options.midi_merge", "MIDI Merge", [], None, midi_merge),
+        cmd!(noundo "options.midi_merge_release", "MIDI Merge Release Mode", [], None,
+        "{mode?: latch|until_next_event}", always, |e, p| {
+            use crate::io::MidiMergeRelease;
+            let mut mode = MidiMergeRelease::of(&e.session().edit);
+            if let Some(request) = p.get("mode") {
+                mode = MidiMergeRelease::ALL.into_iter().find(|mode| request.as_str() == Some(mode.id()))
+                    .ok_or_else(|| bad("options.midi_merge_release", "choose latch or until_next_event"))?;
+                if mode != MidiMergeRelease::of(&e.session().edit) {
+                    mode.store(&mut e.session_mut().edit);
+                }
+            }
+            Ok(json!({"mode": mode.id()}))
+        }),
         toggle!("options.pre_fader_metering", "Pre-Fader Metering", ["Options"], None, pre_fader_metering),
         toggle!("options.delay_compensation", "Delay Compensation", ["Options"], None, delay_compensation),
         cmd!(noundo "options.destructive_record", "Destructive Record", ["Options"], None, "{value?: bool}", always, |e, p| record_mode(e, p, "destructive")),
@@ -74,7 +111,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session",
             ["Setup"],
             Some("Cmd+2"),
-            "{frame_rate?: '29.97 Drop'…, bit_depth?: 16|24|32f, timecode_start?: position, name?}",
+            "{frame_rate?: '29.97 Drop'…, feet_frames_rate?: 24|23.976|null, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: bool, stereo_pan_depth_db?: 0|-3|-4.5|-6, timecode_start?: position, name?}",
             always,
             session_setup
         ),
@@ -82,9 +119,41 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "setup.reset_edit_state", "Reset Edit Settings", [], None, "{}", always, |e, _| {
             let s = e.session_mut();
             let keep = (s.edit.selection, s.edit.selected_tracks.clone());
+            let recording_format = soundcraft_model::recording::RecordingFormat::of(s);
+            let split = soundcraft_model::recording::split_mono(s);
+            let mut linked = crate::io::split_source::saved_flags(s);
+            linked.extend(crate::io::native_source::saved_flags(s));
+            linked.extend(s.edit.flags.iter().filter(|key| {
+                key.starts_with(soundcraft_model::AUTOMATION_WRITE_SAFE_PREFIX)
+                    || key.starts_with(soundcraft_model::AUTOMATION_LANE_PREFIX)
+                    || key.starts_with(soundcraft_model::clip_gain::BYPASS_PREFIX)
+                    || key.starts_with(soundcraft_model::INACTIVE_INPUT_PREFIX)
+                    || key.starts_with(soundcraft_model::SURROUND_LFE_ONLY_PREFIX)
+            }).cloned());
+            let source_timestamps: Vec<_> = s.edit.values.iter().filter(|(key, _)| key.starts_with(soundcraft_model::source_timestamp::USER_TIMESTAMP_PREFIX)).map(|(key, value)| (key.clone(), *value)).collect();
+            let pan_depth = soundcraft_model::stereo_pan_depth(&s.edit);
+            let console = soundcraft_model::console::ConsoleColoration::of(&s.edit);
+            let console_post_tracks: Vec<_> = soundcraft_model::console::post_insert_tracks(&s.edit).collect();
+            let console_bypassed_tracks: Vec<_> = soundcraft_model::console::bypassed_tracks(&s.edit).collect();
+            let insert_keys: Vec<_> = s.edit.flags.iter().filter(|key| soundcraft_model::sidechain::is_key_setting(key)).cloned().collect();
             s.edit = EditState::default();
             s.edit.selection = keep.0;
             s.edit.selected_tracks = keep.1;
+            recording_format.store(s);
+            console.store(&mut s.edit);
+            for track in console_post_tracks {
+                soundcraft_model::console::ConsolePlacement::Post.store(&mut s.edit, track);
+            }
+            s.edit.flags.extend(insert_keys);
+            for track in console_bypassed_tracks {
+                soundcraft_model::console::set_track_bypass(&mut s.edit, track, true);
+            }
+            soundcraft_model::recording::set_split_mono(s, split);
+            s.edit.flags.extend(linked);
+            s.edit.values.extend(source_timestamps);
+            if let Some(depth) = pan_depth {
+                s.edit.values.insert(soundcraft_model::STEREO_PAN_DEPTH.into(), depth);
+            }
             Ok(json!({}))
         }),
     ]
@@ -98,12 +167,28 @@ fn record_mode(e: &mut Engine, p: &Value, mode: &str) -> Result<Value> {
 }
 
 fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::recording::RecordingFormat;
     let fr = match str_param(p, "frame_rate") {
         Some(f) => {
             Some(FrameRate::ALL.into_iter().find(|r| r.label().eq_ignore_ascii_case(f)).ok_or_else(|| bad("setup.session", "unknown frame rate"))?)
         }
         None => None,
     };
+    use soundcraft_model::{FeetFramesRate, SessionPosition};
+    let film = p
+        .get("feet_frames_rate")
+        .map(|value| {
+            if value.is_null() {
+                return Ok(None);
+            }
+            let rate = match (value.as_str(), value.as_f64()) {
+                (Some("24"), _) | (_, Some(24.0)) => Some(FeetFramesRate::Fps24),
+                (Some("23.976"), _) | (_, Some(23.976)) => Some(FeetFramesRate::Fps23_976),
+                _ => None,
+            };
+            rate.map(Some).ok_or_else(|| bad("setup.session", "Feet+Frames rate must be 24, 23.976 or null"))
+        })
+        .transpose()?;
     let bd = match p.get("bit_depth").map(|v| v.to_string().trim_matches('"').to_ascii_lowercase()) {
         Some(b) if b == "16" => Some(BitDepthSetting::Int16),
         Some(b) if b == "24" => Some(BitDepthSetting::Int24),
@@ -112,12 +197,38 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         None => None,
     };
     let tc = position_param(e, "setup.session", p, "timecode_start")?;
+    let split = p.get("split_mono").map(|value| value.as_bool().ok_or_else(|| bad("setup.session", "`split_mono` must be a boolean"))).transpose()?;
+    let recording_format = p
+        .get("recording_format")
+        .map(|format| format.as_str().and_then(RecordingFormat::parse).ok_or_else(|| bad("setup.session", "`recording_format` must be WAV or AIFF")))
+        .transpose()?;
+    let pan_depth = p
+        .get("stereo_pan_depth_db")
+        .map(|value| {
+            value
+                .as_f64()
+                .filter(|depth| soundcraft_model::STEREO_PAN_DEPTHS.contains(depth))
+                .ok_or_else(|| bad("setup.session", "stereo_pan_depth_db must be 0, -3, -4.5 or -6"))
+        })
+        .transpose()?;
     let s = e.session_mut();
+    if let Some(depth) = pan_depth {
+        s.edit.values.insert(soundcraft_model::STEREO_PAN_DEPTH.into(), depth);
+    }
     if let Some(f) = fr {
         s.frame_rate = f;
     }
+    if let Some(film) = film {
+        s.set_feet_frames_rate(film);
+    }
     if let Some(b) = bd {
         s.bit_depth = b;
+    }
+    if let Some(format) = recording_format {
+        format.store(s);
+    }
+    if let Some(split) = split {
+        soundcraft_model::recording::set_split_mono(s, split);
     }
     if let Some(t) = tc {
         s.timecode_start = t;
@@ -125,5 +236,7 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(n) = p.get("name").and_then(Value::as_str) {
         s.name = n.to_string();
     }
-    Ok(json!({"frame_rate": s.frame_rate.label(), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz()}))
+    Ok(
+        json!({"frame_rate": s.frame_rate.label(), "feet_frames_rate": s.feet_frames_rate_override().map(FeetFramesRate::id), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label(), "split_mono": soundcraft_model::recording::split_mono(s), "stereo_pan_depth_db": soundcraft_model::stereo_pan_depth(&s.edit).unwrap_or(-3.0)}),
+    )
 }

@@ -71,15 +71,23 @@ pub struct Planes<'a> {
 /// Planar 8-bit Y'CbCr with chroma subsampled by `cx` horizontally and `cy` vertically
 /// (1 or 2 each) → packed RGBA. Missing samples (short planes) read as black / neutral.
 pub fn planar_to_rgba(p: &Planes<'_>, m: &Matrix) -> Vec<u8> {
+    planar_to_rgba_at_step(p, m, 1)
+}
+
+/// Convert selected source pixels directly, avoiding a full-size intermediate RGBA frame.
+pub(crate) fn planar_to_rgba_at_step(p: &Planes<'_>, m: &Matrix, step: usize) -> Vec<u8> {
     let Planes { width, height, y, y_stride, u, v, uv_stride, cx, cy } = *p;
     let (cx, cy) = (cx.max(1), cy.max(1));
-    let mut out = vec![0u8; width.saturating_mul(height).saturating_mul(4)];
-    for (row, line) in out.chunks_exact_mut(width.max(1) * 4).enumerate().take(height) {
+    let (out_width, out_height) = (width.div_ceil(step), height.div_ceil(step));
+    let mut out = vec![0u8; out_width.saturating_mul(out_height).saturating_mul(4)];
+    for (row, line) in out.chunks_exact_mut(out_width.max(1) * 4).enumerate().take(out_height) {
+        let row = row * step;
         let yl = y.get(row * y_stride..).unwrap_or(&[]);
         let crow = (row / cy) * uv_stride;
         let ul = u.get(crow..).unwrap_or(&[]);
         let vl = v.get(crow..).unwrap_or(&[]);
         for (col, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let col = col * step;
             let yy = yl.get(col).copied().unwrap_or(16);
             let cb = ul.get(col / cx).copied().unwrap_or(128);
             let cr = vl.get(col / cx).copied().unwrap_or(128);
@@ -131,9 +139,66 @@ pub fn scale_rgba(src: &[u8], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec
     out
 }
 
+/// Color encoding for an SDR Video window. Decoded preview RGB is interpreted as sRGB.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ViewingSpace {
+    #[default]
+    #[serde(rename = "srgb")]
+    Srgb,
+    #[serde(rename = "display_p3")]
+    DisplayP3,
+}
+
+impl ViewingSpace {
+    /// Convert the preview's packed sRGB pixels to this viewing space, retaining alpha.
+    pub fn apply(self, rgba: &mut [u8]) {
+        if self == Self::Srgb {
+            return;
+        }
+        use std::sync::OnceLock;
+        const STEPS: usize = 16_384;
+        static LINEAR: OnceLock<[f32; 256]> = OnceLock::new();
+        static ENCODED: OnceLock<[u8; STEPS + 1]> = OnceLock::new();
+        let linear = LINEAR.get_or_init(|| {
+            std::array::from_fn(|i| {
+                let value = i as f32 / 255.0;
+                if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+            })
+        });
+        let encoded = ENCODED.get_or_init(|| {
+            std::array::from_fn(|i| {
+                let value = i as f32 / STEPS as f32;
+                let encoded = if value <= 0.0031308 { 12.92 * value } else { 1.055 * value.powf(1.0 / 2.4) - 0.055 };
+                (encoded * 255.0).round() as u8
+            })
+        });
+        let encode = |value: f32| encoded[(value.clamp(0.0, 1.0) * STEPS as f32).round() as usize];
+        // sRGB D65 and Display P3 D65 primaries and transfer curves from CSS Color 4.
+        // Transform linear values between the two primaries, then use their shared transfer curve.
+        for [red, green, blue, _] in rgba.as_chunks_mut::<4>().0 {
+            let r = linear[usize::from(*red)];
+            let g = linear[usize::from(*green)];
+            let b = linear[usize::from(*blue)];
+            *red = encode(0.822_462 * r + 0.177_538 * g);
+            *green = encode(0.033_194_2 * r + 0.966_805_8 * g);
+            *blue = encode(0.017_082_63 * r + 0.072_397_44 * g + 0.910_519_93 * b);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn display_p3_preview_matches_reference_primaries_and_retains_alpha() {
+        let mut rgba = [255, 0, 0, 128, 0, 255, 0, 64, 0, 0, 255, 255, 127, 127, 127, 82];
+        let original = rgba;
+        ViewingSpace::Srgb.apply(&mut rgba);
+        assert_eq!(rgba, original);
+        ViewingSpace::DisplayP3.apply(&mut rgba);
+        assert_eq!(rgba, [234, 51, 35, 128, 117, 251, 76, 64, 0, 0, 245, 255, 127, 127, 127, 82]);
+    }
 
     #[test]
     fn limited_range_black_white_and_grey() {

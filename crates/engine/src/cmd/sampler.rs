@@ -27,6 +27,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             load
         ),
+        cmd!(
+            "mix.plugin_sample_from_clip",
+            "Load Edited Clip into Plugin",
+            [],
+            None,
+            "{track?, clip}: render the edited audio clip into a compatible CLAP instrument's sample input",
+            has_selection,
+            load_hosted_clip
+        ),
         cmd!("mix.sampler_clear", "Clear Sampler Sample", [], None, "{track?}: the track's Sampler stops playing its sample", has_selection, clear),
     ]
 }
@@ -69,13 +78,7 @@ pub(crate) fn attach(e: &mut Engine, t: TrackId, name: &str, bytes: &[u8], path:
         return Err(bad(id, "only instrument tracks have a sampler"));
     }
     let info = soundcraft_dsp::plugin_info(SAMPLER).ok_or_else(|| bad(id, "the sampler is not available"))?;
-    let ext = Path::new(name).extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
-    let (file, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
-    if buf.frames() == 0 || buf.num_channels() == 0 {
-        return Err(EngineError::Io(format!("{name}: no audio")));
-    }
-    let buf = crate::io::at_rate(buf, e.session().sample_rate.hz(), MAX_SAMPLE_VALUES)
-        .map_err(|r| EngineError::Io(format!("{name}: {}", r.message("too long for a sample (ten minutes of 192 kHz stereo at most)"))))?;
+    let (file, buf) = decode_sample(e, name, bytes)?;
     let channels = buf.num_channels();
     let s = e.session_mut();
     let src = crate::io::add_source(s, name, buf, path, soundcraft_model::FileFormat::of(&file));
@@ -96,6 +99,65 @@ pub(crate) fn attach(e: &mut Engine, t: TrackId, name: &str, bytes: &[u8], path:
         }
     }
     Ok(json!({"track": t, "source": src, "name": stem, "frames": frames, "channels": channels, "sample_rate": rate}))
+}
+
+fn load_hosted_clip(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{ChannelFormat, ClipId, FileFormat};
+    const ID: &str = "mix.plugin_sample_from_clip";
+    let target = instrument_track(e, ID, p)?;
+    let s = e.session();
+    let plugin = s
+        .track(target)
+        .and_then(|track| track.instrument.as_ref())
+        .map(|insert| insert.plugin.as_str())
+        .filter(|plugin| soundcraft_clap_host::supports_sample_input(plugin))
+        .ok_or_else(|| bad(ID, "choose a CLAP instrument with a compatible sample input"))?;
+    let (track, clip) = p
+        .get("clip")
+        .and_then(Value::as_u64)
+        .and_then(|clip| s.find_clip(ClipId(clip)))
+        .filter(|(_, clip)| clip.is_audio())
+        .ok_or_else(|| bad(ID, "choose a timeline audio clip"))?;
+    let source = clip.source().and_then(|id| s.pool.get(id)).ok_or_else(|| bad(ID, "the clip source is missing"))?;
+    let channels = source.buffer.channels.len();
+    let frames = usize::try_from(clip.length).unwrap_or_default();
+    if frames == 0 || channels == 0 || channels > soundcraft_mix::MAX_CHANNELS || frames > MAX_SAMPLE_VALUES / channels.max(1) {
+        return Err(bad(ID, "the edited clip exceeds the channel or sample limit"));
+    }
+    let format = ChannelFormat::for_channels(channels);
+    if format.channels() != channels {
+        return Err(bad(ID, "the clip channel layout has no compatible sample format"));
+    }
+    let rate = s.sample_rate.hz();
+    let mut isolated = s.clone();
+    let track_entry = isolated.track_mut(track).ok_or_else(|| bad(ID, "no source track"))?;
+    track_entry.format = format;
+    let playlist = track_entry.playlist_mut().ok_or_else(|| bad(ID, "no source playlist"))?;
+    playlist.clips = vec![clip.clone()];
+    let channels = soundcraft_mix::render_clips(&isolated, track, clip.range());
+    let sample = soundcraft_dsp::SampleBuffer { sample_rate: rate as f32, channels };
+    if !soundcraft_clap_host::accepts_sample(plugin, &sample) {
+        return Err(bad(ID, "the CLAP instrument rejected this edited sample"));
+    }
+    let name = clip.name.clone();
+    let s = e.session_mut();
+    let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: sample.channels };
+    let source = crate::io::add_source(s, &name, audio, None, FileFormat::Wav);
+    let instrument = s.track_mut(target).and_then(|track| track.instrument.as_mut()).ok_or_else(|| bad(ID, "no instrument"))?;
+    instrument.sample = Some(source);
+    Ok(json!({"track": target, "source": source, "frames": frames}))
+}
+
+/// Decode and rate-convert an instrument sample before any edit.
+pub(super) fn decode_sample(e: &Engine, name: &str, bytes: &[u8]) -> Result<(craft_audio::AudioInfo, craft_audio::AudioBuffer)> {
+    let ext = Path::new(name).extension().and_then(std::ffi::OsStr::to_str).map(str::to_ascii_lowercase);
+    let (file, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
+    if buf.frames() == 0 || buf.num_channels() == 0 {
+        return Err(EngineError::Io(format!("{name}: no audio")));
+    }
+    let buf = crate::io::at_rate(buf, e.session().sample_rate.hz(), MAX_SAMPLE_VALUES)
+        .map_err(|r| EngineError::Io(format!("{name}: {}", r.message("too long for a sample (ten minutes of 192 kHz stereo at most)"))))?;
+    Ok((file, buf))
 }
 
 fn clear(e: &mut Engine, p: &Value) -> Result<Value> {

@@ -101,6 +101,10 @@ impl Plugin for AuPlugin {
         }
     }
 
+    fn prepared_for_channel_width(&self, channels: usize) -> bool {
+        self.inst.is_ready() && soundcraft_dsp::compatible_host_port_width(channels, self.inst.channels())
+    }
+
     fn reset(&mut self) {
         self.events.clear();
         self.held = [false; 128];

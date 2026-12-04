@@ -7,6 +7,248 @@ use soundcraft_model::FileFormat;
 use soundcraft_time::Range;
 use std::path::PathBuf;
 
+fn routed_bounce_fixture() -> (soundcraft_engine::Engine, soundcraft_model::BusId) {
+    use soundcraft_model::{ChannelFormat, Clip, Route, TrackKind};
+    let mut engine = soundcraft_engine::Engine::default();
+    let session = engine.session_mut();
+    let bus = session.add_bus("Dialogue Bus", ChannelFormat::Mono);
+    for (name, level, route) in [("Dialogue", -0.5, Route::Bus(bus)), ("Music", 0.25, Route::Main)] {
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        session.track_mut(track).unwrap().mixer.output = route;
+        let source = soundcraft_engine::io::add_source(
+            session,
+            name,
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 4800]] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 4800);
+        soundcraft_engine::edit::place_clip(session, track, clip);
+    }
+    (engine, bus)
+}
+
+#[test]
+fn companion_mp3_encodes_the_same_render_and_reports_publication_independently() {
+    use craft_audio::EncodeFormat;
+    use serde_json::json;
+    use soundcraft_model::{ChannelFormat, Clip, TrackKind};
+
+    let dir = scratch("bounce-companion");
+    let dry = dir.join("Reference.wav");
+    let master = dir.join("Delivery.wav");
+    let companion = master.with_extension("mp3");
+    let mut engine = soundcraft_engine::Engine::default();
+    let session = engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Chirp"));
+    let signal: Vec<f32> = (0..12_000)
+        .map(|i| {
+            let t = f64::from(i) / 48_000.0;
+            let phase = std::f64::consts::TAU * (230.0 + 4000.0 * t) * t;
+            (phase.sin() * (std::f64::consts::PI * t / 0.25).sin() * 0.4) as f32
+        })
+        .collect();
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![signal.clone(), signal.iter().map(|sample| -sample * 0.7).collect()] };
+    let source = soundcraft_engine::io::add_source(session, "Chirp", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Chirp", source, 0, 0, 12_000);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+
+    let mut passes = Vec::new();
+    for (path, companion_mp3) in [(&dry, false), (&master, true)] {
+        let mut job = soundcraft_engine::cmd::bounce_job(
+            &engine,
+            &json!({"path": path, "bit_depth": "32f", "sample_rate": 48000, "start": 0, "end": 12000, "companion_mp3": companion_mp3}),
+        )
+        .unwrap();
+        let mut blocks = 0;
+        let delivery = loop {
+            if let Some(delivery) = job.step_delivery(|| {
+                blocks += 1;
+                false
+            }) {
+                break delivery;
+            }
+        };
+        assert!(delivery.master.result.is_ok());
+        assert_eq!(delivery.companion.is_some_and(|file| file.result.is_ok()), companion_mp3);
+        passes.push(blocks);
+    }
+    assert!(passes[0] > 1);
+    assert_eq!(passes[0], passes[1]);
+
+    let master_bytes = std::fs::read(&master).unwrap();
+    assert_eq!(master_bytes, std::fs::read(&dry).unwrap());
+    let (master_info, master_pcm) = craft_audio::decode(&master_bytes, Some("wav")).unwrap();
+    assert_eq!((master_info.sample_rate, master_info.channels, master_info.frames), (48_000, 2, 12_000));
+    let mp3_bytes = std::fs::read(&companion).unwrap();
+    let expected_mp3 = craft_audio::encode(&master_pcm, &EncodeOptions::new(EncodeFormat::Mp3)).unwrap();
+    let (mp3_info, mp3_pcm) = craft_audio::decode(&mp3_bytes, Some("mp3")).unwrap();
+    let (_, expected_pcm) = craft_audio::decode(&expected_mp3, Some("mp3")).unwrap();
+    assert_eq!((mp3_info.sample_rate, mp3_info.channels), (48_000, 2));
+    assert_eq!(mp3_pcm.channels, expected_pcm.channels);
+    let priming = u64::from(craft_audio::mp3::DELAY);
+    assert_eq!(mp3_info.frames, (master_info.frames + priming).div_ceil(1152) * 1152);
+    let correlation = |delay: usize| master_pcm.channels[0].iter().zip(&mp3_pcm.channels[0][delay..]).step_by(4).map(|(a, b)| a * b).sum::<f32>();
+    let delay = (0..2200).max_by(|&a, &b| correlation(a).total_cmp(&correlation(b))).unwrap();
+    assert!(delay.abs_diff(priming as usize) <= 1, "decoded alignment was {delay} samples");
+    assert!(correlation(delay) > correlation(0) * 2.0);
+
+    let blocked = dir.join("Blocked.wav");
+    let blocked_mp3 = blocked.with_extension("mp3");
+    std::fs::create_dir(&blocked_mp3).unwrap();
+    std::fs::write(blocked_mp3.join("keep"), b"unrelated data").unwrap();
+    let report = engine
+        .execute(
+            "file.bounce_mix",
+            &json!({"path": blocked, "bit_depth": "32f", "sample_rate": 48000, "start": 0, "end": 12000, "companion_mp3": true}),
+        )
+        .unwrap();
+    assert_eq!(report["status"], "partial_failure");
+    assert_eq!(report["files"][0]["status"], "written");
+    assert_eq!(report["files"][0]["companion_mp3"], false);
+    assert_eq!(report["files"][1]["status"], "failed");
+    assert_eq!(report["files"][1]["companion_mp3"], true);
+    assert_eq!(report["files"][1]["path"], json!(blocked_mp3));
+    assert_eq!(std::fs::read(blocked).unwrap(), master_bytes);
+    assert_eq!(std::fs::read(blocked_mp3.join("keep")).unwrap(), b"unrelated data");
+    assert!(std::fs::read_dir(&dir).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".part")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_project() {
+    use serde_json::json;
+
+    let dir = scratch("bounce-saved-preset");
+    let project = dir.join("Project.scraft");
+    let delivery = dir.join("Fresh name.aiff");
+    let (mut engine, bus) = routed_bounce_fixture();
+    let settings = json!({"format": "aif", "source": bus, "bit_depth": "16", "sample_rate": 44100, "sum_mono": true, "pad_to_frame": false, "normalize": false, "dither": false, "import_back": true});
+    let preset = json!({"name": "Dialogue review", "settings": settings});
+    engine.execute("session.bounce_preset_save", &preset).unwrap();
+    assert!(engine.execute("session.bounce_preset_save", &preset).is_err());
+    engine.execute("session.save_as", &json!({"path": project})).unwrap();
+
+    let mut reopened = soundcraft_engine::Engine::default();
+    reopened.execute("session.open", &json!({"path": project})).unwrap();
+    assert_eq!(reopened.execute("session.bounce_presets", &json!({})).unwrap()["names"], json!(["Dialogue review"]));
+    assert_eq!(reopened.execute("session.bounce_preset_recall", &json!({"name": "Dialogue review"})).unwrap()["settings"], settings);
+    reopened.execute("file.bounce_mix", &json!({"path": delivery, "preset": "Dialogue review", "start": 0, "end": 4800})).unwrap();
+    let (info, decoded) = craft_audio::decode(&std::fs::read(&delivery).unwrap(), Some("aiff")).unwrap();
+    assert_eq!((info.sample_format, info.sample_rate, info.channels, info.frames), (craft_audio::SampleFormat::Int16, 44_100, 1, 4410));
+    let expected_level = -0.5 * soundcraft_dsp::db_to_gain(-3.0);
+    assert!((decoded.channels[0][2205] - expected_level).abs() < 0.000_2);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn named_bounce_sources_report_isolated_files_and_clean_up_only_the_failed_output() {
+    use serde_json::json;
+
+    let dir = scratch("bounce-named-sources");
+    let base = dir.join("Delivery.wav");
+    let main = dir.join("Delivery - Program.wav");
+    let blocked = dir.join("Delivery - Blocked.wav");
+    let dialogue = dir.join("Delivery - Spoken.wav");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::write(blocked.join("keep"), b"unrelated data").unwrap();
+    let (mut engine, bus) = routed_bounce_fixture();
+    let previous = engine.session_arc();
+    let result = engine
+        .execute(
+            "file.bounce_mix",
+            &json!({
+                "path": base, "sample_rate": 44100, "bit_depth": "32f", "start": 120, "end": 2520,
+                "sources": [{"name": "Program", "source": "main"}, {"name": "Blocked", "source": "Dialogue Bus"}, {"name": "Spoken", "source": bus}]
+            }),
+        )
+        .unwrap();
+    assert_eq!(result["status"], "partial_failure");
+    assert_eq!((result["written"].as_u64(), result["failed"].as_u64()), (Some(2), Some(1)));
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.iter().map(|file| file["status"].as_str().unwrap()).collect::<Vec<_>>(), ["written", "failed", "written"]);
+    assert_eq!(files[1]["path"], json!(blocked));
+    assert!(files[1]["error"].as_str().is_some_and(|error| error.contains("Delivery - Blocked.wav")));
+    assert_eq!(std::fs::read(blocked.join("keep")).unwrap(), b"unrelated data");
+    assert!(!base.exists());
+    assert!(std::fs::read_dir(&dir).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().ends_with(".part")));
+
+    let decode = |path: &PathBuf| craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+    let (main_info, main_audio) = decode(&main);
+    let (bus_info, bus_audio) = decode(&dialogue);
+    assert_eq!((main_info.sample_rate, main_info.frames, main_info.channels), (44_100, 2205, 2));
+    assert_eq!((bus_info.sample_rate, bus_info.frames, bus_info.channels), (44_100, 2205, 1));
+    assert!(main_audio.channels.iter().all(|channel| channel[1000] > 0.1));
+    assert!(bus_audio.channels[0][1000] < -0.3);
+    assert!(std::sync::Arc::ptr_eq(&previous, &engine.session_arc()));
+
+    let cancel_base = dir.join("Cancelled.wav");
+    let partial = dir.join("Cancelled - Program.wav.part");
+    let mut job = soundcraft_engine::cmd::bounce_batch_job(
+        &engine,
+        &json!({"path": cancel_base, "sources": [{"name": "Program", "source": "main"}, {"name": "Voice", "source": bus}]}),
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!job.step(|| false));
+    assert!(partial.is_file());
+    assert!(job.into_reports().iter().all(|report| matches!(report.outcome, soundcraft_engine::cmd::BounceFileOutcome::Cancelled)));
+    assert!(!partial.exists() && !dir.join("Cancelled - Voice.wav").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn bounce_changes_delivery_rate_without_changing_duration_pitch_or_timecode() {
+    use serde_json::json;
+    use soundcraft_model::{ChannelFormat, Clip, TrackKind};
+
+    let dir = scratch("bounce-delivery-rate");
+    let mut engine = soundcraft_engine::Engine::default();
+    let session = engine.session_mut();
+    session.timecode_start = 48_000 * 9;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Tone"));
+    let signal: Vec<f32> = (0..48_000).map(|i| (std::f64::consts::TAU * 440.0 * f64::from(i) / 48_000.0).sin() as f32 * 0.5).collect();
+    let source = soundcraft_engine::io::add_source(
+        session,
+        "Generated tone",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![signal] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Tone", source, 0, 101, 48_000);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    let range = Range::new(101, 48_101);
+    let source_mix = soundcraft_mix::render_range(engine.session(), range, 1024);
+    let expected = soundcraft_dsp::offline::resample(&source_mix, 48_000, 44_100);
+    for normalize in [false, true] {
+        let path = dir.join(if normalize { "Normalized.wav" } else { "Mix.wav" });
+        let result = engine
+            .execute(
+                "file.bounce_mix",
+                &json!({"path": path, "sample_rate": 44100, "start": range.start, "end": range.end, "bit_depth": "32f", "normalize": normalize}),
+            )
+            .unwrap();
+        assert_eq!(result["sample_rate"], 44_100);
+        assert_eq!(result["frames"], 44_100);
+        let bytes = std::fs::read(&path).unwrap();
+        let (info, audio) = craft_audio::decode(&bytes, Some("wav")).unwrap();
+        assert_eq!((info.sample_rate, info.frames, audio.frames()), (44_100, 44_100, 44_100));
+        assert_eq!(info.bwf.unwrap().time_reference, 9 * 44_100 + 93);
+        let cycles = audio.channels[0].windows(2).filter(|pair| pair[0] < 0.0 && pair[1] >= 0.0).count();
+        assert!(cycles.abs_diff(440) <= 1, "decoded {cycles} cycles in one second");
+        if normalize {
+            assert!((audio.peak() - soundcraft_dsp::db_to_gain(-0.1)).abs() < 1e-6);
+        } else {
+            assert_eq!(audio.channels, expected);
+        }
+    }
+    assert_eq!(engine.session().sample_rate.hz(), 48_000);
+    let rejected = dir.join("Unsupported.mp3");
+    assert!(engine.execute("file.bounce_mix", &json!({"path": rejected, "sample_rate": 96000})).is_err());
+    assert!(!rejected.exists() && !dir.join("Unsupported.mp3.part").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn float_bounce_preserves_headroom_and_reports_the_written_levels() {
     let mut e = soundcraft_engine::Engine::default();

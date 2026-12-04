@@ -1,17 +1,98 @@
 //! Mixer, insert, send and automation commands.
 use super::{
-    CommandSpec, always, bad, bool_or, f32_or, has_range, has_selection, has_tracks, i64_or, position_param, range_param, str_param, tracks_required,
+    CommandSpec, always, bad, bool_or, f32_or, has_range, has_selection, has_tracks, i64_or, position_param, range_param, str_param, track_param,
+    tracks_required,
 };
 
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{AutoParam, AutomationMode, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session, TrackId};
+use soundcraft_model::{
+    AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
+    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag, plugin_automation_write_enabled, sidechain,
+};
+
+mod convolution;
+mod insert_settings;
+mod insert_transfer;
+mod multi_mono;
+mod plugin_aux;
+mod session_presets;
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!("mix.volume", "Set Volume", [], None, "{tracks?, db: -144..12 | delta_db}", has_selection, volume),
-        cmd!("mix.pan", "Set Pan", [], None, "{tracks?, pan: -1..1, index?: 0|1 (stereo: required, 0 = left, 1 = right)}", has_selection, pan),
+        cmd!(
+            "options.analog_saturation",
+            "Activate Analog Saturation",
+            ["Options"],
+            None,
+            "{value?: bool} (omitted: toggle)",
+            always,
+            toggle_console
+        ),
+        cmd!(
+            "mix.console_coloration",
+            "Analog Saturation Settings",
+            [],
+            None,
+            "{enabled?: bool, bypass?: bool, drive?: 0..100, tone?: -100..100, character?: soft|firm} (omitted: read current settings)",
+            always,
+            console_coloration
+        ),
+        cmd!(
+            "mix.console_placement",
+            "Analog Saturation Placement",
+            [],
+            None,
+            "{track?, position?: pre|post} (omitted: read current placement)",
+            has_selection,
+            console_placement
+        ),
+        cmd!(
+            "mix.console_track_bypass",
+            "Analog Saturation Track Bypass",
+            [],
+            None,
+            "{track?, bypass?: bool} (omitted: read current bypass)",
+            has_selection,
+            console_track_bypass
+        ),
+        cmd!(
+            "mix.convolution_load",
+            "Load Impulse Response",
+            [],
+            None,
+            "{track?, slot, path}: load a mono or stereo audio file into a Convolution Reverb insert",
+            has_selection,
+            convolution::load
+        ),
+        cmd!(
+            "mix.convolution_clear",
+            "Clear Impulse Response",
+            [],
+            None,
+            "{track?, slot}: clear the response from a Convolution Reverb insert",
+            has_selection,
+            convolution::clear
+        ),
+        cmd!(
+            "mix.volume",
+            "Set Volume",
+            [],
+            None,
+            "{tracks?, db: -144..12 | delta_db, ignore_groups?: bool} — ignore group links for this move only",
+            has_selection,
+            volume
+        ),
+        cmd!(
+            "mix.pan",
+            "Set Pan",
+            [],
+            None,
+            "{tracks?, pan: -1..1, index?: 0|1 (stereo: required, 0 = left, 1 = right), absolute_group_pan?: bool, gesture?: bool}",
+            has_selection,
+            pan
+        ),
         cmd!("mix.mute", "Mute", [], Some("Shift+M"), "{tracks?, value?: bool}", has_selection, |e, p| toggle(
             e,
             p,
@@ -43,15 +124,8 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({}))
         }),
-        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool}", has_selection, |e, p| toggle_runtime(
-            e,
-            p,
-            "mix.record_arm",
-            |s, t, v| set_grouped(s, t, "record", |tr| if tr.kind.has_playlist() {
-                tr.mixer.record_arm = v
-            }),
-            |tr| tr.mixer.record_arm
-        )),
+        cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool, release_input_on_disarm?: false}", has_selection, record_arm),
+        cmd!("mix.record_safe", "Record Safe", [], None, "{tracks?, value?: bool} (omit value to read protection)", has_selection, track_record_safe),
         cmd!(noundo "mix.input_monitor", "Input Monitoring", [], Some("Shift+I"), "{tracks?, value?: bool}", has_selection, |e, p| toggle_runtime(
             e,
             p,
@@ -91,14 +165,160 @@ pub fn specs() -> Vec<CommandSpec> {
             "Automation Mode",
             [],
             None,
-            "{tracks?, mode: off|read|touch|latch|touch/latch|write|trim}",
+            "{tracks?, mode: off|read|touch|latch|touch/latch|write|trim, coalesce_trim_on_exit?: bool}",
             has_selection,
             automation_mode
         ),
-        cmd!("mix.insert", "Insert Plugin", [], None, "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}}", has_selection, insert),
+        cmd!(
+            "automation.vca_compensate",
+            "Compensate VCA While Writing",
+            [],
+            None,
+            "{tracks?, value?: bool} — omit value to query",
+            has_selection,
+            vca_compensate
+        ),
+        cmd!(
+            "automation.write_vca_member_level",
+            "Write VCA Member Level",
+            [],
+            None,
+            "{track?, at, from?, db} — writes a member volume curve that compensates its VCA",
+            has_selection,
+            write_vca_member_level
+        ),
+        cmd!(
+            "automation.lane_state",
+            "Set Automation Lane State",
+            [],
+            None,
+            "{tracks?, param, read?: bool, write?: bool} — omit read and write to query",
+            has_selection,
+            automation_lane_state
+        ),
+        cmd!(
+            "automation.track_safe",
+            "Automation Safe",
+            [],
+            None,
+            "{tracks?, value?: bool} (omit value to read the per-track protection states)",
+            has_selection,
+            track_automation_safe
+        ),
+        cmd!(
+            noundo "automation.suspend", "Suspend Automation", [], None, "{value?: bool} (omitted: read current state)", always, suspend
+        ),
+        cmd!(
+            noundo "automation.write_enable",
+            "Set Automation Write Enable",
+            [],
+            None,
+            "{type: volume|pan|mute|send_level|send_pan|send_mute|plugin, value?: bool} (omitted: read current state)",
+            always,
+            write_enable
+        ),
+        cmd!(
+            "mix.insert",
+            "Insert Plugin",
+            [],
+            None,
+            "{track?, slot?: 0..9 | a..j, plugin: id, params?: {id: value}, preset?: string, auto_arm?: bool}",
+            has_selection,
+            insert
+        ),
+        cmd!(query "mix.session_presets", "List Session Plugin Presets", [], None, "{plugin: id}", always, session_presets::list),
+        cmd!(
+            noundo "mix.insert_settings_copy", "Copy Plug-in Settings", [], None, "{track?, slot}",
+            has_selection, insert_settings::copy
+        ),
+        cmd!("mix.insert_settings_paste", "Paste Plug-in Settings", [], None, "{track?, slot}", has_selection, insert_settings::paste),
+        cmd!("mix.session_preset_save", "Save Plugin Preset in Session", [], None, "{track?, slot, name}", has_selection, session_presets::save),
+        cmd!("mix.session_preset_load", "Recall Session Plugin Preset", [], None, "{track?, slot, name}", has_selection, session_presets::load),
+        cmd!(
+            "mix.ignore_reported_delay",
+            "Ignore Reported Track Delay",
+            [],
+            None,
+            "{track?, value?: bool} (omitted: toggle)",
+            has_selection,
+            ignore_reported_delay
+        ),
+        cmd!(
+            "mix.manual_delay",
+            "Set Manual Track Delay",
+            [],
+            None,
+            "{track?, samples?: signed integer, bypass?: bool}",
+            has_selection,
+            manual_delay
+        ),
         cmd!("mix.insert_remove", "Remove Insert", [], None, "{track?, slot}", has_selection, insert_remove),
+        cmd!(
+            "mix.insert_key",
+            "Set Compressor Key Input",
+            [],
+            None,
+            "{track?, slot, bus?: bus id | null (internal); omit bus to read}",
+            has_selection,
+            insert_key
+        ),
+        cmd!("mix.insert_active", "Set Insert Active", [], None, "{track?, slot, value?: bool}", has_selection, insert_active),
+        cmd!("mix.multi_mono", "Set Multi-Mono Insert", [], None, "{track?, slot, value?: bool}", has_selection, multi_mono::set_mode),
+        cmd!(
+            "mix.multi_mono_link",
+            "Link Mono Channels",
+            [],
+            None,
+            "{track?, slot, channels?: [one-based channels]}; empty clears the group",
+            has_selection,
+            multi_mono::set_links
+        ),
+        cmd!(
+            "mix.multi_mono_parameter",
+            "Set Mono Channel Parameter",
+            [],
+            None,
+            "{track?, slot, channel: one-based, param, value?: number|null}",
+            has_selection,
+            multi_mono::set_parameter
+        ),
+        cmd!(
+            "mix.plugin_aux_output",
+            "Route Plugin Auxiliary Output",
+            [],
+            None,
+            "{track?, slot: insert index or instrument, port: CLAP port ID, bus?: bus ID or null}; omit bus to read",
+            has_selection,
+            plugin_aux::assign
+        ),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
-        cmd!("mix.insert_param", "Set Plugin Parameter", [], None, "{track?, slot, param, value}", has_selection, insert_param),
+        cmd!(
+            "automation.plugin_arm",
+            "Arm Plugin Parameter",
+            [],
+            None,
+            "{track?, slot, param, value?: bool} (omitted: read current state)",
+            has_selection,
+            plugin_arm
+        ),
+        cmd!(
+            "automation.plugin_protect",
+            "Protect Plugin Automation",
+            [],
+            None,
+            "{track?, slot, value?: bool} (omitted: read current state)",
+            has_selection,
+            plugin_protect
+        ),
+        cmd!(
+            "mix.insert_param",
+            "Set Plugin Parameter",
+            [],
+            None,
+            "{track?, slot, param, value, gesture?: bool, from?} (gesture records if armed and writing)",
+            has_selection,
+            insert_param
+        ),
         cmd!(
             "mix.insert_params",
             "Set Plugin Parameters",
@@ -108,7 +328,18 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             insert_params
         ),
-        cmd!("mix.insert_move", "Move Insert", [], None, "{track?, from, to}", has_selection, insert_move),
+        cmd!(
+            "mix.insert_move",
+            "Move Insert",
+            [],
+            None,
+            "{track?, from, to, to_track?} (cross-track destination must be empty)",
+            has_selection,
+            |e, p| insert_transfer::run(e, p, false)
+        ),
+        cmd!("mix.insert_copy", "Copy Insert", [], None, "{track?, from, to, to_track?} (destination must be empty)", has_selection, |e, p| {
+            insert_transfer::run(e, p, true)
+        }),
         cmd!(
             "mix.send",
             "Assign Send",
@@ -118,16 +349,53 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             send
         ),
+        cmd!(
+            "mix.send_to_new_aux",
+            "Create Aux Return from Send",
+            [],
+            None,
+            "{track?, slot, name, format?: mono|stereo, level_db?}",
+            has_selection,
+            send_to_new_aux
+        ),
+        cmd!("mix.send_to_aux", "Send to Existing Aux Return", [], None, "{track?, slot, aux: track id|name, level_db?}", has_selection, send_to_aux),
+        cmd!("mix.send_move", "Move Send", [], None, "{track?, slot, to_track?, to_slot} (empty destination)", has_selection, |e, p| transfer_send(
+            e, p, false
+        )),
+        cmd!("mix.send_copy", "Copy Send", [], None, "{track?, slot, to_track?, to_slot} (empty destination)", has_selection, |e, p| transfer_send(
+            e, p, true
+        )),
+        cmd!(
+            "mix.send_active",
+            "Activate or Deactivate Send",
+            [],
+            None,
+            "{track?, slot, active?: bool} (omitted: read current state)",
+            has_selection,
+            send_active
+        ),
         cmd!("mix.send_remove", "Remove Send", [], None, "{track?, slot}", has_selection, |e, p| {
             let (t, slot) = track_slot(e, p, "mix.send_remove", SEND_SLOTS)?;
-            if let Some(tr) = e.session_mut().track_mut(t)
+            let session = e.session_mut();
+            if let Some(tr) = session.track_mut(t)
                 && let Some(s) = tr.mixer.sends.get_mut(slot)
             {
                 *s = None
             }
+            session.edit.set_flag(&soundcraft_model::inactive_send_flag(t, slot), false);
             Ok(json!({}))
         }),
         cmd!("mix.send_level", "Send Level", [], None, "{track?, slot, db?, pan?, mute?, pre_fader?}", has_selection, send_level),
+        cmd!(
+            "mix.copy_current_to_sends",
+            "Copy Current Mix to Sends",
+            [],
+            None,
+            "{tracks?, sends: [slot], parameters?: [volume|pan|mute] (default volume and mute), at?}",
+            has_selection,
+            copy_current_to_sends
+        ),
+        cmd!(query "mix.bus_users", "Find Bus Users", [], None, "{bus: id or name}", always, bus_users),
         cmd!("mix.new_bus", "New Bus", [], None, "{name, format?: stereo}", always, |e, p| {
             let name = str_param(p, "name").filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("mix.new_bus", "`name` required"))?.to_string();
             let fmt = str_param(p, "format").and_then(soundcraft_model::ChannelFormat::from_id).unwrap_or(soundcraft_model::ChannelFormat::Stereo);
@@ -143,12 +411,90 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             set_point
         ),
+        cmd!(
+            "automation.insert_previous_value",
+            "Add Breakpoint at Previous Value",
+            ["Edit", "Automation"],
+            None,
+            "{tracks?, param?, at?} — uses the shown lane and edit insertion by default",
+            has_selection,
+            |e, p| insert_adjacent_point(e, p, "automation.insert_previous_value", false)
+        ),
+        cmd!(
+            "automation.insert_next_value",
+            "Add Breakpoint at Next Value",
+            ["Edit", "Automation"],
+            None,
+            "{tracks?, param?, at?} — uses the shown lane and edit insertion by default",
+            has_selection,
+            |e, p| insert_adjacent_point(e, p, "automation.insert_next_value", true)
+        ),
+        cmd!(
+            query "automation.volume_composite", "Read Volume Composite", [], None,
+            "{tracks?, at?} — reads base, trim, and resulting fader gain", has_selection, volume_composite
+        ),
+        cmd!(
+            "automation.write_volume_trim_point",
+            "Write Fader Trim Point",
+            [],
+            None,
+            "{tracks?, slot?, at, from?, db, restore_db?} — writes a relative main or send fader offset and preserves the surrounding curve",
+            has_selection,
+            write_volume_trim_point
+        ),
+        cmd!(
+            "automation.write_mute_run",
+            "Write Mute Interval",
+            [],
+            None,
+            "{tracks?, start, end, muted: bool} — writes a half-open [start, end) interval",
+            has_selection,
+            write_mute_run
+        ),
         cmd!("automation.write_range", "Write Automation", [], None, "{track?, param, start?, end?, value}", has_selection, write_range),
         cmd!("automation.clear", "Clear Automation", [], None, "{track?, param?, start?, end?}", has_selection, clear_lane),
-        cmd!("automation.thin", "Thin", ["Edit", "Automation"], Some("Cmd+Alt+T"), "{tracks?, tolerance?: 0.1}", has_selection, |e, p| thin(
-            e, p, false
-        )),
+        cmd!(
+            "automation.thin",
+            "Thin",
+            ["Edit", "Automation"],
+            Some("Cmd+Alt+T"),
+            "{tracks?, param?, start?, end?, tolerance?: 0.1} (inclusive bounds)",
+            has_selection,
+            |e, p| thin(e, p, false)
+        ),
         cmd!("automation.thin_all", "Thin All", ["Edit", "Automation"], None, "{tolerance?: 0.1}", has_tracks, |e, p| thin(e, p, true)),
+        cmd!(
+            noundo "automation.capture_current", "Capture Current Automation", [], None,
+            "{tracks?, parameters?: [automation param], at?, append?: false} — captures the shown lanes when parameters are omitted",
+            has_selection, capture_automation
+        ),
+        cmd!(
+            "automation.punch_capture",
+            "Write Captured Automation",
+            [],
+            None,
+            "{start?, end?} — writes the captured controls over the half-open range",
+            has_automation_capture,
+            punch_automation_capture
+        ),
+        cmd!(
+            "automation.punch_capture_to_next",
+            "Write Captured Automation to Next Breakpoints",
+            [],
+            None,
+            "{start?} — writes each captured control up to its own next point. Defaults to the playhead or edit insertion.",
+            has_automation_capture,
+            punch_automation_capture_to_next
+        ),
+        cmd!(
+            "automation.commit_volume_preview",
+            "Commit Volume Preview",
+            [],
+            None,
+            "{values: [{track, db}], start, end} — writes proposed values over the half-open range",
+            has_tracks,
+            commit_volume_preview
+        ),
         cmd!("automation.write_to_current", "Write to Current", ["Edit", "Automation"], Some("Cmd+/"), "{tracks?}", has_range, |e, p| write_current(
             e, p, false
         )),
@@ -178,18 +524,22 @@ pub fn specs() -> Vec<CommandSpec> {
             "Copy to Send...",
             ["Edit", "Automation"],
             Some("Cmd+Alt+H"),
-            "{tracks?, send: slot}",
+            "{tracks?, send?: slot | sends?: [slot], parameters?: [volume|pan|mute]} (explicit parameters replace matching lanes)",
             has_selection,
             copy_to_send
         ),
     ]
 }
 
-/// `t` plus the members of its active mix groups that share `attr`.
+/// `t` plus eligible same-type tracks in the built-in group and members of named groups that link `attr`.
 fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
     let mut ids = vec![t];
+    if s.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
+        return ids;
+    }
+    ids.extend(same_type_mix_members(s, t));
     for g in &s.groups {
-        if g.active && g.mix && g.members.contains(&t) && g.attributes.iter().any(|a| a == attr) {
+        if links_mix_control(&s.edit, g, t, attr) {
             for m in &g.members {
                 if !ids.contains(m) {
                     ids.push(*m);
@@ -200,7 +550,63 @@ fn grouped_ids(s: &Session, t: TrackId, attr: &str) -> Vec<TrackId> {
     ids
 }
 
+fn same_type_mix_members(s: &Session, t: TrackId) -> impl Iterator<Item = TrackId> + '_ {
+    let kind = s
+        .track(t)
+        .filter(|track| s.edit.flag(soundcraft_model::ALL_MIX_GROUP_ACTIVE) && !track.inactive && track.kind != soundcraft_model::TrackKind::Video)
+        .map(|track| track.kind);
+    kind.into_iter()
+        .flat_map(move |kind| s.tracks.iter().filter(move |track| track.id != t && !track.inactive && track.kind == kind).map(|track| track.id))
+}
+
+fn links_mix_control(edit: &soundcraft_model::EditState, group: &soundcraft_model::Group, track: TrackId, attribute: &str) -> bool {
+    group.active && group.mix && group.members.contains(&track) && crate::group_links::mix_linked(edit, group, attribute)
+}
+
 /// Apply a change to `t` and its active mix-group siblings.
+fn record_arm(e: &mut Engine, p: &Value) -> Result<Value> {
+    let release = bool_or(p, "release_input_on_disarm", false) && !e.transport.playing && !e.transport.recording;
+    let tracks = tracks_required(e, "mix.record_arm", p)?;
+    let s = e.runtime_session_mut();
+    let armable = |id| s.track(id).is_some_and(|track| track.kind.has_playlist() && !crate::record_safe(&s.edit, id));
+    let sources: Vec<_> = tracks.into_iter().filter(|&id| armable(id)).collect();
+    let armed =
+        p.get("value").and_then(Value::as_bool).unwrap_or_else(|| sources.iter().any(|&id| s.track(id).is_some_and(|track| !track.mixer.record_arm)));
+    let members: std::collections::BTreeSet<_> = sources.into_iter().flat_map(|id| grouped_ids(s, id, "record")).filter(|&id| armable(id)).collect();
+    for id in members {
+        if let Some(track) = s.track_mut(id) {
+            if release && track.mixer.record_arm && !armed {
+                track.mixer.input_monitor = false;
+            }
+            track.mixer.record_arm = armed;
+        }
+    }
+    Ok(json!({"value": armed}))
+}
+
+fn track_record_safe(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.record_safe";
+    let tracks = tracks_required(e, CMD, p)?;
+    let desired = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))).transpose()?;
+    let mut states = Vec::new();
+    for id in tracks {
+        if !e.session().track(id).is_some_and(|track| track.kind.has_playlist()) {
+            continue;
+        }
+        let current = crate::record_safe(&e.session().edit, id);
+        let safe = desired.unwrap_or(current);
+        if current != safe {
+            let s = e.session_mut();
+            s.edit.set_flag(&crate::record_safe_flag(id), safe);
+            if safe && let Some(track) = s.track_mut(id) {
+                track.mixer.record_arm = false;
+            }
+        }
+        states.push(json!({"track": id, "safe": safe}));
+    }
+    Ok(json!({"tracks": states}))
+}
+
 fn set_grouped(s: &mut Session, t: TrackId, attr: &str, f: impl Fn(&mut soundcraft_model::Track)) {
     for id in grouped_ids(s, t, attr) {
         if let Some(tr) = s.track_mut(id) {
@@ -224,7 +630,7 @@ fn toggle_runtime(
     e: &mut Engine,
     p: &Value,
     cmd: &str,
-    set: fn(&mut Session, TrackId, bool),
+    set: impl Fn(&mut Session, TrackId, bool),
     get: fn(&soundcraft_model::Track) -> bool,
 ) -> Result<Value> {
     let tracks = tracks_required(e, cmd, p)?;
@@ -243,23 +649,23 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
     if abs.is_none() && delta.is_none() {
         return Err(bad("mix.volume", "`db` or `delta_db` required"));
     }
+    let ignore_groups = match p.get("ignore_groups") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad("mix.volume", "`ignore_groups` must be a boolean"))?,
+    };
     let s = e.session_mut();
     // The fader stops at -144 and +12 dB. The reply says when a value was held there: +15 dB used
     // to play at +12 with nothing to show it.
     let clamped = std::cell::Cell::new(false);
     let fader = |db: f32| {
-        if !(-144.0..=12.0).contains(&db) {
+        if !VOLUME_FADER_RANGE.contains(&db) {
             clamped.set(true);
         }
-        db.clamp(-144.0, 12.0)
+        bounded_volume(db)
     };
-    // Tracks already moved as a group sibling of an earlier target must not move again.
-    let mut done: Vec<TrackId> = Vec::new();
+    let mut assignments = volume_assignments(s, &tracks, ignore_groups);
     for t in &tracks {
-        if done.contains(t) {
-            continue;
-        }
-        done.extend(grouped_ids(s, *t, "volume"));
+        let Some(linked) = assignments.remove(t) else { continue };
         let cur = s.track(*t).map_or(0.0, |tr| tr.mixer.volume_db);
         let new = match (abs, delta) {
             (Some(a), _) => a as f32,
@@ -267,13 +673,80 @@ fn volume(e: &mut Engine, p: &Value) -> Result<Value> {
             _ => cur,
         };
         let new = if new.is_finite() { fader(new) } else { cur };
-        let d = new - cur;
-        set_grouped(s, *t, "volume", |tr| tr.mixer.volume_db = if tr.id == *t { new } else { fader(tr.mixer.volume_db + d) });
+        if new != cur {
+            move_linked_volume(s, *t, new, new - cur, &linked, &fader);
+        }
     }
     // Every requested track at its final volume, also one that moved as a group sibling of an
     // earlier target and was skipped above.
     let volumes: Vec<Value> = tracks.iter().filter_map(|t| s.track(*t)).map(|tr| json!({"track": tr.id.0, "db": tr.mixer.volume_db})).collect();
     Ok(json!({"tracks": tracks.len(), "volumes": volumes, "clamped": clamped.get()}))
+}
+
+fn volume_assignments(s: &Session, explicit: &[TrackId], ignore_groups: bool) -> std::collections::BTreeMap<TrackId, Vec<TrackId>> {
+    let mut owners = std::collections::BTreeMap::new();
+    if !ignore_groups && !s.edit.flag(soundcraft_model::GROUPS_SUSPENDED) {
+        // A group claims its members only when one of the requested faders can lead it.
+        // A member claimed by an earlier group cannot be moved again by a lower group.
+        for group in &s.groups {
+            let driver = explicit
+                .iter()
+                .copied()
+                .find(|track| links_mix_control(&s.edit, group, *track, "volume") && owners.get(track).is_none_or(|owner| owner == track));
+            if let Some(driver) = driver {
+                for &member in &group.members {
+                    owners.entry(member).or_insert(driver);
+                }
+            }
+        }
+        // The built-in link is a fallback after the explicitly ordered groups.
+        for &track in explicit {
+            if owners.get(&track).is_none_or(|owner| *owner == track) {
+                owners.entry(track).or_insert(track);
+                for id in same_type_mix_members(s, track) {
+                    owners.entry(id).or_insert(track);
+                }
+            }
+        }
+    }
+    for &track in explicit {
+        owners.entry(track).or_insert(track);
+    }
+    let mut assignments = std::collections::BTreeMap::<TrackId, Vec<TrackId>>::new();
+    for (track, owner) in owners {
+        assignments.entry(owner).or_default().push(track);
+    }
+    assignments
+}
+
+const VOLUME_FADER_RANGE: std::ops::RangeInclusive<f32> = -144.0..=12.0;
+
+fn bounded_volume(db: f32) -> f32 {
+    db.clamp(*VOLUME_FADER_RANGE.start(), *VOLUME_FADER_RANGE.end())
+}
+
+fn move_linked_volume(s: &mut Session, driver: TrackId, new: f32, delta: f32, members: &[TrackId], fader: &impl Fn(f32) -> f32) {
+    for &id in members {
+        let Some(visible) = s.track(id).map(|track| track.mixer.volume_db) else { continue };
+        let key = format!("mix.volume.unclamped.{}", id.0);
+        // Only the knob stops. Retain a linked follower's unconstrained level in the same
+        // undoable edit so moving back from a stop can restore the original offset.
+        let ideal = if id == driver {
+            new
+        } else {
+            let previous = s.edit.values.get(&key).copied().map(|db| db as f32);
+            previous.filter(|db| db.is_finite() && bounded_volume(*db) == visible).unwrap_or(visible) + delta
+        };
+        let level = fader(ideal);
+        if ideal == level {
+            s.edit.values.remove(&key);
+        } else {
+            s.edit.values.insert(key, f64::from(ideal));
+        }
+        if let Some(track) = s.track_mut(id) {
+            track.mixer.volume_db = level;
+        }
+    }
 }
 
 fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -290,7 +763,11 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
             Some(usize::try_from(i64_or(p, "index", -1)).ok().filter(|n| whole && *n <= 1).ok_or_else(|| bad("mix.pan", "`index` must be 0 or 1"))?)
         }
     };
-    let s = e.session_mut();
+    let absolute = match p.get("absolute_group_pan") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad("mix.pan", "`absolute_group_pan` must be a boolean"))?,
+    };
+    let s = e.session();
     for tr in tracks.iter().filter_map(|t| s.track(*t)) {
         match (idx, tr.mixer.pan.len()) {
             (None, 2) => return Err(bad("mix.pan", format!("`{}` is stereo: give `index` 0 (left channel) or 1 (right channel)", tr.name))),
@@ -299,14 +776,63 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     let idx = idx.unwrap_or(0);
-    for t in &tracks {
-        if let Some(tr) = s.track_mut(*t)
-            && let Some(slot) = tr.mixer.pan.get_mut(idx)
-        {
-            *slot = v;
+    let targets = group_pan_values(s, &tracks, idx, v, absolute);
+    let writes = (bool_or(p, "gesture", false)
+        && e.transport.playing
+        && !s.edit.flag(AUTOMATION_SUSPENDED)
+        && !s.edit.flag(AutomationWriteType::Pan.disarmed_flag()))
+    .then_some(e.transport.position.max(0));
+    let param = AutoParam::Pan(idx as u8);
+    let mut written_tracks = Vec::new();
+    if !targets.is_empty() {
+        let s = e.session_mut();
+        for (id, value) in targets {
+            let writing = soundcraft_model::automation_lane_enabled(&s.edit, soundcraft_model::AutomationLaneAccess::Write, id, &param)
+                && !soundcraft_model::automation_write_safe(&s.edit, id);
+            if let Some(track) = s.track_mut(id)
+                && let Some(slot) = track.mixer.pan.get_mut(idx)
+            {
+                *slot = value;
+                if let Some(at) = writes.filter(|_| {
+                    writing
+                        && !track.inactive
+                        && matches!(
+                            track.mixer.automation_mode,
+                            AutomationMode::Write | AutomationMode::Touch | AutomationMode::Latch | AutomationMode::TouchLatch
+                        )
+                }) {
+                    track.lane_mut(&param).set_point(at, value);
+                    written_tracks.push(id);
+                }
+            }
         }
     }
-    Ok(json!({"pan": v}))
+    if written_tracks.is_empty() {
+        return Ok(json!({"pan": v}));
+    }
+    written_tracks.sort_unstable();
+    Ok(json!({"pan": v, "automation_at": writes, "written_tracks": written_tracks}))
+}
+
+fn group_pan_values(s: &Session, tracks: &[TrackId], index: usize, pan: f32, absolute: bool) -> std::collections::HashMap<TrackId, f32> {
+    let direct = tracks.iter().filter_map(|id| {
+        let track = s.track(*id)?;
+        Some((track, *track.mixer.pan.get(index)?))
+    });
+    // Explicit targets always receive the commanded value. Linked members follow the first
+    // compatible target in the command and each member is updated only once.
+    let mut values: std::collections::HashMap<_, _> = direct.clone().map(|(track, _)| (track.id, pan)).collect();
+    for (track, current) in direct {
+        let delta = pan - current;
+        for member in grouped_ids(s, track.id, soundcraft_model::MIX_GROUP_PAN_ATTRIBUTE).into_iter().filter_map(|id| s.track(id)) {
+            if member.format == track.format
+                && let Some(member_pan) = member.mixer.pan.get(index)
+            {
+                values.entry(member.id).or_insert_with(|| if absolute { pan } else { (member_pan + delta).clamp(-1.0, 1.0) });
+            }
+        }
+    }
+    values
 }
 
 fn solo(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -325,22 +851,180 @@ fn solo(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"value": v}))
 }
 
-fn automation_mode(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "mix.automation_mode", p)?;
-    let m = str_param(p, "mode").and_then(AutomationMode::from_id).ok_or_else(|| bad("mix.automation_mode", "unknown mode"))?;
-    let s = e.session_mut();
-    for t in &tracks {
-        if let Some(tr) = s.track_mut(*t) {
-            tr.mixer.automation_mode = m;
+fn suspend(e: &mut Engine, p: &Value) -> Result<Value> {
+    let current = e.session().edit.flag(AUTOMATION_SUSPENDED);
+    let value = match p.get("value") {
+        None => current,
+        Some(value) => value.as_bool().ok_or_else(|| bad("automation.suspend", "`value` must be a boolean"))?,
+    };
+    if current != value {
+        e.session_mut().edit.set_flag(AUTOMATION_SUSPENDED, value);
+    }
+    Ok(json!({"value": value}))
+}
+
+fn write_enable(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.write_enable";
+    let kind = str_param(p, "type")
+        .and_then(|kind| AutomationWriteType::ALL.into_iter().find(|t| t.id() == kind))
+        .ok_or_else(|| bad(id, "unknown automation type"))?;
+    let flag = kind.disarmed_flag();
+    let current = !e.session().edit.flag(flag);
+    let value = match p.get("value") {
+        None => current,
+        Some(value) => value.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))?,
+    };
+    if current != value {
+        e.session_mut().edit.set_flag(flag, !value);
+    }
+    Ok(json!({"type": kind.id(), "value": value}))
+}
+
+fn vca_compensate(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.vca_compensate";
+    let tracks = tracks_required(e, id, p)?;
+    let value = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))).transpose()?;
+    let session = e.session();
+    if tracks.iter().any(|&id| session.track(id).is_none_or(|track| soundcraft_mix::VcaMemberLevel::new(session, track).is_none())) {
+        return Err(bad(id, "choose tracks assigned to a VCA controller"));
+    }
+    let mut states = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let flag = soundcraft_model::vca_ride_flag(track);
+        let current = e.session().edit.flag(&flag);
+        let enabled = value.unwrap_or(current);
+        if enabled != current {
+            e.session_mut().edit.set_flag(&flag, enabled);
+        }
+        states.push(json!({"track": track, "value": enabled}));
+    }
+    Ok(json!({"tracks": states}))
+}
+
+fn write_vca_member_level(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.write_vca_member_level";
+    let track = track_param(e, id, p, "track")?
+        .or_else(|| e.session().edit.selected_tracks.first().copied())
+        .ok_or_else(|| bad(id, "select a VCA member"))?;
+    let at = position_param(e, id, p, "at")?.ok_or_else(|| bad(id, "`at` required"))?.max(0);
+    let from = position_param(e, id, p, "from")?;
+    if from.is_some_and(|from| !(0..=at).contains(&from)) {
+        return Err(bad(id, "`from` must be between zero and `at`"));
+    }
+    let target = p.get("db").and_then(Value::as_f64).filter(|db| db.is_finite()).ok_or_else(|| bad(id, "`db` required"))?.clamp(-144.0, 12.0) as f32;
+    let session = e.session();
+    let member = session.track(track).ok_or_else(|| bad(id, "no track"))?;
+    let levels = soundcraft_mix::VcaMemberLevel::new(session, member).ok_or_else(|| bad(id, "choose a VCA member"))?;
+    if member.inactive
+        || session.edit.flag(AUTOMATION_SUSPENDED)
+        || session.edit.flag(AutomationWriteType::Volume.disarmed_flag())
+        || soundcraft_model::automation_write_safe(&session.edit, track)
+        || !soundcraft_model::automation_lane_enabled(&session.edit, soundcraft_model::AutomationLaneAccess::Write, track, &AutoParam::Volume)
+    {
+        return Err(bad(id, "volume automation writing is disabled for this member"));
+    }
+
+    let mut points = Vec::new();
+    if let Some(from) = from.filter(|&from| from < at) {
+        // A Write-mode track's playback can bypass the volume lane, but its previous written
+        // point still defines the start of the next ramp in the stored document.
+        let raw = member.lane(&AutoParam::Volume).map_or(member.mixer.volume_db, |lane| lane.value_at(from, member.mixer.volume_db));
+        let previous = raw + levels.offset_at(from);
+        let mut cursor = from;
+        while let Some(knot) = levels.next_offset_breakpoint(cursor).filter(|&knot| knot < at) {
+            let fraction = (knot - from) as f64 / (at - from) as f64;
+            let effective = f64::from(previous) + (f64::from(target) - f64::from(previous)) * fraction;
+            points.push(soundcraft_model::AutomationPoint { at: knot, value: effective as f32 - levels.offset_at(knot) });
+            cursor = knot;
         }
     }
-    Ok(json!({"mode": m}))
+    points.push(soundcraft_model::AutomationPoint { at, value: (target - levels.offset_at(at)).clamp(f32::MIN, f32::MAX) });
+    let lane = e.session_mut().track_mut(track).ok_or_else(|| bad(id, "no track"))?.lane_mut(&AutoParam::Volume);
+    let first = from.and_then(|from| from.checked_add(1)).unwrap_or(at).min(at);
+    let lo = lane.points.partition_point(|point| point.at < first);
+    let hi = lane.points.partition_point(|point| point.at <= at);
+    lane.points.splice(lo..hi, points);
+    Ok(json!({"at": at}))
+}
+
+fn automation_lane_state(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{
+        AutomationLaneAccess::{Read, Write},
+        automation_lane_enabled, automation_lane_flag,
+    };
+    let id = "automation.lane_state";
+    let tracks = tracks_required(e, id, p)?;
+    let param = str_param(p, "param").and_then(AutoParam::parse).ok_or_else(|| bad(id, "specify a known automation lane"))?;
+    let setting = |key: &str| p.get(key).map(|value| value.as_bool().ok_or_else(|| bad(id, format!("`{key}` must be a boolean")))).transpose();
+    let read = setting("read")?;
+    let write = setting("write")?;
+    let mut states = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        for (access, value) in [(Read, read), (Write, write)] {
+            if let Some(value) = value
+                && value != automation_lane_enabled(&e.session().edit, access, track, &param)
+            {
+                e.session_mut().edit.set_flag(&automation_lane_flag(access, track, &param), !value);
+            }
+        }
+        let edit = &e.session().edit;
+        states.push(json!({
+            "track": track,
+            "read": automation_lane_enabled(edit, Read, track, &param),
+            "write": automation_lane_enabled(edit, Write, track, &param),
+        }));
+    }
+    Ok(json!({"tracks": states}))
+}
+
+fn track_automation_safe(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{automation_write_safe, automation_write_safe_flag};
+
+    let id = "automation.track_safe";
+    let tracks = tracks_required(e, id, p)?;
+    let desired = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))).transpose()?;
+    let mut changed = 0;
+    let mut states = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let current = automation_write_safe(&e.session().edit, track);
+        let safe = desired.unwrap_or(current);
+        if current != safe {
+            e.session_mut().edit.set_flag(&automation_write_safe_flag(track), safe);
+            changed += 1;
+        }
+        states.push(json!({"track": track, "safe": safe}));
+    }
+    Ok(json!({"tracks": states, "changed": changed}))
+}
+
+fn automation_mode(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.automation_mode";
+    let tracks = tracks_required(e, id, p)?;
+    let mode = str_param(p, "mode").and_then(AutomationMode::from_id).ok_or_else(|| bad(id, "unknown mode"))?;
+    let coalesce = p
+        .get("coalesce_trim_on_exit")
+        .map(|value| value.as_bool().ok_or_else(|| bad(id, "`coalesce_trim_on_exit` must be a boolean")))
+        .transpose()?
+        .unwrap_or(false);
+    let session = e.session_mut();
+    for id in tracks {
+        if let Some(track) = session.track_mut(id) {
+            if coalesce && track.mixer.automation_mode == AutomationMode::Trim && mode != AutomationMode::Trim {
+                super::track_more::merge_fader_trim(track);
+            }
+            track.mixer.automation_mode = mode;
+        }
+    }
+    Ok(json!({"mode": mode}))
 }
 
 fn slot_of(p: &Value, key: &str, max: usize) -> Option<usize> {
-    let v = p.get(key)?;
+    slot_value(p.get(key)?, max)
+}
+
+pub(super) fn slot_value(v: &Value, max: usize) -> Option<usize> {
     let i = if let Some(n) = v.as_u64() {
-        n as usize
+        usize::try_from(n).ok()?
     } else {
         let s = v.as_str()?.trim().to_ascii_lowercase();
         let c = s.chars().next()?;
@@ -368,16 +1052,107 @@ fn optional_slot(p: &Value, cmd: &str, max: usize) -> Result<Option<usize>> {
     }
 }
 
+fn toggle_console(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::ConsoleColoration;
+
+    let mut settings = ConsoleColoration::of(&e.session().edit);
+    let enabled = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("options.analog_saturation", "`value` must be a boolean"))?,
+        None => !settings.enabled,
+    };
+    if settings.enabled != enabled {
+        settings.enabled = enabled;
+        settings.store(&mut e.session_mut().edit);
+    }
+    Ok(json!({"value": enabled}))
+}
+
+fn console_coloration(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::{ConsoleCharacter, ConsoleColoration};
+
+    let command = "mix.console_coloration";
+    let current = ConsoleColoration::of(&e.session().edit);
+    let mut settings = current;
+    if let Some(enabled) = p.get("enabled") {
+        settings.enabled = enabled.as_bool().ok_or_else(|| bad(command, "`enabled` must be a boolean"))?;
+    }
+    if let Some(bypass) = p.get("bypass") {
+        settings.bypass = bypass.as_bool().ok_or_else(|| bad(command, "`bypass` must be a boolean"))?;
+    }
+    if let Some(drive) = p.get("drive") {
+        settings.drive =
+            drive.as_f64().filter(|drive| (0.0..=100.0).contains(drive)).ok_or_else(|| bad(command, "`drive` must be between 0 and 100"))? as f32;
+    }
+    if let Some(tone) = p.get("tone") {
+        settings.tone =
+            tone.as_f64().filter(|tone| (-100.0..=100.0).contains(tone)).ok_or_else(|| bad(command, "`tone` must be between -100 and 100"))? as f32;
+    }
+    if let Some(character) = p.get("character") {
+        settings.character = character.as_str().and_then(ConsoleCharacter::parse).ok_or_else(|| bad(command, "`character` must be soft or firm"))?;
+    }
+    if settings != current {
+        settings.store(&mut e.session_mut().edit);
+    }
+    Ok(
+        json!({"enabled": settings.enabled, "bypass": settings.bypass, "drive": settings.drive, "tone": settings.tone, "character": settings.character.id()}),
+    )
+}
+
+fn console_placement(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::ConsolePlacement;
+
+    let command = "mix.console_placement";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind != soundcraft_model::TrackKind::Audio) {
+        return Err(bad(command, "select an audio track"));
+    }
+    let current = ConsolePlacement::of(&e.session().edit, track);
+    let placement = match p.get("position") {
+        Some(position) => position.as_str().and_then(ConsolePlacement::parse).ok_or_else(|| bad(command, "`position` must be pre or post"))?,
+        None => current,
+    };
+    if placement != current {
+        placement.store(&mut e.session_mut().edit, track);
+    }
+    Ok(json!({"track": track, "position": placement.id()}))
+}
+
+fn console_track_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::console::{set_track_bypass, track_bypassed};
+
+    let command = "mix.console_track_bypass";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind != soundcraft_model::TrackKind::Audio) {
+        return Err(bad(command, "select an audio track"));
+    }
+    let current = track_bypassed(&e.session().edit, track);
+    let bypass = match p.get("bypass") {
+        Some(bypass) => bypass.as_bool().ok_or_else(|| bad(command, "`bypass` must be a boolean"))?,
+        None => current,
+    };
+    if bypass != current {
+        set_track_bypass(&mut e.session_mut().edit, track, bypass);
+    }
+    Ok(json!({"track": track, "bypass": bypass}))
+}
+
 fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
     let plugin = str_param(p, "plugin").ok_or_else(|| bad("mix.insert", "`plugin` required"))?.to_string();
     let info = super::clap::plugin_info(&plugin).ok_or_else(|| bad("mix.insert", format!("unknown plugin `{plugin}`")))?;
     let t = tracks_required(e, "mix.insert", p)?.first().copied().ok_or_else(|| bad("mix.insert", "no track"))?;
     let explicit = optional_slot(p, "mix.insert", INSERT_SLOTS)?;
+    let auto_arm = match p.get("auto_arm") {
+        Some(value) => value.as_bool().ok_or_else(|| bad("mix.insert", "`auto_arm` must be a boolean"))?,
+        None => false,
+    };
     let s = e.session_mut();
     let tr = s.track_mut(t).ok_or_else(|| bad("mix.insert", "no track"))?;
     let slot =
         explicit.or_else(|| tr.mixer.inserts.iter().position(Option::is_none)).ok_or_else(|| bad("mix.insert", "all insert slots are in use"))?;
     let mut ins = Insert::new(info.id);
+    if let Some(name) = str_param(p, "preset") {
+        ins.preset = name.to_owned();
+    }
     for pi in info.params {
         ins.params.insert(pi.id.to_string(), pi.default);
     }
@@ -393,17 +1168,123 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(sl) = tr.mixer.inserts.get_mut(slot) {
         *sl = Some(ins);
     }
+    sidechain::set_insert_key(&mut s.edit, t, slot, None);
+    soundcraft_model::multi_mono::set_settings(&mut s.edit, t, slot, Default::default());
+    soundcraft_model::plugin_aux::clear_slot(&mut s.edit, t, Some(slot));
+    let arm_prefix = plugin_automation_arm_prefix(t, slot);
+    s.edit.flags.retain(|key| !key.starts_with(&arm_prefix));
+    if auto_arm {
+        for param in info.params.iter().filter(|param| soundcraft_dsp::insert_automation_eligible(info.id, param)) {
+            s.edit.set_flag(&plugin_automation_arm_flag(t, slot, param.id), true);
+        }
+    }
     Ok(json!({"track": t, "slot": slot, "plugin": info.id}))
+}
+
+fn ignore_reported_delay(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "mix.ignore_reported_delay";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| track.kind == soundcraft_model::TrackKind::Vca) {
+        return Err(bad(command, "select a track with audio processing"));
+    }
+    let flag = soundcraft_model::ignore_reported_delay_flag(track);
+    let current = e.session().edit.flag(&flag);
+    let value = match p.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(command, "`value` must be a boolean"))?,
+        None => !current,
+    };
+    if value != current {
+        e.session_mut().edit.set_flag(&flag, value);
+    }
+    Ok(json!({"track": track, "ignored": value}))
+}
+
+fn manual_delay(e: &mut Engine, p: &Value) -> Result<Value> {
+    let command = "mix.manual_delay";
+    let track = tracks_required(e, command, p)?.first().copied().ok_or_else(|| bad(command, "no track"))?;
+    if e.session().track(track).is_none_or(|track| !soundcraft_model::supports_manual_delay(track.kind)) {
+        return Err(bad(command, "select a track with parallel delay compensation"));
+    }
+    let current = soundcraft_model::manual_delay(&e.session().edit, track);
+    let max = soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES;
+    let samples = match p.get("samples") {
+        Some(value) => value
+            .as_i64()
+            .and_then(|value| i32::try_from(value).ok())
+            .filter(|value| (-max..=max).contains(value))
+            .ok_or_else(|| bad(command, format!("`samples` must be a whole number from {} to {max}", -max)))?,
+        None => current.0,
+    };
+    let bypassed = match p.get("bypass") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(command, "`bypass` must be a boolean"))?,
+        None => current.1,
+    };
+    if (samples, bypassed) != current {
+        soundcraft_model::set_manual_delay(&mut e.session_mut().edit, track, samples, bypassed);
+    }
+    Ok(json!({"track": track, "samples": samples, "bypass": bypassed}))
 }
 
 fn insert_remove(e: &mut Engine, p: &Value) -> Result<Value> {
     let (t, slot) = track_slot(e, p, "mix.insert_remove", INSERT_SLOTS)?;
-    if let Some(tr) = e.session_mut().track_mut(t)
-        && let Some(s) = tr.mixer.inserts.get_mut(slot)
+    let s = e.session_mut();
+    if let Some(tr) = s.track_mut(t)
+        && let Some(insert) = tr.mixer.inserts.get_mut(slot)
     {
-        *s = None;
+        *insert = None;
+        sidechain::set_insert_key(&mut s.edit, t, slot, None);
+        soundcraft_model::multi_mono::set_settings(&mut s.edit, t, slot, Default::default());
+        soundcraft_model::plugin_aux::clear_slot(&mut s.edit, t, Some(slot));
+        let prefix = plugin_automation_arm_prefix(t, slot);
+        s.edit.flags.retain(|key| !key.starts_with(&prefix));
     }
     Ok(json!({}))
+}
+
+fn insert_key(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.insert_key";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let session = e.session();
+    let supported = session.track(track).is_some_and(|track| {
+        track.mixer.inserts.get(slot).and_then(Option::as_ref).is_some_and(|insert| sidechain::supports_insert_key(track.kind, &insert.plugin))
+    });
+    if !supported {
+        return Err(bad(id, "choose a built-in compressor insert on an Aux Input or Routing Folder"));
+    }
+    let current = sidechain::insert_key(&session.edit, track, slot);
+    let bus = match p.get("bus") {
+        None => return Ok(json!({"track": track, "slot": slot, "bus": current})),
+        Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .map(soundcraft_model::BusId)
+                .filter(|&bus| session.bus(bus).is_some_and(|bus| sidechain::supports_key_format(bus.format)))
+                .ok_or_else(|| bad(id, "choose an existing mono or stereo key bus"))?,
+        ),
+    };
+    if current != bus {
+        sidechain::set_insert_key(&mut e.session_mut().edit, track, slot, bus);
+    }
+    Ok(json!({"track": track, "slot": slot, "bus": bus}))
+}
+
+fn insert_active(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.insert_active";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let insert = e
+        .session()
+        .track(track)
+        .and_then(|track| track.mixer.inserts.get(slot))
+        .and_then(Option::as_ref)
+        .ok_or_else(|| bad(id, "empty insert slot"))?;
+    let active = p.get("value").map(|v| v.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))).transpose()?.unwrap_or(!insert.active);
+    if active != insert.active
+        && let Some(insert) = e.session_mut().track_mut(track).and_then(|track| track.mixer.inserts.get_mut(slot)).and_then(Option::as_mut)
+    {
+        insert.active = active;
+    }
+    Ok(json!({"track": track, "slot": slot, "active": active}))
 }
 
 fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -419,20 +1300,84 @@ fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"bypass": ins.bypass}))
 }
 
+fn plugin_arm(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.plugin_arm";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let param = str_param(p, "param").ok_or_else(|| bad(id, "`param` required"))?;
+    let ins = e.session().track(track).and_then(|t| t.mixer.inserts.get(slot)).and_then(Option::as_ref).ok_or_else(|| bad(id, "empty slot"))?;
+    let eligible = soundcraft_dsp::plugin_info(&ins.plugin)
+        .and_then(|info| info.param(param))
+        .is_some_and(|param| soundcraft_dsp::insert_automation_eligible(&ins.plugin, param));
+    if !eligible {
+        return Err(bad(id, "parameter does not support live automation"));
+    }
+    let flag = plugin_automation_arm_flag(track, slot, param);
+    let current = e.session().edit.flag(&flag);
+    let value = match p.get("value") {
+        None => current,
+        Some(v) => v.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))?,
+    };
+    if value != current {
+        e.session_mut().edit.set_flag(&flag, value);
+    }
+    Ok(json!({"value": value}))
+}
+
+fn plugin_protect(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.plugin_protect";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    if e.session().track(track).and_then(|t| t.mixer.inserts.get(slot)).and_then(Option::as_ref).is_none() {
+        return Err(bad(id, "empty slot"));
+    }
+    let flag = plugin_automation_protected_flag(track, slot);
+    let current = e.session().edit.flag(&flag);
+    let value = match p.get("value") {
+        None => current,
+        Some(v) => v.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))?,
+    };
+    if value != current {
+        e.session_mut().edit.set_flag(&flag, value);
+    }
+    Ok(json!({"value": value}))
+}
+
 fn insert_param(e: &mut Engine, p: &Value) -> Result<Value> {
-    let (t, slot) = track_slot(e, p, "mix.insert_param", INSERT_SLOTS)?;
-    let param = str_param(p, "param").ok_or_else(|| bad("mix.insert_param", "`param` required"))?.to_string();
-    let value =
-        p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad("mix.insert_param", "`value` must be a number"))? as f32;
-    let s = e.session_mut();
-    let ins =
-        s.track_mut(t).and_then(|tr| tr.mixer.inserts.get_mut(slot)).and_then(Option::as_mut).ok_or_else(|| bad("mix.insert_param", "empty slot"))?;
-    let info = super::clap::plugin_info(&ins.plugin).ok_or_else(|| bad("mix.insert_param", "unknown plugin"))?;
-    let pi =
-        info.params.iter().find(|x| x.id == param).ok_or_else(|| bad("mix.insert_param", format!("`{}` has no parameter `{param}`", info.id)))?;
+    let id = "mix.insert_param";
+    let (t, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let param = str_param(p, "param").ok_or_else(|| bad(id, "`param` required"))?;
+    let value = p.get("value").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad(id, "`value` must be a number"))? as f32;
+    let tr = e.session().track(t).ok_or_else(|| bad(id, "no track"))?;
+    let ins = tr.mixer.inserts.get(slot).and_then(Option::as_ref).ok_or_else(|| bad(id, "empty slot"))?;
+    let info = super::clap::plugin_info(&ins.plugin).ok_or_else(|| bad(id, "unknown plugin"))?;
+    let pi = info.param(param).ok_or_else(|| bad(id, format!("`{}` has no parameter `{param}`", info.id)))?;
     let v = value.clamp(pi.min, pi.max);
-    ins.params.insert(param, v);
-    Ok(json!({"value": v}))
+    let writing = bool_or(p, "gesture", false)
+        && e.transport.playing
+        && soundcraft_dsp::insert_automation_eligible(&ins.plugin, pi)
+        && plugin_automation_write_enabled(&e.session().edit, tr, ins, slot, param);
+    let at = writing.then_some(e.transport.position.max(0));
+    let from = if writing { position_param(e, id, p, "from")? } else { None };
+    let plugin = ins.plugin.clone();
+    let s = e.session_mut();
+    let tr = s.track_mut(t).ok_or_else(|| bad(id, "no track"))?;
+    let ins = tr.mixer.inserts.get_mut(slot).and_then(Option::as_mut).ok_or_else(|| bad(id, "empty slot"))?;
+    ins.params.insert(param.into(), v);
+    if let Some(at) = at {
+        let lane = tr.lane_mut(&AutoParam::Plugin { slot: slot as u8, param: param.into() });
+        if let Some(from) = from {
+            lane.clear_range(from.saturating_add(1), at);
+        }
+        lane.set_point(at, v);
+    }
+    set_grouped(s, t, soundcraft_model::INSERT_PARAM_GROUP_ATTRIBUTES[slot], |track| {
+        if track.id != t
+            && let Some(insert) = track.mixer.inserts.get_mut(slot).and_then(Option::as_mut)
+            && insert.plugin == plugin
+        {
+            insert.params.insert(param.into(), v);
+        }
+    });
+    Ok(if let Some(at) = at { json!({"value": v, "automation_at": at}) } else { json!({"value": v}) })
 }
 
 /// Apply many parameters at once (preset recall); values are clamped. Unknown ids and
@@ -475,17 +1420,7 @@ fn insert_params(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(name) = preset {
         ins.preset = name;
     }
-    Ok(json!({"set": n}))
-}
-
-fn insert_move(e: &mut Engine, p: &Value) -> Result<Value> {
-    let t = tracks_required(e, "mix.insert_move", p)?.first().copied().ok_or_else(|| bad("mix.insert_move", "no track"))?;
-    let from = slot_of(p, "from", INSERT_SLOTS).ok_or_else(|| bad("mix.insert_move", "`from` slot"))?;
-    let to = slot_of(p, "to", INSERT_SLOTS).ok_or_else(|| bad("mix.insert_move", "`to` slot"))?;
-    if let Some(tr) = e.session_mut().track_mut(t) {
-        tr.mixer.inserts.swap(from, to);
-    }
-    Ok(json!({}))
+    Ok(json!({"set": n, "track": t, "slot": slot}))
 }
 
 fn send(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -496,17 +1431,189 @@ fn send(e: &mut Engine, p: &Value) -> Result<Value> {
     let bid = s.bus_by_name(&bus).map(|b| b.id).ok_or_else(|| bad("mix.send", format!("no bus named \"{bus}\"")))?;
     let tr = s.track_mut(t).ok_or_else(|| bad("mix.send", "no track"))?;
     let slot = explicit.or_else(|| tr.mixer.sends.iter().position(Option::is_none)).ok_or_else(|| bad("mix.send", "all send slots are in use"))?;
-    // Re-targeting an existing send keeps its level, pan, mute and pre/post setting.
-    let mut sl = match tr.mixer.sends.get(slot).cloned().flatten() {
-        Some(old) => SendSlot { target: soundcraft_model::Route::Bus(bid), ..old },
-        None => SendSlot::new(soundcraft_model::Route::Bus(bid)),
-    };
-    sl.level_db = f32_or(p, "level_db", sl.level_db).clamp(-144.0, 12.0);
-    sl.pre_fader = bool_or(p, "pre_fader", sl.pre_fader);
-    if let Some(x) = tr.mixer.sends.get_mut(slot) {
-        *x = Some(sl);
+    if let Some(destination) = tr.mixer.sends.get_mut(slot) {
+        assign_send(destination, bid, p);
     }
     Ok(json!({"slot": slot, "bus": bid}))
+}
+
+fn assign_send(destination: &mut Option<SendSlot>, bus: soundcraft_model::BusId, p: &Value) {
+    // Re-targeting an existing send keeps its level, pan, mute and pre/post setting.
+    let route = soundcraft_model::Route::Bus(bus);
+    let send = destination.get_or_insert_with(|| SendSlot::new(route.clone()));
+    send.target = route;
+    send.level_db = f32_or(p, "level_db", send.level_db).clamp(-144.0, 12.0);
+    send.pre_fader = bool_or(p, "pre_fader", send.pre_fader);
+}
+
+fn send_to_new_aux(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{ChannelFormat, Route, TrackKind};
+    let id = "mix.send_to_new_aux";
+    let (source, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let name = str_param(p, "name").map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(id, "`name` required"))?;
+    let format = match p.get("format") {
+        None => ChannelFormat::Stereo,
+        Some(value) => value
+            .as_str()
+            .and_then(ChannelFormat::from_id)
+            .filter(|format| matches!(format, ChannelFormat::Mono | ChannelFormat::Stereo))
+            .ok_or_else(|| bad(id, "choose a mono or stereo Aux return"))?,
+    };
+    let session = e.session();
+    let track = session.track(source).ok_or_else(|| bad(id, "no source track"))?;
+    if matches!(track.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video) {
+        return Err(bad(id, "this track cannot feed an Aux return"));
+    }
+    let new_send = track.mixer.sends.get(slot).ok_or_else(|| bad(id, "missing send slot"))?.is_none();
+    let name = session.unique_track_name(name);
+    if name.chars().count() > soundcraft_model::MAX_NAME_CHARS {
+        return Err(bad(id, format!("an Aux name can have at most {} characters", soundcraft_model::MAX_NAME_CHARS)));
+    }
+    if session.bus_by_name(&name).is_some() {
+        return Err(bad(id, format!("a bus named `{name}` already exists")));
+    }
+
+    let s = e.session_mut();
+    let bus = s.add_bus(&name, format);
+    let auxiliary = s.add_track(TrackKind::Aux, format, Some(&name));
+    if let Some(aux) = s.track_mut(auxiliary) {
+        aux.mixer.input = Route::Bus(bus);
+    }
+    if let Some(send) = s.track_mut(source).and_then(|track| track.mixer.sends.get_mut(slot)) {
+        assign_send(send, bus, p);
+    }
+    Ok(json!({"track": source, "slot": slot, "aux": auxiliary, "bus": bus, "new_send": new_send}))
+}
+
+fn send_to_aux(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{Route, TrackKind, send_aux_destination_available};
+    let id = "mix.send_to_aux";
+    let (source, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let auxiliary = super::track_param(e, id, p, "aux")?.ok_or_else(|| bad(id, "`aux` required"))?;
+    let s = e.session();
+    let target = s.track(auxiliary).ok_or_else(|| bad(id, "no such Aux return"))?;
+    if !send_aux_destination_available(s, source, target) {
+        return Err(bad(id, "choose an active Aux return with an unassigned input or a matching bus"));
+    }
+    let source_track = s.track(source).ok_or_else(|| bad(id, "no source track"))?;
+    if matches!(source_track.kind, TrackKind::Master | TrackKind::Vca | TrackKind::Video) {
+        return Err(bad(id, "this track cannot feed an Aux return"));
+    }
+    let existing_send = source_track.mixer.sends.get(slot).ok_or_else(|| bad(id, "missing send slot"))?;
+    let new_send = existing_send.is_none();
+    let target_format = target.format;
+    let route = target.mixer.input.clone();
+    let target_name = target.name.clone();
+
+    let s = e.session_mut();
+    let bus = if let Route::Bus(bus) = route {
+        bus
+    } else {
+        let base = format!("{target_name} Input");
+        let bus_name =
+            std::iter::once(base.clone()).chain((2..).map(|n| format!("{base} {n}"))).find(|name| s.bus_by_name(name).is_none()).unwrap_or(base);
+        let bus = s.add_bus(&bus_name, target_format);
+        if let Some(target) = s.track_mut(auxiliary) {
+            target.mixer.input = Route::Bus(bus);
+        }
+        bus
+    };
+    if let Some(send) = s.track_mut(source).and_then(|track| track.mixer.sends.get_mut(slot)) {
+        assign_send(send, bus, p);
+    }
+    Ok(json!({"track": source, "slot": slot, "aux": auxiliary, "bus": bus, "new_send": new_send}))
+}
+
+fn bus_users(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{BusId, Route, track_uses_bus};
+    let s = e.session();
+    let bus = p
+        .get("bus")
+        .and_then(|bus| bus.as_u64().and_then(|id| s.bus(BusId(id))).or_else(|| bus.as_str().and_then(|name| s.bus_by_name(name))))
+        .ok_or_else(|| bad("mix.bus_users", "`bus` must identify an existing session bus"))?;
+    let route = Route::Bus(bus.id);
+    let tracks: Vec<_> = s
+        .tracks
+        .iter()
+        .filter(|track| track_uses_bus(track, bus.id))
+        .map(|track| {
+            let sends: Vec<_> = track
+                .mixer
+                .sends
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, send)| send.as_ref().filter(|send| send.target == route).map(|_| slot))
+                .collect();
+            json!({"track": track.id, "name": track.name, "input": track.mixer.input == route, "output": track.mixer.output == route, "sends": sends})
+        })
+        .collect();
+    Ok(json!({"bus": bus.id, "name": bus.name, "tracks": tracks}))
+}
+
+fn transfer_send(e: &mut Engine, p: &Value, copy: bool) -> Result<Value> {
+    use soundcraft_model::{Route, inactive_send_flag, send_automation_slot, send_transfer_destination_available};
+    let id = if copy { "mix.send_copy" } else { "mix.send_move" };
+    let (from, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let to = super::track_param(e, id, p, "to_track")?.unwrap_or(from);
+    let to_slot = slot_of(p, "to_slot", SEND_SLOTS).ok_or_else(|| bad(id, "`to_slot` must name a send slot"))?;
+    let s = e.session();
+    let source = s.track(from).ok_or_else(|| bad(id, "no source track"))?;
+    let send = source.mixer.sends.get(slot).and_then(Option::as_ref).ok_or_else(|| bad(id, "empty source slot"))?;
+    if !matches!(&send.target, Route::Bus(bus) if s.bus(*bus).is_some()) {
+        return Err(bad(id, "source send must route to an existing bus"));
+    }
+    let destination = s.track(to).ok_or_else(|| bad(id, "no destination track"))?;
+    if !send_transfer_destination_available(destination, to_slot) {
+        return Err(bad(id, "destination must support sends and have an empty slot with no recorded automation"));
+    }
+
+    let source_flag = inactive_send_flag(from, slot);
+    let inactive = s.edit.flag(&source_flag);
+    let send = send.clone();
+    let lanes: Vec<_> = source
+        .automation
+        .iter()
+        .filter(|lane| send_automation_slot(&lane.param) == Some(slot))
+        .cloned()
+        .map(|mut lane| {
+            lane.param = match lane.param {
+                AutoParam::SendLevel(_) => AutoParam::SendLevel(to_slot as u8),
+                AutoParam::SendPan(_) => AutoParam::SendPan(to_slot as u8),
+                AutoParam::SendMute(_) => AutoParam::SendMute(to_slot as u8),
+                _ => soundcraft_model::send_trim_param(to_slot),
+            };
+            lane
+        })
+        .collect();
+    let s = e.session_mut();
+    if !copy {
+        let source = s.track_mut(from).ok_or_else(|| bad(id, "no source track"))?;
+        source.mixer.sends[slot] = None;
+        source.automation.retain(|lane| send_automation_slot(&lane.param) != Some(slot));
+        s.edit.set_flag(&source_flag, false);
+    }
+    let destination = s.track_mut(to).ok_or_else(|| bad(id, "no destination track"))?;
+    destination.mixer.sends[to_slot] = Some(send);
+    destination.automation.retain(|lane| send_automation_slot(&lane.param) != Some(to_slot));
+    destination.automation.extend(lanes);
+    s.edit.set_flag(&inactive_send_flag(to, to_slot), inactive);
+    Ok(json!({"track": to, "slot": to_slot}))
+}
+
+fn send_active(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.send_active";
+    let (track, slot) = track_slot(e, p, id, SEND_SLOTS)?;
+    let session = e.session();
+    if session.track(track).and_then(|track| track.mixer.sends.get(slot)).and_then(Option::as_ref).is_none() {
+        return Err(bad(id, "empty send slot"));
+    }
+    let flag = soundcraft_model::inactive_send_flag(track, slot);
+    let current = !session.edit.flag(&flag);
+    let active = p.get("active").map(|v| v.as_bool().ok_or_else(|| bad(id, "`active` must be a boolean"))).transpose()?.unwrap_or(current);
+    if active != current {
+        e.session_mut().edit.set_flag(&flag, !active);
+    }
+    Ok(json!({"active": active}))
 }
 
 fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -517,9 +1624,11 @@ fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {
         .and_then(|tr| tr.mixer.sends.get_mut(slot))
         .and_then(Option::as_mut)
         .ok_or_else(|| bad("mix.send_level", "empty send slot"))?;
-    if let Some(db) = p.get("db").and_then(Value::as_f64) {
+    let delta = p.get("db").and_then(Value::as_f64).map(|db| {
+        let previous = sl.level_db;
         sl.level_db = (db as f32).clamp(-144.0, 12.0);
-    }
+        sl.level_db - previous
+    });
     if let Some(v) = p.get("pan").and_then(Value::as_f64) {
         sl.pan = (v as f32).clamp(-1.0, 1.0);
     }
@@ -529,7 +1638,17 @@ fn send_level(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(m) = p.get("pre_fader").and_then(Value::as_bool) {
         sl.pre_fader = m;
     }
-    Ok(json!({"send": sl.clone()}))
+    let send = sl.clone();
+    if let Some(delta) = delta.filter(|delta| delta.is_finite() && *delta != 0.0) {
+        set_grouped(s, t, soundcraft_model::SEND_LEVEL_GROUP_ATTRIBUTES[slot], |track| {
+            if track.id != t
+                && let Some(send) = track.mixer.sends.get_mut(slot).and_then(Option::as_mut)
+            {
+                send.level_db = (send.level_db + delta).clamp(-144.0, 12.0);
+            }
+        });
+    }
+    Ok(json!({"send": send}))
 }
 
 fn lane_param(p: &Value, cmd: &str) -> Result<AutoParam> {
@@ -556,6 +1675,131 @@ fn set_point(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"at": at, "value": v}))
 }
 
+fn insert_adjacent_point(e: &mut Engine, p: &Value, id: &str, next: bool) -> Result<Value> {
+    let tracks = tracks_required(e, id, p)?;
+    let param =
+        p.get("param").map(|param| param.as_str().and_then(AutoParam::parse).ok_or_else(|| bad(id, "unknown automation parameter"))).transpose()?;
+    let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start);
+    if at < 0 {
+        return Err(bad(id, "choose a nonnegative breakpoint position"));
+    }
+    let mut points = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let track = e.session().track(track).ok_or_else(|| bad(id, "no track"))?;
+        let param = param.clone().or_else(|| AutoParam::parse(&track.view)).unwrap_or(AutoParam::Volume);
+        let direction = if next { "next" } else { "previous" };
+        let missing = || bad(id, format!("{} has no {direction} {} breakpoint", track.name, param.label()));
+        let lane = track.lane(&param).ok_or_else(&missing)?;
+        let Err(index) = lane.points.binary_search_by_key(&at, |point| point.at) else {
+            return Err(bad(id, format!("{} already has a {} breakpoint at this position", track.name, param.label())));
+        };
+        let neighbor = if next { lane.points.get(index) } else { index.checked_sub(1).and_then(|index| lane.points.get(index)) };
+        let value = neighbor.ok_or_else(missing)?.value;
+        points.push((track.id, param, value));
+    }
+    let session = e.session_mut();
+    for (track, param, value) in &points {
+        if let Some(track) = session.track_mut(*track) {
+            track.lane_mut(param).set_point(at, *value);
+        }
+    }
+    Ok(json!({"at": at, "points": points.len()}))
+}
+
+fn volume_composite(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.volume_composite";
+    let tracks = tracks_required(e, id, p)?;
+    let session = e.session();
+    let at = position_param(e, id, p, "at")?.unwrap_or(session.edit.selection.start);
+    let mut values = Vec::with_capacity(tracks.len());
+    for track in tracks {
+        let track = session
+            .track(track)
+            .filter(|track| soundcraft_model::track_has_volume_trim(track))
+            .ok_or_else(|| bad(id, "choose tracks with volume trim"))?;
+        let sample = soundcraft_mix::FaderAutomation::new(track, &session.edit).at(at);
+        values.push(json!({
+            "track": track.id, "base_db": sample.base_db, "trim_db": sample.trim_db,
+            "effective_db": sample.effective_db, "gain": sample.gain,
+        }));
+    }
+    Ok(json!({"at": at, "tracks": values}))
+}
+
+/// Join one trim gesture sample to its predecessor. Anchors keep the untouched timeline on the
+/// old curve, even when the new lane starts empty or the write ends between its old breakpoints.
+fn write_volume_trim_point(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::{send_trim_param, send_trim_writes, volume_trim_param, volume_trim_writes};
+    let id = "automation.write_volume_trim_point";
+    let tracks = tracks_required(e, id, p)?;
+    let slot = p.get("slot").map(|value| slot_value(value, SEND_SLOTS).ok_or_else(|| bad(id, "`slot` must name a send"))).transpose()?;
+    let at = position_param(e, id, p, "at")?.ok_or_else(|| bad(id, "`at` required"))?.max(0);
+    let from = position_param(e, id, p, "from")?;
+    if from.is_some_and(|from| !(0..=at).contains(&from)) {
+        return Err(bad(id, "`from` must be between zero and `at`"));
+    }
+    let db = p.get("db").and_then(Value::as_f64).filter(|v| v.is_finite()).ok_or_else(|| bad(id, "`db` required"))?.clamp(-144.0, 24.0) as f32;
+    let restore = p
+        .get("restore_db")
+        .map(|value| value.as_f64().map(|value| value as f32).filter(|value| value.is_finite()).ok_or_else(|| bad(id, "`restore_db` must be finite")))
+        .transpose()?;
+    let session = e.session();
+    if tracks.iter().any(|&id| {
+        !session
+            .track(id)
+            .is_some_and(|track| slot.map_or_else(|| volume_trim_writes(&session.edit, track), |slot| send_trim_writes(session, track, slot)))
+    }) {
+        return Err(bad(id, "enable writing for the active Trim fader"));
+    }
+    let session = e.session_mut();
+    let param = slot.map_or_else(volume_trim_param, send_trim_param);
+    for t in tracks {
+        let Some(track) = session.track_mut(t) else { continue };
+        let lane = track.lane_mut(&param);
+        let after = (at < soundcraft_time::MAX_POSITION).then(|| restore.unwrap_or_else(|| lane.value_at(at + 1, 0.0)));
+        if let Some(from) = from {
+            lane.clear_range(from.saturating_add(1), at);
+        } else if at > 0 {
+            lane.set_point(at - 1, lane.value_at(at - 1, 0.0));
+        }
+        if let Some(after) = after {
+            lane.set_point(at + 1, after);
+        }
+        lane.set_point(at, db);
+    }
+    Ok(json!({"at": at, "db": db}))
+}
+
+fn write_mute_run(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.write_mute_run";
+    let tracks = tracks_required(e, id, p)?;
+    let start = position_param(e, id, p, "start")?.ok_or_else(|| bad(id, "`start` required"))?;
+    let end = position_param(e, id, p, "end")?.ok_or_else(|| bad(id, "`end` required"))?;
+    let muted = p.get("muted").and_then(Value::as_bool).ok_or_else(|| bad(id, "`muted` must be a boolean"))?;
+    if start < 0 || end <= start {
+        return Err(bad(id, "mute write requires a nonempty, nonnegative interval"));
+    }
+    let tracks: Vec<_> = tracks.into_iter().filter(|&track| !soundcraft_model::automation_write_safe(&e.session().edit, track)).collect();
+    if tracks.is_empty() {
+        return Err(bad(id, "the selected tracks are protected from automation writing"));
+    }
+    let s = e.session_mut();
+    for track in tracks {
+        let Some(track) = s.track_mut(track) else { continue };
+        let base = f32::from(u8::from(track.mixer.mute));
+        let lane = track.lane_mut(&AutoParam::Mute);
+        let restore = lane.value_at(end, base);
+        // A first point also determines the curve before it, so preserve that value explicitly.
+        if start > 0 && lane.points.first().is_none_or(|pt| pt.at >= start) {
+            lane.set_point(start - 1, lane.value_at(start - 1, base));
+        }
+        lane.clear_range(start, end);
+        lane.set_point(start, f32::from(u8::from(muted)));
+        lane.set_point(end, restore);
+    }
+    Ok(json!({}))
+}
+
 fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_required(e, "automation.write_range", p)?;
     let param = lane_param(p, "automation.write_range")?;
@@ -573,6 +1817,10 @@ fn write_range(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// The static (non-automated) value of a parameter on a track.
 pub(crate) fn current_value(tr: &soundcraft_model::Track, param: &AutoParam) -> f32 {
+    use soundcraft_model::surround_automation::SurroundLane;
+    if let Some(lane) = SurroundLane::from_param(param) {
+        return *lane.field(&mut SurroundLane::static_pan(tr));
+    }
     match param {
         AutoParam::Volume => tr.mixer.volume_db,
         AutoParam::Pan(i) => tr.mixer.pan.get(usize::from(*i)).copied().unwrap_or(0.0),
@@ -584,6 +1832,178 @@ pub(crate) fn current_value(tr: &soundcraft_model::Track, param: &AutoParam) -> 
             tr.mixer.inserts.get(usize::from(*slot)).and_then(Option::as_ref).and_then(|i| i.params.get(param).copied()).unwrap_or(0.0)
         }
     }
+}
+
+fn has_automation_capture(e: &Engine) -> std::result::Result<(), String> {
+    if e.automation_capture.is_empty() { Err("capture automation values first".into()) } else { Ok(()) }
+}
+
+fn capture_parameter_available(track: &soundcraft_model::Track, param: &AutoParam) -> bool {
+    match param {
+        AutoParam::Volume | AutoParam::Mute => true,
+        AutoParam::Pan(i) => track.mixer.pan.get(usize::from(*i)).is_some(),
+        AutoParam::SendLevel(i) | AutoParam::SendPan(i) | AutoParam::SendMute(i) => {
+            track.mixer.sends.get(usize::from(*i)).is_some_and(Option::is_some)
+        }
+        AutoParam::Plugin { slot, param } => {
+            track.mixer.inserts.get(usize::from(*slot)).and_then(Option::as_ref).is_some_and(|ins| ins.params.contains_key(param))
+        }
+    }
+}
+
+fn automation_value_at(s: &Session, track: &soundcraft_model::Track, param: &AutoParam, at: soundcraft_time::Samples) -> f32 {
+    let base = current_value(track, param);
+    let read = if *param == AutoParam::Volume {
+        soundcraft_model::automation_volume_reads(&s.edit, track)
+    } else {
+        !s.edit.flag(AUTOMATION_SUSPENDED) && track.mixer.automation_mode.reads()
+    };
+    let value = if read { track.lane(param).map_or(base, |lane| lane.value_at(at, base)) } else { base };
+    if *param == AutoParam::Mute { base.max(value) } else { value }
+}
+
+fn capture_automation(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.capture_current";
+    let tracks = tracks_required(e, id, p)?;
+    let session = e.session();
+    let at = position_param(e, id, p, "at")?.unwrap_or(if e.transport.playing { e.transport.position } else { session.edit.selection.start });
+    let explicit = if let Some(parameters) = p.get("parameters") {
+        let params = parameters.as_array().filter(|params| !params.is_empty()).ok_or_else(|| bad(id, "`parameters` must be a nonempty array"))?;
+        let mut selected = Vec::new();
+        for param in params {
+            let param = param.as_str().and_then(AutoParam::parse).ok_or_else(|| bad(id, format!("unknown automation parameter {param}")))?;
+            if !selected.contains(&param) {
+                selected.push(param);
+            }
+        }
+        Some(selected)
+    } else {
+        None
+    };
+    let mut snapshot = if bool_or(p, "append", false) { e.automation_capture.to_vec() } else { Vec::new() };
+    for id_track in tracks {
+        let track = session.track(id_track).ok_or_else(|| bad(id, "no track"))?;
+        let shown = [AutoParam::parse(&track.view).unwrap_or(AutoParam::Volume)];
+        for param in explicit.as_deref().unwrap_or(&shown) {
+            if !capture_parameter_available(track, param) {
+                return Err(bad(id, format!("{} has no {} control", track.name, param.label())));
+            }
+            let value = automation_value_at(session, track, param, at);
+            let value = if matches!(param, AutoParam::Mute | AutoParam::SendMute(_)) { f32::from(u8::from(value >= 0.5)) } else { value };
+            if let Some(saved) = snapshot.iter_mut().find(|saved| saved.track == id_track && saved.param == *param) {
+                saved.value = value;
+            } else {
+                snapshot.push(crate::CapturedAutomation { track: id_track, param: param.clone(), value });
+            }
+        }
+    }
+    let count = snapshot.len();
+    e.automation_capture = snapshot.into();
+    Ok(json!({"controls": count, "at": at}))
+}
+
+fn punch_automation_capture(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.punch_capture";
+    has_automation_capture(e).map_err(|why| bad(id, why))?;
+    let range = range_param(e, id, p)?;
+    if range.is_empty() || range.start < 0 {
+        return Err(bad(id, "choose a nonempty, nonnegative automation range"));
+    }
+    let capture = checked_captured_controls(e, id)?;
+    let s = e.session_mut();
+    for control in capture.iter() {
+        write_captured_control(s, control, range);
+    }
+    Ok(json!({"controls": capture.len()}))
+}
+
+fn punch_automation_capture_to_next(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.punch_capture_to_next";
+    has_automation_capture(e).map_err(|why| bad(id, why))?;
+    let start =
+        position_param(e, id, p, "start")?.unwrap_or(if e.transport.playing { e.transport.position } else { e.session().edit.selection.start });
+    if start < 0 {
+        return Err(bad(id, "choose a nonnegative starting position"));
+    }
+    let capture = checked_captured_controls(e, id)?;
+    let writes: Vec<_> = capture
+        .iter()
+        .filter_map(|control| {
+            let lane = e.session().track(control.track)?.lane(&control.param)?;
+            let next = lane.points.get(lane.points.partition_point(|point| point.at <= start))?;
+            Some((control, soundcraft_time::Range::new(start, next.at)))
+        })
+        .collect();
+    if writes.is_empty() {
+        return Err(bad(id, "no captured control has a later breakpoint"));
+    }
+    let session = e.session_mut();
+    let mut endpoints = Vec::with_capacity(writes.len());
+    for (control, range) in writes {
+        write_captured_control(session, control, range);
+        endpoints.push(json!({"track": control.track, "param": control.param.label(), "end": range.end}));
+    }
+    Ok(json!({"start": start, "controls": endpoints.len(), "skipped": capture.len() - endpoints.len(), "endpoints": endpoints}))
+}
+
+fn checked_captured_controls(e: &Engine, id: &str) -> Result<std::sync::Arc<[crate::CapturedAutomation]>> {
+    for control in e.automation_capture.iter() {
+        let track = e.session().track(control.track).ok_or_else(|| bad(id, "a captured track no longer exists"))?;
+        if !capture_parameter_available(track, &control.param) {
+            return Err(bad(id, format!("{} no longer has its captured {} control", track.name, control.param.label())));
+        }
+    }
+    Ok(std::sync::Arc::clone(&e.automation_capture))
+}
+
+fn write_captured_control(s: &mut Session, control: &crate::CapturedAutomation, range: soundcraft_time::Range) {
+    if let Some(track) = s.track_mut(control.track) {
+        let base = current_value(track, &control.param);
+        write_automation_interval(track.lane_mut(&control.param), range, base, control.value);
+    }
+}
+
+fn write_automation_interval(lane: &mut AutomationLane, range: soundcraft_time::Range, base: f32, value: f32) {
+    let before = lane.value_at(range.start.saturating_sub(1), base);
+    let restore = lane.points.binary_search_by_key(&range.end, |point| point.at).is_err().then(|| lane.value_at(range.end, base));
+    lane.clear_range(range.start, range.end);
+    if range.start > 0 {
+        lane.set_point(range.start - 1, before);
+    }
+    lane.set_point(range.start, value);
+    lane.set_point(range.end - 1, value);
+    if let Some(value) = restore {
+        lane.set_point(range.end, value);
+    }
+}
+
+fn commit_volume_preview(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "automation.commit_volume_preview";
+    let range = range_param(e, id, p)?;
+    if range.is_empty() || range.start < 0 {
+        return Err(bad(id, "choose a nonempty, nonnegative automation range"));
+    }
+    let values = p.get("values").and_then(Value::as_array).filter(|values| !values.is_empty()).ok_or_else(|| bad(id, "no proposed values"))?;
+    let mut changes = std::collections::BTreeMap::new();
+    for entry in values {
+        let track = track_param(e, id, entry, "track")?.ok_or_else(|| bad(id, "each value must name a track"))?;
+        if e.session()
+            .track(track)
+            .is_some_and(|track| track.inactive || matches!(track.kind, soundcraft_model::TrackKind::Video | soundcraft_model::TrackKind::Folder))
+        {
+            return Err(bad(id, "preview requires an active fader"));
+        }
+        let value = entry.get("db").and_then(Value::as_f64).filter(|v| (-144.0..=12.0).contains(v)).ok_or_else(|| bad(id, "invalid fader value"))?;
+        changes.insert(track, value as f32);
+    }
+    let s = e.session_mut();
+    for (track, value) in &changes {
+        if let Some(track) = s.track_mut(*track) {
+            let base = track.mixer.volume_db;
+            write_automation_interval(track.lane_mut(&AutoParam::Volume), range, base, *value);
+        }
+    }
+    Ok(json!({"controls": changes.len()}))
 }
 
 fn clear_lane(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -608,16 +2028,49 @@ fn clear_lane(e: &mut Engine, p: &Value) -> Result<Value> {
 fn thin(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {
     let tracks = if all { e.session().tracks.iter().map(|t| t.id).collect() } else { tracks_required(e, "automation.thin", p)? };
     let tol = f32_or(p, "tolerance", 0.1).clamp(0.0, 100.0);
+    let (param, bounds) = if all {
+        (None, None)
+    } else {
+        let id = "automation.thin";
+        let param = p
+            .get("param")
+            .map(|value| value.as_str().and_then(AutoParam::parse).ok_or_else(|| bad(id, "unknown automation parameter")))
+            .transpose()?;
+        let start = position_param(e, id, p, "start")?;
+        let end = position_param(e, id, p, "end")?;
+        let bounds = match (start, end) {
+            (None, None) => None,
+            (Some(start), Some(end)) if start <= end => Some((start, end)),
+            _ => return Err(bad(id, "both start and end must describe an ordered interval")),
+        };
+        (param, bounds)
+    };
     let s = e.session_mut();
     let mut n = 0;
     for t in &tracks {
         if let Some(tr) = s.track_mut(*t) {
-            for l in &mut tr.automation {
-                n += l.thin(tol);
+            for lane in tr.automation.iter_mut().filter(|lane| param.as_ref().is_none_or(|param| &lane.param == param)) {
+                n += match bounds {
+                    Some((start, end)) => thin_interval(lane, start, end, tol),
+                    None => lane.thin(tol),
+                };
             }
         }
     }
     Ok(json!({"removed": n}))
+}
+
+/// Retain both boundary points so thinning leaves the curve outside the interval intact.
+fn thin_interval(lane: &mut AutomationLane, start: i64, end: i64, tolerance: f32) -> usize {
+    let first = lane.points.partition_point(|point| point.at < start);
+    let last = lane.points.partition_point(|point| point.at <= end);
+    let Some(points) = lane.points.get(first..last).filter(|points| points.len() >= 3) else { return 0 };
+    let mut interval = AutomationLane { param: lane.param.clone(), points: points.to_vec(), enabled: lane.enabled };
+    let removed = interval.thin(tolerance);
+    if removed > 0 {
+        lane.points.splice(first..last, interval.points);
+    }
+    removed
 }
 
 fn write_current(e: &mut Engine, p: &Value, all: bool) -> Result<Value> {
@@ -825,8 +2278,106 @@ fn clip_gain_to_vol(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({}))
 }
 
+fn send_copy_slots(p: &Value, id: &str) -> Result<Vec<usize>> {
+    let sends = p
+        .get("sends")
+        .and_then(Value::as_array)
+        .filter(|sends| !sends.is_empty())
+        .ok_or_else(|| bad(id, "`sends` must list one or more send slots"))?;
+    let mut slots = Vec::new();
+    for send in sends {
+        let slot = slot_value(send, SEND_SLOTS).ok_or_else(|| bad(id, format!("invalid send slot {send}")))?;
+        if !slots.contains(&slot) {
+            slots.push(slot);
+        }
+    }
+    Ok(slots)
+}
+
+fn send_copy_parameters(p: &Value, id: &str, default: Vec<AutoParam>) -> Result<Vec<AutoParam>> {
+    let Some(parameters) = p.get("parameters") else { return Ok(default) };
+    let parameters =
+        parameters.as_array().filter(|p| !p.is_empty()).ok_or_else(|| bad(id, "`parameters` must list one or more of volume, pan, and mute"))?;
+    let mut result = Vec::new();
+    for parameter in parameters {
+        let param = match parameter.as_str() {
+            Some("volume") => AutoParam::Volume,
+            Some("pan") => AutoParam::Pan(0),
+            Some("mute") => AutoParam::Mute,
+            _ => return Err(bad(id, format!("unsupported main mix parameter {parameter}"))),
+        };
+        if !result.contains(&param) {
+            result.push(param);
+        }
+    }
+    Ok(result)
+}
+
+fn send_target_format(s: &Session, track: &soundcraft_model::Track, slot: usize, id: &str) -> Result<soundcraft_model::ChannelFormat> {
+    let label = || format!("send {} on {}", char::from(b'A' + slot as u8), track.name);
+    let send = track.mixer.sends.get(slot).and_then(Option::as_ref).ok_or_else(|| bad(id, format!("{} is empty", label())))?;
+    if let soundcraft_model::Route::Bus(bus) = send.target
+        && let Some(bus) = s.bus(bus)
+    {
+        return Ok(bus.format);
+    }
+    Err(bad(id, format!("{} must target an existing bus", label())))
+}
+
+fn validate_send_pan_width(track: &soundcraft_model::Track, format: soundcraft_model::ChannelFormat, id: &str) -> Result<()> {
+    if !soundcraft_model::send_pan_width_compatible(track, format) {
+        return Err(bad(id, "copying pan requires a mono track sending to a stereo bus"));
+    }
+    Ok(())
+}
+
+fn copy_current_to_sends(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.copy_current_to_sends";
+    let tracks = tracks_required(e, id, p)?;
+    let slots = send_copy_slots(p, id)?;
+    let parameters = send_copy_parameters(p, id, vec![AutoParam::Volume, AutoParam::Mute])?;
+    let s = e.session();
+    let at = position_param(e, id, p, "at")?.unwrap_or(if e.transport.playing { e.transport.position } else { s.edit.selection.start });
+    let mut values = Vec::new();
+    for track in tracks {
+        let track = s.track(track).ok_or_else(|| bad(id, "no track"))?;
+        for &slot in &slots {
+            let format = send_target_format(s, track, slot, id)?;
+            if parameters.contains(&AutoParam::Pan(0)) {
+                validate_send_pan_width(track, format, id)?;
+            }
+        }
+        let current: Vec<_> = parameters.iter().map(|param| (param, automation_value_at(s, track, param, at))).collect();
+        values.push((track.id, current));
+    }
+
+    let s = e.session_mut();
+    for (track, current) in values {
+        let Some(track) = s.track_mut(track) else { continue };
+        for &slot in &slots {
+            let Some(send) = track.mixer.sends.get_mut(slot).and_then(Option::as_mut) else { continue };
+            for &(param, value) in &current {
+                match param {
+                    AutoParam::Volume => send.level_db = value.clamp(-144.0, 12.0),
+                    AutoParam::Pan(0) => send.pan = value.clamp(-1.0, 1.0),
+                    AutoParam::Mute => send.mute = value >= 0.5,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(json!({"sends": slots}))
+}
+
 fn copy_to_send(e: &mut Engine, p: &Value) -> Result<Value> {
-    let tracks = tracks_required(e, "automation.copy_to_send", p)?;
+    let id = "automation.copy_to_send";
+    let tracks = tracks_required(e, id, p)?;
+    if p.get("sends").is_some() {
+        if p.get("send").is_some_and(|send| !send.is_null()) {
+            return Err(bad(id, "pass send or sends, but not both"));
+        }
+        return copy_send_envelopes(e, p, &tracks, &send_copy_slots(p, id)?);
+    }
     // No `send` means Send A (the menu item passes none); a given one must be valid.
     let slot = match p.get("send") {
         None | Some(Value::Null) => 0,
@@ -834,6 +2385,10 @@ fn copy_to_send(e: &mut Engine, p: &Value) -> Result<Value> {
             bad("automation.copy_to_send", format!("`send` must be 0..{} or a..{}", SEND_SLOTS - 1, (b'a' + SEND_SLOTS as u8 - 1) as char))
         })?,
     } as u8;
+    if p.get("parameters").is_some() {
+        return copy_send_envelopes(e, p, &tracks, &[usize::from(slot)]);
+    }
+    // Keep the original volume-only insertion and fallback for existing callers.
     let s = e.session_mut();
     for t in &tracks {
         if let Some(tr) = s.track_mut(*t) {
@@ -849,6 +2404,47 @@ fn copy_to_send(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({}))
+}
+
+fn copy_send_envelopes(e: &mut Engine, p: &Value, tracks: &[TrackId], slots: &[usize]) -> Result<Value> {
+    let id = "automation.copy_to_send";
+    let parameters = send_copy_parameters(p, id, vec![AutoParam::Volume])?;
+    let s = e.session();
+    let mut copies = Vec::new();
+    for track in tracks {
+        let track = s.track(*track).ok_or_else(|| bad(id, "no track"))?;
+        for &slot in slots {
+            let format = send_target_format(s, track, slot, id)?;
+            if parameters.contains(&AutoParam::Pan(0)) {
+                validate_send_pan_width(track, format, id)?;
+            }
+            if parameters.contains(&AutoParam::Mute) && (track.format.is_ambisonic() || format.is_ambisonic()) {
+                return Err(bad(id, "send mute automation requires a non-ambisonic track and bus"));
+            }
+        }
+        for param in &parameters {
+            let lane = track
+                .lane(param)
+                .filter(|lane| !lane.points.is_empty())
+                .ok_or_else(|| bad(id, format!("{} has no {} automation", track.name, param.label())))?;
+            copies.push((track.id, lane.clone()));
+        }
+    }
+    let s = e.session_mut();
+    for (track, source) in copies {
+        let Some(track) = s.track_mut(track) else { continue };
+        for &slot in slots {
+            let slot = slot as u8;
+            let param = match source.param {
+                AutoParam::Volume => AutoParam::SendLevel(slot),
+                AutoParam::Pan(0) => AutoParam::SendPan(slot),
+                AutoParam::Mute => AutoParam::SendMute(slot),
+                _ => continue,
+            };
+            track.lane_mut(&param).points.clone_from(&source.points);
+        }
+    }
+    Ok(json!({"sends": slots}))
 }
 
 #[cfg(test)]

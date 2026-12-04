@@ -61,6 +61,11 @@ pub enum Unit {
     Choice,
 }
 
+/// Parameters supported for live automation on built-in inserts interpolate continuously.
+pub fn insert_automation_eligible(plugin: &str, param: &ParamInfo) -> bool {
+    plugin_info(plugin).is_some() && param.min < param.max && !matches!(param.unit, Unit::Toggle | Unit::Choice)
+}
+
 /// How a control maps its 0..1 travel onto the parameter range.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
 pub enum Taper {
@@ -187,6 +192,12 @@ pub struct Transport {
     pub bar: i64,
 }
 
+/// Planar buffers for one explicitly routed auxiliary output on a hosted processor.
+pub struct PluginAuxOutput {
+    pub port: u32,
+    pub audio: Vec<Vec<f32>>,
+}
+
 /// A realtime audio processor or instrument.
 ///
 /// Contract: `process` never allocates or panics. It processes `min(frames, io[c].len())` frames
@@ -195,17 +206,39 @@ pub struct Transport {
 pub trait Plugin: Send {
     fn info(&self) -> &'static PluginInfo;
     fn prepare(&mut self, sample_rate: f32, max_block: usize, channels: usize);
+    /// Whether the prepared instance can process the requested width. Hosts check their
+    /// negotiated main audio ports and activation state here.
+    fn prepared_for_channel_width(&self, _channels: usize) -> bool {
+        true
+    }
     /// The plugin renders offline (a bounce: faster or slower than realtime, no deadline) rather
     /// than in realtime. Hosted plugins pass it on (VST3 `processMode`, CLAP `clap.render`): some
     /// use better algorithms then, or wait for what they load instead of playing on without it.
     /// Called before `prepare`; plugins are realtime until told otherwise.
     fn set_offline(&mut self, _offline: bool) {}
+    /// Select offline mode for an effect render that must fail if the plugin refuses.
+    fn request_offline_render(&mut self) -> Result<(), &'static str> {
+        self.set_offline(true);
+        Ok(())
+    }
+    /// Whether the most recent block was rejected by the host or processor.
+    fn process_failed(&self) -> bool {
+        false
+    }
     fn reset(&mut self);
     /// Sets a parameter (clamped into range; NaN becomes the default). `false` if `id` is unknown.
     fn set_param(&mut self, id: &str, value: f32) -> bool;
     fn param(&self, id: &str) -> Option<f32>;
     /// In-place processing of `channels` planar buffers each `frames` long.
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize);
+    /// Processes the main path and copies any requested auxiliary output into its prepared buffers.
+    fn process_with_aux(&mut self, io: &mut [Vec<f32>], frames: usize, _aux: &mut [PluginAuxOutput]) {
+        self.process(io, frames);
+    }
+    /// A separate detector input. A connected key may contain no channels when its bus is unavailable.
+    fn process_with_key(&mut self, io: &mut [Vec<f32>], frames: usize, _key: &[Vec<f32>]) {
+        self.process(io, frames);
+    }
     /// Processing latency in samples (for delay compensation).
     fn latency(&self) -> usize {
         0
@@ -231,10 +264,22 @@ pub trait Plugin: Send {
     fn set_transport(&mut self, _transport: &Transport) {}
     /// Instruments: note events at sample offsets within the next block.
     fn note_on(&mut self, _offset: usize, _note: u8, _velocity: u8) {}
+    /// Enqueue a drum strike with independent semitone offset and stereo balance.
+    fn drum_hit(&mut self, offset: usize, note: u8, velocity: u8, _semitones: i8, _pan: i8) {
+        self.note_on(offset, note, velocity);
+    }
     fn note_off(&mut self, _offset: usize, _note: u8) {}
     /// Instruments: any other MIDI 1.0 channel message (control change, pitch bend, pressure,
     /// program change) at a sample offset within the next block.
     fn midi(&mut self, _offset: usize, _msg: [u8; 3]) {}
+    /// Whether the instrument consumes MIDI Polyphonic Expression channel messages.
+    fn supports_mpe(&self) -> bool {
+        false
+    }
+    /// Deliver a note or controller with its original MIDI channel.
+    fn mpe_midi(&mut self, offset: usize, msg: [u8; 3]) {
+        self.midi(offset, msg);
+    }
     fn all_notes_off(&mut self) {}
     /// Sample-playing instruments (the Sampler): the recorded audio to play, `None` to clear it.
     /// `false` when the plugin does not play samples. Does not allocate; sounding voices stop.
@@ -243,6 +288,12 @@ pub trait Plugin: Send {
     fn set_sample(&mut self, _sample: Option<Arc<dyn SampleSource>>) -> bool {
         false
     }
+    /// Configure one velocity layer on a drum pad on a host graph update, before processing.
+    fn set_pad_sample(&mut self, _note: u8, _minimum_velocity: u8, _slot: u8, _sample: PadSample) {}
+    /// With round robin enabled, successive hits cycle the slots in the selected velocity band.
+    fn set_pad_round_robin(&mut self, _note: u8, _enabled: bool) {}
+    /// Set the drum instrument’s internal delay send percentages by MIDI note.
+    fn set_drum_delay_sends(&mut self, _levels: &[u8; 128]) {}
     /// The plugin's complete internal state as an opaque blob (third-party plugins), as its
     /// [`Plugin::state_reader`] reads it. `None` when the plugin has no state beyond its
     /// parameters (built-ins) or the plugin refused. May allocate: never call it in steady-state
@@ -271,6 +322,12 @@ pub trait Plugin: Send {
     fn state_reader(&mut self) -> Option<Box<dyn PluginStateReader>> {
         None
     }
+}
+
+/// Ordinary mono and stereo ports can use the host's upmix and downmix adapters. Wider ports
+/// need an exact count to avoid repeating or dropping channels.
+pub fn compatible_host_port_width(track_channels: usize, port_channels: usize) -> bool {
+    port_channels > 0 && (track_channels == port_channels || ((1..=2).contains(&track_channels) && port_channels <= 2))
 }
 
 /// A plugin's editor (GUI), driven from the main (UI) thread. Obtained from
@@ -328,6 +385,13 @@ pub trait SampleSource: Send + Sync {
     fn frames(&self) -> usize {
         (0..self.num_channels()).filter_map(|c| self.channel(c)).map(<[f32]>::len).min().unwrap_or(0)
     }
+}
+
+/// Audio assigned to an individual drum pad. An offline assignment stays silent.
+pub enum PadSample {
+    Unassigned,
+    Missing,
+    Audio { source: Arc<dyn SampleSource>, gain: f32 },
 }
 
 /// A sample held in memory (tests, generated audio).

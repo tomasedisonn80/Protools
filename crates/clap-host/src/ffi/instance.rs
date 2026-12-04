@@ -66,13 +66,6 @@ impl PortBuffers {
 
 // ---- instances -----------------------------------------------------------------------------
 
-/// What one audio port looks like.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PortInfo {
-    pub channels: u32,
-    pub main: bool,
-}
-
 /// One parameter as reported by `clap_plugin_params.get_info`.
 #[derive(Debug, Clone)]
 pub(crate) struct RawParam {
@@ -93,10 +86,18 @@ pub(crate) struct NotePort {
 }
 
 /// A live plugin instance plus the host struct it was created with.
+pub(crate) const SAMPLE_INPUT_EXTENSION: &std::ffi::CStr = c"org.soundcraft.sample-input/1";
+
+#[repr(C)]
+pub(crate) struct SampleInput {
+    set_sample: Option<unsafe extern "C" fn(*const clap_plugin, u32, u32, u64, *const *const f32) -> bool>,
+}
+
 pub(crate) struct Instance {
     pub(super) plugin: *const clap_plugin,
     pub(super) params: *const clap_plugin_params,
     pub(super) ports: *const clap_plugin_audio_ports,
+    pub(super) sample_input: *const SampleInput,
     pub(super) latency: *const clap_plugin_latency,
     pub(super) notes: *const clap_plugin_note_ports,
     pub(super) state_ext: *const clap_plugin_state,
@@ -170,6 +171,21 @@ impl Instance {
         unsafe { set(self.plugin, mode) }
     }
 
+    /// Rejects an explicit realtime requirement or refusal. Without the extension CLAP uses
+    /// its ordinary process function and supports loading without a render-mode notification.
+    pub fn request_offline_render(&self) -> Result<(), &'static str> {
+        // SAFETY: the extension pointer, when non-null, refers to the plugin's render vtable.
+        let Some(render) = (unsafe { self.render.as_ref() }) else { return Ok(()) };
+        // SAFETY: the plugin is alive and the caller owns its main-thread instance.
+        if render.has_hard_realtime_requirement.is_some_and(|requires| unsafe { requires(self.plugin) }) {
+            return Err("the plugin requires realtime processing");
+        }
+        if render.set.is_some() && !self.set_render_mode(true) {
+            return Err("the plugin refused offline mode");
+        }
+        Ok(())
+    }
+
     /// Runs `on_main_thread` if the plugin asked for a callback.
     pub fn service_callback(&mut self) {
         if self.state.callback.swap(false, Ordering::Relaxed)
@@ -224,10 +240,44 @@ impl Instance {
         ok.then(|| read_name(&buf)).filter(|s| !s.is_empty())
     }
 
+    pub fn supports_sample_input(&self) -> bool {
+        // SAFETY: This optional extension table belongs to the initialized instance.
+        unsafe { self.sample_input.as_ref() }.is_some_and(|input| input.set_sample.is_some())
+    }
+
+    pub fn set_sample(&mut self, sample: Option<&dyn soundcraft_dsp::SampleSource>) -> bool {
+        // SAFETY: Like the other extension tables, this stays valid until instance destruction.
+        let Some(set) = (unsafe { self.sample_input.as_ref() }).and_then(|input| input.set_sample) else { return false };
+        if self.is_active() {
+            return false;
+        }
+        let Some(sample) = sample else {
+            // SAFETY: A zero channel and frame count denotes an empty input; no data is read.
+            return unsafe { set(self.plugin, 0, 0, 0, std::ptr::null()) };
+        };
+        let count = sample.num_channels();
+        let rate = sample.sample_rate();
+        let mut channels = [std::ptr::null(); 16];
+        if count == 0 || count > channels.len() || !rate.is_finite() || !(1.0..=384_000.0).contains(&rate) {
+            return false;
+        }
+        let frames = sample.frames();
+        if frames == 0 {
+            return false;
+        }
+        for (index, pointer) in channels.iter_mut().enumerate().take(count) {
+            let Some(channel) = sample.channel(index).filter(|channel| channel.len() >= frames) else { return false };
+            *pointer = channel.as_ptr();
+        }
+        // SAFETY: Each advertised channel contains `frames` samples. The pointers remain valid
+        // for the synchronous call; the documented extension requires the plugin to copy them.
+        unsafe { set(self.plugin, rate as u32, count as u32, frames as u64, channels.as_ptr()) }
+    }
+
     /// The plugin's audio ports in one direction. A layout beyond `MAX_PORTS` ports or
     /// `MAX_PORT_CHANNELS` channels per port is an error: we never hand a plugin fewer ports or
     /// channels than it advertised.
-    pub fn audio_ports(&self, is_input: bool) -> Result<Vec<PortInfo>, ClapError> {
+    pub fn audio_ports(&self, is_input: bool) -> Result<Vec<crate::AudioPort>, ClapError> {
         // SAFETY: see `params`.
         let Some(p) = (unsafe { self.ports.as_ref() }) else { return Ok(Vec::new()) };
         let (Some(count), Some(get)) = (p.count, p.get) else { return Ok(Vec::new()) };
@@ -249,10 +299,15 @@ impl Instance {
                         info.channel_count
                     )));
                 }
-                out.push(PortInfo { channels: info.channel_count, main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0 });
+                out.push(crate::AudioPort {
+                    id: info.id,
+                    name: read_name(&info.name),
+                    channels: info.channel_count,
+                    main: info.flags & CLAP_AUDIO_PORT_IS_MAIN != 0,
+                });
             } else {
                 // Keep port indices aligned: an unreadable port still needs a (silent) buffer slot.
-                out.push(PortInfo { channels: 0, main: false });
+                out.push(crate::AudioPort { id: u32::MAX, name: String::new(), channels: 0, main: false });
             }
         }
         Ok(out)

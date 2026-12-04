@@ -3,7 +3,7 @@
 //! returned early (no hover position) before the menu was drawn. A right-click on a clip of the
 //! edit selection acts on the whole selection (#1191).
 
-use egui::{Event, Modifiers, PointerButton, pos2, vec2};
+use egui::{Event, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use soundcraft_ui_egui::{Services, SoundApp};
@@ -35,7 +35,10 @@ fn kick_clip_count(h: &Harness<'_, SoundApp>) -> usize {
 }
 
 fn demo() -> Harness<'static, SoundApp> {
-    let engine = soundcraft_engine::demo::demo_engine();
+    harness(soundcraft_engine::demo::demo_engine())
+}
+
+fn harness(engine: soundcraft_engine::Engine) -> Harness<'static, SoundApp> {
     let app = SoundApp::new(engine, None, Services::default());
     let mut h = Harness::builder()
         .with_context_setup(soundcraft_ui_egui::framework::install_headless)
@@ -62,7 +65,11 @@ fn select_all_of(h: &mut Harness<'_, SoundApp>, tracks: &[&str]) {
 
 /// Right-clicks the Kick clip and clicks `item` in its menu, moving onto the item first as a real pointer would.
 fn kick_menu(h: &mut Harness<'_, SoundApp>, item: &str) {
-    press(h, 880.0, 240.0, PointerButton::Secondary);
+    clip_menu_at(h, pos2(880.0, 240.0), item);
+}
+
+fn clip_menu_at(h: &mut Harness<'_, SoundApp>, pointer: Pos2, item: &str) {
+    press(h, pointer.x, pointer.y, PointerButton::Secondary);
     for _ in 0..10 {
         step(h);
     }
@@ -76,6 +83,49 @@ fn kick_menu(h: &mut Harness<'_, SoundApp>, item: &str) {
     for _ in 0..15 {
         step(h);
     }
+}
+
+#[test]
+fn a_range_context_menu_can_clear_the_front_or_every_clip_layer() {
+    use serde_json::json;
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, Track, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut s = Session::default();
+    s.edit.zoom.samples_per_px = 32.0;
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Layers"));
+    let rate = s.sample_rate.hz();
+    let range = Range::new(4_000, 8_000);
+    let mut clips = Vec::new();
+    for (name, start, value) in [("Bed", 0, 0.125), ("Front", 2_000, 0.5)] {
+        let audio = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![value; 12_000]] };
+        let source = soundcraft_engine::io::add_source(&mut s, name, audio, None, FileFormat::Wav);
+        clips.push(Clip::audio(s.new_clip_id(), name, source, 0, start, 12_000));
+    }
+    let bed = clips[0].clone();
+    s.track_mut(track).and_then(Track::playlist_mut).unwrap().clips = clips;
+    let mut e = soundcraft_engine::Engine::new(s);
+    e.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    e.execute("edit.select", &json!({"tracks": [track], "start": range.start, "end": range.end})).unwrap();
+    let before = e.session().clone();
+    let mut h = harness(e);
+    let [left, _, _, _] = h.state().edit_layout.timeline;
+    let [_, top, _, bottom] = h.state().edit_layout.rows[0].1;
+    let hit = pos2(left + 6_000.0 / 32.0, (top + bottom) * 0.5);
+
+    clip_menu_at(&mut h, hit, "Clear Front Layer");
+
+    let e = &mut h.state_mut().engine;
+    let mut inside = e.session().track(track).unwrap().clips().iter().filter(|clip| clip.range().overlaps(&range));
+    assert_eq!(inside.next(), Some(&bed));
+    assert!(inside.next().is_none());
+    assert!(e.undo());
+    assert_eq!(e.session(), &before);
+    step(&mut h);
+
+    clip_menu_at(&mut h, hit, "Clear All Layers");
+
+    assert!(h.state().engine.session().track(track).unwrap().clips().iter().all(|clip| !clip.range().overlaps(&range)));
 }
 
 /// Moving the pointer from a right-clicked clip onto the menu's Delete item keeps the menu open; clicking Delete
@@ -116,6 +166,35 @@ fn delete_on_a_clip_outside_the_selection_removes_only_that_clip() {
     kick_menu(&mut h, "Delete");
 
     assert_eq!((clip_count(&h, "Kick"), clip_count(&h, "Snare")), (kick - 1, snare));
+}
+
+#[test]
+fn delete_clip_and_keep_selection_preserves_the_edit_and_undo_restores_the_clip() {
+    let mut h = demo();
+    let e = &mut h.state_mut().engine;
+    let snare = e.session().track_by_name("Snare").unwrap().clips()[0].id;
+    e.execute("edit.select", &serde_json::json!({"clips": [snare.0]})).unwrap();
+    e.execute("edit.mode", &serde_json::json!({"mode": "shuffle"})).unwrap();
+    let before = e.session().clone();
+    let undo_len = e.undo_history().len();
+
+    kick_menu(&mut h, "Delete Clip and Keep Selection");
+
+    let e = &mut h.state_mut().engine;
+    let after = e.session();
+    assert_eq!(after.edit, before.edit);
+    for old_track in &before.tracks {
+        let remaining = after.track(old_track.id).unwrap().clips();
+        if old_track.name == "Kick" {
+            assert_eq!(remaining.len() + 1, old_track.clips().len());
+            assert!(remaining.iter().all(|clip| old_track.clips().contains(clip)));
+        } else {
+            assert_eq!(remaining, old_track.clips());
+        }
+    }
+    assert_eq!(e.undo_history().len(), undo_len + 1);
+    assert!(e.undo());
+    assert_eq!(e.session(), &before);
 }
 
 /// With clips selected one by one (Grabber shift-click), Delete removes exactly those clips, not the other clips

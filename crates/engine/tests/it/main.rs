@@ -1,14 +1,24 @@
 //! Integration tests, built as one test binary: each file is a module.
 
+mod audio_midi;
+mod audiosuite_preview;
 mod bounce;
 mod clap_e2e;
+mod clip_group_processing;
+mod clip_groups;
+mod clip_loop_resize;
 mod commit_multichannel;
 mod consolidate_selection;
+mod convolution_reverb;
+mod crossfade_nudge;
 mod current_feet_frames_position;
 mod edit_modes;
+mod elastic_warp;
 mod fader_merge_full_history;
+mod field_recorder;
 mod hostile_params;
 mod hostile_sessions;
+mod instrument_filters;
 mod long_renders;
 mod midi_offset;
 mod min_secs_with_timecode_counter;
@@ -22,5 +32,6 @@ mod session_transport;
 mod split_into_mono;
 mod sysex_import;
 mod time_key_signatures;
+mod time_shift_insert;
 mod track_name_collisions;
 mod trim_to_selection;

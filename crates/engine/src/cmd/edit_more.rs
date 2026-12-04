@@ -1,14 +1,15 @@
 //! More Edit menu commands: Cut/Copy/Clear Special variants, Paste Special, selection helpers,
 //! Space Clips, Snap to, Copy/Move Selection to playlists, TCE, and automation coalesce/trim/glide.
 use super::{
-    CommandSpec, always, bad, clip_ids_param, has_clipboard, has_range, has_selection, position_param, range_param, str_param, tracks_required,
+    CommandSpec, always, bad, bool_or, clip_ids_param, has_clipboard, has_range, has_selection, position_param, range_param, str_param,
+    tracks_required,
 };
 
-use super::more_util::{clip_db, render_stretched, replace_clip, set_clip_env, target_playlist};
+use super::more_util::{clip_db, render_stretched_on_track, replace_clip, set_clip_env, target_playlist};
 use crate::edit as ops;
 use crate::{Clipboard, Engine, Result, TransportRequest, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{AutoParam, AutomationLane, Clip, ClipContent, ClipId, EditMode, Playlist, Session};
+use soundcraft_model::{AutoParam, AutomationLane, Clip, ClipContent, ClipId, EditMode, Playlist, Session, TrackId};
 use soundcraft_time::{Range, Samples};
 
 #[derive(Clone, Copy, PartialEq)]
@@ -26,6 +27,13 @@ impl Lanes {
             Lanes::Plugin => matches!(p, AutoParam::Plugin { .. }),
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrimEdit {
+    Trim,
+    Glide,
+    GlideAndHold,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -114,16 +122,26 @@ pub fn specs() -> Vec<CommandSpec> {
             "Merge Markers",
             ["Edit", "Paste Special"],
             None,
-            "{at?} — adds the copied markers at the insertion point, skipping any that already exist there",
+            "{at?, ruler?: 1..5} — adds copied markers at the insertion point, optionally assigning them to one ruler",
             has_marker_clipboard,
             paste_merge_markers
+        ),
+        cmd!(noundo "edit.copy_ruler_markers", "Copy Markers from Ruler", [], None, "{ruler: 1..5, start?, end?}", always, copy_ruler_markers),
+        cmd!(
+            "edit.paste_merge_automation",
+            "Merge Automation",
+            ["Edit", "Paste Special"],
+            None,
+            "{tracks?, at?} — merges clipboard points into matching lanes; copied values win at matching times",
+            has_automation_clipboard,
+            paste_merge_automation
         ),
         cmd!(
             "edit.paste_to_current_automation",
             "To Current Automation Type",
             ["Edit", "Paste Special"],
             None,
-            "{tracks?, at?, param?} — pastes copied automation into the shown lane (track view) or `param`, rescaled to its range",
+            "{tracks?, at?, param?} — pastes one nonempty lane per copied track into the shown lane or `param` of the same control family",
             has_automation_clipboard,
             paste_to_current_automation
         ),
@@ -181,7 +199,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Target Playlist",
             ["Edit", "Copy Selection to..."],
             Some("Alt+Shift+Up"),
-            "{tracks?, start?, end?} — copies the selection into each track's target playlist",
+            "{tracks?, start?, end?, show_target?: false} — copies the selection into each track's target playlist",
             has_range,
             |e, p| to_playlist(e, p, Dest::Target, false, "edit.copy_to_target_playlist")
         ),
@@ -199,7 +217,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Target Playlist",
             ["Edit", "Move Selection to..."],
             Some("Alt+Shift+T"),
-            "{tracks?, start?, end?} — copies to the target playlist and clears it from the main",
+            "{tracks?, start?, end?, show_target?: false} — copies to the target playlist and clears it from the main",
             has_range,
             |e, p| to_playlist(e, p, Dest::Target, true, "edit.move_to_target_playlist")
         ),
@@ -226,7 +244,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "TCE Edit to Timeline Selection",
             ["Edit"],
             None,
-            "{clip?, start?, end?} — time-stretches the clip to fill the timeline selection (pitch preserved)",
+            "{clip?, clips?, start?, end?} — stretches audio to fit the timeline selection with one shared ratio (pitch preserved)",
             has_selection,
             tce
         ),
@@ -255,24 +273,35 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{tracks?, start?, end?} — offsets every enabled lane in the selection so it starts at the current control value",
             has_range,
-            |e, p| trim_glide(e, p, false, false, "edit.automation_trim_to_all")
+            |e, p| trim_glide(e, p, TrimEdit::Trim, false, "edit.automation_trim_to_all")
         ),
         cmd!(
             "edit.automation_glide_to_all",
             "Glide to All Enabled",
             ["Edit", "Automation"],
             None,
-            "{tracks?, start?, end?} — ramps every enabled lane from its value at the start to the current value at the end",
+            "{tracks?, start?, end?, hold_to_next?: bool} — ramps each enabled lane to the current value at the end",
             has_range,
-            |e, p| trim_glide(e, p, true, false, "edit.automation_glide_to_all")
+            |e, p| trim_glide(e, p, TrimEdit::Glide, false, "edit.automation_glide_to_all")
         ),
-        cmd!("edit.automation_glide_pan", "Glide Pan Only", ["Edit", "Automation"], None, "{tracks?, start?, end?}", has_range, |e, p| trim_glide(
-            e,
-            p,
-            true,
-            true,
-            "edit.automation_glide_pan"
-        )),
+        cmd!(
+            "edit.automation_glide_and_hold",
+            "Glide and Hold to Next Breakpoint",
+            ["Edit", "Automation"],
+            None,
+            "{tracks?, start?, end?} — holds each glided value until its next existing breakpoint",
+            has_range,
+            |e, p| trim_glide(e, p, TrimEdit::GlideAndHold, false, "edit.automation_glide_and_hold")
+        ),
+        cmd!(
+            "edit.automation_glide_pan",
+            "Glide Pan Only",
+            ["Edit", "Automation"],
+            None,
+            "{tracks?, start?, end?, hold_to_next?: bool}",
+            has_range,
+            |e, p| trim_glide(e, p, TrimEdit::Glide, true, "edit.automation_glide_pan")
+        ),
     ]
 }
 
@@ -541,6 +570,21 @@ fn paste_merge_midi(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"merged": merged, "placed": placed}))
 }
 
+#[derive(PartialEq, Eq)]
+enum AutomationFamily {
+    ContinuousMixer,
+    SwitchedMixer,
+    Plugin,
+}
+
+fn automation_family(param: &AutoParam) -> AutomationFamily {
+    match param {
+        AutoParam::Volume | AutoParam::SendLevel(_) | AutoParam::Pan(_) | AutoParam::SendPan(_) => AutomationFamily::ContinuousMixer,
+        AutoParam::Mute | AutoParam::SendMute(_) => AutomationFamily::SwitchedMixer,
+        AutoParam::Plugin { .. } => AutomationFamily::Plugin,
+    }
+}
+
 fn map_value(v: f32, from: &AutoParam, to: &AutoParam) -> f32 {
     let (a0, a1, _) = from.range();
     let (b0, b1, _) = to.range();
@@ -551,6 +595,46 @@ fn map_value(v: f32, from: &AutoParam, to: &AutoParam) -> f32 {
     b0 + (v - a0) / (a1 - a0) * (b1 - b0)
 }
 
+fn paste_merge_automation(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "edit.paste_merge_automation";
+    let tracks = tracks_required(e, id, p)?;
+    has_automation_clipboard(e).map_err(|why| bad(id, why))?;
+    let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
+    let automation = e.clipboard.automation.clone();
+    let s = e.session_mut();
+    let mut written = 0;
+    for (i, track) in tracks.iter().enumerate() {
+        let Some(sources) = automation.get(i % automation.len().max(1)) else { continue };
+        let Some(track) = s.track_mut(*track) else { continue };
+        for source in sources {
+            let (Some(first), Some(last)) = (source.points.first(), source.points.last()) else { continue };
+            let lane = track.lane_mut(&source.param);
+            let start = lane.points.partition_point(|pt| pt.at < at.saturating_add(first.at));
+            let end = lane.points.partition_point(|pt| pt.at <= at.saturating_add(last.at));
+            // Merge the overlapping slice in order without shifting the lane for each point.
+            let mut existing = lane.points[start..end].iter().copied().peekable();
+            let mut merged = Vec::<soundcraft_model::AutomationPoint>::with_capacity(end - start + source.points.len());
+            for copied in &source.points {
+                let pos = at.saturating_add(copied.at);
+                while let Some(point) = existing.next_if(|pt| pt.at <= pos) {
+                    if point.at != pos {
+                        merged.push(point);
+                    }
+                }
+                if let Some(point) = merged.last_mut().filter(|pt| pt.at == pos) {
+                    point.value = copied.value;
+                } else {
+                    merged.push(soundcraft_model::AutomationPoint { at: pos, value: copied.value });
+                }
+                written += 1;
+            }
+            merged.extend(existing);
+            lane.points.splice(start..end, merged);
+        }
+    }
+    Ok(json!({"points": written}))
+}
+
 fn paste_to_current_automation(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "edit.paste_to_current_automation";
     let tracks = tracks_required(e, id, p)?;
@@ -559,18 +643,37 @@ fn paste_to_current_automation(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(x) => Some(AutoParam::parse(x).ok_or_else(|| bad(id, format!("unknown automation param `{x}`")))?),
         None => None,
     };
-    let cb = e.clipboard.clone();
+    let mut destinations = Vec::new();
+    for (i, target) in tracks.iter().enumerate() {
+        let row = i % e.clipboard.automation.len().max(1);
+        let Some(lanes) = e.clipboard.automation.get(row) else { continue };
+        let mut populated = lanes.iter().enumerate().filter(|(_, lane)| !lane.points.is_empty());
+        let Some((index, source)) = populated.next() else { continue };
+        let Some(track) = e.session().track(*target) else { continue };
+        if populated.next().is_some() {
+            return Err(bad(id, format!("multiple copied automation lanes could map to {}", track.name)));
+        }
+        let dst = forced.clone().unwrap_or_else(|| AutoParam::parse(&track.view).unwrap_or(AutoParam::Volume));
+        if automation_family(&source.param) != automation_family(&dst) {
+            return Err(bad(id, format!("{} automation is incompatible with {} on {}", source.param.label(), dst.label(), track.name)));
+        }
+        destinations.push((*target, dst, row, index));
+    }
+    if destinations.is_empty() {
+        return Ok(json!({"points": 0}));
+    }
+
+    let length = e.clipboard.length;
+    let automation = e.clipboard.automation.clone();
     let s = e.session_mut();
     let mut written = 0;
-    for (i, t) in tracks.iter().enumerate() {
-        let Some(lanes) = cb.automation.get(i % cb.automation.len().max(1)) else { continue };
-        let Some(src) = lanes.iter().max_by_key(|l| l.points.len()).filter(|l| !l.points.is_empty()) else { continue };
-        let Some(tr) = s.track_mut(*t) else { continue };
-        let dst = forced.clone().unwrap_or_else(|| AutoParam::parse(&tr.view).unwrap_or(AutoParam::Volume));
-        let lane = tr.lane_mut(&dst);
-        lane.clear_range(at, at.saturating_add(cb.length));
-        for pt in &src.points {
-            lane.set_point(at.saturating_add(pt.at), map_value(pt.value, &src.param, &dst));
+    for (target, dst, row, index) in destinations {
+        let Some(source) = automation.get(row).and_then(|lanes| lanes.get(index)) else { continue };
+        let Some(track) = s.track_mut(target) else { continue };
+        let lane = track.lane_mut(&dst);
+        lane.clear_range(at, at.saturating_add(length));
+        for pt in &source.points {
+            lane.set_point(at.saturating_add(pt.at), map_value(pt.value, &source.param, &dst));
             written += 1;
         }
     }
@@ -721,6 +824,7 @@ fn snap(e: &mut Engine, p: &Value, next: bool) -> Result<Value> {
 }
 
 fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Result<Value> {
+    let show_target = dest == Dest::Target && bool_or(p, "show_target", false);
     let tracks = tracks_required(e, id, p)?;
     let r = nonempty_range(e, p, id)?;
     let sh = shuffle(e.session());
@@ -752,6 +856,7 @@ fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Res
         };
         // A move carries only what it clears from the main playlist; locked clips stay there.
         let clips = if mv { ops::take_range(s, *t, r) } else { ops::copy_range(s, *t, r) };
+        let reveal = show_target && !clips.is_empty();
         let main = s.track(*t).map_or(0, |tr| tr.active_playlist);
         if let Some(tr) = s.track_mut(*t) {
             tr.active_playlist = idx;
@@ -763,6 +868,9 @@ fn to_playlist(e: &mut Engine, p: &Value, dest: Dest, mv: bool, id: &str) -> Res
         }
         if let Some(tr) = s.track_mut(*t) {
             tr.active_playlist = main;
+            if reveal && tr.view != "playlists" {
+                tr.view = "playlists".into();
+            }
         }
         if mv {
             ops::clear_range(s, *t, r, sh);
@@ -785,29 +893,79 @@ fn tce(e: &mut Engine, p: &Value) -> Result<Value> {
     if target.is_empty() || target.start < 0 {
         return Err(bad(id, "make a timeline selection first"));
     }
-    let ids = clip_ids_param(e, p);
-    let Some((t, c)) = ids.iter().find_map(|cid| e.session().find_clip(*cid).filter(|(_, c)| c.is_audio()).map(|(t, c)| (t, c.clone()))) else {
-        return Err(bad(id, "select an audio clip"));
-    };
-    if c.time_locked || c.edit_locked {
+    let audio: Vec<_> = clip_ids_param(e, p)
+        .into_iter()
+        .filter_map(|cid| e.session().find_clip(cid).filter(|(_, c)| c.is_audio()).map(|(t, c)| (t, c.clone())))
+        .collect();
+    match audio.as_slice() {
+        [] => Err(bad(id, "select an audio clip")),
+        [(track, clip)] => {
+            let ratio = target.len() as f64 / clip.length.max(1) as f64;
+            let s = e.session_mut();
+            let fitted = fit_tce_clip(s, *track, id, clip, target, ratio)?;
+            let source = fitted.source();
+            replace_clip(s, *track, clip.id, fitted);
+            s.edit.selected_clips = vec![clip.id];
+            Ok(json!({"clip": clip.id, "source": source, "ratio": ratio}))
+        }
+        _ => tce_group(e, id, &audio, target),
+    }
+}
+
+fn tce_group(e: &mut Engine, id: &str, audio: &[(TrackId, Clip)], target: Range) -> Result<Value> {
+    let edit = e.session().edit.selection;
+    let enclosing = audio.iter().map(|(_, clip)| clip.range()).reduce(|a, b| Range::new(a.start.min(b.start), a.end.max(b.end)));
+    let Some(enclosing) = enclosing else { return Err(bad(id, "select an audio clip")) };
+    let source = if edit.is_empty() { enclosing } else { edit };
+    if source.is_empty() || enclosing.start < source.start || enclosing.end > source.end {
+        return Err(bad(id, "the edit selection must cover all selected audio clips"));
+    }
+    let ratio = target.len() as f64 / source.len() as f64;
+    let position = |at| target.start.saturating_add(soundcraft_time::to_samples((at - source.start) as f64 * ratio));
+    let s = e.session_mut();
+    let mut fitted = Vec::with_capacity(audio.len());
+    for (track, clip) in audio {
+        let span = Range::new(position(clip.start), position(clip.end()));
+        fitted.push((*track, fit_tce_clip(s, *track, id, clip, span, ratio)?));
+    }
+    let selected: Vec<_> = fitted.iter().map(|(_, clip)| clip.id).collect();
+    let old_ids: std::collections::HashSet<_> = selected.iter().copied().collect();
+    let tracks: std::collections::HashSet<_> = fitted.iter().map(|(track, _)| *track).collect();
+    let sources: Vec<_> = fitted.iter().map(|(_, clip)| clip.source()).collect();
+    for track in s.tracks.iter_mut().filter(|track| tracks.contains(&track.id)) {
+        if let Some(playlist) = track.playlist_mut() {
+            playlist.clips.retain(|clip| !old_ids.contains(&clip.id));
+        }
+    }
+    // Clear destinations before placing any fitted clips, preserving overlaps between them.
+    ops::put_clips(s, fitted);
+    super::tab::set_selection(s, target);
+    s.edit.selected_clips = selected;
+    Ok(json!({
+        "clip": s.edit.selected_clips[0],
+        "source": sources[0],
+        "clips": s.edit.selected_clips,
+        "sources": sources,
+        "ratio": ratio
+    }))
+}
+
+fn fit_tce_clip(s: &mut Session, track: TrackId, id: &str, clip: &Clip, span: Range, ratio: f64) -> Result<Clip> {
+    if ops::locked(clip) {
         return Err(bad(id, "the clip is locked"));
     }
-    let s = e.session_mut();
-    let Some(src) = render_stretched(s, id, &c, target.len())? else { return Err(bad(id, "the clip's audio is not loaded")) };
-    let ratio = target.len() as f64 / c.length.max(1) as f64;
+    let Some(source) = render_stretched_on_track(s, track, id, clip, span.len(), 1.0)? else { return Err(bad(id, "the clip's audio is not loaded")) };
     let scale = |x: Samples| soundcraft_time::to_samples(x as f64 * ratio);
-    let mut nc = c.clone();
-    nc.content = ClipContent::Audio { source: src, offset: 0 };
-    nc.start = target.start;
-    nc.length = target.len();
-    nc.stretch = 1.0;
-    nc.gain_env = c.gain_env.iter().map(|&(o, v)| (scale(o), v)).collect();
-    nc.fade_in.len = scale(c.fade_in.len).clamp(0, nc.length);
-    nc.fade_out.len = scale(c.fade_out.len).clamp(0, nc.length);
-    nc.sync_point = scale(c.sync_point).clamp(0, nc.length);
-    replace_clip(s, t, c.id, nc);
-    s.edit.selected_clips = vec![c.id];
-    Ok(json!({"clip": c.id, "source": src, "ratio": ratio}))
+    let mut fitted = clip.clone();
+    fitted.content = ClipContent::Audio { source, offset: 0 };
+    fitted.start = span.start;
+    fitted.length = span.len();
+    fitted.stretch = 1.0;
+    fitted.gain_env = clip.gain_env.iter().map(|&(o, v)| (scale(o), v)).collect();
+    fitted.fade_in.len = scale(clip.fade_in.len).clamp(0, fitted.length);
+    fitted.fade_out.len = scale(clip.fade_out.len).clamp(0, fitted.length);
+    fitted.sync_point = scale(clip.sync_point).clamp(0, fitted.length);
+    Ok(fitted)
 }
 
 fn volume_at(lane: Option<&AutomationLane>, fader: f32, at: Samples) -> f32 {
@@ -906,21 +1064,36 @@ fn trim_params(tr: &soundcraft_model::Track, pan_only: bool) -> Vec<AutoParam> {
 }
 
 /// Trim (shift the points inside `r` by the change at its end) or glide (ramp across `r`) one lane.
-fn trim_lane(tr: &mut soundcraft_model::Track, param: &AutoParam, r: Range, glide: bool) {
+fn trim_lane(tr: &mut soundcraft_model::Track, param: &AutoParam, r: Range, edit: TrimEdit) {
     let cur = super::mix::current_value(tr, param);
     let (lo, hi, _) = param.range();
     let l = tr.lane_mut(param);
     let before = l.value_at(r.start - 1, cur);
     let after = l.value_at(r.end, cur);
     let from = l.value_at(r.start, cur);
-    if glide {
-        l.clear_range(r.start, r.end.saturating_add(2));
+    if edit != TrimEdit::Trim {
+        let restore = match edit {
+            TrimEdit::GlideAndHold => {
+                let next = l.points.partition_point(|point| point.at <= r.end);
+                let hold = l.points.get(next).map(|point| point.at - 1).filter(|at| *at > r.end);
+                // Use the last sample before the next breakpoint so the original point stays
+                // exact and the destination does not ramp toward it prematurely.
+                l.clear_range(r.start, r.end.saturating_add(1));
+                hold.map(|at| (at, cur))
+            }
+            _ => {
+                l.clear_range(r.start, r.end.saturating_add(2));
+                Some((r.end.saturating_add(1), after))
+            }
+        };
         if r.start > 0 {
             l.set_point(r.start - 1, before);
         }
         l.set_point(r.start, from);
         l.set_point(r.end, cur);
-        l.set_point(r.end.saturating_add(1), after);
+        if let Some((at, value)) = restore {
+            l.set_point(at, value);
+        }
     } else {
         let delta = cur - from;
         let last = l.value_at(r.end - 1, cur);
@@ -936,7 +1109,13 @@ fn trim_lane(tr: &mut soundcraft_model::Track, param: &AutoParam, r: Range, glid
     }
 }
 
-fn trim_glide(e: &mut Engine, p: &Value, glide: bool, pan_only: bool, id: &str) -> Result<Value> {
+fn trim_glide(e: &mut Engine, p: &Value, mut edit: TrimEdit, pan_only: bool, id: &str) -> Result<Value> {
+    if edit == TrimEdit::Glide
+        && let Some(value) = p.get("hold_to_next")
+        && value.as_bool().ok_or_else(|| bad(id, "`hold_to_next` must be a boolean"))?
+    {
+        edit = TrimEdit::GlideAndHold;
+    }
     let tracks = tracks_required(e, id, p)?;
     let r = nonempty_range(e, p, id)?;
     let s = e.session_mut();
@@ -944,7 +1123,7 @@ fn trim_glide(e: &mut Engine, p: &Value, glide: bool, pan_only: bool, id: &str) 
     for t in &tracks {
         let Some(tr) = s.track_mut(*t) else { continue };
         for param in trim_params(tr, pan_only) {
-            trim_lane(tr, &param, r, glide);
+            trim_lane(tr, &param, r, edit);
             lanes += 1;
         }
     }
@@ -955,25 +1134,62 @@ fn has_marker_clipboard(e: &Engine) -> std::result::Result<(), String> {
     if e.clipboard.markers.is_empty() { Err("no markers on the clipboard".into()) } else { Ok(()) }
 }
 
+fn marker_ruler_param(p: &Value, command: &str) -> Result<Option<u8>> {
+    let Some(ruler) = p.get("ruler") else { return Ok(None) };
+    let ruler = ruler.as_u64().filter(|r| (1..=5).contains(r)).ok_or_else(|| bad(command, "`ruler` must be an integer from 1 to 5"))?;
+    Ok(Some(ruler as u8))
+}
+
+fn active_ruler_range(s: &Session) -> Range {
+    if s.edit.link_timeline_edit { s.edit.selection } else { s.edit.timeline_selection }
+}
+
+fn copy_ruler_markers(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "edit.copy_ruler_markers";
+    let ruler = marker_ruler_param(p, id)?.ok_or_else(|| bad(id, "`ruler` required"))?;
+    let s = e.session();
+    let range = if p.get("start").is_some() || p.get("end").is_some() { range_param(e, id, p)? } else { active_ruler_range(s) };
+    let markers = super::ruler_markers_in_range(s, ruler, range)
+        .map(|m| {
+            let mut m = m.clone();
+            m.start = m.start.saturating_sub(range.start);
+            m.end = m.end.saturating_sub(range.start);
+            m
+        })
+        .collect();
+    e.clipboard.markers = markers;
+    Ok(json!({"copied": e.clipboard.markers.len()}))
+}
+
 fn paste_merge_markers(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "edit.paste_merge_markers";
     if e.clipboard.markers.is_empty() {
         return Err(bad(id, "no markers on the clipboard (copy a range that contains markers)"));
     }
-    let at = position_param(e, id, p, "at")?.unwrap_or(e.session().edit.selection.start).max(0);
+    let target = marker_ruler_param(p, id)?;
+    let s = e.session();
+    let insertion = if target.is_some() { active_ruler_range(s).start } else { s.edit.selection.start };
+    let at = position_param(e, id, p, "at")?.unwrap_or(insertion).max(0);
     let copied = e.clipboard.markers.clone();
+    if target.is_some() && copied.iter().any(|m| at.saturating_add(m.end) > soundcraft_time::MAX_POSITION) {
+        return Err(bad(id, "the pasted markers would exceed the end of the timeline"));
+    }
     let s = e.session_mut();
     let mut added = 0;
     for m in copied {
         let start = at.saturating_add(m.start);
-        if s.markers.iter().any(|x| x.start == start && x.name == m.name && x.ruler == m.ruler) {
+        let ruler = target.unwrap_or(m.ruler);
+        if s.markers.iter().any(|x| {
+            let existing_ruler = if target.is_some() { x.ruler.max(1) } else { x.ruler };
+            x.start == start && x.name == m.name && existing_ruler == ruler && (target.is_none() || x.track.is_none())
+        }) {
             continue;
         }
-        let new = s.add_marker(&m.name, m.kind, start, start.saturating_add(m.end - m.start));
+        let new = s.add_marker(&m.name, m.kind, start, at.saturating_add(m.end));
         if let Some(x) = s.markers.iter_mut().find(|x| x.id == new) {
             x.comments = m.comments;
             x.color = m.color;
-            x.ruler = m.ruler;
+            x.ruler = ruler;
         }
         added += 1;
     }
@@ -984,6 +1200,53 @@ fn paste_merge_markers(e: &mut Engine, p: &Value) -> Result<Value> {
 mod tests {
     use super::*;
     use soundcraft_model::{ChannelFormat, SourceId, TrackKind};
+
+    #[test]
+    fn merge_automation_keeps_interleaved_points_and_all_audio_and_midi_clips() {
+        let mut s = Session::default();
+        s.edit.edit_mode = EditMode::Shuffle;
+        let audio_source = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio source"));
+        let midi_source = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI source"));
+        let audio_dest = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio destination"));
+        let midi_dest = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI destination"));
+        for (track, start) in [(audio_source, 0), (audio_dest, 100)] {
+            let clip = Clip::audio(s.new_clip_id(), "Audio", SourceId(1), 0, start, 100);
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        for (track, start) in [(midi_source, 0), (midi_dest, 100)] {
+            let clip = Clip::midi(s.new_clip_id(), "MIDI", start, 100, soundcraft_midi::Sequence::default());
+            s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        for (track, param, points) in [
+            (audio_source, AutoParam::Volume, [(20, -3.0), (60, -9.0), (80, -4.0)]),
+            (midi_source, AutoParam::Pan(0), [(25, -0.5), (50, 0.4), (60, 0.1)]),
+            (audio_dest, AutoParam::Volume, [(110, -11.0), (140, -12.0), (160, -13.0)]),
+            (midi_dest, AutoParam::Pan(0), [(110, -0.1), (140, -0.2), (160, -0.3)]),
+        ] {
+            let lane = s.track_mut(track).unwrap().lane_mut(&param);
+            for (at, value) in points {
+                lane.set_point(at, value);
+            }
+        }
+        let mut e = Engine::new(s);
+        e.execute("edit.copy", &json!({"tracks": [audio_source.0, midi_source.0], "start": 0, "end": 100})).unwrap();
+        assert_eq!(e.clipboard.tracks.iter().flatten().count(), 2);
+        let clips: Vec<_> = e.session().tracks.iter().map(|track| track.clips().to_vec()).collect();
+        let old_audio = e.session().track(audio_dest).unwrap().automation.clone();
+        let old_midi = e.session().track(midi_dest).unwrap().automation.clone();
+
+        let written = e.execute("edit.paste_merge_automation", &json!({"tracks": [audio_dest.0, midi_dest.0], "at": 100})).unwrap();
+        assert_eq!(written["points"], 6);
+        let points = |track, param| {
+            e.session().track(track).unwrap().lane(&param).unwrap().points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>()
+        };
+        assert_eq!(points(audio_dest, AutoParam::Volume), [(110, -11.0), (120, -3.0), (140, -12.0), (160, -9.0), (180, -4.0)]);
+        assert_eq!(points(midi_dest, AutoParam::Pan(0)), [(110, -0.1), (125, -0.5), (140, -0.2), (150, 0.4), (160, 0.1)]);
+        assert!(e.session().tracks.iter().zip(&clips).all(|(track, old)| track.clips() == old.as_slice()));
+        assert!(e.undo());
+        assert_eq!(e.session().track(audio_dest).unwrap().automation, old_audio);
+        assert_eq!(e.session().track(midi_dest).unwrap().automation, old_midi);
+    }
 
     #[test]
     fn merge_markers_pastes_copied_markers_once() {
@@ -1083,6 +1346,100 @@ mod tests {
     }
 
     #[test]
+    fn automation_type_paste_matches_the_exact_control_family_matrix() {
+        let controls = [
+            ("volume", -27.0),
+            ("send_a_level", -27.0),
+            ("pan", 0.5),
+            ("pan2", 0.5),
+            ("send_b_pan", 0.5),
+            ("mute", 1.0),
+            ("send_a_mute", 1.0),
+            ("plugin:a:Drive", 2.0),
+            ("plugin:b:Drive", 2.0),
+        ];
+        let expected = ["111110000", "111110000", "111110000", "111110000", "111110000", "000001100", "000001100", "000000011", "000000011"];
+        let mut observed = Vec::new();
+        for (source_id, value) in controls {
+            let mut row = String::new();
+            for (target_id, expected_value) in controls {
+                let mut s = Session::default();
+                let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Target"));
+                let track = s.track_mut(t).unwrap();
+                track.view = target_id.into();
+                let target = AutoParam::parse(target_id).unwrap();
+                let lane = track.lane_mut(&target);
+                for at in [99, 150, 301] {
+                    lane.set_point(at, target.range().2);
+                }
+                let original = lane.clone();
+                let mut e = Engine::new(s);
+                let mut source = AutomationLane::new(AutoParam::parse(source_id).unwrap());
+                source.set_point(10, value);
+                e.clipboard = Clipboard { length: 100, automation: vec![vec![source, AutomationLane::new(AutoParam::Mute)]], ..Clipboard::default() };
+                let before = e.session_arc();
+                let revision = e.revision;
+                match e.execute("edit.paste_to_current_automation", &json!({"track": t.0, "at": 120})) {
+                    Ok(result) => {
+                        row.push('1');
+                        assert_eq!(result["points"], 1);
+                        let lane = e.session().track(t).unwrap().lane(&target).unwrap();
+                        assert_eq!(
+                            lane.points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>(),
+                            [(99, original.points[0].value), (130, expected_value), (301, original.points[2].value)],
+                            "{source_id} to {target_id}"
+                        );
+                    }
+                    Err(error) => {
+                        row.push('0');
+                        assert!(error.to_string().contains("incompatible"), "{source_id} to {target_id}: {error}");
+                        assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+                        assert_eq!(e.revision, revision);
+                        assert!(!e.can_undo());
+                    }
+                }
+            }
+            observed.push(row);
+        }
+        assert_eq!(observed, expected.map(str::to_owned));
+    }
+
+    #[test]
+    fn automation_type_paste_rejects_any_later_ambiguous_or_incompatible_row_before_editing() {
+        let mut s = Session::default();
+        let first = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("First destination"));
+        let second = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Second destination"));
+        for (t, view) in [(first, "pan2"), (second, "mute")] {
+            let track = s.track_mut(t).unwrap();
+            track.view = view.into();
+            track.lane_mut(&AutoParam::parse(view).unwrap()).set_point(200, 0.0);
+        }
+        let mut e = Engine::new(s);
+        let copied_pan = |which| {
+            let mut lane = AutomationLane::new(AutoParam::Pan(which));
+            lane.set_point(20, 0.5);
+            lane
+        };
+        for (second_row, error) in [(vec![copied_pan(0), copied_pan(1)], "multiple copied"), (vec![copied_pan(0)], "incompatible")] {
+            e.clipboard = Clipboard {
+                length: 100,
+                automation: vec![vec![copied_pan(0), AutomationLane::new(AutoParam::Mute)], second_row],
+                ..Clipboard::default()
+            };
+            let before = e.session_arc();
+            let clipboard = e.clipboard.clone();
+            let revision = e.revision;
+            let err = e.execute("edit.paste_to_current_automation", &json!({"tracks": [first.0, second.0], "at": 180})).unwrap_err();
+            assert!(err.to_string().contains(error), "{err}");
+            assert!(err.to_string().contains("Second destination"), "{err}");
+            assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
+            assert_eq!(e.revision, revision);
+            assert_eq!(e.clipboard, clipboard);
+            assert!(!e.can_undo());
+        }
+    }
+
+    #[test]
     fn clip_gain_copy_paste() {
         let (mut e, t, ids) = session_with_clips(&[(0, 1000), (2000, 1000)]);
         e.execute("clip.gain", &json!({"clip": ids[0].0, "db": -6.0})).unwrap();
@@ -1090,6 +1447,45 @@ mod tests {
         e.execute("edit.paste_clip_gain", &json!({"at": 2000})).unwrap();
         let c = e.session().track(t).unwrap().clips()[1].clone();
         assert!((clip_db(&c, 500) + 6.0).abs() < 1e-3, "{c:?}");
+    }
+
+    #[test]
+    fn clear_clip_gain_only_flattens_the_intersecting_audio_samples() {
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let spare = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let source = crate::io::add_source(
+            &mut session,
+            "Generated solid sample",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 256]] },
+            None,
+            soundcraft_model::FileFormat::Wav,
+        );
+        let id = session.new_clip_id();
+        let start = 513;
+        let length = 192;
+        let clip = Clip::audio(id, "Edited", source, 9, start, length);
+        let original = Clip { gain_db: -6.0, gain_env: vec![(0, -3.0), (43, -3.0), (63, 4.0), (103, 5.0), (129, 2.0), (180, 2.0)], ..clip };
+        crate::edit::place_clip(&mut session, track, original.clone());
+        let other_id = session.new_clip_id();
+        let other = Clip { id: other_id, ..original.clone() };
+        crate::edit::place_clip(&mut session, spare, other.clone());
+        let mut engine = Engine::new(session);
+        let render = |engine: &Engine| soundcraft_mix::render_clips(engine.session(), track, original.range());
+        let before = render(&engine);
+        let (left, right) = (39, 132);
+        engine.execute("edit.select", &json!({"tracks": [track.0], "start": start + left, "end": start + right})).unwrap();
+        assert_eq!(engine.execute("edit.clear_clip_gain", &json!({})).unwrap()["clips"], 1);
+        let output = render(&engine);
+        assert_eq!(output[0][..left as usize], before[0][..left as usize]);
+        assert!(output[0][left as usize..right as usize].iter().all(|&sample| sample == 0.5));
+        assert_eq!(output[0][right as usize..], before[0][right as usize..]);
+        let (_, cleared) = engine.session().find_clip(id).unwrap();
+        assert_eq!((cleared.range(), cleared.source_offset()), (original.range(), original.source_offset()));
+        assert_eq!(engine.session().find_clip(other_id).unwrap().1, &other);
+        assert_eq!(engine.execute("edit.clear_clip_gain", &json!({})).unwrap()["clips"], 0);
+        assert!(engine.undo());
+        assert_eq!(engine.session().find_clip(id).unwrap().1, &original);
     }
 
     #[test]
@@ -1158,6 +1554,81 @@ mod tests {
     }
 
     #[test]
+    fn glide_hold_reaches_a_volume_target_and_leaves_later_breakpoints_exact() {
+        let (mut e, track, _) = session_with_clips(&[(0, 2000)]);
+        let tr = e.session_mut().track_mut(track).unwrap();
+        tr.mixer.volume_db = -4.0;
+        let lane = tr.lane_mut(&AutoParam::Volume);
+        for (at, value) in [(0, -24.0), (1000, -12.0), (1700, -32.0)] {
+            lane.set_point(at, value);
+        }
+        let original = lane.clone();
+        let clips = tr.clips().to_vec();
+        let args = json!({"track": track.0, "start": 100, "end": 300});
+        e.execute("edit.automation_glide_and_hold", &args).unwrap();
+        let tr = e.session().track(track).unwrap();
+        let lane = tr.lane(&AutoParam::Volume).unwrap();
+
+        assert!((lane.value_at(200, 0.0) - (original.value_at(100, 0.0) - 4.0) / 2.0).abs() < 1e-5);
+        assert!((lane.value_at(300, 0.0) - (-4.0)).abs() < 1e-5);
+        assert_eq!(lane.value_at(999, 0.0), -4.0);
+        assert_eq!(&lane.points[lane.points.partition_point(|p| p.at < 1000)..], &original.points[1..]);
+        assert_eq!(lane.value_at(1450, 0.0), original.value_at(1450, 0.0));
+        assert!((lane.value_at(50, 0.0) - original.value_at(50, 0.0)).abs() < 1e-5);
+        assert_eq!(tr.clips(), clips.as_slice());
+
+        assert!(e.undo());
+        assert_eq!(e.session().track(track).unwrap().lane(&AutoParam::Volume), Some(&original));
+        e.execute("edit.automation_glide_to_all", &args).unwrap();
+        let lane = e.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+        assert_eq!(lane.value_at(301, 0.0), original.value_at(300, 0.0));
+    }
+
+    #[test]
+    fn glide_hold_preserves_separate_endpoints_on_segmented_pan_lanes() {
+        for next_right in [Some(301), None] {
+            let mut s = Session::default();
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+            let tr = s.track_mut(track).unwrap();
+            tr.mixer.pan = vec![0.5, -0.5];
+            let left = tr.lane_mut(&AutoParam::Pan(0));
+            for (at, value) in [(25, -0.75), (150, -0.5), (225, 0.125), (525, -0.5), (750, 0.25)] {
+                left.set_point(at, value);
+            }
+            let original_left = left.clone();
+            let right = tr.lane_mut(&AutoParam::Pan(1));
+            for (at, value) in [(20, 0.25), (190, 0.5), (275, 0.75)] {
+                right.set_point(at, value);
+            }
+            if let Some(at) = next_right {
+                right.set_point(at, 0.375);
+                right.set_point(425, 0.125);
+            }
+            let original_right = right.clone();
+            tr.lane_mut(&AutoParam::Volume).set_point(200, -18.0);
+            let untouched = tr.lane(&AutoParam::Volume).unwrap().clone();
+            let mut e = Engine::new(s);
+            e.execute("edit.automation_glide_pan", &json!({"track": track.0, "start": 100, "end": 300, "hold_to_next": true})).unwrap();
+
+            let tr = e.session().track(track).unwrap();
+            let left = tr.lane(&AutoParam::Pan(0)).unwrap();
+            let right = tr.lane(&AutoParam::Pan(1)).unwrap();
+            assert!(!left.points.iter().any(|pt| pt.at == 150 || pt.at == 225));
+            assert_eq!(left.value_at(524, 0.0), 0.5);
+            assert_eq!(&left.points[left.points.partition_point(|p| p.at < 525)..], &original_left.points[3..]);
+            assert_eq!(left.value_at(600, 0.0), original_left.value_at(600, 0.0));
+            assert_eq!(right.value_at(300, 0.0), -0.5);
+            if next_right.is_some() {
+                assert_eq!(&right.points[right.points.partition_point(|p| p.at < 301)..], &original_right.points[3..]);
+                assert_eq!(right.value_at(301, 0.0), 0.375);
+            } else {
+                assert_eq!(right.value_at(800, 0.0), -0.5);
+            }
+            assert_eq!(tr.lane(&AutoParam::Volume), Some(&untouched));
+        }
+    }
+
+    #[test]
     fn merge_midi_keeps_existing_notes() {
         let mut e = crate::demo::demo_engine();
         let keys = e.session().track_by_name("Keys").unwrap().id;
@@ -1179,6 +1650,61 @@ mod tests {
             _ => 0,
         };
         assert_eq!(after, before + copied);
+    }
+
+    #[test]
+    fn tce_uses_one_edit_to_timeline_ratio_for_staggered_clips_on_two_tracks() {
+        use soundcraft_model::FileFormat;
+
+        let mut s = Session::default();
+        let rate = s.sample_rate.hz();
+        let mut tracks = Vec::new();
+        let mut clips = Vec::new();
+        let mut sources = Vec::new();
+        for (name, start, length, frequency) in [("Outgoing", 2_000, 4_000, 240.0), ("Incoming", 7_000, 3_000, 360.0)] {
+            let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+            let channels = vec![(0..8_000).map(|i| (i as f32 * frequency * std::f32::consts::TAU / rate as f32).sin() * 0.4).collect()];
+            let source = crate::io::add_source(&mut s, name, craft_audio::AudioBuffer { sample_rate: rate, channels }, None, FileFormat::Wav);
+            let clip = s.new_clip_id();
+            ops::place_clip(&mut s, track, Clip::audio(clip, name, source, 1_000, start, length));
+            tracks.push(track);
+            clips.push(clip);
+            sources.push(source);
+        }
+        // Neither leading nor trailing silence belongs to the clips; both belong to the edit range.
+        s.edit.link_timeline_edit = false;
+        s.edit.selected_tracks = tracks.clone();
+        s.edit.selection = Range::new(1_000, 11_000);
+        s.edit.timeline_selection = Range::new(20_000, 35_000);
+        let mut e = Engine::new(s);
+        let before = e.session_arc();
+        let undo = e.undo_history().len();
+        let fitted = e.execute("edit.tce_to_timeline", &json!({})).unwrap();
+        assert_eq!(fitted["ratio"], 1.5);
+        assert_eq!(fitted["clips"], json!(clips));
+        let after = e.session();
+        let fitted_ranges: Vec<_> = clips.iter().map(|&id| after.find_clip(id).unwrap().1.range()).collect();
+        assert_eq!(fitted_ranges, [Range::new(21_500, 27_500), Range::new(29_000, 33_500)]);
+        assert_eq!(after.edit.selected_tracks, tracks);
+        assert_eq!(after.edit.selection, before.edit.timeline_selection);
+        assert_eq!(after.edit.timeline_selection, before.edit.timeline_selection);
+        for ((id, source), length) in clips.into_iter().zip(sources).zip([6_000, 4_500]) {
+            let clip = after.find_clip(id).unwrap().1;
+            let rendered = clip.source().unwrap();
+            assert_ne!(rendered, source);
+            assert_eq!(clip.source_offset(), 0);
+            assert_eq!(after.source(rendered).unwrap().frames, length);
+            assert!(after.pool.get(rendered).unwrap().buffer.channels[0].iter().any(|sample| sample.abs() > 0.1));
+            assert!(std::sync::Arc::ptr_eq(after.pool.get(source).unwrap(), before.pool.get(source).unwrap()));
+        }
+        assert_eq!(e.undo_history().len(), undo + 1);
+        assert!(e.undo());
+        assert_eq!(e.session(), before.as_ref());
+
+        e.execute("edit.select", &json!({"start": 2_500, "end": 11_000})).unwrap();
+        let partial = e.session_arc();
+        assert!(e.execute("edit.tce_to_timeline", &json!({})).is_err());
+        assert_eq!(e.session(), partial.as_ref());
     }
 
     #[test]

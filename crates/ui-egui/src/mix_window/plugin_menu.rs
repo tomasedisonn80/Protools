@@ -1,16 +1,66 @@
 use super::{Color32, Rect, SoundApp, TrackId, Ui, json, pos2, vec2};
+use crate::preferences::PluginMenuOrganization;
+
+mod organization;
 
 /// An insert's menu: a search field that takes typing at once, then (until something is typed)
 /// Bypass and removal and the plugins by category and format.
 pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, occupied: bool) {
+    let session = app.engine.session();
+    let track = session.track(id);
+    let cache = track.and_then(|track| soundcraft_model::freeze::cache(session, track)).filter(|cache| session.pool.contains(cache.source));
+    if cache.is_some_and(|cache| cache.covers(slot)) {
+        if ui.button(crate::localization::text("Unfreeze")).clicked() {
+            run_pick(app, ui, "track.freeze", json!({"track": id.0, "value": false}));
+        }
+        return;
+    }
+    let can_freeze = track.is_some_and(|track| {
+        occupied
+            && !track.inactive
+            && !track.clips().is_empty()
+            && matches!(track.kind, soundcraft_model::TrackKind::Audio | soundcraft_model::TrackKind::Instrument)
+    });
     let search = MenuSearch::show(ui, egui::Id::unique(("plugin-search", id.0, slot)), crate::localization::text("Search plugins…"));
     if search.typing() {
-        if let Some(plugin) = plugin_search(ui, &search, false) {
+        if let Some(plugin) = plugin_search(app, ui, &search, false) {
             pick_insert(app, ui, id, slot, &plugin);
         }
         return;
     }
+    if can_freeze && ui.button(crate::localization::text("Freeze Through This Insert")).clicked() {
+        run_pick(app, ui, "track.freeze", json!({"track": id.0, "through_slot": slot}));
+        return;
+    }
+    if can_freeze && ui.button(crate::localization::text("Commit Through This Insert")).clicked() {
+        run_pick(app, ui, "track.commit", json!({"track": id.0, "through_slot": slot}));
+        return;
+    }
     if occupied {
+        let current = app.engine.session().track(id).and_then(|track| track.mixer.inserts.get(slot)).and_then(Option::as_ref);
+        if let Some(insert) = current {
+            let plugin = insert.plugin.clone();
+            let info = plugin_info(&insert.plugin);
+            if !insert.preset.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(crate::localization::text("Current Preset"));
+                    ui.strong(&insert.preset);
+                });
+            }
+            if let Some(info) = info {
+                crate::panels::recall_insert_preset_menu(app, ui, id, slot, info);
+            }
+            crate::panels::plugin_aux_menu(app, ui, id, Some(slot), &plugin);
+        }
+        if let Some(active) =
+            app.engine.session().track(id).and_then(|track| track.mixer.inserts.get(slot)).and_then(Option::as_ref).map(|insert| insert.active)
+        {
+            let label = crate::localization::text(if active { "Make Insert Inactive" } else { "Make Insert Active" });
+            if ui.button(label).clicked() {
+                run_pick(app, ui, "mix.insert_active", json!({"track": id, "slot": slot, "value": !active}));
+                return;
+            }
+        }
         if ui.button(crate::localization::text("Bypass")).clicked() {
             run_pick(app, ui, "mix.insert_bypass", json!({"track": id.0, "slot": slot}));
         }
@@ -18,6 +68,25 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
             run_pick(app, ui, "mix.insert_remove", json!({"track": id.0, "slot": slot}));
         }
         ui.separator();
+    }
+    if ui.button(crate::localization::text("Recall Inserts from Track Preset…")).clicked() {
+        app.dialogs.open_recall_preset_inserts(id);
+        ui.close();
+        return;
+    }
+    if let Some(plugin) = default_effect_menu(app, ui, id) {
+        pick_insert(app, ui, id, slot, plugin);
+        return;
+    }
+    if let Some(plugin) = favorites_menu(app, ui, false) {
+        pick_insert(app, ui, id, slot, &plugin);
+        return;
+    }
+    if app.ui.plugin_menu_organization != PluginMenuOrganization::Format {
+        if let Some(plugin) = organization::insert_catalog_menu(app, ui) {
+            pick_insert(app, ui, id, slot, &plugin);
+        }
+        return;
     }
     let mut cats: Vec<soundcraft_dsp::Category> = Vec::new();
     for p in soundcraft_dsp::plugins() {
@@ -28,15 +97,30 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
     for c in cats {
         ui.menu_button(format!("{c:?}"), |ui| {
             for p in soundcraft_dsp::plugins().iter().filter(|p| p.category == c && !p.is_instrument) {
-                if ui.button(p.name).clicked() {
+                if plugin_choice(app, ui, p.id, p.name, false) {
                     pick_insert(app, ui, id, slot, p.id);
                 }
             }
         });
     }
-    if let Some(plugin) = hosted_menus(ui, false) {
+    if let Some(plugin) = hosted_menus(app, ui, false) {
         pick_insert(app, ui, id, slot, &plugin);
     }
+}
+
+fn default_effect_menu(app: &SoundApp, ui: &mut Ui, id: TrackId) -> Option<&'static str> {
+    use soundcraft_dsp::Category;
+
+    if !app.engine.session().track(id).is_some_and(|track| track.kind.is_audio_path()) {
+        return None;
+    }
+    let entries =
+        [("Default EQ", app.ui.default_eq.as_deref(), Category::Eq), ("Default Dynamics", app.ui.default_dynamics.as_deref(), Category::Dynamics)];
+    entries.into_iter().find_map(|(label, plugin, category)| {
+        let effect = crate::preferences::default_effect(plugin, category)?;
+        let text = crate::localization::text;
+        ui.button(format!("{} · {}", text(label), text(effect.name))).clicked().then_some(effect.id)
+    })
 }
 
 /// The instrument picker of an instrument track: a search field that takes typing at once, then
@@ -46,7 +130,7 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     let slot = soundcraft_mix::INSTRUMENT_SLOT;
     let search = MenuSearch::show(ui, egui::Id::unique(("instrument-search", id.0)), crate::localization::text("Search instruments…"));
     if search.typing() {
-        if let Some(plugin) = plugin_search(ui, &search, true) {
+        if let Some(plugin) = plugin_search(app, ui, &search, true) {
             run_pick(app, ui, "mix.instrument", json!({"track": id.0, "plugin": plugin}));
         }
         return;
@@ -57,6 +141,12 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         if current.as_ref().is_some_and(|i| !soundcraft_mix::is_third_party(&i.plugin))
             && ui.button(crate::localization::text("Edit Parameters…")).clicked()
         {
+            if !app.ui.plugin_windows.contains(&(id, slot)) {
+                app.ui.plugin_windows.push((id, slot));
+            }
+            ui.close();
+        }
+        if soundcraft_clap_host::supports_sample_input(info.id) && ui.button(crate::localization::text("Sample Input…")).clicked() {
             if !app.ui.plugin_windows.contains(&(id, slot)) {
                 app.ui.plugin_windows.push((id, slot));
             }
@@ -79,20 +169,52 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         }
         ui.separator();
     }
-    let mut picked = None;
+    if let Some(instrument) = &current {
+        midi_transposer_menu(app, ui, id);
+        crate::panels::plugin_aux_menu(app, ui, id, None, &instrument.plugin);
+        ui.separator();
+    }
+    let mut picked = favorites_menu(app, ui, true);
     ui.menu_button(crate::localization::text("Built-in"), |ui| {
         for p in soundcraft_dsp::plugins().iter().filter(|p| p.is_instrument) {
-            if ui.button(p.name).clicked() {
+            if plugin_choice(app, ui, p.id, p.name, false) {
                 picked = Some(p.id.to_string());
             }
         }
     });
-    if let Some(p) = hosted_menus(ui, true) {
+    if let Some(p) = hosted_menus(app, ui, true) {
         picked = Some(p);
     }
     if let Some(plugin) = picked {
         run_pick(app, ui, "mix.instrument", json!({"track": id.0, "plugin": plugin}));
     }
+}
+
+fn midi_transposer_menu(app: &mut SoundApp, ui: &mut Ui, track: TrackId) {
+    let installed = soundcraft_mix::midi_transposer(app.engine.session(), track);
+    let Some(setting) = installed else {
+        if ui.button(crate::localization::text("Add MIDI Transposer")).clicked() {
+            let _ = app.run("mix.midi_transposer", json!({"track": track, "semitones": 12}));
+        }
+        return;
+    };
+    ui.menu_button(crate::localization::text("MIDI Transposer"), |ui| {
+        ui.horizontal(|ui| {
+            let label = ui.label(crate::localization::text("Semitones"));
+            let mut semitones = setting.semitones;
+            if ui.add(egui::DragValue::new(&mut semitones).range(-127..=127).update_while_editing(false)).labelled_by(label.id).changed() {
+                let _ = app.run("mix.midi_transposer", json!({"track": track, "semitones": semitones}));
+            }
+        });
+        let mut bypass = setting.bypass;
+        if ui.checkbox(&mut bypass, crate::localization::text("Bypass MIDI Transposer")).changed() {
+            let _ = app.run("mix.midi_transposer", json!({"track": track, "bypass": bypass}));
+        }
+        if ui.button(crate::localization::text("Remove MIDI Transposer")).clicked() {
+            let _ = app.run("mix.midi_transposer", json!({"track": track, "remove": true}));
+            ui.close();
+        }
+    });
 }
 
 /// Inserts the plugin picked in an insert's menu and, as DAWs do, opens it once the audio engine has
@@ -116,7 +238,7 @@ fn run_pick(app: &mut SoundApp, ui: &Ui, cmd: &str, params: serde_json::Value) {
 /// The plugins whose name or vendor holds the search text: the built-in ones, then Audio Units
 /// (listing them creates no instances) and whichever of CLAP and VST3 have been scanned, with a
 /// button to scan each of the others. Returns the id picked.
-fn plugin_search(ui: &mut Ui, search: &MenuSearch, instruments: bool) -> Option<String> {
+fn plugin_search(app: &mut SoundApp, ui: &mut Ui, search: &MenuSearch, instruments: bool) -> Option<String> {
     let mut built_in: Vec<&soundcraft_dsp::PluginInfo> =
         soundcraft_dsp::plugins().iter().copied().filter(|p| p.is_instrument == instruments && search.matches(p.name)).collect();
     built_in.sort_by_cached_key(|p| p.name.to_lowercase());
@@ -135,11 +257,10 @@ fn plugin_search(ui: &mut Ui, search: &MenuSearch, instruments: bool) -> Option<
     hosted.sort_by_cached_key(|(p, format)| (p.name.to_lowercase(), *format));
     let n = built_in.len() + hosted.len();
     let picked = search.rows(ui, n, 320.0, |ui, i, highlighted| match built_in.get(i) {
-        Some(p) => menu_row(ui, highlighted, p.name),
+        Some(p) => plugin_choice(app, ui, p.id, p.name, highlighted),
         None => {
             let (p, format) = &hosted[i - built_in.len()];
-            let label = if p.vendor.is_empty() { format!("{} ({format})", p.name) } else { format!("{} — {} ({format})", p.name, p.vendor) };
-            menu_row(ui, highlighted, &label)
+            plugin_choice(app, ui, &p.id, &hosted_label(&p.name, &p.vendor, format), highlighted)
         }
     });
     if n == 0 {
@@ -247,6 +368,79 @@ pub(super) fn menu_row(ui: &mut Ui, selected: bool, text: &str) -> bool {
     ui.add(egui::Button::selectable(selected, text).min_size(vec2(0.0, ui.spacing().interact_size.y))).clicked()
 }
 
+/// The two buttons serve different actions, so favoriting a result leaves the chooser and slot alone.
+fn plugin_choice(app: &mut SoundApp, ui: &mut Ui, id: &str, label: &str, highlighted: bool) -> bool {
+    ui.push_id(id, |ui| {
+        ui.horizontal(|ui| {
+            let favorite = app.ui.favorite_plugins.contains(id);
+            let picked = menu_row(ui, highlighted, label);
+            let action = if favorite {
+                crate::localized_format!("Remove {} from favorites", label)
+            } else {
+                crate::localized_format!("Add {} to favorites", label)
+            };
+            let star = if favorite { "★" } else { "☆" };
+            let button = ui.small_button(star).on_hover_text(&action);
+            button.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), favorite, &action));
+            if button.clicked() {
+                if favorite {
+                    app.ui.favorite_plugins.remove(id);
+                } else {
+                    app.ui.favorite_plugins.insert(id.to_owned());
+                }
+                app.recent_changed = true;
+            }
+            picked
+        })
+        .inner
+    })
+    .inner
+}
+
+fn hosted_label(name: &str, vendor: &str, format: &str) -> String {
+    if vendor.is_empty() { format!("{name} ({format})") } else { format!("{name} — {vendor} ({format})") }
+}
+
+fn favorites_menu(app: &mut SoundApp, ui: &mut Ui, instruments: bool) -> Option<String> {
+    ui.menu_button(crate::localization::text("Favorites"), |ui| {
+        let favorites = &app.ui.favorite_plugins;
+        let mut entries = Vec::new();
+        for p in soundcraft_dsp::plugins() {
+            if p.is_instrument == instruments && favorites.contains(p.id) {
+                entries.push((p.id.to_owned(), p.name.to_owned()));
+            }
+        }
+        // Scans are cached and only needed for formats with saved IDs. Catalog descriptors do not
+        // instantiate processors or open editors, including when a favorite is no longer installed.
+        macro_rules! append_format {
+            ($prefix:literal, $host:ident, $format:literal) => {
+                if favorites.iter().any(|id| id.starts_with($prefix)) {
+                    for p in $host::scan() {
+                        if p.is_instrument == instruments && favorites.contains(&p.id) {
+                            entries.push((p.id, hosted_label(&p.name, &p.vendor, $format)));
+                        }
+                    }
+                }
+            };
+        }
+        append_format!("clap:", soundcraft_clap_host, "CLAP");
+        append_format!("vst3:", soundcraft_vst3_host, "VST3");
+        append_format!("au:", soundcraft_au_host, "AU");
+
+        if entries.is_empty() {
+            ui.weak(crate::localization::text("No favorites available"));
+        }
+        entries.sort_by_cached_key(|(_, label)| label.to_lowercase());
+        let max_h = (ui.ctx().content_rect().height() - 80.0).max(160.0);
+        egui::ScrollArea::vertical()
+            .max_height(max_h)
+            .show(ui, |ui| entries.into_iter().find_map(|(id, label)| plugin_choice(app, ui, &id, &label, false).then_some(id)))
+            .inner
+    })
+    .inner
+    .flatten()
+}
+
 /// A hosted plugin as the plugin menus list it.
 struct MenuPlugin {
     id: String,
@@ -256,24 +450,29 @@ struct MenuPlugin {
 
 /// The CLAP, VST3 and (on macOS) Audio Units submenus, of effects or of instruments; returns the
 /// id picked. Each format is scanned the first time its submenu opens, then cached by its host.
-fn hosted_menus(ui: &mut Ui, instruments: bool) -> Option<String> {
+fn hosted_menus(app: &mut SoundApp, ui: &mut Ui, instruments: bool) -> Option<String> {
     let mut picked = None;
     ui.menu_button(crate::localization::text("CLAP"), |ui| {
         let list = soundcraft_clap_host::scan().into_iter().filter(|d| d.is_instrument == instruments);
-        if let Some(p) = vendor_menus(ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No CLAP plugins found") {
+        if let Some(p) =
+            vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No CLAP plugins found")
+        {
             picked = Some(p);
         }
     });
     ui.menu_button(crate::localization::text("VST3"), |ui| {
         let list = soundcraft_vst3_host::scan().into_iter().filter(|d| d.is_instrument == instruments);
-        if let Some(p) = vendor_menus(ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No VST3 plugins found") {
+        if let Some(p) =
+            vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No VST3 plugins found")
+        {
             picked = Some(p);
         }
     });
     if cfg!(target_os = "macos") {
         ui.menu_button(crate::localization::text("Audio Units"), |ui| {
             let list = soundcraft_au_host::scan().into_iter().filter(|d| d.is_instrument == instruments);
-            if let Some(p) = vendor_menus(ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No Audio Units found")
+            if let Some(p) =
+                vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No Audio Units found")
             {
                 picked = Some(p);
             }
@@ -284,7 +483,7 @@ fn hosted_menus(ui: &mut Ui, instruments: bool) -> Option<String> {
 
 /// One submenu per vendor (as Pro Tools lists plug-ins by manufacturer), each list scrolling
 /// within the screen so that every plugin stays reachable however many are installed.
-fn vendor_menus(ui: &mut Ui, mut list: Vec<MenuPlugin>, none: &str) -> Option<String> {
+fn vendor_menus(app: &mut SoundApp, ui: &mut Ui, mut list: Vec<MenuPlugin>, none: &str) -> Option<String> {
     if list.is_empty() {
         ui.label(crate::localization::text(none));
         return None;
@@ -299,7 +498,7 @@ fn vendor_menus(ui: &mut Ui, mut list: Vec<MenuPlugin>, none: &str) -> Option<St
             ui.menu_button(if v.is_empty() { crate::localization::text("Unknown vendor") } else { v }, |ui| {
                 egui::ScrollArea::vertical().id_salt("plugins").max_height(max_h).show(ui, |ui| {
                     for p in list.iter().filter(|p| p.vendor == v) {
-                        if ui.button(&p.name).clicked() {
+                        if plugin_choice(app, ui, &p.id, &p.name, false) {
                             picked = Some(p.id.clone());
                         }
                     }
@@ -317,4 +516,80 @@ pub fn plugin_info(id: &str) -> Option<&'static soundcraft_dsp::PluginInfo> {
         .or_else(|| soundcraft_clap_host::plugin_info(id))
         .or_else(|| soundcraft_vst3_host::plugin_info(id))
         .or_else(|| soundcraft_au_host::plugin_info(id))
+}
+
+#[cfg(test)]
+mod active_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, TrackKind};
+
+    #[test]
+    fn the_insert_menu_deactivates_and_restores_the_same_configured_slot() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let track = app.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gain source"));
+        app.run("mix.insert", json!({"track": track, "slot": 1, "plugin": "gain", "params": {"gain": -8.0}, "preset": "Level"})).unwrap();
+        let insert = move |app: &SoundApp| app.engine.session().track(track).unwrap().mixer.inserts[1].as_ref().unwrap().clone();
+        let original = insert(&app);
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1150.0, 820.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                ui.menu_button("Insert controls", |ui| plugin_menu(app, ui, track, 1, true));
+            },
+            app,
+        );
+        h.run_steps(4);
+        for (action, active) in [("Make Insert Inactive", false), ("Make Insert Active", true)] {
+            h.get_by_label("Insert controls").click();
+            h.run_steps(2);
+            h.get_by_label(action).click();
+            h.run_steps(2);
+            assert_eq!(insert(h.state()).active, active);
+        }
+        assert_eq!(insert(h.state()), original);
+    }
+}
+
+#[cfg(test)]
+mod midi_transposer_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+    use soundcraft_time::{Range, TICKS_PER_QUARTER};
+
+    #[test]
+    fn instrument_menu_adds_and_bypasses_the_midi_transposer_in_playback() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Instrument"));
+        let note = soundcraft_midi::Note { pitch: 57, velocity: 108, release_velocity: 64, channel: 0, start: 0, length: TICKS_PER_QUARTER };
+        let cid = session.new_clip_id();
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(
+            cid,
+            "Generated note",
+            0,
+            24_000,
+            soundcraft_midi::Sequence { notes: vec![note], ..Default::default() },
+        ));
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
+        app.run("mix.instrument", json!({"track": track, "plugin": "subtractive_synth"})).unwrap();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(760.0, 460.0))
+            .build_ui_state(|ui, app| instrument_menu(app, ui, track), app);
+        let render = |app: &SoundApp| soundcraft_mix::render_range(&app.playback_session(), Range::new(0, 32_000), 256);
+        let dry = render(h.state());
+        assert!(dry[0].iter().any(|sample| sample.abs() > 0.01));
+        h.get_by_label("Add MIDI Transposer").click();
+        h.run_steps(2);
+        let shifted = render(h.state());
+        assert_ne!(shifted, dry);
+        h.get_by_label("MIDI Transposer").click();
+        h.run_steps(2);
+        h.get_by_label("Bypass MIDI Transposer").click();
+        h.run_steps(2);
+        assert_eq!(render(h.state()), dry);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(render(h.state()), shifted);
+    }
 }

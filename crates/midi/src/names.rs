@@ -1,8 +1,21 @@
-const PITCH_CLASSES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const SHARP_CLASSES: [&str; 12] = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+const FLAT_CLASSES: [&str; 12] = ["C", "D♭", "D", "E♭", "E", "F", "G♭", "G", "A♭", "A", "B♭", "B"];
 
 /// Note name using the Pro Tools convention where middle C (60) is "C3" (so 0 is "C-2").
 pub fn note_name(pitch: u8) -> String {
-    let class = PITCH_CLASSES.get(usize::from(pitch % 12)).copied().unwrap_or("?");
+    spelled_note_name(pitch, false)
+}
+
+/// Pitch class without the octave, optionally spelling accidentals with flats.
+pub fn pitch_class_name(pitch: u8, flats: bool) -> &'static str {
+    let classes = if flats { FLAT_CLASSES } else { SHARP_CLASSES };
+    classes[usize::from(pitch % 12)]
+}
+
+/// Note name in the same octave numbering, optionally spelling accidentals with flats.
+pub fn spelled_note_name(pitch: u8, flats: bool) -> String {
+    let class = pitch_class_name(pitch, flats);
     let octave = i32::from(pitch / 12) - 2;
     format!("{class}{octave}")
 }

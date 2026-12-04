@@ -1,5 +1,6 @@
 //! One or more independent New Tracks rows, submitted as a single engine command.
 
+use crate::{SoundApp, localization::Language};
 use egui::{Event, Key, TextStyle, Ui, vec2};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, TrackKind};
@@ -17,16 +18,24 @@ pub struct NewTrackRow {
     pub kind: String,
     pub timebase: String,
     pub name: String,
+    edited_name: bool,
 }
 
 impl Default for NewTrackRow {
     /// Starts one mono audio row with the program defaults.
     fn default() -> Self {
-        Self { key: 0, count: 1, format: "Mono".into(), kind: "audio".into(), timebase: "samples".into(), name: "Audio".into() }
+        Self { key: 0, count: 1, format: "Mono".into(), kind: "audio".into(), timebase: "samples".into(), name: "Audio".into(), edited_name: false }
     }
 }
 
 impl NewTrackRow {
+    pub(super) fn set_kind(&mut self, next: TrackKind, language: Language) {
+        if !self.edited_name && TrackKind::from_id(&self.kind).is_some_and(|old| self.name == automatic_name(old, language)) {
+            self.name = automatic_name(next, language).into();
+        }
+        self.kind = next.id().into();
+    }
+
     /// Builds one `track.new` row without values belonging to hidden controls.
     fn params(&self) -> Value {
         let mut params = json!({"count": self.count, "kind": self.kind, "name": self.name});
@@ -47,12 +56,25 @@ pub struct NewTracks {
     active: usize,
     next_key: u64,
     focus_count: bool,
+    naming_language: Language,
+    default_timebase: Option<&'static str>,
+    from_preset: bool,
+    preset_path: String,
 }
 
 impl Default for NewTracks {
     /// Starts the dialog with one row whose count field receives focus.
     fn default() -> Self {
-        Self { rows: vec![NewTrackRow::default()], active: 0, next_key: 1, focus_count: true }
+        Self {
+            rows: vec![NewTrackRow::default()],
+            active: 0,
+            next_key: 1,
+            focus_count: true,
+            naming_language: Language::English,
+            default_timebase: None,
+            from_preset: false,
+            preset_path: String::new(),
+        }
     }
 }
 
@@ -62,13 +84,44 @@ impl NewTracks {
         self.rows.get(self.active)
     }
 
+    pub(super) fn set_naming_language(&mut self, language: Language) {
+        if self.naming_language == language {
+            return;
+        }
+        for row in &mut self.rows {
+            let kind = TrackKind::from_id(&row.kind).unwrap_or(TrackKind::Audio);
+            if !row.edited_name && row.name == automatic_name(kind, self.naming_language) {
+                row.name = automatic_name(kind, language).into();
+            }
+        }
+        self.naming_language = language;
+    }
+
+    pub(super) fn set_default_timebase(&mut self, ticks: bool) {
+        if self.default_timebase.is_none() {
+            let timebase = if ticks { "ticks" } else { "samples" };
+            self.default_timebase = Some(timebase);
+            for row in &mut self.rows {
+                row.timebase = timebase.into();
+            }
+        }
+    }
+
     /// Inserts a default row after `index` and moves focus to its count.
     fn insert_after(&mut self, index: usize) {
         if self.rows.len() >= MAX_TRACKS || self.rows.get(index).is_none() {
             return;
         }
         let Some(next) = self.next_key.checked_add(1) else { return };
-        self.rows.insert(index + 1, NewTrackRow { key: self.next_key, ..NewTrackRow::default() });
+        self.rows.insert(
+            index + 1,
+            NewTrackRow {
+                key: self.next_key,
+                name: automatic_name(TrackKind::Audio, self.naming_language).into(),
+                timebase: self.default_timebase.unwrap_or("samples").into(),
+                ..NewTrackRow::default()
+            },
+        );
         self.next_key = next;
         self.active = index + 1;
         self.focus_count = true;
@@ -91,6 +144,7 @@ impl NewTracks {
     /// Handles the row, format, type and timebase shortcuts and reports a row action.
     fn keys(&mut self, ctx: &egui::Context) -> bool {
         let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+        let naming_language = self.naming_language;
         let mut row_action = false;
         ctx.input_mut(|i| {
             i.events.retain(|event| {
@@ -129,7 +183,7 @@ impl NewTracks {
                     Key::ArrowUp | Key::ArrowDown => {
                         let index = TrackKind::ALL.iter().position(|k| k.id() == row.kind).unwrap_or(0);
                         if let Some(next) = TrackKind::ALL.get(cycle_index(index, TrackKind::ALL.len(), forward)) {
-                            set_new_track_kind(&mut row.kind, &mut row.name, *next);
+                            row.set_kind(*next, naming_language);
                         }
                     }
                     _ => return true,
@@ -140,8 +194,23 @@ impl NewTracks {
         row_action
     }
 
+    /// Draws the chosen creation form without discarding the draft in either mode.
+    pub(super) fn show(&mut self, app: &mut SoundApp, ui: &mut Ui, enter: bool) -> Option<(String, Value)> {
+        let previous_mode = self.from_preset;
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.from_preset, false, crate::localization::text("Track Settings"));
+            ui.radio_value(&mut self.from_preset, true, crate::localization::text("Track Preset"));
+        });
+        let enter = enter && previous_mode == self.from_preset;
+        if self.from_preset {
+            preset_creation_form(app, ui, &mut self.preset_path, enter).map(|params| ("track.import_presets".into(), params))
+        } else {
+            self.show_rows(ui, enter).map(|params| ("track.new".into(), params))
+        }
+    }
+
     /// Draws every creation row and returns one atomic `track.new` request when submitted.
-    pub(crate) fn show(&mut self, ui: &mut Ui, enter: bool) -> Option<Value> {
+    fn show_rows(&mut self, ui: &mut Ui, enter: bool) -> Option<Value> {
         let shortcut_row_action = self.keys(ui.ctx());
         let widths = RowWidths::new(ui);
         ui.set_min_width(widths.total(ui));
@@ -156,6 +225,7 @@ impl NewTracks {
         let mut insert = None;
         let mut remove = None;
         let len = self.rows.len();
+        let naming_language = self.naming_language;
         egui::ScrollArea::vertical().id_salt("new_tracks_rows").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
             for (index, row) in self.rows.iter_mut().enumerate() {
                 // Explicit row IDs keep editing state with the row when rows above it are removed.
@@ -204,7 +274,7 @@ impl NewTracks {
                         .show_ui(ui, |ui| {
                             for k in TrackKind::ALL {
                                 if ui.selectable_label(row.kind == k.id(), crate::localization::text(k.label())).clicked() {
-                                    set_new_track_kind(&mut row.kind, &mut row.name, k);
+                                    row.set_kind(k, naming_language);
                                 }
                             }
                         })
@@ -233,6 +303,7 @@ impl NewTracks {
                         ui.add(egui::TextEdit::singleline(&mut row.name).id(id.with("name")).desired_width(NAME_WIDTH)).labelled_by(label.id),
                         crate::localization::text("Name:"),
                     );
+                    row.edited_name |= name.changed();
                     if format.iter().chain(timebase.iter()).chain([&kind, &name]).any(|r| r.clicked() || r.has_focus()) {
                         self.active = index;
                     }
@@ -275,6 +346,23 @@ impl NewTracks {
             None
         }
     }
+}
+
+fn preset_creation_form(app: &mut SoundApp, ui: &mut Ui, path: &mut String, enter: bool) -> Option<Value> {
+    const COMMAND: &str = "track.import_presets";
+    ui.horizontal(|ui| {
+        crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(path).desired_width(420.0)), crate::localization::text("Preset path"));
+        if let Some(pick) = &app.services.pick_open
+            && ui.button(crate::localization::text("Browse…")).clicked()
+            && let Some(preset) = pick(COMMAND, &["json"])
+        {
+            match super::unicode(&preset) {
+                Ok(text) => *path = text.to_owned(),
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
+    });
+    super::buttons_enabled(ui, "Create", enter, !path.trim().is_empty()).then(|| json!({"paths": [path]}))
 }
 
 /// Measure all choices with the current UI font, rather than the selected label.
@@ -323,11 +411,9 @@ fn combo_width<'a>(ui: &Ui, labels: impl Iterator<Item = &'a str>) -> f32 {
 }
 
 /// Changes kind and updates the default name without replacing a custom name.
-pub(crate) fn set_new_track_kind(kind: &mut String, name: &mut String, next: TrackKind) {
-    if TrackKind::from_id(kind).is_some_and(|old| name == old.default_name()) {
-        *name = next.default_name().to_string();
-    }
-    *kind = next.id().to_string();
+fn automatic_name(kind: TrackKind, language: Language) -> &'static str {
+    let base = if kind == TrackKind::Instrument && language != Language::English { "Instrument" } else { kind.default_name() };
+    language.text(base)
 }
 
 /// Reports whether a track kind exposes a channel-format control.

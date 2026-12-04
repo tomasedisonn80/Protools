@@ -112,3 +112,48 @@ fn the_edit_windows_inserts_column_opens_it_too() {
     let id = vox_id(&h);
     assert_eq!(h.state().ui.plugin_windows, vec![(id, 0)]);
 }
+
+#[test]
+fn a_filled_insert_menu_freezes_through_that_slot_and_keeps_the_next_insert_editable() {
+    let mut engine = vox();
+    let s = engine.session_mut();
+    let track = s.tracks[0].id;
+    let sample_rate = s.sample_rate.hz();
+    let mut impulse = vec![0.0; 256];
+    impulse[32] = 0.6;
+    let source = soundcraft_engine::io::add_source(
+        s,
+        "Generated freeze impulse",
+        craft_audio::AudioBuffer { sample_rate, channels: vec![impulse.clone(), impulse] },
+        None,
+        soundcraft_model::FileFormat::Wav,
+    );
+    let id = s.new_clip_id();
+    soundcraft_engine::edit::place_clip(s, track, soundcraft_model::Clip::audio(id, "Impulse", source, 0, 0, 256));
+    for (slot, plugin) in [(0, "compressor"), (1, "invert")] {
+        engine.execute("mix.insert", &json!({"track": track.0, "slot": slot, "plugin": plugin})).unwrap();
+    }
+    let mut h = harness(engine, MainWindow::Mix);
+    h.get_by_label("Insert A for Vox").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Freeze Through This Insert").click();
+    h.run_steps(3);
+    let s = h.state().engine.session();
+    let cache = soundcraft_model::freeze::cache(s, s.track(track).unwrap()).unwrap();
+    assert_eq!(cache.through, 0);
+    assert!(s.pool.contains(cache.source));
+
+    h.get_by_label("Insert B for Vox").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Bypass").click();
+    h.run_steps(3);
+    assert!(h.state().engine.session().track(track).unwrap().mixer.inserts[1].as_ref().unwrap().bypass);
+
+    h.get_by_label("Insert A for Vox").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Unfreeze").click();
+    h.run_steps(3);
+    let t = h.state().engine.session().track(track).unwrap();
+    assert!(!t.frozen);
+    assert!(t.mixer.inserts[1].as_ref().unwrap().bypass);
+}

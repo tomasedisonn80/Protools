@@ -2,8 +2,8 @@
 //!
 //! Reads the AAF structured-storage object model directly (properties streams, strong
 //! reference vectors/sets and dictionary weak references) for a deliberately small subset:
-//! one CompositionMob whose timeline slots hold Sequences of SourceClip and Filler, resolved
-//! through MasterMobs to SourceMobs with a WAVE or PCM descriptor and one external NetworkLocator.
+//! one CompositionMob whose timeline slots hold Sequences of SourceClip, Filler and constant
+//! mono or stereo gain. Sources resolve through MasterMobs to external WAVE or embedded PCM media.
 //! Anything else in an audio slot aborts instead of producing a misleading montage.
 //!
 //! No filesystem access happens here: the caller passes the opened AAF and a [`MediaResolver`]
@@ -31,7 +31,15 @@
 //! - locator URLs are data: only local `file:` or scheme-less paths, never `..`, and a relative
 //!   locator resolves under the AAF's folder (see `locator_path`). A file that cannot be found
 //!   is reported and its edits skipped; it does not abort the import.
-use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, TimecodeRate};
+mod embedded;
+mod split;
+mod volume;
+mod write_gain;
+mod write_linked;
+pub use embedded::{Essence, embedded_key};
+pub use write_linked::write_audio_aaf;
+
+use crate::{ImportClip, ImportError, ImportMarker, ImportTrack, Media, Plan, Rational, SkipReason, SkippedEdit, TimecodeRate};
 use craft_aaf::aaf::linked_audio::{AudioFileDescriptor, DescriptorFieldError, DescriptorKind, DescriptorProperty};
 use craft_aaf::aaf::properties::{Properties, Property, PropertyError};
 use std::{
@@ -54,14 +62,20 @@ const MAX_STREAM_BYTES: u64 = 32 * 1024 * 1024;
 /// Aggregate bound on property streams retained by the object cache.
 const MAX_PROPERTY_BYTES: usize = 128 * 1024 * 1024;
 const MAX_SOURCE_DEPTH: usize = 32;
+const MAX_SKIPPED_EDIT_TEXT_BYTES: usize = 16 * 1024 * 1024;
 
 const CLASS_COMPOSITION_MOB: &str = "0d010101-0101-3500-060e-2b3402060101";
 const CLASS_MASTER_MOB: &str = "0d010101-0101-3600-060e-2b3402060101";
 const CLASS_SOURCE_MOB: &str = "0d010101-0101-3700-060e-2b3402060101";
+const CLASS_EVENT_SLOT: &str = "0d010101-0101-3900-060e-2b3402060101";
+const CLASS_COMMENT_MARKER: &str = "0d010101-0101-0800-060e-2b3402060101";
+const CLASS_DESCRIPTIVE_MARKER: &str = "0d010101-0101-4100-060e-2b3402060101";
 const CLASS_TIMELINE_SLOT: &str = "0d010101-0101-3b00-060e-2b3402060101";
 const CLASS_SEQUENCE: &str = "0d010101-0101-0f00-060e-2b3402060101";
 const CLASS_SOURCE_CLIP: &str = "0d010101-0101-1100-060e-2b3402060101";
 const CLASS_FILLER: &str = "0d010101-0101-0900-060e-2b3402060101";
+const CLASS_OPERATION_GROUP: &str = "0d010101-0101-0a00-060e-2b3402060101";
+const CLASS_CONSTANT_VALUE: &str = "0d010101-0101-3d00-060e-2b3402060101";
 const CLASS_TIMECODE: &str = "0d010101-0101-1400-060e-2b3402060101";
 const CLASS_TRANSITION: &str = "0d010101-0101-1700-060e-2b3402060101";
 const CLASS_WAVE_DESCRIPTOR: &str = "0d010101-0101-2c00-060e-2b3402060101";
@@ -69,6 +83,13 @@ const CLASS_WAVE_DESCRIPTOR: &str = "0d010101-0101-2c00-060e-2b3402060101";
 const PID_HEADER: u16 = 0x0002;
 const PID_COMPONENT_DATADEF: u16 = 0x0201;
 const PID_COMPONENT_LENGTH: u16 = 0x0202;
+const PID_COMPONENT_USER_COMMENTS: u16 = 0x0204;
+const PID_EVENT_POSITION: u16 = 0x0601;
+const PID_EVENT_COMMENT: u16 = 0x0602;
+const PID_OPERATION: u16 = 0x0B01;
+const PID_OPERATION_INPUTS: u16 = 0x0B02;
+const PID_OPERATION_PARAMETERS: u16 = 0x0B03;
+const PID_OPERATION_RENDERING: u16 = 0x0B05;
 const PID_SEQUENCE_COMPONENTS: u16 = 0x1001;
 const PID_SOURCE_ID: u16 = 0x1101;
 const PID_SOURCE_SLOT_ID: u16 = 0x1102;
@@ -76,9 +97,12 @@ const PID_START_TIME: u16 = 0x1201;
 const PID_TIMECODE_START: u16 = 0x1501;
 const PID_TIMECODE_FPS: u16 = 0x1502;
 const PID_TIMECODE_DROP: u16 = 0x1503;
+const PID_TRANSITION_OPERATION: u16 = 0x1801;
+const PID_TRANSITION_CUT_POINT: u16 = 0x1802;
 const PID_CONTENT_MOBS: u16 = 0x1901;
 const PID_CONTENT_ESSENCE: u16 = 0x1902;
 const PID_DEF_NAME: u16 = 0x1B02;
+const PID_OPERATION_DEFINITIONS: u16 = 0x2603;
 const PID_ESSENCE_MOB_ID: u16 = 0x2701;
 const PID_DESCRIPTOR_LOCATORS: u16 = 0x2F01;
 const PID_HEADER_CONTENT: u16 = 0x3B03;
@@ -91,8 +115,23 @@ const PID_SLOT_ID: u16 = 0x4801;
 const PID_SLOT_NAME: u16 = 0x4802;
 const PID_SLOT_SEGMENT: u16 = 0x4803;
 const PID_SLOT_PHYSICAL: u16 = 0x4804;
+const PID_EVENT_EDIT_RATE: u16 = 0x4901;
+const PID_EVENT_SLOT_ORIGIN: u16 = 0x4902;
+const PID_TAG_NAME: u16 = 0x5001;
+const PID_TAG_VALUE: u16 = 0x5003;
 const PID_SLOT_EDIT_RATE: u16 = 0x4B01;
 const PID_SLOT_ORIGIN: u16 = 0x4B02;
+const PID_PARAMETER_DEFINITION: u16 = 0x4C01;
+const PID_CONSTANT_VALUE: u16 = 0x4D01;
+
+// AAF dictionary AUID wire encodings for MonoAudioGain, StereoAudioGain, Amplitude and Rational.
+const MONO_AUDIO_DISSOLVE: [u8; 16] = [0x44, 0xea, 0x3b, 0x0c, 0x05, 0xfc, 0xd2, 0x11, 0x8a, 0x09, 0x00, 0x60, 0x08, 0x14, 0x3e, 0x6f];
+const MONO_GAIN: [u8; 16] = [0x94, 0xa8, 0x2e, 0x9d, 0x68, 0x09, 0xd3, 0x11, 0x8a, 0x38, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
+const STEREO_GAIN: [u8; 16] = [0x95, 0xa8, 0x2e, 0x9d, 0x68, 0x09, 0xd3, 0x11, 0x8a, 0x38, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
+const AMPLITUDE: [u8; 16] = [0x21, 0x23, 0x96, 0xe4, 0x67, 0x22, 0xd3, 0x11, 0x8a, 0x4c, 0, 0x50, 0x04, 0x0e, 0xf7, 0xd2];
+const RATIONAL: [u8; 16] = [0, 0x01, 0x01, 0x03, 0, 0, 0, 0, 0x06, 0x0e, 0x2b, 0x34, 0x01, 0x04, 0x01, 0x01];
+
+const INDIRECT_STRING: [u8; 16] = [0, 0x02, 0x10, 0x01, 0, 0, 0, 0, 0x06, 0x0e, 0x2b, 0x34, 0x01, 0x04, 0x01, 0x01];
 
 const SF_DATA: u16 = 0x82;
 const SF_STRONG_REF: u16 = 0x22;
@@ -126,7 +165,36 @@ pub trait MediaResolver {
     fn resolve(&mut self, locator: &Path) -> std::result::Result<MediaInfo, MediaError>;
 }
 
+/// Which audio to resolve for operations that provide a separate rendering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EffectMedia {
+    #[default]
+    SupportedEffects,
+    Original,
+    Rendered,
+}
+
+impl EffectMedia {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "supported" => Some(Self::SupportedEffects),
+            "original" => Some(Self::Original),
+            "rendered" => Some(Self::Rendered),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::SupportedEffects => "supported",
+            Self::Original => "original",
+            Self::Rendered => "rendered",
+        }
+    }
+}
+
 pub struct AafOptions<'a> {
+    pub effect_media: EffectMedia,
     /// Explicit CompositionMob MobID (`urn:smpte:umid:...`) when the file holds several.
     pub composition: Option<&'a str>,
     /// Folder of the AAF file, used for relative locators.
@@ -147,7 +215,7 @@ const CLASS_NAMES: &[(&str, &str)] = &[
     (CLASS_TIMECODE, "Timecode"),
     (CLASS_TRANSITION, "Transition"),
     (CLASS_WAVE_DESCRIPTOR, "WAVEDescriptor"),
-    ("0d010101-0101-0a00-060e-2b3402060101", "OperationGroup"),
+    (CLASS_OPERATION_GROUP, "OperationGroup"),
     ("0d010101-0101-0e00-060e-2b3402060101", "Selector"),
     ("0d010101-0101-0b00-060e-2b3402060101", "NestedScope"),
     ("0d010101-0101-0d00-060e-2b3402060101", "ScopeReference"),
@@ -503,6 +571,107 @@ impl<F: Read + Seek> Store<F> {
         entries.into_iter().map(|(_, path)| self.object(&path)).collect()
     }
 
+    fn operation_id<'a>(&self, group: &'a Obj) -> Result<&'a [u8]> {
+        let (_, reference) =
+            group.props.get(&PID_OPERATION).filter(|(form, _)| *form == SF_WEAK_REF).ok_or_else(|| fail("missing operation definition reference"))?;
+        let index = usize::from(read_u16(reference, 0)?);
+        if self.weakrefs.get(index).and_then(|path| path.last()) != Some(&PID_OPERATION_DEFINITIONS) {
+            return Err(fail("invalid operation definition reference"));
+        }
+        match reference.as_slice() {
+            [_, _, 0x01, 0x1b, 16, id @ ..] if id.len() == 16 => Ok(id),
+            _ => Err(fail("invalid operation definition ID")),
+        }
+    }
+
+    fn gain_operation_channels(&self, group: &Obj) -> Result<Option<u16>> {
+        Ok(match self.operation_id(group)? {
+            id if id == MONO_GAIN => Some(1),
+            id if id == STEREO_GAIN => Some(2),
+            _ => None,
+        })
+    }
+
+    fn check_linear_dissolve(&mut self, item: &Obj, len: i64) -> Result<()> {
+        let cut = item.i64(PID_TRANSITION_CUT_POINT, "transition cut point")?;
+        let group = self.strong(item, PID_TRANSITION_OPERATION, "transition operation")?;
+        if len <= 0
+            || !(0..=len).contains(&cut)
+            || !group.is(CLASS_OPERATION_GROUP)
+            || group.length()? != len
+            || self.operation_id(&group)? != MONO_AUDIO_DISSOLVE
+            || group.has(PID_OPERATION_INPUTS)
+            || group.has(PID_OPERATION_RENDERING)
+        {
+            return Err(fail("only standard audio dissolve transitions without rendered replacement are supported"));
+        }
+        if group.has(PID_OPERATION_PARAMETERS) {
+            self.check_linear_dissolve_curve(&group)?;
+        }
+        Ok(())
+    }
+
+    fn gain_parameters(&mut self, group: &Obj) -> Result<Vec<Obj>> {
+        if Self::reference(group, PID_OPERATION_PARAMETERS, SF_STRONG_SET).is_some() {
+            self.set(group, PID_OPERATION_PARAMETERS, "gain parameters")
+        } else {
+            self.vector(group, PID_OPERATION_PARAMETERS, "gain parameters", true)
+        }
+    }
+
+    fn gain_amplitude(point: &Obj, property: u16) -> Result<f64> {
+        let value = point.data(property).ok_or_else(|| fail("missing gain amplitude"))?;
+        let [0x4c, kind @ .., n0, n1, n2, n3, d0, d1, d2, d3] = value else {
+            return Err(fail("invalid gain amplitude"));
+        };
+        if kind != RATIONAL {
+            return Err(fail("gain amplitude must be a little-endian rational"));
+        }
+        let numerator = i32::from_le_bytes([*n0, *n1, *n2, *n3]);
+        let denominator = i32::from_le_bytes([*d0, *d1, *d2, *d3]);
+        if numerator < 0 || denominator <= 0 {
+            return Err(fail("gain amplitude must be nonnegative"));
+        }
+        Ok(f64::from(numerator) / f64::from(denominator))
+    }
+
+    fn clip_gain_input(&mut self, group: &Obj, len: i64) -> Result<(Obj, f32, u16)> {
+        let channels = self.gain_operation_channels(group)?.ok_or_else(|| fail("Unsupported audio operation; expected mono or stereo clip gain"))?;
+        let params = self.gain_parameters(group)?;
+        let [parameter] = params.as_slice() else { return Err(fail("clip gain requires one Amplitude parameter")) };
+        if !parameter.is(CLASS_CONSTANT_VALUE) || parameter.data(PID_PARAMETER_DEFINITION) != Some(AMPLITUDE.as_slice()) {
+            return Err(fail("only constant Amplitude clip gain is supported"));
+        }
+        let amplitude = Self::gain_amplitude(parameter, PID_CONSTANT_VALUE)?;
+        let gain = 20.0 * amplitude.log10();
+        if !(-144.0..=36.0).contains(&gain) {
+            return Err(fail("clip gain is outside the supported range"));
+        }
+        let inputs = self.vector(group, PID_OPERATION_INPUTS, "gain inputs", true)?;
+        let [input] = inputs.as_slice() else { return Err(fail("clip gain requires exactly one input SourceClip")) };
+        if !input.is(CLASS_SOURCE_CLIP) || input.length()? != len {
+            return Err(fail("clip gain input must be a SourceClip of the same length"));
+        }
+        Ok((input.clone(), gain as f32, channels))
+    }
+
+    fn effect_source(&mut self, group: &Obj, length: i64, media: EffectMedia) -> Result<Option<Obj>> {
+        if !group.has(PID_OPERATION_RENDERING) || media == EffectMedia::SupportedEffects {
+            return Ok(None);
+        }
+        let source = if media == EffectMedia::Rendered {
+            self.strong(group, PID_OPERATION_RENDERING, "operation rendering")?
+        } else {
+            let inputs = self.vector(group, PID_OPERATION_INPUTS, "operation inputs", true)?;
+            let [input] = inputs.as_slice() else { return Err(fail("Original effect media requires one input SourceClip")) };
+            input.clone()
+        };
+        if !source.is(CLASS_SOURCE_CLIP) || source.length()? != length {
+            return Err(fail("Operation media must be a SourceClip of the same length"));
+        }
+        Ok(Some(source))
+    }
+
     /// Short name of a component's data definition (`DataDef_` prefix removed), as pyaaf2's
     /// `media_kind`. Resolved through the file's referenced-property table, not built-ins.
     fn media_kind(&mut self, root: &Obj, component: &Obj) -> Result<Option<String>> {
@@ -624,12 +793,16 @@ struct Builder<'a, F> {
     store: Store<F>,
     root: Obj,
     mobs: HashMap<String, Obj>,
-    embedded: Vec<String>,
+    embedded: HashMap<String, Obj>,
+    essence: HashMap<String, embedded::Stream>,
     options: &'a AafOptions<'a>,
     media: &'a mut dyn MediaResolver,
     sources: Vec<Media>,
+    channel_combiners: HashMap<Vec<u8>, bool>,
     /// Sources whose file could not be found, with the number of edits left out because of them.
     missing: Vec<MissingMedia>,
+    skipped_edits: Vec<SkippedEdit>,
+    skipped_edit_text_bytes: usize,
     warnings: Vec<String>,
 }
 
@@ -641,6 +814,24 @@ struct MissingMedia {
 }
 
 impl<F: Read + Seek> Builder<'_, F> {
+    fn report_missing_edit(&mut self, key: &str, track_index: usize, track: &str, interval: (Rational, Rational)) -> Result<bool> {
+        let Some(media) = self.missing.iter_mut().find(|media| media.key == key) else { return Ok(false) };
+        self.skipped_edit_text_bytes = self.skipped_edit_text_bytes.saturating_add(track.len()).saturating_add(media.path.len());
+        if self.skipped_edit_text_bytes > MAX_SKIPPED_EDIT_TEXT_BYTES {
+            return Err(fail("Skipped edit report exceeds 16 MiB of track and media names"));
+        }
+        media.edits += 1;
+        self.skipped_edits.push(SkippedEdit {
+            track_index,
+            track: track.to_owned(),
+            start: interval.0,
+            end: interval.1,
+            reason: SkipReason::MissingMedia,
+            media: media.path.clone(),
+        });
+        Ok(true)
+    }
+
     fn slot_of(&mut self, mob: &Obj, slot_id: u32) -> Result<Option<Obj>> {
         for slot in self.store.vector(mob, PID_MOB_SLOTS, "mob slots", true)? {
             if slot.u32(PID_SLOT_ID, "SlotID")? == slot_id {
@@ -684,9 +875,6 @@ impl<F: Read + Seek> Builder<'_, F> {
         let start = clip.i64(PID_START_TIME, "SourceClip StartTime")?;
         offset = offset.add(Q::int(start).div(rr)?)?;
         let name = mob.string(PID_MOB_NAME);
-        if mob.is(CLASS_SOURCE_MOB) && self.embedded.contains(&key_urn) {
-            return Err(fail(format!("Embedded essence unsupported: {}", name.unwrap_or_default())));
-        }
         if mob.is(CLASS_SOURCE_MOB) {
             let desc = self.store.opt_strong(&mob, PID_SOURCE_MOB_DESCRIPTOR, "EssenceDescription")?;
             if let Some(desc) = desc.filter(|d| d.audio_descriptor().is_some()) {
@@ -709,6 +897,27 @@ impl<F: Read + Seek> Builder<'_, F> {
         self.resolve(&segment, rr, offset, seen)
     }
 
+    fn resolve_edit(&mut self, item: Obj, rate: Q, length: i64, track: &str) -> Result<(Obj, String, Q, Option<f32>, Option<u16>)> {
+        if self.is_channel_combiner(&item)? {
+            let (source, offset) = self.resolve_channel_combiner(&item, rate)?;
+            return Ok((item, source, offset, None, None));
+        }
+        let (item, gain, channels) = if item.is(CLASS_OPERATION_GROUP) {
+            if let Some(source) = self.store.effect_source(&item, length, self.options.effect_media)? {
+                (source, None, None)
+            } else {
+                let (clip, gain, channels) = self.store.clip_gain_input(&item, length)?;
+                (clip, Some(gain), Some(channels))
+            }
+        } else if item.is(CLASS_SOURCE_CLIP) {
+            (item, None, None)
+        } else {
+            return Err(fail(format!("Unsupported component in {track}: {}", item.kind())));
+        };
+        let (source, offset) = self.resolve(&item, rate, Q::int(0), &mut Vec::new())?;
+        Ok((item, source, offset, gain, channels))
+    }
+
     fn file_source(&mut self, mob: &Obj, slot: &Obj, desc: &Obj, key: String, offset: Q) -> Result<(String, Q)> {
         // Full interleaved WAV only: selecting one physical channel needs a channel map. Track 1
         // of a mono file is the whole file (checked once the file is probed).
@@ -727,6 +936,25 @@ impl<F: Read + Seek> Builder<'_, F> {
             return Ok((key, offset));
         }
         let name = mob.string(PID_MOB_NAME);
+        let info = if let Some(object) = self.embedded.get(&key) {
+            let (info, stream) = embedded::inspect(&mut self.store, object, &key, desc)?;
+            self.essence.insert(key.clone(), stream);
+            MediaInfo {
+                path: embedded::source_path(&key),
+                relinked_from: None,
+                channels: info.channels,
+                frames: info.frames,
+                sample_rate: info.sample_rate,
+            }
+        } else {
+            let Some(info) = self.linked_source(desc, &key, name.as_deref())? else { return Ok((key, offset)) };
+            info
+        };
+        self.register_source(desc, &key, name, physical, info)?;
+        Ok((key, offset))
+    }
+
+    fn linked_source(&mut self, desc: &Obj, key: &str, name: Option<&str>) -> Result<Option<MediaInfo>> {
         let locators = self.store.vector(desc, PID_DESCRIPTOR_LOCATORS, "locators", false)?;
         let urls: Vec<String> = locators.iter().map(|l| l.data(PID_URL_STRING).map(utf16).unwrap_or_default()).collect();
         let [url] = urls.as_slice() else {
@@ -737,14 +965,34 @@ impl<F: Read + Seek> Builder<'_, F> {
             Ok(info) => info,
             // Reported with the edits that need it; the rest of the composition still imports.
             Err(MediaError::Missing(path)) => {
-                self.missing.push(MissingMedia { key: key.clone(), path, url: url.clone(), edits: 0 });
-                return Ok((key, offset));
+                self.missing.push(MissingMedia { key: key.to_owned(), path, url: url.clone(), edits: 0 });
+                return Ok(None);
             }
             Err(MediaError::Invalid(m)) => return Err(fail(m)),
         };
         if let Some(from) = &info.relinked_from {
             self.warnings.push(format!("Relinked {from} -> {}", info.path));
         }
+        Ok(Some(info))
+    }
+
+    fn read_essence(&mut self, selected: &HashSet<String>, mut accept: impl FnMut(&Media, Essence) -> Result<()>) -> Result<()> {
+        if selected.is_empty() {
+            return Ok(());
+        }
+        let mut remaining = selected.len();
+        for source in self.sources.iter().filter(|source| selected.contains(&source.key)) {
+            let stream = self.essence.get(source.key.as_str()).ok_or_else(|| fail("Referenced embedded PCM source has no EssenceData"))?;
+            accept(source, stream.read(&mut self.store)?)?;
+            remaining -= 1;
+        }
+        if remaining != 0 {
+            return Err(fail("Referenced embedded PCM source is absent from the AAF"));
+        }
+        Ok(())
+    }
+
+    fn register_source(&mut self, desc: &Obj, key: &str, name: Option<String>, physical: Option<u32>, info: MediaInfo) -> Result<()> {
         if !matches!(info.channels, 1 | 2) {
             return Err(fail("Only mono/stereo PCM WAV supported"));
         }
@@ -765,16 +1013,22 @@ impl<F: Read + Seek> Builder<'_, F> {
         if physical == Some(1) && info.channels != 1 {
             return Err(fail("Physical channel selection / split stereo unsupported"));
         }
-        let stem = Path::new(&info.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = || {
+            if embedded_key(&info.path).is_some() {
+                return "Embedded audio".into();
+            }
+            Path::new(&info.path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        };
         self.sources.push(Media {
-            key: key.clone(),
-            name: name.unwrap_or(stem),
+            key: key.to_owned(),
+            name: name.unwrap_or_else(stem),
             path: info.path,
             channels: info.channels,
             frames: info.frames,
             sample_rate: info.sample_rate,
+            linked_channels: None,
         });
-        Ok((key, offset))
+        Ok(())
     }
 }
 
@@ -783,6 +1037,18 @@ impl<F: Read + Seek> Builder<'_, F> {
 /// found: each missing file is listed in the plan's warnings and its edits are left out (the
 /// timeline positions of the other edits are unchanged). It fails only if no file is found.
 pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn MediaResolver) -> Result<Plan> {
+    read_aaf_embedded(file, options, media, &HashSet::new(), |_, _| Ok(()))
+}
+
+/// Revalidates an AAF and supplies only the requested, referenced PCM streams to the importer.
+/// Essence bytes stay outside the serializable interchange plan.
+pub fn read_aaf_embedded<F: Read + Seek>(
+    file: F,
+    options: &AafOptions,
+    media: &mut dyn MediaResolver,
+    embedded_keys: &HashSet<String>,
+    accept: impl FnMut(&Media, Essence) -> Result<()>,
+) -> Result<Plan> {
     let mut store = Store::open(file)?;
     let root = store.object("/")?;
     let header = store.strong(&root, PID_HEADER, "Header")?;
@@ -800,10 +1066,7 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
         }
         mobs.insert(urn, mob);
     }
-    let mut embedded = Vec::new();
-    for e in store.set(&content, PID_CONTENT_ESSENCE, "essence data")? {
-        embedded.push(mob_urn(&e.bytes::<32>(PID_ESSENCE_MOB_ID, "EssenceData MobID")?));
-    }
+    let embedded = embedded::entries(&mut store, &content)?;
     if let Some(id) = options.composition {
         compositions.retain(|(urn, _)| urn == id);
     }
@@ -817,24 +1080,34 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
         root,
         mobs,
         embedded,
+        essence: HashMap::new(),
         options,
         media,
         sources: Vec::new(),
+        channel_combiners: HashMap::new(),
         missing: Vec::new(),
+        skipped_edits: Vec::new(),
+        skipped_edit_text_bytes: 0,
         warnings: vec![
-            "AAF subset: plugins, routing, automation and metadata are not transferred.".into(),
-            "Clip gain, fades, transitions, selectors, nested sequences and embedded media are unsupported; encountered editorial structures fail."
+            "AAF subset: audio edits, supported clip gain and volume automation, and timeline markers.".into(),
+            "Standard linear audio dissolves are imported as editable crossfades. Other transitions, selectors and nested sequences are unsupported."
                 .into(),
         ],
     };
     let mut plan_tracks = Vec::new();
+    let mut markers = Vec::new();
     let mut frame_rate = None;
     let mut timecode_start = Rational(0, 1);
     let mut count = 0usize;
+    let mut volume_count = 0usize;
     let slots = b.store.vector(&comp, PID_MOB_SLOTS, "composition slots", true)?;
     for slot in slots {
         if plan_tracks.len() >= MAX_ITEMS {
             return Err(fail("Too many tracks"));
+        }
+        if slot.is(CLASS_EVENT_SLOT) {
+            comp_markers(&mut b, &slot, &mut markers)?;
+            continue;
         }
         let rr = rate(&slot)?;
         let seg = b.store.strong(&slot, PID_SLOT_SEGMENT, "slot Segment")?;
@@ -866,95 +1139,253 @@ pub fn read_aaf<F: Read + Seek>(file: F, options: &AafOptions, media: &mut dyn M
                 fallback
             }
         };
-        let items =
-            if seg.is(CLASS_SEQUENCE) { b.store.vector(&seg, PID_SEQUENCE_COMPONENTS, "sequence components", true)? } else { vec![seg.clone()] };
-        let mut cursor = 0i64;
-        let mut formats = Vec::new();
-        let mut clips = Vec::new();
-        for item in items {
-            count += 1;
-            if count > MAX_ITEMS {
-                return Err(fail("Too many components"));
-            }
-            let len = item.length()?;
-            if len < 0 {
-                return Err(fail("Negative component length"));
-            }
-            if item.is(CLASS_FILLER) {
-                cursor = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
-                continue;
-            }
-            if !item.is(CLASS_SOURCE_CLIP) {
-                return Err(fail(format!("Unsupported component in {name}: {}", item.kind())));
-            }
-            let (sid, offset) = b.resolve(&item, rr, Q::int(0), &mut Vec::new())?;
-            if let Some(m) = b.missing.iter_mut().find(|m| m.key == sid) {
-                m.edits += 1;
-                cursor = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
-                continue;
-            }
-            let source = b.sources.iter().find(|s| s.key == sid).ok_or_else(|| fail("source missing"))?;
-            if !formats.contains(&source.channels) {
-                formats.push(source.channels);
-            }
-            let source_name = source.name.clone();
-            let clip_name = item
-                .bytes::<32>(PID_SOURCE_ID, "SourceID")
-                .ok()
-                .and_then(|id| b.mobs.get(&mob_urn(&id)))
-                .and_then(|m| m.string(PID_MOB_NAME))
-                .unwrap_or(source_name);
-            let end = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
-            clips.push(ImportClip {
-                name: clip_name,
-                source: sid,
-                start: Q::int(cursor).div(rr)?.plan()?,
-                end: Q::int(end).div(rr)?.plan()?,
-                offset: offset.plan()?,
-            });
-            cursor = end;
+        let track = b.sound_track(seg, rr, name, plan_tracks.len(), &mut count)?;
+        volume_count += track.volume.len();
+        if volume_count > crate::volume::MAX_SOURCE_VOLUME_POINTS {
+            return Err(fail("too many track volume points"));
         }
-        if seg.is(CLASS_SEQUENCE) && seg.length()? != cursor {
-            return Err(fail("Sequence declared length differs from components"));
-        }
-        if formats.len() > 1 {
-            return Err(fail(format!("Mixed channel layouts in track: {name}")));
-        }
-        let channels = match formats.first() {
-            Some(c) => *c,
-            None => {
-                b.warnings.push(format!("Empty track {name}: mono layout assumed"));
-                1
-            }
-        };
-        plan_tracks.push(ImportTrack { name, channels, clips });
+        plan_tracks.push(track);
     }
+    let used: HashSet<_> = plan_tracks.iter().flat_map(|track| track.clips.iter().map(|clip| clip.source.as_str())).collect();
+    b.sources.retain(|source| used.contains(source.key.as_str()));
     for m in &b.missing {
         b.warnings.push(format!("Missing media: {}; locator={}; {} edit(s) skipped", m.path, m.url, m.edits));
     }
-    if b.sources.is_empty() && !b.missing.is_empty() {
+    if b.sources.is_empty() && markers.is_empty() && !b.missing.is_empty() {
         let names: Vec<&str> = b.missing.iter().map(|m| m.path.as_str()).collect();
         return Err(fail(format!("Missing media: none of the referenced files were found: {}", names.join(", "))));
     }
     let mut rates: Vec<u32> = b.sources.iter().map(|s| s.sample_rate).collect();
     rates.sort_unstable();
     rates.dedup();
-    let [sample_rate] = rates.as_slice() else {
-        return Err(fail("Require at least one source and a single source sample rate; no resampling yet"));
+    let sample_rate = match rates.as_slice() {
+        [] if !markers.is_empty() => 48_000,
+        [] => return Err(fail("Require at least one audio source")),
+        [rate] => *rate,
+        _ => {
+            b.warnings.push("Mixed audio sample rates: sources will be converted to the session rate".into());
+            48_000
+        }
     };
     if frame_rate.is_none() {
         b.warnings.push("No composition timecode: start=0, frame rate defaults to 30".into());
     }
+    b.read_essence(embedded_keys, accept)?;
     Ok(Plan {
         schema_version: 1,
         name: comp.string(PID_MOB_NAME).unwrap_or_else(|| options.default_name.to_string()),
-        sample_rate: *sample_rate,
+        sample_rate,
         timecode_start,
         frame_rate,
         sources: b.sources,
         tracks: plan_tracks,
         warnings: b.warnings,
+        markers,
+        skipped_edits: b.skipped_edits,
     })
+}
+
+impl<F: Read + Seek> Builder<'_, F> {
+    fn sound_track(&mut self, seg: Obj, rr: Q, name: String, track_index: usize, count: &mut usize) -> Result<ImportTrack> {
+        let automation = self.store.track_volume(&seg, rr)?;
+        let seg = automation.as_ref().map_or(seg, |track| track.sequence.clone());
+        let items =
+            if seg.is(CLASS_SEQUENCE) { self.store.vector(&seg, PID_SEQUENCE_COMPONENTS, "sequence components", true)? } else { vec![seg.clone()] };
+
+        let mut timing = DissolveCursor::default();
+        let mut formats = Vec::new();
+        let mut clips = Vec::new();
+        let mut crossfades = Vec::new();
+        for item in items {
+            *count += 1;
+            if *count > MAX_ITEMS {
+                return Err(fail("Too many components"));
+            }
+            let len = item.length()?;
+            let Some((start, end, transition)) = timing.enter(&mut self.store, &item, len)? else { continue };
+            let start_time = Q::int(start).div(rr)?.plan()?;
+            let end_time = Q::int(end).div(rr)?.plan()?;
+            let clip = self.audio_edit(item, rr, len, &name, track_index, (start_time, end_time))?;
+            let Some((clip, channels)) = clip else {
+                if transition.is_some() {
+                    self.missing_crossfade(&name);
+                }
+                timing.record(len, false);
+                continue;
+            };
+            if !formats.contains(&channels) {
+                formats.push(channels);
+            }
+            match transition {
+                Some(true) => crossfades.push(clips.len()),
+                Some(false) => self.missing_crossfade(&name),
+                None => {}
+            }
+            clips.push(clip);
+            timing.record(len, true);
+        }
+        timing.check_end(&seg)?;
+        if formats.len() > 1 {
+            return Err(fail(format!("Mixed channel layouts in track: {name}")));
+        }
+        let channels = match formats.first() {
+            Some(c) => *c,
+            None => {
+                self.warnings.push(format!("Empty track {name}: mono layout assumed"));
+                1
+            }
+        };
+        let volume = if let Some(track) = automation {
+            if track.channels != channels && !clips.is_empty() {
+                return Err(fail("volume operation channel layout differs from its source"));
+            }
+            track.points
+        } else {
+            Vec::new()
+        };
+        Ok(ImportTrack { name, channels, clips, crossfades, volume })
+    }
+
+    fn audio_edit(
+        &mut self,
+        item: Obj,
+        rate: Q,
+        len: i64,
+        name: &str,
+        track_index: usize,
+        range: (Rational, Rational),
+    ) -> Result<Option<(ImportClip, u16)>> {
+        let (item, sid, offset, gain_db, gain_channels) = self.resolve_edit(item, rate, len, name)?;
+        if self.report_missing_edit(&sid, track_index, name, range)? {
+            return Ok(None);
+        }
+        let source = self.sources.iter().find(|s| s.key == sid).ok_or_else(|| fail("source missing"))?;
+        if gain_channels.is_some_and(|channels| channels != source.channels) {
+            return Err(fail("clip gain operation channel layout differs from its source"));
+        }
+        let clip_name = item
+            .bytes::<32>(PID_SOURCE_ID, "SourceID")
+            .ok()
+            .and_then(|id| self.mobs.get(&mob_urn(&id)))
+            .and_then(|m| m.string(PID_MOB_NAME))
+            .unwrap_or_else(|| source.name.clone());
+        let (start, end) = range;
+        Ok(Some((ImportClip { name: clip_name, source: sid, start, end, offset: offset.plan()?, gain_db }, source.channels)))
+    }
+
+    fn missing_crossfade(&mut self, name: &str) {
+        self.warnings.push(format!("Skipped audio crossfade on {name} because adjacent media is missing"));
+    }
+}
+
+#[derive(Default)]
+struct DissolveCursor {
+    position: i64,
+    preceding: Option<(i64, bool)>,
+    pending: Option<(i64, bool)>,
+}
+
+impl DissolveCursor {
+    fn enter<F: Read + Seek>(&mut self, store: &mut Store<F>, item: &Obj, len: i64) -> Result<Option<(i64, i64, Option<bool>)>> {
+        if len < 0 {
+            return Err(fail("Negative component length"));
+        }
+        if item.is(CLASS_TRANSITION) {
+            store.check_linear_dissolve(item, len)?;
+            let Some((previous_len, retained)) = self.preceding.take() else {
+                return Err(fail("audio transition requires a preceding source edit"));
+            };
+            if len >= previous_len {
+                return Err(fail("audio transition is longer than its preceding edit"));
+            }
+            self.pending = Some((len, retained));
+            self.position = self.position.checked_sub(len).ok_or_else(|| fail("length overflow"))?;
+            return Ok(None);
+        }
+        let start = self.position;
+        let end = start.checked_add(len).ok_or_else(|| fail("length overflow"))?;
+        self.position = end;
+        if item.is(CLASS_FILLER) {
+            if self.pending.is_some() {
+                return Err(fail("audio transition requires a following source edit"));
+            }
+            self.preceding = None;
+            return Ok(None);
+        }
+        let overlap = match self.pending.take() {
+            Some((overlap, _)) if overlap >= len => return Err(fail("audio transition is longer than its following edit")),
+            Some((_, retained)) => Some(retained),
+            None => None,
+        };
+        Ok(Some((start, end, overlap)))
+    }
+
+    fn record(&mut self, len: i64, retained: bool) {
+        self.preceding = Some((len, retained));
+    }
+
+    fn check_end(self, sequence: &Obj) -> Result<()> {
+        if self.pending.is_some() {
+            return Err(fail("audio transition requires a following source edit"));
+        }
+        if sequence.is(CLASS_SEQUENCE) && sequence.length()? != self.position {
+            return Err(fail("Sequence declared length differs from components"));
+        }
+        Ok(())
+    }
+}
+
+fn comp_markers<F: Read + Seek>(b: &mut Builder<'_, F>, slot: &Obj, markers: &mut Vec<ImportMarker>) -> Result<()> {
+    if slot.has(PID_EVENT_SLOT_ORIGIN) && slot.i64(PID_EVENT_SLOT_ORIGIN, "EventSlotOrigin")? != 0 {
+        b.warnings.push("Markers on an AAF event slot with nonzero origin were skipped".into());
+        return Ok(());
+    }
+    let rate = slot.rational(PID_EVENT_EDIT_RATE, "event slot edit rate")?;
+    if rate.n <= 0 {
+        return Err(fail("Event edit rate must be positive"));
+    }
+    let segment = b.store.strong(slot, PID_SLOT_SEGMENT, "event slot Segment")?;
+    let events = if segment.is(CLASS_SEQUENCE) {
+        b.store.vector(&segment, PID_SEQUENCE_COMPONENTS, "marker sequence components", true)?
+    } else {
+        vec![segment]
+    };
+    for event in events {
+        if !event.is(CLASS_COMMENT_MARKER) && !event.is(CLASS_DESCRIPTIVE_MARKER) {
+            continue;
+        }
+        if markers.len() >= MAX_ITEMS {
+            return Err(fail("Too many AAF markers"));
+        }
+        let start = event.i64(PID_EVENT_POSITION, "marker position")?;
+        let length = if event.has(PID_COMPONENT_LENGTH) { event.length()? } else { 0 };
+        if start < 0 || length < 0 {
+            b.warnings.push("An AAF marker with negative position or duration was skipped".into());
+            continue;
+        }
+        let end = start.checked_add(length).ok_or_else(|| fail("Marker end overflows"))?;
+        let standard = event.string(PID_EVENT_COMMENT).unwrap_or_default();
+        let mut name = None;
+        let mut comment = None;
+        for tag in b.store.vector(&event, PID_COMPONENT_USER_COMMENTS, "marker user comments", false)? {
+            let key = tag.string(PID_TAG_NAME);
+            let Some(value) = tag.data(PID_TAG_VALUE).and_then(|data| data.strip_prefix(&[0x4c])) else { continue };
+            let Some(value) = value.strip_prefix(&INDIRECT_STRING) else { continue };
+            match key.as_deref() {
+                Some("Name") => name = Some(utf16(value)),
+                Some("Comment") => comment = Some(utf16(value)),
+                _ => (),
+            }
+        }
+        let name = name.or_else(|| (!standard.is_empty()).then(|| standard.clone())).unwrap_or_else(|| "Unnamed Marker".into());
+        markers.push(ImportMarker {
+            name: name.chars().take(soundcraft_model::MAX_NAME_CHARS).collect(),
+            start: Q::int(start).div(rate)?.plan()?,
+            end: Q::int(end).div(rate)?.plan()?,
+            comment: comment.unwrap_or(standard).chars().take(4096).collect(),
+        });
+    }
+    Ok(())
 }
 
 /// PCM WAV header properties. Reads chunk headers only; sample data is not loaded.
@@ -968,7 +1399,11 @@ pub struct WavInfo {
 const KSDATAFORMAT_SUBTYPE_PCM: [u8; 16] = [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71];
 
 /// Integer PCM RIFF/WAVE only (format 1, or WAVE_FORMAT_EXTENSIBLE with the PCM subtype).
-pub fn wav_info<R: Read + Seek>(mut r: R) -> std::result::Result<WavInfo, String> {
+pub fn wav_info<R: Read + Seek>(r: R) -> std::result::Result<WavInfo, String> {
+    inspect_wav(r, None)
+}
+
+fn inspect_wav<R: Read + Seek>(mut r: R, essence_length: Option<u64>) -> std::result::Result<WavInfo, String> {
     let mut head = [0u8; 12];
     r.read_exact(&mut head).map_err(|_| "not a RIFF/WAVE file".to_string())?;
     if &head[..4] != b"RIFF" || &head[8..] != b"WAVE" {
@@ -1003,6 +1438,13 @@ pub fn wav_info<R: Read + Seek>(mut r: R) -> std::result::Result<WavInfo, String
                 let frame = u64::from(channels) * u64::from(bits.div_ceil(8));
                 if frame == 0 || sample_rate == 0 {
                     return Err("invalid WAV format".into());
+                }
+                if let Some(length) = essence_length {
+                    let data_end = u64::from(size).saturating_add(r.stream_position().map_err(|error| error.to_string())?);
+                    let riff_end = u64::from(u32::from_le_bytes([head[4], head[5], head[6], head[7]])) + 8;
+                    if !matches!(bits, 8 | 16 | 24 | 32) || !u64::from(size).is_multiple_of(frame) || data_end > riff_end || riff_end > length {
+                        return Err("embedded PCM WAVE has invalid sample alignment or truncated data".into());
+                    }
                 }
                 return Ok(WavInfo { channels, sample_rate, frames: u64::from(size) / frame });
             }

@@ -130,23 +130,43 @@ fn reusable_meter_snapshot_updates_and_drops_stale_tracks() {
     assert_eq!(out.main, source.main);
 }
 
+#[test]
+fn meter_snapshot_tracks_saturation_for_the_latest_block() {
+    let quiet = TrackId(1);
+    let loud = TrackId(2);
+    let mut tracks = HashMap::new();
+    tracks.insert(quiet, StripMeter { console_activity: Some(0.125), ..StripMeter::default() });
+    tracks.insert(loud, StripMeter { console_activity: Some(0.5), ..StripMeter::default() });
+    let mut master = StripMeter { console_activity: Some(0.5), ..StripMeter::default() };
+    let mut accumulator = MeterSnapshot::default();
+    accumulator.accumulate(&master, &tracks);
+
+    // Bypassing a previously louder track drops its reading even between UI polls.
+    tracks.get_mut(&loud).unwrap().console_activity = None;
+    master.console_activity = Some(0.125);
+    accumulator.accumulate(&master, &tracks);
+    let mut snapshot = MeterSnapshot::default();
+    copy_meter_snapshot(&accumulator, &mut snapshot);
+    assert_eq!(snapshot.tracks[&quiet].console_activity, Some(0.125));
+    assert_eq!(snapshot.tracks[&loud].console_activity, None);
+    assert_eq!(snapshot.main.console_activity, Some(0.125));
+    snapshot.clear_levels();
+    assert_eq!(snapshot.tracks[&quiet].console_activity, None);
+    assert_eq!(snapshot.main.console_activity, None);
+}
+
 /// A mono track playing a quiet signal with one short spike in the block starting at
 /// `spike_at`, and an audio thread ready to play it.
-fn spike_session(spike_at: usize) -> (Arc<Shared>, AudioState, std::sync::mpsc::Sender<Cmd>, TrackId) {
+fn spike_session(spike_at: usize, amplitude: f32) -> (Arc<Shared>, AudioState, std::sync::mpsc::Sender<Cmd>, TrackId) {
     use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
     let mut s = soundcraft_model::Session::default();
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     let mut x = vec![0.01f32; 48_000];
-    x[spike_at..spike_at + 32].fill(0.9);
+    x[spike_at..spike_at + 32].fill(amplitude);
     s.pool.insert(SourceId(5), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![x] })));
     let id = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "x", SourceId(5), 0, 0, 48_000));
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let st = AudioState::new(rx, Arc::clone(&shared), Arc::new(s), 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -154,9 +174,110 @@ fn spike_session(spike_at: usize) -> (Arc<Shared>, AudioState, std::sync::mpsc::
 }
 
 #[test]
+fn playback_mutes_only_overrange_frames_when_peak_protection_is_enabled() {
+    let (shared, mut ordinary, _, _) = spike_session(100, 24.0);
+    let mut before = [0.0; 512];
+    ordinary.fill(&mut before, 2);
+    assert!(before[200..264].iter().any(|&sample| sample.abs() >= 1.0));
+
+    let (protected, mut output, _, _) = spike_session(100, 24.0);
+    protected.noise_burst_protection.store(true, Ordering::Relaxed);
+    let mut after = [0.0; 512];
+    output.fill(&mut after, 2);
+    assert_eq!(&after[..200], &before[..200]);
+    assert!(after[200..264].iter().all(|&sample| sample == 0.0));
+    assert_eq!(&after[264..], &before[264..]);
+    assert_eq!(protected.position.load(Ordering::Relaxed), shared.position.load(Ordering::Relaxed));
+}
+
+#[test]
+fn scrub_output_reverses_two_generated_transients_without_starting_transport() {
+    use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
+
+    let mut s = Session::default();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Transient pair"));
+    let source = SourceId(90);
+    let mut samples = vec![0.0; 12_000];
+    samples[1_800..1_832].fill(0.7);
+    samples[4_800..4_832].fill(-0.5);
+    let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples] };
+    s.pool.insert(source, Arc::new(SourceAudio::new(buffer)));
+    let id = s.new_clip_id();
+    let clip = Clip::audio(id, "Transients", source, 0, 0, 12_000);
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let s = Arc::new(s);
+    let shared = Arc::new(Shared { position: AtomicI64::new(123), ..Shared::default() });
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::clone(&s), 48_000.0, channel().0);
+    let queue = Arc::new(scrub::ScrubOutput::default());
+    tx.send(Cmd::ScrubOutput(Arc::clone(&queue))).unwrap();
+    for (from, to) in [(0, 6_000), (6_000, 0)] {
+        let frames = scrub::render(&s, track, None, from, to, 48_000);
+        assert!(frames.len() < 6_000, "fast scrubs use a bounded burst");
+        queue.push(&frames);
+        let mut out = vec![0.0; frames.len()];
+        state.fill(&mut out, 1);
+        let high = out.iter().position(|&sample| sample > 0.6).unwrap();
+        let low = out.iter().position(|&sample| sample < -0.4).unwrap();
+        assert_eq!(high < low, from < to);
+        assert!(!shared.playing.load(Ordering::Relaxed));
+        assert_eq!(shared.position.load(Ordering::Relaxed), 123);
+    }
+    // Trim audition also reads a transient in a source handle beyond the visible clip edge.
+    let clip = Clip::audio(id, "Shortened", source, 0, 0, 4_000);
+    let trim = scrub::render(&s, track, Some(&clip), 6_000, 0, 48_000);
+    let upper = trim.iter().position(|frame| frame[0] < -0.4).unwrap();
+    let lower = trim.iter().position(|frame| frame[0] > 0.6).unwrap();
+    assert!(upper < lower);
+    queue.push(&scrub::render(&s, track, None, 0, 6_000, 48_000));
+    queue.clear();
+    let mut out = [1.0; 512];
+    state.fill(&mut out, 1);
+    assert!(out.iter().all(|&sample| sample == 0.0), "release discards the pending preview");
+}
+
+#[test]
+fn source_audition_isolates_channels_and_keeps_transport_still() {
+    use soundcraft_model::SourceAudio;
+
+    let mut session = soundcraft_model::Session::default();
+    let source = SourceId(5);
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.2; 128], vec![-0.6; 128]] };
+    session.pool.insert(source, Arc::new(SourceAudio::new(audio)));
+    let shared = Arc::new(Shared { position: AtomicI64::new(700), speed: AtomicU32::new(500), ..Shared::default() });
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(session), 24_000.0, channel().0);
+    let mut out = [0.0f32; 64];
+    for (channel, tone) in [(0, 0.2), (1, -0.6)] {
+        tx.send(Cmd::Audition(Some((source, channel)))).unwrap();
+        state.fill(&mut out, 4);
+        for frame in out.chunks_exact(4) {
+            let expected = tone * std::f32::consts::FRAC_1_SQRT_2;
+            assert_eq!(frame, &[expected, expected, 0.0, 0.0]);
+        }
+        assert_eq!(shared.position.load(Ordering::Relaxed), 700);
+        assert!(!shared.playing.load(Ordering::Relaxed));
+        assert!(state.session.tracks.is_empty());
+    }
+
+    tx.send(Cmd::Audition(None)).unwrap();
+    state.fill(&mut out, 4);
+    assert_eq!(out, [0.0; 64]);
+
+    tx.send(Cmd::Audition(Some((source, 0)))).unwrap();
+    state.fill(&mut out, 4);
+    let mut replacement = soundcraft_model::Session::default();
+    let different_audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.9; 128]] };
+    replacement.pool.insert(source, Arc::new(SourceAudio::new(different_audio)));
+    tx.send(Cmd::Session(Arc::new(replacement), Vec::new())).unwrap();
+    state.fill(&mut out, 4);
+    assert_eq!(out, [0.0; 64]);
+}
+
+#[test]
 fn a_spike_in_one_block_among_quiet_ones_reaches_the_ui() {
     // Eight 512-frame blocks per callback, as between two UI polls; the spike is in the 3rd.
-    let (shared, mut st, _tx, t) = spike_session(2 * 512 + 100);
+    let (shared, mut st, _tx, t) = spike_session(2 * 512 + 100, 0.9);
     let mut out = vec![0.0f32; 2 * 8 * 512];
     st.fill(&mut out, 2);
     // The last block alone (what the UI used to see) is quiet.
@@ -179,8 +300,133 @@ fn a_spike_in_one_block_among_quiet_ones_reaches_the_ui() {
 }
 
 #[test]
+fn strip_delay_snapshot_distinguishes_reported_insert_delay_from_compensation() {
+    use soundcraft_model::{ChannelFormat, Insert, TrackKind};
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    let slow = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Latent"));
+    let aligned = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Aligned"));
+    s.track_mut(slow).unwrap().mixer.inserts[0] = Some(Insert::new("maximizer"));
+    let shared = Arc::new(Shared::default());
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(s.clone()), 48_000.0, channel().0);
+    let delay = soundcraft_dsp::create("maximizer").unwrap().latency();
+    assert!(delay > 0);
+    let mut out = [0.0; BLOCK * 2];
+    let mut ui = MeterSnapshot::default();
+    let read = |state: &mut AudioState, out: &mut [f32], ui: &mut MeterSnapshot| {
+        state.fill(out, 2);
+        assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), ui));
+        (ui.tracks[&slow].delay.unwrap(), ui.tracks[&aligned].delay.unwrap())
+    };
+    let (reported, compensated) = read(&mut state, &mut out, &mut ui);
+    assert_eq!((reported.reported, reported.compensation), (delay, 0));
+    assert_eq!((compensated.reported, compensated.compensation), (0, delay));
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), (reported, compensated));
+
+    s.edit.delay_compensation = false;
+    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    let (reported, compensated) = read(&mut state, &mut out, &mut ui);
+    assert_eq!((reported.reported, reported.compensation), (delay, 0));
+    assert_eq!((compensated.reported, compensated.compensation), (0, 0));
+}
+
+#[test]
+fn total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal() {
+    use soundcraft_model::{ChannelFormat, Insert, Route, TrackKind};
+    let mut s = Session::default();
+    s.edit.delay_compensation = true;
+    s.edit.click = false;
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Source"));
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Mono, Some("Return"));
+    let bus = s.add_bus("Return Input", ChannelFormat::Mono);
+    s.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
+    s.track_mut(aux).unwrap().mixer.input = Route::Bus(bus);
+    let shared = Arc::new(Shared::default());
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(s.clone()), 48_000.0, channel().0);
+    let delay = soundcraft_dsp::create("maximizer").unwrap().latency();
+    assert!(delay > 0);
+    let mut out = [0.0; BLOCK * 2];
+    let mut ui = MeterSnapshot::default();
+    let read = |state: &mut AudioState, out: &mut [f32], ui: &mut MeterSnapshot| {
+        state.fill(out, 2);
+        assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), ui));
+        ui.output_delay_samples
+    };
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(0));
+
+    s.track_mut(track).unwrap().mixer.inserts[0] = Some(Insert::new("maximizer"));
+    s.track_mut(aux).unwrap().mixer.inserts[0] = Some(Insert::new("maximizer"));
+    tx.send(Cmd::Session(Arc::new(s.clone()), Vec::new())).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay * 2));
+    assert!(!shared.playing.load(Ordering::Relaxed));
+
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay * 2));
+    assert_eq!(state.mix.latency, delay * 2);
+    s.track_mut(aux).unwrap().mixer.inserts[0] = None;
+    tx.send(Cmd::Session(Arc::new(s.clone()), Vec::new())).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay));
+
+    tx.send(Cmd::Stop).unwrap();
+    s.track_mut(track).unwrap().mixer.inserts[0] = None;
+    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    assert_eq!(read(&mut state, &mut out, &mut ui), Some(0));
+}
+
+#[test]
+fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
+    use soundcraft_model::{ChannelFormat, Clip, Route, SendSlot, SourceAudio, SourceId, TrackKind};
+    let mut s = Session::default();
+    s.edit.click = false;
+    let bus = s.add_bus("Destination", ChannelFormat::Mono);
+    let unrelated_bus = s.add_bus("Unrelated", ChannelFormat::Mono);
+    let frames = 4096;
+    let mut tracks = Vec::new();
+    for (index, level) in [0.125, 0.375].into_iter().enumerate() {
+        let source = SourceId(50 + index as u64);
+        s.pool.insert(source, Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; frames]] })));
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = Clip::audio(s.new_clip_id(), "Contribution", source, 0, 0, frames as i64);
+        let member = s.track_mut(track).unwrap();
+        member.playlist_mut().unwrap().clips.push(clip);
+        member.mixer.output = Route::None;
+        let mut send = SendSlot::new(Route::Bus(bus));
+        send.level_db = 0.0;
+        send.pan = 0.0;
+        member.mixer.sends[0] = Some(send);
+        tracks.push(track);
+    }
+    let shared = Arc::new(Shared::default());
+    let (tx, rx) = channel();
+    let mut state = AudioState::new(rx, Arc::clone(&shared), Arc::new(s.clone()), 48_000.0, channel().0);
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut output = [0.0; BLOCK * 2];
+    let mut ui = MeterSnapshot::default();
+    state.fill(&mut output, 2);
+    assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut ui));
+    // A centered mono send uses the mixer's −3 dB pan law before averaging L and R to mono.
+    let center_gain = 10.0_f32.powf(-3.0 / 20.0);
+    assert!((ui.busses[&bus].peaks[0] - 0.5 * center_gain).abs() < 1e-6, "{:?}", ui.busses[&bus]);
+    assert_eq!(ui.busses[&unrelated_bus].peaks, [0.0]);
+    assert_eq!(ui.main.peak, [0.0, 0.0]);
+
+    s.track_mut(tracks[1]).unwrap().mixer.mute = true;
+    s.busses.retain(|b| b.id != unrelated_bus);
+    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    state.fill(&mut output, 2);
+    assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut ui));
+    assert!((ui.busses[&bus].peaks[0] - 0.125 * center_gain).abs() < 1e-6, "{:?}", ui.busses[&bus]);
+    assert!(!ui.busses.contains_key(&unrelated_bus));
+    ui.clear_levels();
+    assert_eq!(ui.busses[&bus].peaks, [0.0]);
+}
+
+#[test]
 fn a_spike_rendered_while_the_ui_holds_the_meters_arrives_later() {
-    let (shared, mut st, _tx, t) = spike_session(100);
+    let (shared, mut st, _tx, t) = spike_session(100, 0.9);
     let mut out = vec![0.0f32; 2 * 512];
     {
         let _held = shared.meters.lock().unwrap();
@@ -194,7 +440,7 @@ fn a_spike_rendered_while_the_ui_holds_the_meters_arrives_later() {
 
 #[test]
 fn stopping_zeroes_meters_in_place_and_removed_tracks_are_pruned() {
-    let (shared, mut st, tx, t) = spike_session(100);
+    let (shared, mut st, tx, t) = spike_session(100, 0.9);
     let mut out = vec![0.0f32; 2 * 512];
     st.fill(&mut out, 2);
     tx.send(Cmd::Stop).unwrap();
@@ -251,12 +497,7 @@ fn gain_reduction_keeps_its_maximum_until_taken() {
 
 #[test]
 fn a_block_that_panics_goes_silent_and_is_reported_once() {
-    let shared = Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(true),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    };
+    let shared = Shared { playing: AtomicBool::new(true), ..Shared::default() };
     let fault = Fault::default();
     let mut out = [0.5f32; 8];
     guarded_block(&fault, &shared, &mut out, |o| o.fill(0.25));
@@ -314,12 +555,7 @@ fn underruns_and_late_callbacks_are_counted_until_taken() {
 #[test]
 fn audio_state_plays_and_stops_at_end() {
     let s = Arc::new(soundcraft_model::Session::default());
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), s, 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: Some(1000), looped: None }).unwrap();
@@ -332,12 +568,7 @@ fn audio_state_plays_and_stops_at_end() {
 #[test]
 fn short_device_callbacks_render_short_mix_blocks() {
     let s = Arc::new(soundcraft_model::Session::default());
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), s, 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -356,12 +587,7 @@ fn audio_output_state(format: soundcraft_model::ChannelFormat, channels: Vec<Vec
     s.pool.insert(SourceId(5), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels })));
     let id = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "output", SourceId(5), 0, 0, frames as i64));
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let st = AudioState::new(rx, shared, Arc::new(s), 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -463,12 +689,7 @@ fn surround_main_maps_to_device_channels_or_folds_down() {
     let id = s.new_clip_id();
     s.track_mut(t).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(id, "x", SourceId(5), 0, 0, 48_000));
     let s = Arc::new(s);
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::clone(&s), 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -490,18 +711,97 @@ fn surround_main_maps_to_device_channels_or_folds_down() {
 }
 
 #[test]
+fn renderer_monitor_trim_and_downmix_change_device_pcm_without_changing_authored_mix() {
+    use soundcraft_model::{
+        ChannelFormat, Clip, SourceAudio, SourceId, TrackKind,
+        renderer_monitor::{Downmix, Profile},
+    };
+    let mut s = soundcraft_model::Session::default();
+    s.outputs[0].format = ChannelFormat::Surround51;
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Surround51, None);
+    let pcm = [0.1, 0.15, 0.24, 0.03, 0.2, 0.3];
+    s.pool.insert(
+        SourceId(5),
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm.map(|sample| vec![sample; 4096]).into() })),
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Generated 5.1", SourceId(5), 0, 0, 4096);
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let range = Range::new(0, 256);
+    let untrimmed = soundcraft_mix::render_range(&s, range, 256);
+    for (profile, left, right) in [
+        (
+            Profile { downmix: Downmix::Itu, trim_db: [0.0, -6.0206, 0.0, 0.0] },
+            pcm[0] + (pcm[2] * 0.5 + pcm[4]) * std::f32::consts::FRAC_1_SQRT_2,
+            pcm[1] + (pcm[2] * 0.5 + pcm[5]) * std::f32::consts::FRAC_1_SQRT_2,
+        ),
+        (Profile { downmix: Downmix::FrontPair, trim_db: [-6.0206, 0.0, 0.0, 0.0] }, pcm[0] * 0.5, pcm[1] * 0.5),
+    ] {
+        profile.store(&mut s.edit);
+        assert_eq!(soundcraft_mix::render_range(&s, range, 256), untrimmed);
+        let (tx, rx) = channel();
+        let mut output = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(s.clone()), 48_000.0, channel().0);
+        tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+        let mut device = [0.0; 512];
+        output.fill(&mut device, 2);
+        assert!((device[200] - left).abs() < 1e-5, "{} vs {left}", device[200]);
+        assert!((device[201] - right).abs() < 1e-5, "{} vs {right}", device[201]);
+    }
+}
+
+#[test]
+fn renderer_monitor_device_and_bus_bounce_share_the_master_filter_and_fader() {
+    use soundcraft_model::{ChannelFormat, Clip, Insert, Route, SourceAudio, SourceId, TrackKind, renderer_inputs, renderer_monitor};
+    let mut s = soundcraft_model::Session::default();
+    let monitor = s.add_bus("Monitor Feed", ChannelFormat::Stereo);
+    let raw = s.add_bus("Raw Object", ChannelFormat::Stereo);
+    renderer_inputs::set_input(&mut s, 1, raw);
+    renderer_monitor::set_bus(&mut s.edit, Some(monitor));
+    let fader = s.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Monitor Fader"));
+    let master = &mut s.track_mut(fader).unwrap().mixer;
+    master.output = Route::Bus(monitor);
+    master.volume_db = -6.0206;
+    let mut filter = Insert::new("eq_7band");
+    filter.params.extend([("lpf_on".to_owned(), 1.0), ("lpf_freq".to_owned(), 1500.0), ("lpf_slope".to_owned(), 3.0)]);
+    master.inserts[0] = Some(filter);
+    let pcm = [250.0, 6_000.0].map(|hz| (0..12_000).map(|n| (n as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.2).collect::<Vec<_>>());
+    s.pool.insert(SourceId(1), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm.clone().into() })));
+    for (name, route) in [("Renderer Return", Route::Bus(monitor)), ("Authored Audio", Route::Bus(raw)), ("Direct Mix", Route::Main)] {
+        let id = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+        let clip = Clip::audio(s.new_clip_id(), name, SourceId(1), 0, 0, 12_000);
+        let t = s.track_mut(id).unwrap();
+        t.mixer.output = route;
+        t.playlist_mut().unwrap().clips.push(clip);
+    }
+    let span = Range::new(0, 12_000);
+    let bounced = soundcraft_mix::render_bus(&s, monitor, span, 256);
+    let raw_pcm = soundcraft_mix::render_bus(&s, raw, span, 256);
+    let main = soundcraft_mix::render_range(&s, span, 256);
+    let (tx, rx) = channel();
+    let mut audio = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(s), 48_000.0, channel().0);
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut output = vec![0.0; 24_000];
+    audio.fill(&mut output, 2);
+    for channel in 0..2 {
+        assert_eq!(raw_pcm[channel], pcm[channel][..12_000]);
+        assert_eq!(main[channel], pcm[channel][..12_000]);
+        for frame in 8_000..12_000 {
+            assert!((bounced[channel][frame] - output[frame * 2 + channel]).abs() < 1e-5);
+        }
+    }
+    // The EQ smooths its cutoff at startup. Measure after the filter settles.
+    let peak = |values: &[f32]| values[8_000..12_000].iter().map(|v| v.abs()).fold(0.0f32, f32::max);
+    assert!((0.095..0.105).contains(&peak(&bounced[0])));
+    assert!(peak(&bounced[1]) < 0.005);
+}
+
+#[test]
 fn instances_arrive_with_the_session_and_leave_through_the_return_channel() {
     use soundcraft_model::{ChannelFormat, Insert, TrackKind};
     let mut s = soundcraft_model::Session::default();
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
     s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("clap:test.fake"));
     let s = Arc::new(s);
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let (gtx, grx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::new(soundcraft_model::Session::default()), 48_000.0, gtx);
@@ -627,7 +927,7 @@ fn side_creates_each_missing_instance_once() {
     s.track_mut(t).unwrap().mixer.inserts[0] = Some(Insert::new("clap:does.not.exist"));
     s.track_mut(t).unwrap().mixer.inserts[1] = Some(Insert::new("gain"));
     assert!(side.prepare(&s).is_empty(), "the plugin is not installed; built-ins stay with the engine");
-    assert_eq!(side.shadow.get(&(t, 0)), Some(&("clap:does.not.exist".to_string(), 1, false)));
+    assert_eq!(side.shadow.get(&(t, 0)), Some(&("clap:does.not.exist".to_string(), 1, None, false)));
     assert!(side.prepare(&s).is_empty());
     assert_eq!(side.shadow.len(), 1, "failures are remembered, not retried every update");
     s.track_mut(t).unwrap().mixer.inserts[0] = None;
@@ -636,13 +936,45 @@ fn side_creates_each_missing_instance_once() {
 }
 
 #[test]
+fn realtime_prepares_a_new_convolution_only_when_the_response_changes() {
+    use craft_audio::AudioBuffer;
+    use soundcraft_model::{ChannelFormat, Insert, TrackKind};
+    use soundcraft_model::{SourceAudio, SourceId};
+
+    let mut side = Side::new(48_000.0, channel().1);
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, None);
+    let source = SourceId(250);
+    let mut insert = Insert::new(soundcraft_dsp::plugins::convolution::ID);
+    insert.sample = Some(source);
+    session.track_mut(track).unwrap().mixer.inserts[0] = Some(insert);
+    let missing = side.prepare(&session);
+    assert_eq!(missing[0].plugin.latency(), 0);
+
+    let response = |gain| Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![gain]] }));
+    for gain in [0.25, 0.75] {
+        session.pool.insert(source, response(gain));
+        let mut updated = side.prepare(&session);
+        assert_eq!(updated.len(), 1);
+        let plugin = &mut updated[0].plugin;
+        assert!(plugin.set_param("mix", 100.0));
+        let delay = plugin.latency();
+        assert!(delay > 0);
+        let mut input = vec![vec![0.0; delay + 1]; 2];
+        input[0][0] = 1.0;
+        plugin.process(&mut input, delay + 1);
+        assert!((input[0][delay] - gain).abs() < 1.0e-5);
+        assert!(input[1].iter().all(|sample| sample.abs() < 1.0e-6));
+        assert!(side.prepare(&session).is_empty());
+    }
+    session.pool.remove(source);
+    let cleared = side.prepare(&session);
+    assert_eq!(cleared[0].plugin.latency(), 0);
+}
+
+#[test]
 fn replaced_sessions_are_freed_on_the_ui_thread() {
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let (gtx, grx) = channel();
     let mut st = AudioState::new(rx, shared, Arc::new(soundcraft_model::Session::default()), 48_000.0, gtx);
@@ -666,12 +998,7 @@ fn replaced_sessions_are_freed_on_the_ui_thread() {
 #[test]
 fn looping_wraps() {
     let s = Arc::new(soundcraft_model::Session::default());
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), s, 48_000.0, channel().0);
     tx.send(Cmd::Play { from: 0, end: None, looped: Some(Range::new(0, 1000)) }).unwrap();
@@ -698,12 +1025,7 @@ fn locate_while_playing_drops_the_old_position_audio() {
             ins.params.insert((*k).into(), *v);
         }
         tr.mixer.inserts[0] = Some(ins);
-        let shared = Arc::new(Shared {
-            position: AtomicI64::new(0),
-            playing: AtomicBool::new(false),
-            speed: AtomicU32::new(1000),
-            meters: Mutex::new(MeterSnapshot::default()),
-        });
+        let shared = Arc::new(Shared::default());
         let (tx, rx) = channel();
         let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::new(s), 48_000.0, channel().0);
         tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
@@ -729,12 +1051,7 @@ fn armed_tracks_are_heard_and_metered_after_playback_stops() {
     let t = s.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
     s.track_mut(t).unwrap().mixer.record_arm = true;
     s.track_mut(t).unwrap().mixer.input = soundcraft_model::Route::Hardware("In 1".into());
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::new(s), 48_000.0, channel().0);
     let ring = record::InputRing::new(1, 48_000);
@@ -757,12 +1074,7 @@ fn keyboard_session() -> (AudioState, std::sync::mpsc::Sender<Cmd>, Arc<midi::Mi
     let tr = s.track_mut(t).unwrap();
     tr.instrument = Some(Insert::new("subtractive_synth"));
     tr.mixer.record_arm = true;
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx, rx) = channel();
     let st = AudioState::new(rx, shared, Arc::new(s.clone()), 48_000.0, channel().0);
     let feed = Arc::new(midi::MidiFeed::default());
@@ -776,6 +1088,78 @@ fn heard(st: &mut AudioState, callbacks: usize) -> bool {
     let mut out = vec![0.0f32; 2048];
     (0..callbacks).for_each(|_| st.fill(&mut out, 2));
     out.iter().any(|x| x.abs() > 0.003)
+}
+
+#[test]
+fn stopped_midi_monitoring_can_follow_unarmed_instrument_selection() {
+    use soundcraft_model::{ChannelFormat, Insert, MidiInput, TrackKind};
+
+    let (mut state, tx, feed, mut session, first) = keyboard_session();
+    feed.set_clock(1);
+    let port = feed.ports().assign("Virtual Keyboard");
+    let second = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Second"));
+    for id in [first, second] {
+        let track = session.track_mut(id).unwrap();
+        track.instrument = Some(Insert::new("subtractive_synth"));
+        track.mixer.record_arm = false;
+        track.mixer.input = MidiInput { device: Some("Virtual Keyboard"), channel: Some(0) }.route();
+    }
+    session.edit.selected_tracks = vec![first];
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    feed.receive(port, &[0x90, 60, 100]);
+    assert!(!heard(&mut state, 4), "selecting a track is silent with selection monitoring disabled");
+
+    session.edit.set_flag("options.midi_follow_selection", true);
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 4), "an event discarded while disabled is not replayed");
+    feed.receive(port, &[0x90, 60, 100]);
+    assert!(heard(&mut state, 4));
+    let peak = |state: &AudioState, id| state.mix.meters.get(&id).map_or(0.0, |meter| meter.peak[0]);
+    assert!(peak(&state, first) > 0.003 && peak(&state, second) < 1e-4);
+
+    session.edit.selected_tracks = vec![second];
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    feed.receive(port, &[0x90, 64, 100]);
+    assert!(heard(&mut state, 100));
+    assert!(peak(&state, second) > 0.003 && peak(&state, first) < 1e-4, "the old target releases its held note");
+    assert!(state.session.tracks.iter().all(|track| !track.mixer.record_arm));
+
+    session.edit.selected_tracks.clear();
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 4), "clearing focus ends monitoring");
+    assert!(!state.mix.has_pending_live_midi(&state.session));
+}
+
+#[test]
+fn virtual_audition_sounds_only_on_its_target_while_transport_is_stopped() {
+    use soundcraft_mix::AuditionEvent;
+    use soundcraft_model::{ChannelFormat, Insert, TrackKind};
+
+    let (mut st, tx, feed, mut session, target) = keyboard_session();
+    feed.set_connected(0);
+    session.track_mut(target).unwrap().mixer.record_arm = false;
+    let other = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+    session.track_mut(other).unwrap().instrument = Some(Insert::new("subtractive_synth"));
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut st, 2));
+    tx.send(Cmd::NoteAudition(Some(AuditionEvent { track: target, pitch: 64, velocity: 90 }))).unwrap();
+    assert!(heard(&mut st, 3));
+    {
+        let meters = st.shared.meters.lock().unwrap();
+        assert!(meters.tracks.get(&target).is_some_and(|m| m.peak[0] > 0.003));
+        assert!(meters.tracks.get(&other).is_none_or(|m| m.peak[0] == 0.0));
+    }
+    tx.send(Cmd::NoteAudition(Some(AuditionEvent { track: target, pitch: 67, velocity: 90 }))).unwrap();
+    assert!(heard(&mut st, 3));
+    tx.send(Cmd::NoteAudition(None)).unwrap();
+    assert!(heard(&mut st, 2), "the addressed instrument releases over more than one callback");
+    assert!(!heard(&mut st, 24), "the release tail is bounded");
+    assert!(!st.mix.has_pending_live_midi(&st.session));
+    assert!(!st.shared.playing.load(Ordering::Relaxed));
+    assert_eq!(st.shared.position.load(Ordering::Relaxed), 0);
+    let mut recorded = Vec::new();
+    feed.take_recorded(&mut recorded);
+    assert!(recorded.is_empty());
 }
 
 #[test]
@@ -811,6 +1195,148 @@ fn a_midi_keyboard_plays_and_records_through_a_record_enabled_instrument() {
     // One callback is 1024 frames; each event arrived as its callback started.
     assert_eq!((rec[0].at, rec[1].at), (48_000 + 1024, 48_000 + 2048));
     assert_eq!(feed.take_recorded_lost(), 0);
+}
+
+#[test]
+fn disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_clip() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::{Clip, set_midi_thru_enabled};
+
+    let (mut state, tx, feed, mut session, track) = keyboard_session();
+    feed.set_clock(1);
+    let clip_id = session.new_clip_id();
+    // Original fixture: a single synthesized timeline note after a gap for the live key.
+    let mut sequence = Sequence::default();
+    sequence.notes.push(Note { pitch: 53, velocity: 100, release_velocity: 64, channel: 0, start: 0, length: 960 });
+    let instrument = session.track_mut(track).unwrap();
+    instrument.mixer.input_monitor = true;
+    instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip_id, "Timeline note", 24_000, 24_000, sequence));
+    session.edit.selected_tracks = vec![track];
+    session.edit.set_flag("options.midi_follow_selection", true);
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    feed.receive(0, &[0x90, 67, 100]);
+    assert!(heard(&mut state, 4), "the armed instrument initially monitors the held key");
+
+    set_midi_thru_enabled(&mut session.edit, false);
+    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 40), "the previously monitored key releases without a note-off");
+    feed.receive(0, &[0x90, 71, 100]);
+    assert!(!heard(&mut state, 4), "arm, input monitor and selection cannot override MIDI Thru off");
+
+    tx.send(Cmd::Recording(true, 0)).unwrap();
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    assert!(!heard(&mut state, 1));
+    feed.receive(0, &[0x90, 73, 90]);
+    assert!(!heard(&mut state, 5), "the key played during the take is silent in the timeline gap");
+    feed.receive(0, &[0x80, 73, 0]);
+    assert!(heard(&mut state, 22), "the existing clip plays on the same instrument");
+
+    let mut recorded = Vec::new();
+    feed.take_recorded(&mut recorded);
+    assert_eq!(recorded.iter().map(|e| (e.status, e.data1)).collect::<Vec<_>>(), [(0x90, 73), (0x80, 73)]);
+    assert!(recorded[0].at < recorded[1].at);
+    assert_eq!(feed.take_recorded_lost(), 0);
+
+    tx.send(Cmd::Stop).unwrap();
+    tx.send(Cmd::Recording(false, 0)).unwrap();
+    set_midi_thru_enabled(&mut session.edit, true);
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 4), "re-enabling does not revive notes discarded while off");
+    feed.receive(0, &[0x90, 71, 100]);
+    assert!(heard(&mut state, 4), "new live input can be heard again");
+}
+
+#[test]
+fn the_first_accepted_note_starts_a_stopped_take_at_its_armed_position() {
+    use soundcraft_model::MidiInput;
+
+    let (mut state, tx, feed, mut session, track) = keyboard_session();
+    let keys = feed.ports().assign("Fixture keys");
+    let other = feed.ports().assign("Fixture pads");
+    session.track_mut(track).unwrap().mixer.input = MidiInput { device: Some("Fixture keys"), channel: Some(1) }.route();
+    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    assert!(!heard(&mut state, 1));
+    feed.set_clock(1);
+    // Original synthetic input: a valid note from before arming, then non-triggering events.
+    feed.receive(keys, &[0x91, 58, 100]);
+    feed.set_clock(10);
+    feed.begin_pass();
+    let armed_at = 48_000;
+    state.shared.waiting_for_midi_note.store(true, Ordering::Release);
+    tx.send(Cmd::PlayOnMidi(PlaySpan { from: armed_at, end: None, looped: None })).unwrap();
+    feed.receive(keys, &[0xB1, 7, 60]); // controller
+    feed.receive(keys, &[0x91, 58, 0]); // note-on encoding a release
+    feed.receive(other, &[0x91, 63, 100]); // another input
+    feed.receive(keys, &[0x90, 63, 100]); // another channel
+    let _ = heard(&mut state, 4);
+    feed.set_clock(900_000);
+    let _ = heard(&mut state, 4);
+    assert_eq!(state.shared.position.load(Ordering::Relaxed), armed_at, "the idle time never moves the record position");
+    assert!(!state.shared.playing.load(Ordering::Relaxed));
+    let mut take = Vec::new();
+    feed.take_recorded(&mut take);
+    assert!(take.is_empty());
+
+    feed.receive(keys, &[0x91, 67, 100]);
+    feed.set_clock(905_000);
+    let _ = heard(&mut state, 1);
+    assert!(state.shared.playing.load(Ordering::Relaxed));
+    assert!(!state.shared.waiting_for_midi_note.load(Ordering::Acquire));
+    assert!(state.shared.position.load(Ordering::Relaxed) > armed_at);
+    feed.set_clock(920_000);
+    feed.receive(keys, &[0x81, 67, 0]);
+    let _ = heard(&mut state, 1);
+    feed.take_recorded(&mut take);
+    assert_eq!(take.iter().map(|e| (e.status, e.data1)).collect::<Vec<_>>(), [(0x91, 67), (0x81, 67)]);
+    assert_eq!(take[0].at, armed_at);
+    assert!(take[1].at > take[0].at);
+}
+
+#[test]
+fn a_note_arriving_before_the_callback_reads_the_wait_request_is_kept() {
+    let (mut state, tx, feed, ..) = keyboard_session();
+    let _ = heard(&mut state, 1);
+    let first = 10_000;
+    let shared = state.shared.clone();
+    let input = feed.clone();
+    state.before_capture = Some(Box::new(move || {
+        input.set_clock(1);
+        shared.waiting_for_midi_note.store(true, Ordering::Release);
+        input.begin_pass();
+        tx.send(Cmd::PlayOnMidi(PlaySpan { from: first, end: None, looped: None })).unwrap();
+        input.receive(0, &[0x90, 71, 90]);
+    }));
+    let _ = heard(&mut state, 1);
+    let mut take = Vec::new();
+    feed.take_recorded(&mut take);
+    assert!(take.iter().any(|e| e.status == 0x90 && e.data1 == 71 && e.at == first));
+}
+
+#[test]
+fn stopping_before_the_first_note_cancels_the_wait_and_leaves_an_empty_take() {
+    let (mut state, tx, feed, ..) = keyboard_session();
+    let _ = heard(&mut state, 1);
+    feed.set_clock(1);
+    state.shared.waiting_for_midi_note.store(true, Ordering::Release);
+    feed.begin_pass();
+    tx.send(Cmd::PlayOnMidi(PlaySpan { from: 10_000, end: None, looped: None })).unwrap();
+    let _ = heard(&mut state, 1);
+
+    feed.set_clock(2);
+    let pass = feed.end_pass();
+    tx.send(Cmd::Stop).unwrap();
+    tx.send(Cmd::Recording(false, pass)).unwrap();
+    let _ = heard(&mut state, 1);
+    assert!(feed.captured(pass));
+    assert!(!state.shared.waiting_for_midi_note.load(Ordering::Acquire));
+
+    feed.set_clock(3);
+    feed.receive(0, &[0x90, 69, 100]);
+    let _ = heard(&mut state, 4);
+    assert!(!state.shared.playing.load(Ordering::Relaxed));
+    let mut take = Vec::new();
+    feed.take_recorded(&mut take);
+    assert!(take.is_empty());
 }
 
 #[test]
@@ -902,12 +1428,7 @@ fn live_midi_keeps_its_order_and_its_time_at_another_device_rate() {
     // session frames, and that is the delay every event gets.
     let (_, tx, feed, s, _) = keyboard_session();
     feed.set_clock(1);
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(1000),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared::default());
     let (tx2, rx) = channel();
     drop(tx);
     let mut st = AudioState::new(rx, shared, Arc::new(s), 96_000.0, channel().0);
@@ -1064,12 +1585,7 @@ fn the_age_of_a_midi_event_is_counted_at_the_transport_speed() {
     let (_, tx, feed, s, _) = keyboard_session();
     drop(tx);
     // Half speed: the playhead covers 24 000 session frames a second.
-    let shared = Arc::new(Shared {
-        position: AtomicI64::new(0),
-        playing: AtomicBool::new(false),
-        speed: AtomicU32::new(500),
-        meters: Mutex::new(MeterSnapshot::default()),
-    });
+    let shared = Arc::new(Shared { speed: AtomicU32::new(500), ..Shared::default() });
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, shared, Arc::new(s), 48_000.0, channel().0);
     tx.send(Cmd::Midi(Arc::clone(&feed))).unwrap();
@@ -1464,6 +1980,20 @@ fn a_release_taken_by_a_shorter_callback_is_not_played_before_its_note_on() {
         short.iter().any(|x| x.abs() > 0.003)
     });
     assert!(!sounding, "the note ended with its release");
+}
+
+#[test]
+fn multiple_loop_wraps_in_one_callback_are_all_delivered_to_the_take() {
+    let (mut st, tx, feed, ..) = keyboard_session();
+    let looped = Range::new(0, 128);
+    tx.send(Cmd::Recording(true, 0)).unwrap();
+    tx.send(Cmd::Play { from: 0, end: None, looped: Some(looped) }).unwrap();
+    let mut out = vec![0.0; 2048];
+    st.fill(&mut out, 2);
+    st.fill(&mut out, 2);
+    let mut recorded = Vec::new();
+    feed.take_recorded(&mut recorded);
+    assert_eq!(recorded.iter().filter(|event| event.is_wrap()).count(), 7);
 }
 
 #[test]

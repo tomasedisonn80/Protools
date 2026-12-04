@@ -14,6 +14,14 @@
 //!   advertised layout (2.0 once the host set the offline render mode through `clap.render`), -1.0
 //!   when they do not.
 //!
+//! - `org.soundcraft.test.aux-output`: distinct stereo main and auxiliary signals for routing tests.
+//! - `org.soundcraft.test.offline-effect`: original stereo gain and sample delay for offline tests.
+//!   Mode B rejects a block that starts with a negative trigger. Mode C switches delay length.
+//! - `org.soundcraft.test.refuse-offline`: shares the gain controls and explicitly declines
+//!   offline rendering when the host sets render mode.
+//!
+//! - `org.soundcraft.test.sample-input`: instrument playing edited PCM from its explicit sample input.
+//!
 //! The gain plugin also implements `clap.state` (gain and mode as two little-endian f64s) and a
 //! floating-only `clap.gui` without a real window: showing it "edits" the gain to 0.25 in the GUI,
 //! reported as an output parameter event by the next `process`.
@@ -24,18 +32,18 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::gui::*;
-use clap_sys::ext::state::*;
-use clap_sys::stream::*;
 use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::render::*;
+use clap_sys::ext::state::*;
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
 use clap_sys::plugin::*;
 use clap_sys::process::*;
+use clap_sys::stream::*;
 use clap_sys::version::CLAP_VERSION;
 use std::ffi::{CStr, c_char, c_void};
 
@@ -66,6 +74,9 @@ static WIDE16_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wid
 static WIDE17_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wide17ports", c"Fixture Wide 17 ports");
 static WIDE65_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.wide65ch", c"Fixture Wide 65 channels");
 
+static STEM_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.aux-stems", c"Fixture Auxiliary Stems");
+static AUX_DESC: clap_plugin_descriptor = wide_desc(c"org.soundcraft.test.aux-output", c"Fixture Auxiliary Output");
+
 static GAIN_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
     clap_version: CLAP_VERSION,
     id: c"org.soundcraft.test.gain".as_ptr(),
@@ -78,6 +89,11 @@ static GAIN_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
     description: c"test gain".as_ptr(),
     features: GAIN_FEATURES.0.as_ptr(),
 };
+
+static OFFLINE_DESC: clap_plugin_descriptor =
+    clap_plugin_descriptor { id: c"org.soundcraft.test.offline-effect".as_ptr(), name: c"Fixture Offline Effect".as_ptr(), ..GAIN_DESC };
+static REFUSE_DESC: clap_plugin_descriptor =
+    clap_plugin_descriptor { id: c"org.soundcraft.test.refuse-offline".as_ptr(), name: c"Fixture Refuses Offline".as_ptr(), ..GAIN_DESC };
 
 static SYNTH_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
     clap_version: CLAP_VERSION,
@@ -92,10 +108,15 @@ static SYNTH_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
     features: SYNTH_FEATURES.0.as_ptr(),
 };
 
+static SAMPLE_DESC: clap_plugin_descriptor =
+    clap_plugin_descriptor { id: c"org.soundcraft.test.sample-input".as_ptr(), name: c"Fixture Sample Input".as_ptr(), ..SYNTH_DESC };
+
 struct Fx {
     plugin: clap_plugin,
     host: *const clap_host,
     synth: bool,
+    sample: Vec<Vec<f32>>,
+    sample_at: usize,
     /// `(ports per direction, channels per port)` for the wide fixtures.
     wide: Option<(u32, u32)>,
     gain: f64,
@@ -113,8 +134,12 @@ struct Fx {
     gui_thread: Option<std::thread::ThreadId>,
     gui_visible: bool,
     gui_edit_pending: bool,
-    /// `clap.render` set the offline mode (wide fixtures only).
+    /// `clap.render` set the offline mode.
     offline: bool,
+    delayed_effect: bool,
+    refuses_offline: bool,
+    delay: [[f32; 16]; 2],
+    delay_pos: usize,
 }
 
 unsafe fn fx<'a>(p: *const clap_plugin) -> &'a mut Fx {
@@ -154,6 +179,8 @@ unsafe extern "C" fn activate(p: *const clap_plugin, sr: f64, min: u32, max: u32
     }
     f.active = true;
     f.latency = latency_for(f.mode);
+    f.delay.fill([0.0; 16]);
+    f.delay_pos = 0;
     true
 }
 
@@ -196,6 +223,7 @@ fn apply(f: &mut Fx, h: &clap_event_header) {
             }
         }
         CLAP_EVENT_NOTE_ON => {
+            f.sample_at = 0;
             let e = unsafe { &*(h as *const clap_event_header as *const clap_event_note) };
             f.level = e.velocity;
         }
@@ -212,9 +240,7 @@ fn apply(f: &mut Fx, h: &clap_event_header) {
 
 /// Fill every output channel with `fit` when all ports have the wide layout, else -1.0.
 unsafe fn fill_wide(pr: &clap_process, ports: u32, channels: u32, n: usize, fit: f32) {
-    let fits = |bufs: *const clap_audio_buffer, n: u32| {
-        n == ports && (0..n as usize).all(|i| unsafe { &*bufs.add(i) }.channel_count == channels)
-    };
+    let fits = |bufs: *const clap_audio_buffer, n: u32| n == ports && (0..n as usize).all(|i| unsafe { &*bufs.add(i) }.channel_count == channels);
     let ok = fits(pr.audio_inputs, pr.audio_inputs_count) && fits(pr.audio_outputs, pr.audio_outputs_count);
     if pr.audio_outputs_count > 0 {
         let out = unsafe { &*pr.audio_outputs };
@@ -272,6 +298,49 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
     let n = pr.frames_count as usize;
     let ev = unsafe { &*pr.in_events };
     let count = unsafe { (ev.size.unwrap())(pr.in_events) };
+    if std::ptr::eq(f.plugin.desc, &STEM_DESC) {
+        if pr.audio_outputs_count != 3 || pr.audio_inputs_count == 0 {
+            return CLAP_PROCESS_ERROR;
+        }
+        // SAFETY: CLAP supplies the negotiated buffers for this call. The fixture negotiated
+        // three stereo output ports and at least one stereo input port.
+        let input = unsafe { &*pr.audio_inputs };
+        let ports = unsafe { std::slice::from_raw_parts(pr.audio_outputs, 3) };
+        if input.channel_count != 2 || ports.iter().any(|port| port.channel_count != 2) {
+            return CLAP_PROCESS_ERROR;
+        }
+        for frame in 0..n {
+            for channel in 0..2 {
+                // SAFETY: Each stereo input channel is readable up to the host's frame count.
+                let sample = unsafe { *(*input.data32.add(channel)).add(frame) };
+                let delayed = std::mem::replace(&mut f.delay[channel][f.delay_pos], sample);
+                for (port, gain) in ports.iter().zip([1.0, 0.5, -0.75]) {
+                    // SAFETY: Each negotiated channel points at writable storage for this frame.
+                    unsafe { *(*port.data32.add(channel)).add(frame) = delayed * gain };
+                }
+            }
+            f.delay_pos = (f.delay_pos + 1) % 3;
+        }
+        return CLAP_PROCESS_CONTINUE;
+    }
+    if std::ptr::eq(f.plugin.desc, &AUX_DESC) {
+        if pr.audio_outputs_count != 2 {
+            return CLAP_PROCESS_ERROR;
+        }
+        for (port, signal) in [[0.125, 0.25], [-0.375, -0.625]].iter().enumerate() {
+            // SAFETY: The two output ports and their stereo buffers were negotiated at prepare.
+            let output = unsafe { &*pr.audio_outputs.add(port) };
+            if output.channel_count != 2 {
+                return CLAP_PROCESS_ERROR;
+            }
+            for (channel, &value) in signal.iter().enumerate() {
+                // SAFETY: CLAP grants one writable host buffer per channel for these frames.
+                let samples = unsafe { std::slice::from_raw_parts_mut(*output.data32.add(channel), n) };
+                samples.fill(value);
+            }
+        }
+        return CLAP_PROCESS_CONTINUE;
+    }
     if let Some((ports, channels)) = f.wide {
         unsafe { fill_wide(pr, ports, channels, n, if f.offline { 2.0 } else { 1.0 }) };
         return CLAP_PROCESS_CONTINUE;
@@ -296,6 +365,9 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
         f.gain = 0.25;
         unsafe { push_gui_edit(pr) };
     }
+    if f.delayed_effect && !f.offline {
+        return CLAP_PROCESS_ERROR;
+    }
     let mut next = 0u32;
     let mut last_time = 0u32;
     for i in 0..n {
@@ -315,11 +387,28 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
             let v = match input {
                 Some(inp) => {
                     let x = unsafe { *(*inp.data32.add(c.min(inp.channel_count as usize - 1))).add(i) };
-                    x * f.gain as f32
+                    if f.delayed_effect {
+                        if f.mode == 1.0 && i == 0 && x < -0.9 {
+                            return CLAP_PROCESS_ERROR;
+                        }
+                        std::mem::replace(&mut f.delay[c][f.delay_pos], x * f.gain as f32)
+                    } else {
+                        x * f.gain as f32
+                    }
+                }
+                None if std::ptr::eq(f.plugin.desc, &SAMPLE_DESC) => {
+                    let channel = c.min(f.sample.len().saturating_sub(1));
+                    f.sample.get(channel).and_then(|samples| samples.get(f.sample_at)).copied().unwrap_or(0.0) * f.level as f32
                 }
                 None => f.level as f32,
             };
             unsafe { *o.add(i) = v };
+        }
+        if f.level > 0.0 && std::ptr::eq(f.plugin.desc, &SAMPLE_DESC) {
+            f.sample_at = f.sample_at.saturating_add(1);
+        }
+        if f.delayed_effect {
+            f.delay_pos = (f.delay_pos + 1) % f.latency as usize;
         }
     }
     if latency_for(f.mode) != f.latency && !f.restart_wanted {
@@ -416,8 +505,28 @@ unsafe extern "C" fn ports_get(p: *const clap_plugin, index: u32, is_input: bool
             return false;
         }
         let info = unsafe { &mut *info };
-        info.id = index * 2 + u32::from(is_input);
-        write_name(&mut info.name, c"wide");
+        let desc = unsafe { fx(p) }.plugin.desc;
+        let auxiliary = std::ptr::eq(desc, &AUX_DESC) && !is_input && index == 1;
+        let stem = std::ptr::eq(desc, &STEM_DESC) && !is_input && index > 0;
+        info.id = if auxiliary {
+            37
+        } else if stem {
+            50 + index
+        } else {
+            index * 2 + u32::from(is_input)
+        };
+        write_name(
+            &mut info.name,
+            if auxiliary {
+                c"Isolated Return"
+            } else if stem && index == 1 {
+                c"First Return"
+            } else if stem {
+                c"Second Return"
+            } else {
+                c"wide"
+            },
+        );
         info.flags = if index == 0 { CLAP_AUDIO_PORT_IS_MAIN } else { 0 };
         info.channel_count = channels;
         info.port_type = std::ptr::null();
@@ -575,14 +684,50 @@ unsafe extern "C" fn render_hard_realtime(_p: *const clap_plugin) -> bool {
 }
 
 unsafe extern "C" fn render_set(p: *const clap_plugin, mode: clap_plugin_render_mode) -> bool {
-    unsafe { fx(p) }.offline = mode == CLAP_RENDER_OFFLINE;
+    let f = unsafe { fx(p) };
+    if f.refuses_offline && mode == CLAP_RENDER_OFFLINE {
+        return false;
+    }
+    f.offline = mode == CLAP_RENDER_OFFLINE;
     true
 }
 
 static RENDER: clap_plugin_render = clap_plugin_render { has_hard_realtime_requirement: Some(render_hard_realtime), set: Some(render_set) };
 
+#[repr(C)]
+struct SampleInput {
+    set_sample: Option<unsafe extern "C" fn(*const clap_plugin, u32, u32, u64, *const *const f32) -> bool>,
+}
+
+unsafe extern "C" fn set_sample(plugin: *const clap_plugin, rate: u32, channels: u32, frames: u64, data: *const *const f32) -> bool {
+    // SAFETY: The host provides the live fixture instance and calls its extension inactive.
+    let f = unsafe { fx(plugin) };
+    if f.active || channels > 2 || frames > 48_000 || (channels > 0 && rate != 48_000) {
+        return false;
+    }
+    if channels == 0 && frames == 0 {
+        f.sample.clear();
+        return true;
+    }
+    if channels == 0 || frames == 0 || data.is_null() {
+        return false;
+    }
+    // SAFETY: The extension's contract grants temporary access to all channel pointers and
+    // frames. Copy them into fixture-owned memory before returning.
+    let input = unsafe { std::slice::from_raw_parts(data, channels as usize) };
+    f.sample = input.iter().map(|&channel| unsafe { std::slice::from_raw_parts(channel, frames as usize) }.to_vec()).collect();
+    f.sample_at = 0;
+    true
+}
+
+static SAMPLE_INPUT: SampleInput = SampleInput { set_sample: Some(set_sample) };
+
 unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> *const c_void {
     let id = unsafe { CStr::from_ptr(id) };
+    if id == c"org.soundcraft.sample-input/1" && std::ptr::eq(unsafe { fx(p) }.plugin.desc, &SAMPLE_DESC) {
+        return (&SAMPLE_INPUT as *const SampleInput).cast();
+    }
+
     let synth = unsafe { fx(p) }.synth;
     if id == CLAP_EXT_PARAMS {
         &PARAMS as *const _ as *const c_void
@@ -596,7 +741,10 @@ unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> 
         &STATE as *const _ as *const c_void
     } else if id == CLAP_EXT_GUI && !synth {
         &GUI as *const _ as *const c_void
-    } else if id == CLAP_EXT_RENDER && unsafe { fx(p) }.wide.is_some() {
+    } else if id == CLAP_EXT_RENDER && {
+        let f = unsafe { fx(p) };
+        f.wide.is_some() || f.delayed_effect || f.refuses_offline
+    } {
         &RENDER as *const _ as *const c_void
     } else {
         std::ptr::null()
@@ -621,7 +769,7 @@ unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
 // ---- factory + entry ----
 
 unsafe extern "C" fn factory_count(_f: *const clap_plugin_factory) -> u32 {
-    5
+    10
 }
 
 unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
@@ -631,6 +779,11 @@ unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *co
         2 => &WIDE16_DESC,
         3 => &WIDE17_DESC,
         4 => &WIDE65_DESC,
+        5 => &OFFLINE_DESC,
+        6 => &REFUSE_DESC,
+        7 => &AUX_DESC,
+        8 => &SAMPLE_DESC,
+        9 => &STEM_DESC,
         _ => std::ptr::null(),
     }
 }
@@ -639,14 +792,24 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
     let id = unsafe { CStr::from_ptr(id) };
     let (desc, synth, wide) = if id == c"org.soundcraft.test.gain" {
         (&GAIN_DESC as *const _, false, None)
+    } else if id == c"org.soundcraft.test.sample-input" {
+        (&SAMPLE_DESC as *const _, true, None)
     } else if id == c"org.soundcraft.test.synth" {
         (&SYNTH_DESC as *const _, true, None)
+    } else if id == c"org.soundcraft.test.aux-stems" {
+        (&STEM_DESC as *const _, false, Some((3, 2)))
+    } else if id == c"org.soundcraft.test.aux-output" {
+        (&AUX_DESC as *const _, false, Some((2, 2)))
     } else if id == c"org.soundcraft.test.wide16" {
         (&WIDE16_DESC as *const _, false, Some((16, 64)))
     } else if id == c"org.soundcraft.test.wide17ports" {
         (&WIDE17_DESC as *const _, false, Some((17, 2)))
     } else if id == c"org.soundcraft.test.wide65ch" {
         (&WIDE65_DESC as *const _, false, Some((1, 65)))
+    } else if id == c"org.soundcraft.test.offline-effect" {
+        (&OFFLINE_DESC as *const _, false, None)
+    } else if id == c"org.soundcraft.test.refuse-offline" {
+        (&REFUSE_DESC as *const _, false, None)
     } else {
         return std::ptr::null();
     };
@@ -667,11 +830,13 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         },
         host,
         synth,
+        sample: Vec::new(),
+        sample_at: 0,
         wide,
         gain: 1.0,
         mode: 0.0,
         level: 0.0,
-        latency: 3,
+        latency: if id == c"org.soundcraft.test.sample-input" { 0 } else { 3 },
         restart_wanted: false,
         second_callback_asked: false,
         active: false,
@@ -681,6 +846,10 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         gui_visible: false,
         gui_edit_pending: false,
         offline: false,
+        delayed_effect: id == c"org.soundcraft.test.offline-effect",
+        refuses_offline: id == c"org.soundcraft.test.refuse-offline",
+        delay: [[0.0; 16]; 2],
+        delay_pos: 0,
     });
     let raw = Box::into_raw(b);
     unsafe {

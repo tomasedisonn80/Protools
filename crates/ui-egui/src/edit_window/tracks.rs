@@ -1,20 +1,36 @@
-use super::automation::draw_automation;
+use super::automation::{draw_automation, draw_pencil_pattern, draw_volume_composite};
 use super::clips::{ClipLane, GridLines, clip_cuts, draw_clip, draw_live_take, draw_strip_silence};
+use super::drag::drag_snap_excluding;
 use super::header::{header_column, track_header};
-use super::input::lane_interaction;
-use super::layout::{Column, LANE_H, STRIP_W, lane_rect, sample_at, x_of};
+use super::input::{composite_interaction, lane_interaction};
+use super::layout::{Column, STRIP_W, lane_rect, sample_at, x_of};
 use super::{
-    Align2, AutoParam, Range, Rect, Sense, Session, SoundApp, Stroke, Tokens, Track, TrackHeight, TrackId, TrackKind, Ui, json, ops, pos2, regular,
-    rgb, vec2,
+    Align2, AutoParam, ClipId, Range, Rect, Samples, Sense, Session, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind,
+    Ui, json, ops, pos2, regular, rgb, vec2,
 };
+
+use soundcraft_model::{TrackPitch, VOLUME_COMPOSITE_VIEW, header_selection, playlist_lane, track_has_volume_trim};
 
 pub(super) fn in_edit_window(s: &Session, t: &Track) -> bool {
     ops::shown(s, t)
 }
 
+pub(crate) fn create_track_from_last(app: &mut SoundApp, audio: bool) {
+    let _ = app.run("track.new_from_last", json!({"audio": audio}));
+}
+
+pub(crate) fn create_track_context_menu(app: &mut SoundApp, ui: &mut Ui) {
+    for (label, audio) in [("Create Track with Last Settings", false), ("Create Audio Track with Last Width", true)] {
+        if ui.button(crate::localization::text(label)).clicked() {
+            create_track_from_last(app, audio);
+            ui.close();
+        }
+    }
+}
+
 /// Pro Tools' rule for track height: Alt reaches every shown track, Alt+Shift the selected ones too.
 pub(crate) fn height_targets(s: &Session, m: egui::Modifiers, own: &[TrackId]) -> Vec<u64> {
-    let extra = |t: &Track| if m.shift { s.edit.selected_tracks.contains(&t.id) } else { in_edit_window(s, t) };
+    let extra = |t: &Track| if m.shift { header_selection::contains(&s.edit, t.id) } else { in_edit_window(s, t) };
     s.tracks.iter().filter(|t| own.contains(&t.id) || (m.alt && extra(t))).map(|t| t.id.0).collect()
 }
 
@@ -36,7 +52,7 @@ pub(crate) fn click_track(app: &mut SoundApp, id: TrackId, mods: egui::Modifiers
     let s = app.engine.session();
     let order: Vec<TrackId> = s.tracks.iter().filter(|t| shown(s, t)).map(|t| t.id).collect();
     let row = |t: &TrackId| order.iter().position(|o| o == t);
-    let mut tracks = s.edit.selected_tracks.clone();
+    let mut tracks = header_selection::tracks(s);
     if mods.command {
         if tracks.contains(&id) {
             tracks.retain(|t| *t != id);
@@ -53,22 +69,30 @@ pub(crate) fn click_track(app: &mut SoundApp, id: TrackId, mods: egui::Modifiers
         tracks = vec![id];
     }
     let ids: Vec<u64> = tracks.iter().map(|t| t.0).collect();
-    let _ = app.run("edit.select", json!({"tracks": ids}));
+    let _ = app.run("track.select_headers", json!({"tracks": ids}));
 }
 
 // ---- track rows ------------------------------------------------------------------------------
 
-/// Draw one track: its header, optional columns and lane, with grid positions shared by all lanes
-/// in the current frame. The header is the same width for every track (the widest meter shown):
-/// what the row leaves of the header column `tl` starts after, once the columns take theirs.
-pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect, tl: Rect, cols: &[Column], grid: &GridLines) {
+pub(super) struct TrackRows<'a> {
+    pub tl: Rect,
+    pub cols: &'a [Column],
+    pub grid: &'a GridLines,
+    pub monitored: Option<&'a Session>,
+}
+
+/// Draw one track with grid and automation playback values shared across lanes in this frame.
+pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect, rows: &TrackRows<'_>) {
+    let TrackRows { tl, cols, grid, monitored } = *rows;
     let t = Tokens::current();
     let s = app.engine.session_arc();
     let Some(track) = s.track(id) else { return };
-    let selected = s.edit.selected_tracks.contains(&id);
+    let selected = header_selection::contains(&s.edit, id);
     let head_w = tl.min.x - row.min.x - cols.iter().map(|c| c.3).sum::<f32>();
     let head = Rect::from_min_max(row.min, pos2(row.min.x + head_w, row.max.y));
-    let (head_bg, lane_bg) = crate::theme::track_backgrounds(track.color, selected, app.ui.track_tint);
+    let tint = crate::theme::strip_tint_color(track.color, app.ui.track_tint_brightness, app.ui.track_tint_saturation);
+    let (head_bg, _) = crate::theme::edit_track_backgrounds(&t, tint, selected, app.ui.track_tint);
+    let (_, lane_bg) = crate::theme::edit_track_backgrounds(&t, tint, s.edit.selected_tracks.contains(&id), app.ui.track_tint);
     let mut x = head.max.x;
     for &(col, _, _, w) in cols {
         header_column(app, ui, track, col, Rect::from_min_size(pos2(x, row.min.y), vec2(w, row.height())), head_bg);
@@ -92,25 +116,37 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     }
     let view = Range::new(sample_at(&s, tl, tl.min.x), sample_at(&s, tl, tl.max.x));
     let auto_view = AutoParam::parse(&track.view);
+    let composite = track.view == VOLUME_COMPOSITE_VIEW;
     let sorted = track.clips().is_sorted_by_key(|c| c.start);
     let cut_of = clip_cuts(track.clips());
     for clip in track.clips() {
         if !clip.range().overlaps(&view) {
             continue;
         }
-        draw_clip(&ClipLane { app, painter: &painter, s: &s, track, sorted, tl, lane }, clip, cut_of(clip), auto_view.is_some());
+        draw_clip(&ClipLane { app, painter: &painter, s: &s, track, sorted, tl, lane }, clip, cut_of(clip), composite || auto_view.is_some());
+    }
+    if track.is_folder() && !track.folder_open {
+        draw_folder_overview(ui, &painter, &s, track, lane, tl, view);
     }
     draw_live_take(app, &painter, &s, track, tl, lane);
     crate::video_track::draw_lane(app, &painter, &s, track, tl, lane);
     if s.edit.grid_lines {
         grid.draw(&painter, lane);
     }
-    if let Some(p) = &auto_view {
-        draw_automation(&painter, &s, track, p, tl, lane);
-    }
-    if track.kind == TrackKind::Master || track.kind == TrackKind::Aux || track.kind == TrackKind::Vca {
-        let p = auto_view.clone().unwrap_or(AutoParam::Volume);
-        draw_automation(&painter, &s, track, &p, tl, lane);
+    if !composite {
+        if let Some(p) = &auto_view {
+            draw_automation(&painter, &s, track, p, tl, lane);
+        }
+        if track.kind == TrackKind::Master || track.kind == TrackKind::Aux || track.kind == TrackKind::Vca {
+            let p = auto_view.unwrap_or(AutoParam::Volume);
+            draw_automation(&painter, &s, track, &p, tl, lane);
+        }
+        if let Some(super::Gesture::PencilPattern(pattern)) = &app.gesture
+            && pattern.track == track.id
+            && !pattern.points.is_empty()
+        {
+            draw_pencil_pattern(&painter, &s, track, pattern, tl, lane);
+        }
     }
     // Selection highlight on this track.
     let sel = s.edit.selection;
@@ -125,25 +161,74 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
     if let Some((_, ranges)) = strip.iter().find(|(t, _)| *t == id) {
         draw_strip_silence(&painter, &s, tl, lane, ranges);
     }
-    lane_interaction(app, ui, track, lane, tl);
+    if composite {
+        // The live monitor contains the active trim while the fader is being ridden.
+        let playback = monitored.unwrap_or(&s);
+        let live_track = playback.track(id).unwrap_or(track);
+        let value = draw_volume_composite(&painter, playback, live_track, tl, lane, app.position());
+        composite_interaction(app, ui, track, lane, tl, value);
+    } else {
+        lane_interaction(app, ui, track, lane, tl);
+    }
     if track.view == "playlists" {
         playlist_lanes(app, ui, track, row, main_h, tl);
     }
 }
 
-/// Alternate playlists as lanes under the main one; clicking a clip promotes it (comping).
+/// Project the editable time spans onto the collapsed folder lane, one band per member.
+fn draw_folder_overview(ui: &mut Ui, painter: &egui::Painter, s: &Session, folder: &Track, lane: Rect, tl: Rect, view: Range) {
+    let members: Vec<_> = ops::folder_overview_tracks(s, folder.id).filter(|track| !track.clips().is_empty()).collect();
+    if members.is_empty() {
+        return;
+    }
+    let response = ui.interact(lane, ui.scope_id().with(("folder_overview", folder.id.0)), Sense::hover());
+    let name = crate::localized_format!("Clip overview for {}", folder.name);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), &name));
+    let height = (lane.height() - 4.0).max(1.0) / members.len() as f32;
+    for (index, track) in members.into_iter().enumerate() {
+        let y = lane.min.y + 2.0 + index as f32 * height;
+        for clip in track.clips().iter().filter(|clip| clip.range().overlaps(&view)) {
+            let left = x_of(s, tl, clip.start).max(lane.min.x);
+            let right = x_of(s, tl, clip.end()).min(lane.max.x);
+            let rect = Rect::from_min_max(pos2(left, y), pos2(right.max(left + 1.0), y + (height - 1.0).max(1.0)));
+            painter.rect_filled(rect, 1.0, rgb(clip.color.unwrap_or(track.color)));
+        }
+    }
+}
+
+struct AlternateClipDrag {
+    track: TrackId,
+    playlist: usize,
+    clip: ClipId,
+    grab_offset: Samples,
+}
+
+/// Alternate playlist lanes promote on click and transfer clips on drag.
 fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, main_h: f32, tl: Rect) {
     let t = Tokens::current();
     let s = app.engine.session_arc();
     let mut y = row.min.y + main_h;
     for (i, pl) in track.playlists.iter().enumerate() {
-        if i == track.active_playlist {
+        if !app.playlist_visibility.lane_is_shown(track, i, s.edit.selection) {
             continue;
         }
-        let lane = Rect::from_min_max(pos2(tl.min.x, y), pos2(tl.max.x, y + LANE_H));
-        let head = Rect::from_min_max(pos2(row.min.x + 12.0, y), pos2(tl.min.x, y + LANE_H));
+        let height = playlist_lane::height(&s.edit, track.id, i);
+        let lane = Rect::from_min_max(pos2(tl.min.x, y), pos2(tl.max.x, y + height));
+        let head = Rect::from_min_max(pos2(row.min.x + 12.0, y), pos2(tl.min.x, y + height));
         ui.painter().rect_filled(lane, 0.0, t.playlist_lane);
-        ui.painter().text(pos2(head.min.x + 4.0, head.center().y), Align2::LEFT_CENTER, &pl.name, regular(10.5), t.text_dim);
+        let header = ui.interact(head, ui.scope_id().with(("pl_lane_header", track.id, i)), Sense::hover());
+        header.widget_info(|| {
+            let label = crate::localized_format!("Playlist lane {}", pl.name);
+            egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), label)
+        });
+        let name_rect = playlist_audition_control(app, ui, track, i, head).map_or(head, |button| head.with_max_x(button.min.x - 4.0));
+        ui.painter().with_clip_rect(name_rect.intersect(ui.clip_rect())).text(
+            pos2(head.min.x + 4.0, head.center().y),
+            Align2::LEFT_CENTER,
+            &pl.name,
+            regular(10.5),
+            t.text_dim,
+        );
         let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
         let sorted = track.clips().is_sorted_by_key(|c| c.start);
         let view = Range::new(sample_at(&s, tl, tl.min.x), sample_at(&s, tl, tl.max.x));
@@ -151,7 +236,29 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
         for c in pl.clips.iter().filter(|c| c.range().overlaps(&view)) {
             draw_clip(&ClipLane { app, painter: &painter, s: &s, track, sorted, tl, lane }, c, cut_of(c), false);
         }
-        let resp = ui.interact(lane, ui.scope_id().with(("pl_lane", track.id.0, i)), Sense::click());
+        let resp = ui.interact(lane, ui.scope_id().with(("pl_lane", track.id.0, i)), Sense::click_and_drag());
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+            && lane.contains(origin)
+        {
+            let at = sample_at(&s, tl, origin.x);
+            if let Some(clip) = pl.clip_at(at).filter(|clip| !ops::locked(clip)) {
+                resp.dnd_set_drag_payload(AlternateClipDrag { track: track.id, playlist: i, clip: clip.id, grab_offset: at - clip.start });
+            }
+        }
+        if resp.dnd_hover_payload::<AlternateClipDrag>().is_some() {
+            painter.rect_stroke(lane, 0.0, Stroke::new(2.0, t.accent), StrokeKind::Inside);
+        }
+        if let Some(drag) = resp.dnd_release_payload::<AlternateClipDrag>()
+            && let Some(pointer) = ui.ctx().pointer_interact_pos()
+        {
+            let at = sample_at(&s, tl, pointer.x).saturating_sub(drag.grab_offset).max(0);
+            let at = drag_snap_excluding(&s, at, ui.input(|input| input.modifiers.command), &[drag.clip]).max(0);
+            let _ = app.run(
+                "track.playlist_move_clip",
+                json!({"track": drag.track, "playlist": drag.playlist, "clip": drag.clip, "to_track": track.id, "to_playlist": i, "at": at}),
+            );
+        }
         if resp.clicked()
             && let Some(p) = resp.interact_pointer_pos()
         {
@@ -166,30 +273,117 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
                 let _ = app.run("track.playlist_promote", json!({"track": track.id.0, "playlist": i, "start": a, "end": b}));
             }
         }
-        resp.on_hover_text(crate::localization::text("Click a take (or the selection) to promote it to the main playlist"));
-        y += LANE_H;
+        resp.on_hover_text(crate::localization::text("Click a take to promote it. Drag a clip within or between alternate lanes to move it."));
+        resize_alternate_lane(app, ui, track, i, head, height);
+        y += height;
     }
 }
 
-pub(super) fn view_label(v: &str) -> String {
-    match AutoParam::parse(v) {
-        Some(p) => p.label(),
-        None => v.to_string(),
+fn resize_alternate_lane(app: &mut SoundApp, ui: &mut Ui, track: &Track, index: usize, header: Rect, height: f32) {
+    let x = header.center().x;
+    let handle = Rect::from_min_max(pos2(x - 18.0, header.max.y - 7.0), pos2(x + 18.0, header.max.y));
+    let response = ui
+        .interact(handle, ui.scope_id().with(("alternate_height", track.id, index)), Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    let label = crate::localized_format!("Lane height for {}", track.playlists[index].name);
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(height), &label));
+    let color = if response.hovered() || response.dragged() || response.has_focus() { Tokens::current().accent } else { Tokens::current().text_dim };
+    ui.painter().hline(handle.center().x - 9.0..=handle.center().x + 9.0, handle.center().y, Stroke::new(1.0, color));
+    let delta = if response.has_focus() {
+        ui.input_mut(|input| {
+            let down = input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+            let up = input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            4.0 * f32::from(i8::from(down) - i8::from(up))
+        })
+    } else {
+        0.0
+    } + response.drag_delta().y;
+    if delta != 0.0 {
+        let _ = app.run("track.playlist_lane_height", json!({"track": track.id, "index": index, "height": height + delta}));
+    }
+}
+
+fn playlist_audition_control(app: &mut SoundApp, ui: &mut Ui, track: &Track, playlist: usize, head: Rect) -> Option<Rect> {
+    if track.kind != TrackKind::Audio {
+        return None;
+    }
+    let active = app.engine.auditioning_playlist(track.id, playlist);
+    let name = &track.playlists[playlist].name;
+    let label =
+        if active { crate::localized_format!("Stop auditioning playlist {}", name) } else { crate::localized_format!("Audition playlist {}", name) };
+    let bounds = Rect::from_center_size(pos2(head.max.x - 16.0, head.center().y), vec2(22.0, 20.0));
+    if ui.put(bounds, egui::Button::new(if active { "■" } else { "▶" }).selected(active)).accessible_name(&label).on_hover_text(&label).clicked()
+    {
+        let _ = app.run("track.playlist_audition", json!({"track": track.id, "playlist": playlist}));
+    }
+    Some(bounds)
+}
+
+pub(super) fn view_label(track: &Track, view: &str, label: Option<&str>, compact: bool) -> String {
+    if view == VOLUME_COMPOSITE_VIEW {
+        return crate::localization::text("Volume Composite").to_owned();
+    }
+    let label = if track.kind == TrackKind::Video {
+        label.or(match view {
+            "waveform" => Some("Frames"),
+            "blocks" => Some("Blocks"),
+            _ => None,
+        })
+    } else {
+        label
+    };
+    let param = AutoParam::parse(view);
+    let label = label.or_else(|| param.as_ref().and_then(soundcraft_model::surround_automation::SurroundLane::from_param).map(|lane| lane.label()));
+    let label = label.map_or_else(|| param.as_ref().map_or_else(|| view.to_string(), AutoParam::label), str::to_string);
+    let label = crate::localization::text(&label);
+    if param.as_ref().and_then(|p| track.lane(p)).is_some_and(|lane| !lane.points.is_empty()) {
+        if compact { format!("• {label}") } else { crate::localized_format!("{} • Contains automation", label) }
+    } else {
+        label.to_owned()
     }
 }
 
 pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     let id = track.id.0;
     let mut opts: Vec<&str> = Vec::new();
-    if track.kind.is_midi() {
+    if track.kind == TrackKind::Video {
+        opts.extend(["waveform", "blocks"]);
+    } else if track.kind.is_midi() {
         opts.extend(["notes", "regions", "blocks"]);
     } else if track.kind.has_playlist() {
         opts.extend(["waveform", "blocks", "clip_gain", "playlists"]);
     }
-    opts.extend(["volume", "pan", "mute"]);
+    opts.extend(["volume", "pan"]);
+    if track.mixer.pan.len() > 1 {
+        opts.push("pan2");
+    }
+    opts.push("mute");
+    if track.kind.is_audio_path() && crate::mix_window::surround_panned(app, track) {
+        opts.extend(soundcraft_model::surround_automation::SurroundLane::ALL.map(|lane| lane.id()));
+    }
+    if track_has_volume_trim(track) {
+        opts.push(VOLUME_COMPOSITE_VIEW);
+    }
     for o in opts {
-        if ui.selectable_label(track.view == o, crate::localization::text(&view_label(o))).clicked() {
+        if ui.selectable_label(track.view == o, view_label(track, o, None, false)).clicked() {
             let _ = app.run("track.view", json!({"track": id, "view": o}));
+        }
+    }
+    if let Some(param) = soundcraft_model::shown_automation(track) {
+        use soundcraft_model::{
+            AutomationLaneAccess::{Read, Write},
+            automation_lane_enabled,
+        };
+        let edit = &app.engine.session().edit;
+        let mut read = automation_lane_enabled(edit, Read, track.id, &param);
+        let mut write = automation_lane_enabled(edit, Write, track.id, &param);
+        let param_id = super::automation::automation_id(&param);
+        ui.separator();
+        if ui.checkbox(&mut read, crate::localization::text("Read Lane Automation")).changed() {
+            let _ = app.run("automation.lane_state", json!({"track": track.id, "param": param_id, "read": read}));
+        }
+        if ui.checkbox(&mut write, crate::localization::text("Write Lane Automation")).changed() {
+            let _ = app.run("automation.lane_state", json!({"track": track.id, "param": param_id, "write": write}));
         }
     }
     for (slot, ins) in track.mixer.inserts.iter().enumerate() {
@@ -198,7 +392,7 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
         ui.menu_button(info.name, |ui| {
             for p in info.params {
                 let v = format!("plugin:{}:{}", (b'a' + slot as u8) as char, p.id);
-                if ui.button(p.name).clicked() {
+                if ui.selectable_label(track.view == v, view_label(track, &v, Some(p.name), false)).clicked() {
                     let _ = app.run("track.view", json!({"track": id, "view": v}));
                 }
             }
@@ -206,9 +400,44 @@ pub(super) fn view_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     }
 }
 
+pub(crate) fn batch_rename_track_item(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
+    let selected = app.engine.header_tracks();
+    if selected.len() > 1 && selected.contains(&id) && ui.button(crate::localization::text("Batch Rename…")).clicked() {
+        let _ = app.dialogs.open_for_command(&app.engine, "track.rename_batch");
+        ui.close();
+    }
+}
+
+pub(crate) fn playlist_selection_filter_item(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    if track.view != "playlists" || track.playlists.len() < 2 {
+        return;
+    }
+    let mut filtered = app.playlist_visibility.filters_selection(track.id);
+    let enabled = filtered || !app.engine.session().edit.selection.is_empty();
+    let label = crate::localization::text("Show Only Alternate Lanes with Clips in Selection");
+    if ui
+        .add_enabled(enabled, egui::Checkbox::new(&mut filtered, label))
+        .on_disabled_hover_text(crate::localization::text("Select a time range to filter alternate lanes"))
+        .changed()
+    {
+        app.playlist_visibility.set_selection_filter(track.id, filtered);
+    }
+}
+
+fn track_picture_lock(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
+    if track.kind != TrackKind::Video {
+        return;
+    }
+    let mut locked = soundcraft_engine::cmd::video_edit_locked(app.engine.session(), track.id);
+    if crate::widgets::checkbox(ui, &mut locked, crate::localization::text("Lock Picture Edits")).changed() {
+        let _ = app.run("video.track_edit_lock", json!({"track": track.id, "value": locked}));
+        ui.close();
+    }
+}
+
 pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     let tid = id.0;
-    let items: [(&str, &str); 10] = [
+    let items = [
         ("Rename...", "ui.rename_track"),
         ("Duplicate...", "track.duplicate"),
         ("Make Inactive", "track.make_inactive"),
@@ -218,20 +447,92 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         ("Commit...", "track.commit"),
         ("Freeze", "track.freeze"),
         ("Move to New Folder...", "track.move_to_new_folder"),
+        ("Move to New Basic Folder", "track.move_to_new_basic_folder"),
         ("Group...", "track.group"),
     ];
     let selection: Vec<u64> = {
-        let selected = &app.engine.session().edit.selected_tracks;
+        let selected = app.engine.header_tracks();
         if selected.contains(&id) { selected.iter().map(|track| track.0).collect() } else { vec![tid] }
     };
+    batch_rename_track_item(app, ui, id);
+    if let Some(track) = app.engine.session_arc().track(id) {
+        playlist_selection_filter_item(app, ui, track);
+        track_picture_lock(app, ui, track);
+    }
     for (label, cmd) in items {
         if ui.button(label).clicked() {
             if cmd == "ui.rename_track" {
                 let name = app.engine.session().track(id).map(|t| t.name.clone()).unwrap_or_default();
                 app.dialogs.open_rename_track(id, &name);
+            } else if cmd == "track.duplicate" {
+                app.dialogs.open_duplicate_tracks(selection.iter().copied().map(TrackId).collect());
+            } else if cmd == "track.delete"
+                && app.dialogs.open_delete_folder_tracks(app.engine.session(), selection.iter().copied().map(TrackId).collect())
+            {
+                ui.close();
             } else {
                 let _ = app.run(cmd, json!({"tracks": selection}));
             }
+        }
+    }
+    crate::menus::commit_automation_menu(app, ui, Some(&selection));
+    crate::menus::commit_routing_menu(app, ui, Some(&selection));
+    crate::menus::commit_precision_menu(app, ui, Some(&selection));
+    if ui.add_enabled(selection.len() > 1, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked() {
+        let _ = app.run("track.commit", json!({"tracks": selection, "placement": "grouped"}));
+        ui.close();
+    }
+    for (label, source_action) in [("Commit and Keep Source", "keep"), ("Commit and Deactivate Source", "inactive")] {
+        if ui.button(crate::localization::text(label)).clicked() {
+            let _ = app.run("track.commit", json!({"tracks": selection, "source_action": source_action}));
+            ui.close();
+        }
+    }
+    let selected = !app.engine.session().edit.selection.is_empty();
+    if ui.add_enabled(selected, egui::Button::new(crate::localization::text("Commit Selection"))).clicked() {
+        let _ = app.run("track.commit", json!({"tracks": selection, "selection": true}));
+        ui.close();
+    }
+    if ui.button(crate::localization::text("Commit as Separate Clips")).clicked() {
+        let _ = app.run("track.commit", json!({"tracks": selection, "preserve_clips": true}));
+        ui.close();
+    }
+    if ui.button(crate::localization::text("Commit and Merge Overlapping Tails")).clicked() {
+        let _ = app.run("track.commit", json!({"tracks": selection, "merge_tails": true}));
+        ui.close();
+    }
+    if app.engine.session().track(id).is_some_and(|track| track.mixer.vca.is_some())
+        && ui.button(crate::localization::text("Remove from VCA and Keep Automation")).clicked()
+    {
+        let _ = app.run("track.vca", json!({"tracks": selection, "vca": null, "preserve_automation": true}));
+        ui.close();
+    }
+    if let Some(folder) = app.engine.session().track(id).filter(|track| track.is_folder()) {
+        let open = !folder.folder_open;
+        let labels = if open {
+            ["Open Sibling Folders", "Open Folder and Nested Folders"]
+        } else {
+            ["Close Sibling Folders", "Close Folder and Nested Folders"]
+        };
+        for (label, scope) in labels.into_iter().zip(["siblings", "recursive"]) {
+            if ui.button(crate::localization::text(label)).clicked() {
+                let _ = app.run("track.folder_toggle", json!({"track": id, "open": open, "scope": scope}));
+                ui.close();
+            }
+        }
+    }
+    if app.engine.session().track(id).is_some_and(|track| track.kind.is_midi()) {
+        let mut expression = soundcraft_mix::midi_expression_enabled(app.engine.session(), id);
+        if ui
+            .checkbox(&mut expression, crate::localization::text("MIDI Polyphonic Expression"))
+            .on_hover_text(crate::localization::text("Playback uses a compatible instrument and preserves expression on each MIDI channel."))
+            .changed()
+        {
+            let _ = app.run("track.midi_expression", json!({"tracks": selection, "enabled": expression}));
+        }
+        let mut chase = soundcraft_mix::midi_note_chase_enabled(app.engine.session(), id);
+        if ui.checkbox(&mut chase, crate::localization::text("Chase Held MIDI Notes")).changed() {
+            let _ = app.run("track.midi_note_chase", json!({"tracks": selection, "enabled": chase}));
         }
     }
     let folders: Vec<(u64, String)> = app
@@ -251,10 +552,24 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
         });
     }
-    if app.engine.session().track(id).is_some_and(|track| track.folder.is_some())
-        && ui.button(crate::localization::text("Remove from Folder")).clicked()
-    {
-        let _ = app.run("track.remove_from_folder", json!({"tracks": selection}));
+    if app.engine.session().track(id).is_some_and(|track| track.folder.is_some()) {
+        if ui.button(crate::localization::text("Select Sibling Tracks")).clicked() {
+            let _ = app.run("track.select_siblings", json!({"track": id}));
+            ui.close();
+        }
+        if ui.button(crate::localization::text("Remove from Folder")).clicked() {
+            let _ = app.run("track.remove_from_folder", json!({"tracks": selection}));
+        }
+    }
+    if app.engine.session().track(id).is_some_and(|track| track.kind.is_midi()) {
+        let mut unpitched = app.engine.session().edit.track_unpitched(id);
+        if ui
+            .checkbox(&mut unpitched, crate::localization::text("Unpitched"))
+            .on_hover_text(crate::localization::text("Exclude this track from key-change pitch edits"))
+            .changed()
+        {
+            let _ = app.run("track.unpitched", json!({"track": tid, "unpitched": unpitched}));
+        }
     }
     // Only the track clicked: the command has one target, and the selection stays as it is.
     if ui.button(crate::localization::text("Scroll Into View")).clicked() {

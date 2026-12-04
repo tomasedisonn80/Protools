@@ -8,3 +8,20 @@ pub enum MainWindow {
 /// Drag-and-drop payload: an audio file (source id) dragged from the Clip List.
 #[derive(Debug, Clone, Copy)]
 pub struct DragSource(pub u64);
+
+/// A registered movie dragged from the Clip List.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DragPicture(pub soundcraft_model::SourceId);
+
+/// Drag-and-drop payload for a Clip List entry without a timeline track.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct DragCapture {
+    pub id: soundcraft_model::ClipId,
+    pub midi: bool,
+}
+
+impl DragCapture {
+    pub fn accepts(self, kind: soundcraft_model::TrackKind) -> bool {
+        if self.midi { kind.is_midi() } else { kind == soundcraft_model::TrackKind::Audio }
+    }
+}

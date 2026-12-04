@@ -19,7 +19,7 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 |---|---|---|---|---|
 | Pro Tools session `.ptx` (and `.ptf` from 7–9) | native | ❌ | ❌ | Proprietary, undocumented. Owner decision needed on black-box format study (G-03) |
 | Session templates `.ptxt` | read/write | ❌ | ❌ | We have no templates at all (G-16) |
-| AAF (Advanced Authoring Format) | import/export | 🟡 | ❌ | #40. Strict subset: CompositionMob SourceClip/Filler edits with external mono/stereo PCM WAV; editable clips, handles, relink and timecode mapping. Gain, fades, transitions, embedded essence, split channels, mixed rates and export are unsupported (G-03) |
+| AAF (Advanced Authoring Format) | import/export | 🟡 | ❌ | #40. Strict subset: CompositionMob SourceClip/Filler edits with external mono/stereo PCM WAV; editable clips, handles, relink and timecode mapping. Standard linear audio dissolves import as editable overlapping clips. Custom transition curves, non-audio transitions and nested sequences are outside the supported transition subset. |
 | OMF | import/export | ❌ | ❌ | Legacy, still delivered by some editors |
 | Media Composer–compatible session | export | ❌ | ❌ | AAF variant |
 | ADM BWF (Dolby Atmos master) | import/export | ❌ | ❌ | G-12 |
@@ -29,7 +29,55 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 | Clip groups `.rgrp` / ours `.scgrp` | read/write | 🟡 | 🟡 | Our own `.scgrp` format; Pro Tools' clip-group files not read |
 | Track presets, fade presets, I/O settings, workspace, sync settings | read/write | ❌ | ❌ | Their equivalents don't exist yet (G-16) |
 
+A portable **Clip Group** can include picture clips and audio. Copy mode writes the
+complete movie beside the group as a companion file. Reference mode stores paths
+within the group folder. Import preserves the clip in-points, timing, and shared
+group membership, including for reusable Clip List items.
+
+AAF composition event slots can supply point and range markers independently of audio tracks. In the AAF import dialog, select **Import Timeline Markers** to bring marker names, comments, and positions into the destination ruler using the chosen timecode mapping. The supported marker slots use a zero event origin.
+
+**AAF Effect Media** can select the original input or the rendered source before analysis
+for an audio operation with a separate rendering. Each choice retains the operation's
+edit position and duration. The original source choice requires one input SourceClip.
+**Use supported clip effects** keeps the existing editable clip-gain workflow.
+
+Select **Import Volume Automation** after analyzing a track with a supported AAF
+linear amplitude envelope. The imported volume lane keeps the authored positions
+and adds editable dB points where needed to follow the original gain curve.
+The option starts off.
+
+The AAF export dialog can align edits to picture frames. It rounds each exported boundary to the nearest frame at the session timecode rate, choosing the later frame at a tie. Adjacent edits share a boundary and retain their source in-points. Frame alignment requires enough audio after each in-point and leaves the source session's sample positions intact.
+
+Native `.scgrp` files can be imported into the Clip List as reusable groups. Open the group's context menu to place it at the Edit cursor on new tracks or starting with a selected track. The saved group retains its relative timing, trims and fades, and every placement creates its own group of timeline clips.
+
+The desktop Open Session dialog can open a safe-named copy in a new recovery folder. Recoverable audio files are copied into that project with portable names, and disambiguated names are listed alongside the original file paths. Recovery requires all referenced media to be readable.
+
+**Save Session Copy In** can omit regenerable Elastic audio when keeping the
+original audio format and sample rate. The copy keeps the original sources and saved Warp maps.
+It rebuilds omitted audio when opened. Renders whose saved maps cannot reproduce
+the same samples stay in the copy.
+
+**Save Session Copy In** offers a destination sample rate independently of the
+audio container and precision. The copy resamples managed audio and maps clip
+boundaries, source offsets, automation and markers to the new sample grid while
+keeping musical tempo and MIDI tick positions. The session that stays open keeps
+its rate and media.
+
 ## Audio
+
+**Bounce Mix** can write standalone AAC-LC as M4A. Choose the encoder default,
+a constant bitrate in kbit/s, or a quality setting for variable bitrate.
+Bounce presets preserve the chosen rate control.
+
+Choose **Pack stems into one Broadcast Wave** with at least two named Bounce Mix
+sources to place each source's native channels in consecutive groups in the listed
+order. The WAV speaker mask is zero because the combined channels describe
+multiple stems. The BWF `bext` description starts with `SoundCraft stems v1 `,
+followed by an ASCII JSON array listing each `name`, one-based `first` channel and
+`channels` count. The `bext` timestamp identifies the delivery start. Pack supports
+up to 32 channels and names whose map fits in the 256-byte description.
+
+**Export Clips as Files** can write 16-bit or 24-bit integer WAV, AIFF and FLAC, or 32-bit float WAV and AIFF. The default is 24-bit WAV with dither off. Enable **Dither (TPDF)** for integer outputs when reducing precision.
 
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
@@ -39,18 +87,42 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 | AIFF / AIFF-C | native | ✅ | ✅ (`fl32`) | Native; `fl32` retains finite headroom (#791) |
 | FLAC | import | ✅ (symphonia) | ✅ | craft-audio's encoder |
 | MP3 | import, bounce | ✅ (symphonia) | ❌ | G-21 |
-| AAC / M4A / MP4 audio | import, bounce | ✅ | ❌ | craft-audio's AAC-LC decoder; HE-AAC decodes its AAC-LC core only. MP4 and Matroska tracks import at their presentation length (edit list applied). G-21 |
+| AAC / M4A / MP4 audio | import, bounce | ✅ | ✅ | Standalone AAC-LC bounce writes M4A. craft-audio's AAC-LC decoder; HE-AAC decodes its AAC-LC core only. MP4 and Matroska tracks import at their presentation length (edit list applied). G-21 |
 | ALAC | import | ✅ | ❌ | |
 | Ogg Vorbis | — | ✅ (symphonia) | ❌ | Beyond Pro Tools |
 | Opus (Ogg, WebM, MP4), AC-3 / E-AC-3, MP1 / MP2 | — | ✅ | ❌ | craft-audio's decoders; E-AC-3 7.1 imports as its 5.1 downmix |
 | CAF | — | ✅ (symphonia) | ❌ | |
-| Sound Designer / SD II | import (legacy) | ❌ | — | Rare today |
+| Sound Designer II (SD II) | import (legacy) | ✅ | — | File > Import > Audio reads signed, big-endian PCM from a `.sd2` or `.sdii` data fork with an adjacent RFC 1740 AppleDouble file named `._<filename>`. The resource fork supplies the sample size, sample rate and channel count. |
 | ReCycle / REX | import | ❌ | — | Loops |
-| MXF audio (OP-Atom, OP1a) | import | ❌ | ❌ | Avid media; FilmCraft has an MXF reader to learn from |
+| MXF audio (OP-Atom, OP1a) | import | ✅ | — | File > Import > Audio reads a single 16-, 24-, or 32-bit PCM sound track into managed session audio. The generated test fixture uses 48 kHz mono OP-Atom with a nonzero first sample. |
 | iXML / polyphonic field-recorder metadata | read | ❌ | ❌ | G-17 |
 | Peak overviews | `.wfm` cache | ✅ (own, in memory) | — | `craft_audio::peaks`; not cached on disk |
 
+**Convert Imported WAV Files to Broadcast Wave** in Processing preferences writes managed copies of ordinary PCM WAV imports with a version 1 `bext` chunk at save. The copy uses the session's normal managed WAV precision and sample rate. For an input without a broadcast time reference, the converted file records zero.
+
+Desktop Import Audio can convert managed media to the session bit depth. At the same
+sample rate, widening integer PCM preserves its sample values. Reducing precision
+to integer PCM applies TPDF dither once before placement. The saved managed audio
+uses that selected depth and keeps the supported Broadcast Wave metadata fields.
+The preserve-original choice continues to copy intact compatible files byte for byte.
+
+**Interpret at session sample rate** keeps every decoded frame and plays it at
+the session rate. This changes playback speed and pitch. A 48,048-frame production
+take interpreted at 48 kHz lasts 1.001 seconds. Broadcast Wave time references
+retain their absolute time when written at the session rate.
+
 ## MIDI and notation
+
+**Setup › MIDI › MIDI Studio** saves named MIDI input profiles with their port
+names and channel assignments. Choose a profile in a MIDI or Instrument track's
+input menu. Editing a profile updates the tracks that still use its binding.
+
+**Setup › MIDI › Export MIDI Studio** writes a versioned JSON configuration with
+each profile's alias, exact port name and channel (1–16, or null for all).
+**Import MIDI Studio** restores the profiles in another session and updates
+existing profiles with matching names. Profiles with other names remain
+available. Files with duplicate names or unsupported versions are rejected
+before changing the destination session.
 
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
@@ -66,6 +138,12 @@ session. SysEx is retained for interchange, **not yet forwarded to instruments o
 the import command reports that limitation when such packets are present. This does not
 complete MIDI or XG playback parity.
 
+**Edit > MIDI Clipboard** exchanges an edit selection or selected MIDI clips with the
+desktop system clipboard as an RFC 2397 `data:audio/midi;base64,` URL containing a
+Standard MIDI File. Select one MIDI or instrument track and an insertion point before
+pasting. The destination tempo controls playback and the original notes retain their
+durations, velocities and MIDI channels.
+
 ## Video
 
 | Format | Pro Tools | Read | Write | Tests / notes |
@@ -75,6 +153,7 @@ complete MIDI or XG playback parity.
 | Motion JPEG | import | ✅ | ❌ | |
 | HEVC, AV1 | import | ❌ | ❌ | G-17 |
 | DNxHD / DNxHR, MXF video | import | ❌ | ❌ | G-17 |
+| PCM MXF audio delivery | export | — | ✅ | File > Export > PCM MXF Audio renders the selected timeline range as clip-wrapped 48 kHz, 24-bit mono or stereo OP-Atom. The MXF timecode starts at the selection’s session timecode. |
 | Bounce with video | export | — | ❌ | G-17 |
 
 ## Plugin and preset files

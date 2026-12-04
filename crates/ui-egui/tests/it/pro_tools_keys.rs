@@ -93,6 +93,27 @@ fn commands_focus_nudges_matches_the_selections_plays_and_redoes() {
 }
 
 #[test]
+fn commands_focus_moves_the_edit_range_past_a_hidden_track() {
+    let (ctx, mut app) = rig(OperatingSystem::Nix);
+    app.run("track.hide", json!({"track": "Snare", "hidden": true})).unwrap();
+    app.run("options.keyboard_focus", json!({"focus": "commands"})).unwrap();
+    app.run("edit.select", json!({"tracks": ["Kick"], "start": 48_000, "end": 96_000})).unwrap();
+    let before = app.engine.session_arc();
+    let undo = app.engine.undo_history();
+
+    for (key, expected) in [(Key::Semicolon, "Hats"), (Key::P, "Kick")] {
+        press(&ctx, &mut app, key, Modifiers::NONE);
+        let after = app.engine.session();
+        assert_eq!(after.edit.selected_tracks, [after.track_by_name(expected).unwrap().id]);
+        assert_eq!(after.edit.selection, before.edit.selection);
+        for track in &after.tracks {
+            assert_eq!(track.playlists, before.track(track.id).unwrap().playlists);
+        }
+        assert_eq!(app.engine.undo_history(), undo);
+    }
+}
+
+#[test]
 fn commands_focus_shift_p_and_semicolon_extend_the_selection_onto_shown_tracks() {
     for (os, _) in OSES {
         let (ctx, mut app) = rig(os);
@@ -217,22 +238,24 @@ fn the_piano_roll_leaves_modified_arrows_to_the_shortcuts() {
     }
     let body = ctx.data(|d| d.get_temp::<Rect>(egui::Id::unique("soundcraft-midi-body"))).unwrap();
     frame(&mut app, vec![Event::PointerMoved(body.center())]);
-    app.midi.selected = vec![0];
-    let pitch = |app: &SoundApp| {
+    let clip = soundcraft_ui_egui::midi_editor::target_clip(&app).unwrap();
+    app.midi.selected = vec![soundcraft_ui_egui::midi_editor::NoteRef { clip, index: 0 }];
+    let notes = |app: &SoundApp| {
         let clip = soundcraft_ui_egui::midi_editor::target_clip(app).unwrap();
         match &app.engine.session().find_clip(clip).unwrap().1.content {
-            ClipContent::Midi { sequence } => sequence.notes[0].pitch,
+            ClipContent::Midi { sequence } => sequence.notes.clone(),
             _ => panic!("not a MIDI clip"),
         }
     };
-    let before = pitch(&app);
+    let before = notes(&app);
     for modifiers in [ALT_SHIFT, Modifiers::ALT, MAC_CMD, Modifiers::CTRL] {
         frame(&mut app, keys(Key::ArrowUp, modifiers));
     }
     frame(&mut app, keys(Key::ArrowRight, Modifiers::SHIFT));
-    assert_eq!(pitch(&app), before);
+    frame(&mut app, keys(Key::ArrowDown, ALT_SHIFT));
+    assert_eq!(notes(&app), before);
     frame(&mut app, keys(Key::ArrowUp, Modifiers::NONE));
-    assert_eq!(pitch(&app), before + 1);
+    assert_eq!(notes(&app)[0].pitch, before[0].pitch + 1);
 }
 
 /// Shift+Up moves the selection to the same note an octave above, past intervening notes in the chord.
@@ -266,12 +289,14 @@ fn the_piano_roll_selection_follows_notes_the_arrows_move_past_others() {
     };
     // The first chord's lowest note, an octave up, sorts after the other chord notes.
     let first = notes(&app)[0];
-    app.midi.selected = vec![0];
+    let clip = soundcraft_ui_egui::midi_editor::target_clip(&app).unwrap();
+    app.midi.selected = vec![soundcraft_ui_egui::midi_editor::NoteRef { clip, index: 0 }];
     for octaves in 1..=2u8 {
         frame(&mut app, keys(Key::ArrowUp, Modifiers::SHIFT));
-        let &[i] = app.midi.selected.as_slice() else { panic!("selection {:?}", app.midi.selected) };
-        assert_ne!(i, 0);
-        assert_eq!((notes(&app)[i].start, notes(&app)[i].pitch), (first.start, first.pitch + 12 * octaves));
+        let &[note] = app.midi.selected.as_slice() else { panic!("selection {:?}", app.midi.selected) };
+        assert_eq!(note.clip, clip);
+        assert_ne!(note.index, 0);
+        assert_eq!((notes(&app)[note.index].start, notes(&app)[note.index].pitch), (first.start, first.pitch + 12 * octaves));
     }
 }
 

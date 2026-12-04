@@ -8,6 +8,7 @@ rust-version = "1.95"
 repository.workspace = true
 
 [dependencies]
+chrono.workspace = true
 craft-mime.workspace = true
 craft-ui.workspace = true
 craft-behavior.workspace = true
@@ -44,7 +45,12 @@ zbus = "5"
 craft-update = { workspace = true }
 
 [dev-dependencies]
+craft-media.workspace = true
+soundcraft-playback = { workspace = true, features = ["test-support"] }
 egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1.1", features = ["event", "pty"] }
 
 [lints]
 workspace = true

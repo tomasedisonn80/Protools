@@ -3,9 +3,16 @@
 
 use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
-use egui::{Align2, Color32, Sense, Stroke, pos2, vec2};
+use egui::{Sense, vec2};
 use serde_json::{Value, json};
-use soundcraft_model::{Speaker, TrackKind};
+use soundcraft_model::{
+    AutoParam, Route, Session, TrackKind,
+    object_presentation::{ObjectPresentation, is_object},
+    surround_height::HeightMode,
+};
+
+mod renderer_monitor;
+mod renderer_scene;
 
 /// How often an auto-updating configuration is refreshed (seconds).
 const AUTO_UPDATE_SECS: f64 = 2.0;
@@ -13,6 +20,9 @@ const AUTO_UPDATE_SECS: f64 = 2.0;
 #[derive(Debug, Clone)]
 pub struct ExtraState {
     pub show_renderer: bool,
+    renderer_view: renderer_scene::View,
+    mute_renderer_beds: bool,
+    mute_renderer_objects: bool,
     pub show_ui_customization: bool,
     pub auto_update_config: bool,
     pub ui_scale: f32,
@@ -25,6 +35,9 @@ impl Default for ExtraState {
     fn default() -> Self {
         Self {
             show_renderer: false,
+            renderer_view: renderer_scene::View::default(),
+            mute_renderer_beds: false,
+            mute_renderer_objects: false,
             show_ui_customization: false,
             auto_update_config: false,
             ui_scale: 1.0,
@@ -39,6 +52,28 @@ impl ExtraState {
     /// The interface scale applied to the context last; 1 until one is applied.
     pub(crate) fn applied_scale(&self) -> f32 {
         self.applied.map_or(1.0, |(scale, _)| scale)
+    }
+
+    pub(crate) fn apply_renderer_monitor(&self, session: &mut std::sync::Arc<Session>) {
+        if !self.mute_renderer_beds && !self.mute_renderer_objects {
+            return;
+        }
+        let session = std::sync::Arc::make_mut(session);
+        for track in &mut session.tracks {
+            let object = is_object(&session.edit, track.id);
+            let muted = if object {
+                self.mute_renderer_objects
+            } else {
+                // Bus-only returns forward input that has already been filtered at its source.
+                self.mute_renderer_beds
+                    && (matches!(track.kind, TrackKind::Audio | TrackKind::Instrument)
+                        || track.kind == TrackKind::Aux && matches!(track.mixer.input, Route::Hardware(_)))
+            };
+            if muted && track.kind != TrackKind::Master {
+                track.mixer.mute = true;
+                track.automation.retain(|lane| lane.param != AutoParam::Mute);
+            }
+        }
     }
 }
 
@@ -83,7 +118,10 @@ fn apply_customization(app: &mut SoundApp, ctx: &egui::Context) {
 }
 
 fn auto_update(app: &mut SoundApp, ctx: &egui::Context) {
-    if !app.extra.auto_update_config || app.ui.configurations.is_empty() {
+    if !app.extra.auto_update_config
+        || app.layout_history.active(app.ui.configurations.len()).is_none()
+        || ctx.input(|input| input.pointer.any_down())
+    {
         return;
     }
     let now = ctx.input(|i| i.time);
@@ -93,23 +131,118 @@ fn auto_update(app: &mut SoundApp, ctx: &egui::Context) {
     }
 }
 
+fn renderer_monitor_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let text = crate::localization::text;
+    let changed = ui
+        .horizontal_wrapped(|ui| {
+            let beds = ui.checkbox(&mut app.extra.mute_renderer_beds, text("Mute Beds")).changed();
+            let objects = ui.checkbox(&mut app.extra.mute_renderer_objects, text("Mute Objects")).changed();
+            beds || objects
+        })
+        .inner;
+    if changed {
+        app.refresh_playback_monitor();
+    }
+}
+
+fn renderer_input_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let text = crate::localization::text;
+    if ui.button(text("Create Renderer Inputs")).clicked() {
+        let _ = app.run("setup.create_renderer_inputs", json!({}));
+    }
+    let selected = app.engine.header_tracks();
+    let [track_id] = selected.as_slice() else { return };
+    let session = app.engine.session();
+    let Some(track) =
+        session.track(*track_id).filter(|track| track.kind.is_audio_path() && track.kind != TrackKind::Master && (1..=2).contains(&track.channels()))
+    else {
+        return;
+    };
+    let inputs: Vec<_> = soundcraft_model::renderer_inputs::inputs(session)
+        .filter(|(address, bus)| *address > 0 && bus.format.channels() == track.channels())
+        .collect();
+    if inputs.is_empty() {
+        return;
+    }
+    let selected = inputs.iter().find_map(|(address, bus)| (track.mixer.output == Route::Bus(bus.id)).then_some(*address));
+    let display =
+        inputs.iter().find_map(|(address, bus)| (selected == Some(*address)).then_some(bus.name.as_str())).unwrap_or_else(|| text("Main Mix"));
+    let mut next = selected;
+    egui::ComboBox::from_label(text("Renderer Object Output")).selected_text(display).show_ui(ui, |ui| {
+        ui.selectable_value(&mut next, None, text("Main Mix"));
+        for (address, bus) in &inputs {
+            ui.selectable_value(&mut next, Some(*address), format!("{address} · {}", bus.name));
+        }
+    });
+    let owner = selected.and_then(|address| soundcraft_model::renderer_inputs::object_controller(session, address));
+    let key = ui.scope_id().with(("share_renderer_object", track.id));
+    let mut shared = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or_default();
+    if ui.checkbox(&mut shared, text("Share Object Audio")).changed() {
+        ui.data_mut(|data| data.insert_temp(key, shared));
+    }
+    let promote = selected.is_some() && owner != Some(*track_id) && ui.button(text("Make Metadata Controller")).clicked();
+    if owner == Some(*track_id) {
+        ui.label(text("Object Metadata Controller"));
+    }
+    if next != selected {
+        let _ = app.run("mix.assign_renderer_object", json!({"track":track_id,"address":next,"shared":shared}));
+    } else if promote {
+        let _ = app.run("mix.renderer_object_controller", json!({"track":track_id}));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn renderer_link_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let actions = app.renderer_link.show(ui, app.engine.session(), app.engine.transport.playing);
+    if let Some(inputs) = actions.import
+        && let Ok(report) = app.run("setup.import_renderer_inputs", json!({"inputs":inputs}))
+    {
+        app.renderer_link.record_import(&report);
+    }
+    for positions in actions.positions.chunks(256) {
+        let _ = app.engine.execute_merged("automation.record_renderer_motion", &json!({"positions":positions}), "renderer-motion");
+    }
+}
+
 fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.extra.show_renderer;
     if !open {
+        #[cfg(not(target_arch = "wasm32"))]
+        app.renderer_link.disarm_motion();
         return;
     }
     let t = Tokens::current();
-    let fmt = app.engine.session().main_format();
-    let peaks: Vec<f32> = if app.player.is_some() { app.meter_snapshot.main.peaks.clone() } else { Vec::new() };
-    let objects: Vec<(String, f32, f32, f32)> = app
+    let session = app.engine.session();
+    let monitor = soundcraft_model::renderer_monitor::bus(session);
+    let fmt = monitor.map_or_else(|| session.main_format(), |bus| bus.format);
+    let peaks = if app.player.is_some() {
+        monitor.and_then(|bus| app.meter_snapshot.busses.get(&bus.id)).unwrap_or(&app.meter_snapshot.main).peaks.clone()
+    } else {
+        Vec::new()
+    };
+    let objects: Vec<renderer_scene::Object> = app
         .engine
         .session()
         .tracks
         .iter()
-        .filter(|tr| tr.kind != TrackKind::Master && app.engine.session().edit.flag(&format!("object.{}", tr.id.0)))
+        .filter(|track| {
+            let session = app.engine.session();
+            if track.kind == TrackKind::Master || !is_object(&session.edit, track.id) {
+                return false;
+            }
+            if let Route::Bus(bus) = track.mixer.output
+                && let Some(address) = soundcraft_model::renderer_inputs::object_address(session, bus)
+            {
+                soundcraft_model::renderer_inputs::object_controller(session, address) == Some(track.id)
+            } else {
+                true
+            }
+        })
         .map(|tr| {
-            let sp = tr.mixer.surround.unwrap_or_default();
-            (tr.name.clone(), sp.x, sp.y, sp.z)
+            let sp = soundcraft_model::surround_automation::SurroundLane::read_position(tr, &app.engine.session().edit, app.position());
+            let mode = HeightMode::read(&app.engine.session().edit, tr.id);
+            let extent = ObjectPresentation::read(&app.engine.session().edit, tr.id).extent;
+            renderer_scene::Object { name: tr.name.clone(), position: [sp.x, sp.y, mode.elevation(sp)], extent }
         })
         .collect();
     egui::Window::new(egui::RichText::new(crate::localization::text("Renderer")).font(bold(13.0)))
@@ -118,31 +251,17 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .default_size(vec2(380.0, 440.0))
         .resizable(true)
         .show(ctx, |ui| {
-            ui.label(egui::RichText::new(crate::localized_format!("Main output: {}", fmt.label())).font(regular(11.0)).color(t.text));
-            let side = ui.available_width().min(360.0);
-            let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-            let p = ui.painter_at(r);
-            p.rect_filled(r, 6.0, Color32::from_rgb(16, 19, 23));
-            let c = r.center();
-            let rad = side * 0.40;
-            p.circle_stroke(c, rad, Stroke::new(1.0, Color32::from_rgb(60, 68, 78)));
-            p.circle_stroke(c, rad * 0.55, Stroke::new(1.0, Color32::from_rgb(44, 50, 58)));
-            p.text(pos2(c.x, r.min.y + 8.0), Align2::CENTER_TOP, crate::localization::text("front"), regular(9.0), t.text_dim);
-            for (i, sp) in fmt.speakers().iter().enumerate() {
-                let level = peaks.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                let ring = if sp.is_height() { rad * 0.55 } else { rad };
-                let a = sp.azimuth().to_radians();
-                let pos = if *sp == Speaker::Lfe { pos2(c.x, c.y + rad * 0.2) } else { pos2(c.x + ring * a.sin(), c.y - ring * a.cos()) };
-                let glow = Color32::from_rgb(40 + (level * 60.0) as u8, 90 + (level * 140.0) as u8, 70 + (level * 40.0) as u8);
-                p.circle_filled(pos, 9.0 + level * 6.0, glow);
-                p.circle_stroke(pos, 9.0, Stroke::new(1.0, Color32::from_rgb(150, 160, 170)));
-                p.text(pos, Align2::CENTER_CENTER, format!("{sp:?}"), bold(8.0), Color32::WHITE);
-            }
-            for (name, x, y, z) in &objects {
-                let pos = pos2(c.x + x.clamp(-1.0, 1.0) * rad, c.y - y.clamp(-1.0, 1.0) * rad);
-                p.circle_filled(pos, 5.0 + z.clamp(0.0, 1.0) * 3.0, Color32::from_rgb(240, 180, 60));
-                p.text(pos2(pos.x + 8.0, pos.y), Align2::LEFT_CENTER, name, regular(9.0), Color32::from_rgb(240, 200, 120));
-            }
+            ui.label(egui::RichText::new(crate::localized_format!("Monitor output: {}", fmt.label())).font(regular(11.0)).color(t.text));
+            app.extra.renderer_view.controls(ui);
+            renderer_monitor_controls(app, ui);
+            renderer_monitor::source_controls(app, ui);
+            renderer_monitor::controls(app, ui);
+            renderer_input_controls(app, ui);
+            #[cfg(not(target_arch = "wasm32"))]
+            renderer_link_controls(app, ui);
+            let side = ui.available_width().clamp(60.0, 360.0);
+            let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+            app.extra.renderer_view.paint(&ui.painter_at(rect), rect, fmt, &peaks, &objects);
             ui.add_space(4.0);
             if objects.is_empty() {
                 ui.label(
@@ -230,4 +349,60 @@ fn ui_customization(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
     app.extra.show_ui_customization = open;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_engine::Engine;
+    use soundcraft_model::{Clip, FileFormat, Speaker};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn renderer_mutes_bed_and_object_pcm_independently_without_changing_the_document() {
+        let mut engine = Engine::default();
+        engine.execute("setup.main_format", &json!({"format":"5.1"})).unwrap();
+        for (name, x, level, object) in [("Bed stem", -1.0, 0.125, false), ("Dialogue object", 1.0, 0.25, true)] {
+            engine.execute("track.new", &json!({"name":name,"format":"mono"})).unwrap();
+            let track = engine.session().track_by_name(name).unwrap().id;
+            engine.execute("mix.surround_pan", &json!({"track":track,"x":x,"y":1.0})).unwrap();
+            let session = engine.session_mut();
+            session.edit.set_flag(&format!("object.{track}"), object);
+            let data = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 1024]] };
+            let source = soundcraft_engine::io::add_source(session, name, data, None, FileFormat::Wav);
+            let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 1024);
+            session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        }
+        let authored = engine.session_arc();
+        let app = SoundApp::new(engine, None, Services::default());
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+        harness.state_mut().run("window.renderer", json!({"value":true})).unwrap();
+        harness.run_steps(4);
+        let pcm = |app: &SoundApp| {
+            let session = app.playback_session();
+            let output = soundcraft_mix::render_range(&session, Range::new(0, 1024), 128);
+            let speakers = session.main_format().speakers();
+            let read = |speaker| output[speakers.iter().position(|item| *item == speaker).unwrap()][256];
+            [read(Speaker::L), read(Speaker::R)]
+        };
+        assert_eq!(pcm(harness.state()), [0.125, 0.25]);
+        harness.get_by_label("Mute Beds").click();
+        harness.run_steps(2);
+        assert_eq!(pcm(harness.state()), [0.0, 0.25]);
+        harness.get_by_label("Mute Objects").click();
+        harness.run_steps(2);
+        assert_eq!(pcm(harness.state()), [0.0, 0.0]);
+        harness.get_by_label("Mute Beds").click();
+        harness.run_steps(2);
+        assert_eq!(pcm(harness.state()), [0.125, 0.0]);
+        assert_eq!(harness.state().engine.session(), authored.as_ref());
+    }
 }

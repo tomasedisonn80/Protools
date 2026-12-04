@@ -8,9 +8,16 @@ use crate::{MainWindow, SoundApp};
 use serde_json::{Value, json};
 use soundcraft_engine::catalog;
 
+mod floating;
+
 /// UI-layer commands: (id, label, catalog path or "", shortcut).
 pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("app.checkForUpdates", "Check for Updates…", "", None),
+    ("ui.preset_cycle_start", "Audition Presets", "", None),
+    ("ui.preset_cycle_use", "Use Auditioned Preset", "", None),
+    ("ui.preset_cycle_cancel", "Cancel Preset Audition", "", None),
+    ("ui.offline_preset_save", "Save Offline Processor Preset", "", None),
+    ("ui.offline_preset_load", "Load Offline Processor Preset", "", None),
     ("ui.dock", "Arrange Panel", "", None),
     ("ui.dock.reset", "Reset Panel Layout", "Window > Reset Panel Layout", None),
     ("window.mix", "Mix", "Window > Mix", Some("Cmd+=")),
@@ -25,8 +32,13 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.track_list", "Track List", "View > Other Displays > Track List", None),
     ("window.clip_list_view", "Clip List", "View > Other Displays > Clip List", None),
     ("window.narrow_mix", "Narrow Mix", "View > Narrow Mix", Some("Cmd+Alt+M")),
+    ("view.zoom_once", "Zoom Once", "View > Zoom Once", Some("Shift+F5")),
     ("window.session_info", "Session Info", "", None),
     ("window.audio_health", "Session Audio Health", "", None),
+    ("window.loudness", "Loudness Meter", "", None),
+    ("meter.loudness", "Read Loudness", "", None),
+    ("meter.loudness_history", "Read Loudness History", "", None),
+    ("meter.loudness_reset", "Reset Loudness", "", None),
     ("window.about", "About SoundCraft", "", None),
     ("window.close", "Close Window", "Window > Close Window", Some("Cmd+W")),
     ("window.hide_floating", "Hide All Floating Windows", "Window > Hide All Floating Windows", Some("Cmd+Ctrl+W")),
@@ -41,8 +53,10 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.task_manager", "Task Manager", "Window > Task Manager", Some("Alt+'")),
     ("window.metadata", "Metadata Inspector", "Window > Metadata Inspector", None),
     ("window.event_list", "MIDI Event List", "Window > MIDI Event List", Some("Alt+=")),
+    ("window.transcript", "Transcript", "Window > Transcript", None),
     ("window.midi_keyboard", "MIDI Keyboard", "Window > MIDI Keyboard", Some("Shift+K")),
     ("window.workspace", "Workspace", "Window > New Workspace > Default", Some("Alt+I")),
+    ("window.workspace_new", "New Workspace Window", "Window > New Workspace > Media Browser", None),
     ("window.workspace_presets", "Workspace", "Window > New Workspace > Track Presets", None),
     ("window.workspace_sounds", "Workspace", "Window > New Workspace > Soundbase", None),
     ("window.workspace_front", "Workspaces to Front", "Window > Workspaces > Bring to Front", Some("Alt+J")),
@@ -50,6 +64,10 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.configurations", "Window Configuration List", "Window > Configurations > Window Configuration List", Some("Cmd+Alt+J")),
     ("window.config_new", "New Configuration", "Window > Configurations > New Configuration...", None),
     ("window.config_update", "Update Active Configuration", "Window > Configurations > Update Active Configuration", None),
+    ("window.config_recall", "Recall Window Configuration", "", None),
+    ("window.config_import", "Import from Session…", "Window > Configurations > Import from Session…", None),
+    ("window.layout_undo", "Undo Layout Recall", "", None),
+    ("window.layout_redo", "Redo Layout Recall", "", None),
     ("window.config_auto_update", "Auto-Update Active Configuration", "Window > Configurations > Auto-Update Active Configuration", None),
     ("window.renderer", "Renderer", "Window > Renderer", None),
     ("window.ui_customization", "UI Customization", "Window > UI Customization", None),
@@ -74,15 +92,37 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.io_setup", "I/O Setup", "", None),
     ("window.shortcuts", "Keyboard Shortcuts", "", None),
     ("view.mix_section", "Mix Window View", "", None),
+    ("view.bus_users", "Show Bus Users", "", None),
     ("view.scroll_into_view", "Scroll Into View", "", None),
     ("ui.new_tracks_dialog", "New Tracks…", "", None),
     ("ui.bounce_dialog", "Bounce Mix…", "", None),
     ("ui.set", "Set UI State", "", None),
+    ("ui.save_logs", "Save Logs", "", None),
+    ("ui.recent.remove", "Remove Recent Session", "", None),
+    ("ui.save_session_template", "Save Session Template in Category", "", None),
+    ("ui.session_import_profile", "Session Import Profile", "", None),
     ("ui.language", "Language", "", None),
     ("ui.theme", "Appearance", "", None),
     ("ui.reduce_visual_effects", "Reduce Visual Effects", "", None),
+    ("automation.write_back_to_punch", "Write Back to Punch", "", None),
+    ("automation.write_to_end_on_stop", "Write to End on Stop", "", None),
+    ("automation.mute_hold", "Hold Mute in Touch", "", None),
+    ("automation.latch_prime", "Prepare Latch Automation", "", None),
+    ("automation.release_latched", "Release Latched Automation", "", None),
+    ("automation.preview", "Fader Automation Preview", "", None),
     ("ui.undo_levels", "Levels of Undo", "", None),
+    ("ui.auto_name_separated_clips", "Auto-Name Separated Clips", "", None),
+    ("ui.auto_name_memory_locations", "Auto-Name Memory Locations when Playing", "", None),
+    ("ui.auto_marker_color", "Randomize Marker Color Upon Creation", "", None),
+    ("ui.clip_gain_nudge", "Clip Gain Nudge Value", "", None),
+    ("ui.audio_clip_double_click", "Double-Clicking an Audio Clip Opens", "", None),
+    ("ui.new_tracks_tick_timebase", "New Tracks Default to Tick Timebase", "", None),
+    ("ui.new_playlists_at_top", "Add New Playlists", "", None),
+    ("ui.auto_click_track", "Create a click track in new sessions", "", None),
+    ("ui.session_checkpoints", "Session Checkpoints", "", None),
+    ("ui.score_entry", "Score Entry Defaults", "", None),
     ("ui.sends_default", "Sends Default to", "", None),
+    ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
 ];
 
 /// Extra catalog mappings handled by the UI layer.
@@ -108,6 +148,8 @@ fn mix_view_aliases() -> &'static [(&'static str, &'static str)] {
             "Comments",
             "EQ Curve",
             "Meters and Faders",
+            "Delay Compensation",
+            "HEAT",
             "All",
             "Minimal",
             "Mic Preamps",
@@ -157,14 +199,26 @@ pub const AUDIOSUITE: &[(&str, &str)] = &[
 
 /// Commands that open a dialog when invoked from a menu (programmatic calls never do).
 const DIALOG_COMMANDS: &[&str] = &[
+    "setup.midi_studio",
     "clip.clear",
     "clip.unloop",
+    "clip.group_gain",
+    "clip.pitch_shift",
+    "clip.replace_field_recorder_channel",
+    "clip.expand_field_recorder",
     "track.new",
+    "track.rename_batch",
+    "track.duplicate",
+    "track.delete",
     "file.bounce_mix",
+    "file.export_session_text",
+    "file.find_missing_audio",
     "session.new",
     "file.import_audio",
     "file.import_midi",
+    "file.import_session_data",
     "session.open",
+    "session.missing_plugins",
     "session.save",
     "session.save_as",
     "session.save_copy",
@@ -172,13 +226,24 @@ const DIALOG_COMMANDS: &[&str] = &[
     "edit.repeat",
     "edit.shift",
     "edit.fades_create",
+    "automation.copy_to_send",
     "setup.session",
+    "setup.disk_allocation",
+    "event.input_quantize",
     "event.quantize",
     "event.transpose",
+    "event.meter",
+    "event.renumber_bars",
+    "event.add_key_change",
+    "event.identify_beat",
     "edit.strip_silence",
     "clip.auto_rename",
     "clip.rename",
+    "clip.capture",
+    "clip.rename_batch",
     "clip.loop",
+    "clip.elastic_properties",
+    "edit.extract_audio_as_midi",
 ];
 
 /// Shared menu hierarchy for egui and native desktop hosts.
@@ -250,7 +315,43 @@ pub fn tree() -> Vec<MenuNode> {
         }
         insert_path(&mut roots, line);
     }
+    insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
+    insert_path(&mut roots, "Edit > Clear Front Layer");
+    insert_path(&mut roots, "Clip > Link MIDI Clips");
+    insert_path(&mut roots, "Edit > Nudge Clip Content Left");
+    insert_path(&mut roots, "Edit > Nudge Clip Content Right");
+    insert_path(&mut roots, "Edit > Selection > Shrink Edit Start to Next Edit Point");
+    insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Left");
+    insert_path(&mut roots, "Edit > Selection > Nudge Edit Range Right");
+    for path in [
+        "Edit > Selection > Copy Range Endpoint > Edit Start to Timeline",
+        "Edit > Selection > Copy Range Endpoint > Edit End to Timeline",
+        "Edit > Selection > Copy Range Endpoint > Timeline Start to Edit",
+        "Edit > Selection > Copy Range Endpoint > Timeline End to Edit",
+        "Edit > Selection > Nudge Edit Endpoint > Start Earlier",
+        "Edit > Selection > Nudge Edit Endpoint > Start Later",
+        "Edit > Selection > Nudge Edit Endpoint > End Earlier",
+        "Edit > Selection > Nudge Edit Endpoint > End Later",
+    ] {
+        insert_path(&mut roots, path);
+    }
+    insert_path(&mut roots, "Edit > Selection > Mark Edit Start at Playhead");
+    insert_path(&mut roots, "Edit > Selection > Mark Edit End at Playhead");
+    insert_path(&mut roots, "Edit > Selection > Select Clips Inside Edit Range");
+    insert_path(&mut roots, "Edit > Selection > Select Clips Overlapping Edit Range");
+    insert_path(&mut roots, "Edit > Selection > Convert Selected Clips to Edit Range");
+    insert_path(&mut roots, "Options > Monitor MIDI on Selected Instrument");
+    insert_path(&mut roots, "Options > Fit MIDI Recordings to Bars");
+    insert_path(&mut roots, "View > Waveforms > Increase Selected Track Scale");
+    insert_path(&mut roots, "View > Waveforms > Decrease Selected Track Scale");
+    insert_path(&mut roots, "View > Waveforms > Match to Top Audio Track");
+    insert_path(&mut roots, "Edit > Paste Special > Merge Automation");
+    insert_path(&mut roots, "Edit > Copy Special > Percussion as MIDI");
+    insert_path(&mut roots, "Edit > Extract MIDI from Audio...");
+    insert_path(&mut roots, "Edit > Automation > Glide and Hold to Next Breakpoint");
+    insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Previous Value");
+    insert_path(&mut roots, "Edit > Automation > Add Breakpoint at Next Value");
     // Not in the observed catalog either; Pro Tools lists it right under Identify Sync Point.
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         let at = clip.children.iter().position(|n| n.path == "Clip > Identify Sync Point").map_or(clip.children.len(), |i| i + 1);
@@ -270,6 +371,8 @@ pub fn tree() -> Vec<MenuNode> {
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         clip.children.rotate_right(1);
     }
+    insert_path(&mut roots, "Clip > Replace with Field Recorder Channel...");
+    insert_path(&mut roots, "Clip > Expand Field Recorder Channels...");
     for (path, _) in MENU_WINDOWS {
         insert_path(&mut roots, path);
     }
@@ -313,6 +416,9 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                     ui.menu_button(crate::localization::text(&root.label), |ui| {
                         scrolling(ui, |ui| {
                             ui.add_enabled_ui(menu_entries_enabled, |ui| {
+                                if root.path == "Edit" && !cfg!(target_arch = "wasm32") {
+                                    crate::midi_clipboard::menu(app, ui);
+                                }
                                 for c in &root.children {
                                     menu_node(app, ui, c, &extra);
                                     if c.path == "File > Open" {
@@ -321,15 +427,55 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                     if c.path == "Track > New..." {
                                         instrument_menu(app, ui);
                                     }
+                                    if c.path == "Track > Commit..." {
+                                        commit_automation_menu(app, ui, None);
+                                        commit_routing_menu(app, ui, None);
+                                        commit_precision_menu(app, ui, None);
+                                        let multiple = app.engine.session().edit.selected_tracks.len() > 1;
+                                        if ui.add_enabled(multiple, egui::Button::new(crate::localization::text("Commit Tracks Together"))).clicked()
+                                        {
+                                            let _ = app.run("track.commit", json!({"placement": "grouped"}));
+                                            ui.close();
+                                        }
+                                        for (label, source_action) in
+                                            [("Commit and Keep Source", "keep"), ("Commit and Deactivate Source", "inactive")]
+                                        {
+                                            if ui.button(crate::localization::text(label)).clicked() {
+                                                let _ = app.run("track.commit", json!({"source_action": source_action}));
+                                                ui.close();
+                                            }
+                                        }
+                                        let selected = !app.engine.session().edit.selection.is_empty();
+                                        if ui.add_enabled(selected, egui::Button::new(crate::localization::text("Commit Selection"))).clicked() {
+                                            let _ = app.run("track.commit", json!({"selection": true}));
+                                            ui.close();
+                                        }
+                                        if ui.button(crate::localization::text("Commit as Separate Clips")).clicked() {
+                                            let _ = app.run("track.commit", json!({"preserve_clips": true}));
+                                            ui.close();
+                                        }
+                                        if ui.button(crate::localization::text("Commit and Merge Overlapping Tails")).clicked() {
+                                            let _ = app.run("track.commit", json!({"merge_tails": true}));
+                                            ui.close();
+                                        }
+                                    }
+                                }
+                                if root.path == "Track" {
+                                    freeze_tracks_menu(app, ui);
                                 }
                                 if root.path == "AudioSuite" {
                                     ui.separator();
+                                    crate::dialogs::hosted_effect_menu(app, ui);
                                     ui.label(
                                         egui::RichText::new(crate::localization::text("Processes selected clips offline")).small().color(t.text_dim),
                                     );
                                 }
                                 if root.path == "Window" {
                                     ui.separator();
+                                    if ui.button(crate::localization::text("Loudness Meter")).clicked() {
+                                        let _ = app.run("window.loudness", json!({"value": true}));
+                                        ui.close();
+                                    }
                                     let mut separate = app.ui.mix_separate;
                                     if ui
                                         .checkbox(&mut separate, crate::localization::text("Mix in Separate Window"))
@@ -356,6 +502,10 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(title).color(t.text_dim));
+                    let frozen = soundcraft_engine::cmd::frozen_track_ids(app.engine.session()).count();
+                    if frozen > 0 {
+                        ui.label(crate::localized_format!("Frozen tracks ({count})", count = frozen));
+                    }
                 });
             });
         },
@@ -457,10 +607,21 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.link_track_edit") => e.link_track_edit,
         Some("options.insertion_follows_playback") => e.insertion_follows_playback,
         Some("options.tab_to_transient") => e.tab_to_transient,
+        Some("options.align_audio_import_tail") => e.flag("options.align_audio_import_tail"),
         Some("options.automation_follows_edit") => e.automation_follows_edit,
         Some("options.markers_follow_edit") => e.markers_follow_edit,
         Some("options.click") => e.click,
+        Some("options.midi_thru") => soundcraft_model::midi_thru_enabled(e),
+        Some("options.midi_follow_selection") => e.flag("options.midi_follow_selection"),
+        Some("options.midi_record_bar_bounds") => e.flag("options.midi_record_bar_bounds"),
         Some("options.delay_compensation") => e.delay_compensation,
+        Some("clip.gain_bypass") => {
+            let session = app.engine.session();
+            let ids = soundcraft_engine::cmd::clip_ids_param(&app.engine, &json!({}));
+            let mut clips = ids.into_iter().filter(|&id| session.find_clip(id).is_some_and(|(_, clip)| clip.is_audio())).peekable();
+            clips.peek().is_some() && clips.all(|id| soundcraft_model::clip_gain::bypassed(e, id))
+        }
+        Some("options.analog_saturation") => soundcraft_model::console::ConsoleColoration::of(e).enabled,
         Some("options.pre_fader_metering") => e.pre_fader_metering,
         Some("view.ruler") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.rulers.iter().any(|x| x == r)),
         Some("view.main_counter") => path.rsplit(" > ").next().map(ruler_id).is_some_and(|r| e.main_counter.id() == r),
@@ -504,6 +665,8 @@ fn mix_section_id(label: &str) -> &'static str {
         "Comments" => "comments",
         "EQ Curve" => "eq_curve",
         "Meters and Faders" => "meters",
+        "Delay Compensation" => "delay_compensation",
+        "HEAT" => "analog_saturation",
         "All" => "all",
         "Minimal" => "minimal",
         "Mic Preamps" => "mic_preamps",
@@ -537,9 +700,14 @@ fn params_for(path: &str, id: &str) -> Value {
 const MENU_WINDOWS: &[(&str, &str)] = &[
     ("Setup > Appearance", "window.ui_customization"),
     ("File > Import > Session Data...", "file.import_aaf"),
+    ("Setup > MIDI > MIDI Beat Clock...", "window.playback_engine"),
     ("Setup > Hardware...", "window.playback_engine"),
     ("Setup > Playback Engine...", "window.playback_engine"),
+    ("Setup > MIDI > MIDI Control Surface...", "window.playback_engine"),
     ("Setup > MIDI > MIDI Input Devices...", "window.playback_engine"),
+    ("Setup > MIDI > MIDI Machine Control...", "window.playback_engine"),
+    ("Setup > MIDI > MIDI Timecode Input...", "window.playback_engine"),
+    ("Setup > MIDI > MIDI Timecode Output...", "window.playback_engine"),
     ("Setup > I/O...", "window.io_setup"),
     ("Setup > Keyboard Shortcuts...", "window.shortcuts"),
     ("Setup > Session", "setup.session"),
@@ -547,6 +715,7 @@ const MENU_WINDOWS: &[(&str, &str)] = &[
     ("Event > Tempo Operations > Tempo Operations Window", "window.tempo_ops"),
     ("Event > Time Operations > Time Operations Window", "window.time_ops"),
     ("Event > MIDI Operations > MIDI Operations Window", "window.midi_ops"),
+    ("Event > MIDI Operations > Step Input...", "window.midi_keyboard"),
     ("Event > MIDI Real-Time Properties", "window.rtp"),
 ];
 
@@ -571,6 +740,84 @@ pub fn live_label(app: &SoundApp, id: Option<&str>) -> Option<String> {
     }
 }
 
+fn options_submenu(ui: &mut egui::Ui, label: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    use egui::containers::menu::{MenuConfig, SubMenuButton};
+    let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    SubMenuButton::new(crate::localization::text(label)).config(config).ui(ui, contents);
+}
+
+fn freeze_tracks_menu(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_model::TrackKind;
+    let kinds = [(TrackKind::Audio, "Audio Tracks"), (TrackKind::Aux, "Auxiliary Tracks"), (TrackKind::Instrument, "Instrument Tracks")];
+    options_submenu(ui, "Freeze Tracks by Type", |ui| {
+        let key = ui.scope_id().with("freeze_types");
+        let mut chosen = ui.data(|data| data.get_temp::<[bool; 3]>(key)).unwrap_or([true; 3]);
+        for ((_, label), selected) in kinds.iter().zip(&mut chosen) {
+            ui.checkbox(selected, crate::localization::text(label));
+        }
+        ui.data_mut(|data| data.insert_temp(key, chosen));
+        let types: Vec<_> = kinds.iter().zip(chosen).filter_map(|((kind, _), selected)| selected.then_some(kind.id())).collect();
+        for (label, value) in [("Freeze Selected Types", true), ("Unfreeze Selected Types", false)] {
+            if ui.add_enabled(!types.is_empty(), egui::Button::new(crate::localization::text(label))).clicked() {
+                let _ = app.run("track.freeze_all", json!({"types": types, "value": value}));
+                ui.close();
+            }
+        }
+    });
+}
+
+pub(crate) fn commit_automation_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
+    ui.menu_button(crate::localization::text("Commit Mix Automation"), |ui| {
+        for (label, mode) in [("Keep Volume, Pan and Mute Editable", "editable"), ("Render Volume, Pan and Mute", "bake")] {
+            if ui.button(crate::localization::text(label)).clicked() {
+                let mut params = json!({"mix_automation": mode});
+                if let Some(tracks) = tracks {
+                    params["tracks"] = json!(tracks);
+                }
+                let _ = app.run("track.commit", params);
+                ui.close();
+            }
+        }
+    });
+}
+
+pub(crate) fn commit_routing_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
+    options_submenu(ui, "Commit Routing", |ui| {
+        let key = ui.scope_id().with("commit_routing");
+        let (mut copy_sends, mut copy_groups) = ui.data(|data| data.get_temp::<(bool, bool)>(key)).unwrap_or((true, false));
+        ui.checkbox(&mut copy_sends, crate::localization::text("Copy Sends"));
+        ui.checkbox(&mut copy_groups, crate::localization::text("Copy Group Membership"));
+        ui.data_mut(|data| data.insert_temp(key, (copy_sends, copy_groups)));
+        let returns_key = key.with("plugin_returns");
+        let mut include_returns = ui.data(|data| data.get_temp::<bool>(returns_key)).unwrap_or_default();
+        ui.checkbox(&mut include_returns, crate::localization::text("Include Plugin Auxiliary Returns"));
+        ui.data_mut(|data| data.insert_temp(returns_key, include_returns));
+        if ui.button(crate::localization::text("Commit")).clicked() {
+            let mut params = json!({"copy_sends": copy_sends, "copy_groups": copy_groups, "include_plugin_returns": include_returns});
+            if let Some(tracks) = tracks {
+                params["tracks"] = json!(tracks);
+            }
+            let _ = app.run("track.commit", params);
+            ui.close();
+        }
+    });
+}
+
+pub(crate) fn commit_precision_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
+    ui.menu_button(crate::localization::text("Commit File Precision"), |ui| {
+        for (label, depth) in [("16-bit Integer", "16"), ("24-bit Integer", "24"), ("32-bit Float", "32f")] {
+            if ui.button(crate::localization::text(label)).clicked() {
+                let mut params = json!({"bit_depth": depth});
+                if let Some(tracks) = tracks {
+                    params["tracks"] = json!(tracks);
+                }
+                let _ = app.run("track.commit", params);
+                ui.close();
+            }
+        }
+    });
+}
+
 /// Menu-style invocation: may open a dialog.
 pub fn invoke_menu(app: &mut SoundApp, id: &str, path: &str) {
     if id == "file.import_aaf" || path == "File > Import > Session Data..." {
@@ -589,7 +836,13 @@ pub fn invoke_menu(app: &mut SoundApp, id: &str, path: &str) {
     }
     if id == "audiosuite.process" {
         let p = params_for(path, id);
-        app.ui.audiosuite = p.get("process").and_then(Value::as_str).map(str::to_string);
+        let process = p.get("process").and_then(Value::as_str).map(str::to_string);
+        if app.ui.audiosuite != process
+            && let Some(player) = &app.player
+        {
+            player.stop_offline_preview();
+        }
+        app.ui.audiosuite = process;
         return;
     }
     if wants_dialog(id) && app.dialogs.open_for_command(&app.engine, id) {
@@ -623,8 +876,66 @@ fn wants_dialog(id: &str) -> bool {
     DIALOG_COMMANDS.contains(&id) || id == "file.score_setup" || crate::dialogs::takes_path(id)
 }
 
+fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
+    let mut prefs = app.ui.historical_checkpoints;
+    if let Some(enabled) = p.get("enabled") {
+        let Some(enabled) = enabled.as_bool() else {
+            return Err("enabled must be true or false".into());
+        };
+        prefs.enabled = enabled;
+    }
+    if let Some(minutes) = p.get("minutes") {
+        let Some(minutes) = minutes
+            .as_u64()
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|value| (1..=crate::preferences::CheckpointPreferences::MAX_MINUTES).contains(value))
+        else {
+            return Err("minutes must be a whole number from 1 to 1440".into());
+        };
+        prefs.minutes = minutes;
+    }
+    if let Some(keep) = p.get("keep_backups") {
+        let max = soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT;
+        let Some(keep) = keep.as_u64().and_then(|v| usize::try_from(v).ok()).filter(|v| (1..=max).contains(v)) else {
+            return Err(format!("keep_backups must be a whole number from 1 to {max}"));
+        };
+        prefs.keep_backups = keep;
+    }
+    if prefs.enabled != app.ui.historical_checkpoints.enabled || prefs.minutes != app.ui.historical_checkpoints.minutes {
+        app.checkpoint_schedule = None;
+    }
+    app.ui.historical_checkpoints = prefs;
+    Ok(json!({"enabled": prefs.enabled, "minutes": prefs.minutes, "keep_backups": prefs.keep_backups}))
+}
+
+fn show_bus_users(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    match params.get("bus") {
+        Some(Value::Null) => app.bus_users_filter = None,
+        Some(bus) => {
+            let users = app.engine.execute("mix.bus_users", &json!({"bus": bus})).map_err(|error| error.to_string())?;
+            app.bus_users_filter = users["bus"].as_u64().map(soundcraft_model::BusId);
+            app.ui.window = MainWindow::Mix;
+            app.focus_mix = app.ui.mix_separate;
+        }
+        None => {}
+    }
+    Ok(json!({"bus": app.bus_users_filter}))
+}
+
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if matches!(id, "ui.preset_cycle_start" | "ui.preset_cycle_use" | "ui.preset_cycle_cancel") {
+        return Some(crate::panels::preset_cycle_command(app, id, p));
+    }
+    if let Some(result) = crate::dialogs::offline_preset_command(app, id, p) {
+        return Some(result);
+    }
+    if id == "ui.save_session_template" {
+        return Some(crate::dialogs::session_templates::save_in_category(app, p));
+    }
+    if id == crate::dialogs::session_import_profiles::COMMAND {
+        return Some(crate::dialogs::session_import_profiles::command(app, p));
+    }
     if id == "window.import_aaf" {
         return Some(crate::aaf_import::command(app, p));
     }
@@ -647,6 +958,12 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         json!({"value": *v})
     };
     let r = match id {
+        "ui.recent.remove" => {
+            let Some(path) = p.get("path").and_then(Value::as_str) else {
+                return Some(Err("`path` required".into()));
+            };
+            json!({"removed": app.remove_recent_session(path)})
+        }
         "ui.language" => {
             let Some(tag) = p.get("language").and_then(Value::as_str) else {
                 return Some(Ok(json!({"language": app.ui.language.id()})));
@@ -668,6 +985,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             crate::updates_ui::check(app);
             json!({})
         }
+        "view.bus_users" => return Some(show_bus_users(app, p)),
         "window.mix" => {
             app.ui.window = MainWindow::Mix;
             app.focus_mix = app.ui.mix_separate;
@@ -692,6 +1010,14 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({"window": app.ui.window})
         }
         "window.transport" => toggle(&mut app.ui.show_transport),
+        "view.zoom_once" => {
+            if p["value"].as_bool().unwrap_or(!app.edit_layout.zoom_once) {
+                app.edit_layout.zoom_once = true;
+            } else {
+                app.cancel_zoom_once();
+            }
+            json!({"value": app.edit_layout.zoom_once})
+        }
         "window.big_counter" => toggle(&mut app.ui.show_big_counter),
         "window.memory_locations" => toggle(&mut app.ui.show_memory_locations),
         "window.undo_history" => toggle(&mut app.ui.show_undo_history),
@@ -703,11 +1029,29 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.audio_health_report = None;
             toggle(&mut app.ui.show_audio_health)
         }
+        "window.loudness" => toggle(&mut app.ui.show_loudness),
+        "meter.loudness" | "meter.loudness_reset" | "meter.loudness_history" => {
+            let Some(player) = &app.player else {
+                return Some(Err(crate::localization::text("No live mix is available.").into()));
+            };
+            if id == "meter.loudness_reset" {
+                player.reset_loudness();
+            }
+            if id == "meter.loudness_history" { json!(player.loudness_history()) } else { json!(player.loudness()) }
+        }
         "window.about" => toggle(&mut app.ui.show_about),
-        "window.midi_editor" => toggle(&mut app.ui.show_midi_editor),
-        "window.midi_front" => {
-            app.ui.show_midi_editor = true;
-            json!({"value": true})
+        "window.midi_editor" | "window.midi_front" => {
+            let was_open = app.ui.show_midi_editor;
+            let result = if id == "window.midi_front" {
+                app.ui.show_midi_editor = true;
+                json!({"value": true})
+            } else {
+                toggle(&mut app.ui.show_midi_editor)
+            };
+            if !was_open && app.ui.show_midi_editor {
+                app.clear_musical_editor_range();
+            }
+            result
         }
         "window.midi_back" => {
             app.ui.show_midi_editor = false;
@@ -716,7 +1060,14 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.automation" => toggle(&mut app.ui.show_automation),
         "window.clip_effects" | "window.clip_effects_dock" => toggle(&mut app.ui.show_clip_effects),
         "window.search" => toggle(&mut app.ui.show_search),
-        "window.score" => toggle(&mut app.ui.show_score),
+        "window.score" => {
+            let was_open = app.ui.show_score;
+            let result = toggle(&mut app.ui.show_score);
+            if !was_open && app.ui.show_score {
+                app.clear_musical_editor_range();
+            }
+            result
+        }
         "window.beat_detective" => toggle(&mut app.ui.show_beat_detective),
         "window.tempo_ops" => toggle(&mut app.ui.show_tempo_ops),
         "window.time_ops" => toggle(&mut app.ui.show_time_ops),
@@ -740,35 +1091,50 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.task_manager" => toggle(&mut app.ui.show_task_manager),
         "window.metadata" => toggle(&mut app.ui.show_metadata),
         "window.event_list" => toggle(&mut app.ui.show_event_list),
+        "window.transcript" => toggle(&mut app.transcript_window.open),
         "window.midi_keyboard" => toggle(&mut app.ui.show_midi_keyboard),
         "window.workspace" | "window.workspace_presets" | "window.workspace_sounds" | "window.workspace_front" => {
+            if id != "window.workspace_front" {
+                app.workspace_windows.set_preset_mode(id == "window.workspace_presets");
+            } else {
+                app.workspace_windows.raise();
+            }
             app.ui.show_workspace = true;
             json!({"value": true})
         }
+        "window.workspace_new" => {
+            if app.ui.show_workspace {
+                let id = app.workspace_windows.open_extra(app.ui.workspace_dir.clone());
+                json!({"window": id})
+            } else {
+                app.workspace_windows.set_preset_mode(false);
+                app.ui.show_workspace = true;
+                json!({"window": 1})
+            }
+        }
         "window.workspace_close" => {
             app.ui.show_workspace = false;
+            app.workspace_windows.close_all(app.player.as_ref());
             json!({"value": false})
         }
         "window.configurations" => toggle(&mut app.ui.show_configurations),
-        "window.config_new" | "window.config_update" => {
-            if let Err(error) = crate::docking::validate(&app.ui.docking).and_then(|()| crate::docking::validate_mix(&app.ui.mix_docking)) {
-                return Some(Err(error));
-            }
-            let mut snap = app.ui.clone();
-            snap.configurations.clear();
-            snap.docking_version = crate::docking::LAYOUT_VERSION;
-            let v = serde_json::to_value(&snap).unwrap_or_default();
-            if id == "window.config_update" && !app.ui.configurations.is_empty() {
-                if let Some(last) = app.ui.configurations.last_mut() {
-                    last.1 = v;
-                }
-            } else {
-                let n = app.ui.configurations.len() + 1;
-                app.ui.configurations.push((format!("Configuration {n}"), v));
-            }
-            json!({"configurations": app.ui.configurations.len()})
+        "window.config_new"
+        | "window.config_update"
+        | "window.config_recall"
+        | "window.config_import"
+        | "window.layout_undo"
+        | "window.layout_redo" => {
+            return Some(crate::windows::configuration_command(app, id, p));
         }
-        "window.arrange_tile" | "window.arrange_tile_h" | "window.arrange_tile_v" | "window.arrange_cascade" => {
+        "window.arrange_tile_h" | "window.arrange_tile_v" => {
+            if !app.ui.mix_separate {
+                return Some(Err(crate::localization::text("Tiling requires separate Edit and Mix windows.").into()));
+            }
+            use crate::regular_windows::TileDirection;
+            app.regular_tiling = Some(if id == "window.arrange_tile_h" { TileDirection::Horizontal } else { TileDirection::Vertical });
+            json!({})
+        }
+        "window.arrange_tile" | "window.arrange_cascade" => {
             if let Err(error) = crate::docking::arrange(app) {
                 app.ui.status = crate::localized_format!("Panel windows could not be arranged: {error}", error = error);
             }
@@ -778,19 +1144,29 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.universe" => toggle(&mut app.ui.show_universe),
         "window.video" => toggle(&mut app.ui.show_video),
         "window.video_universe" => toggle(&mut app.ui.show_video_universe),
-        "window.close" | "window.hide_floating" => {
+        "window.close" => {
+            floating::close_foreground(app);
+            json!({})
+        }
+        "window.hide_floating" => {
             app.ui.show_transport = false;
             app.ui.show_big_counter = false;
             app.ui.show_memory_locations = false;
             app.ui.show_undo_history = false;
             app.ui.show_session_info = false;
             app.ui.show_audio_health = false;
+            app.ui.show_loudness = false;
             app.ui.show_preferences = false;
             app.preferences.discard_draft();
             app.ui.show_automation = false;
             app.ui.plugin_windows.clear();
-            app.ui.output_window = None;
-            app.ui.audiosuite = None;
+            app.ui.output_windows.clear();
+            app.ui.send_windows.clear();
+            if app.ui.audiosuite.take().is_some()
+                && let Some(player) = &app.player
+            {
+                player.stop_offline_preview();
+            }
             json!({})
         }
         "view.mix_section" => {
@@ -859,6 +1235,112 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             }
             json!({"levels": app.ui.undo_levels})
         }
+        "ui.score_entry" => {
+            let was_enabled = app.ui.score_entry.audition;
+            let result = app.ui.score_entry.command(p);
+            if was_enabled
+                && !app.ui.score_entry.audition
+                && let Some(player) = &app.player
+            {
+                player.stop_note_audition();
+            }
+            return Some(result);
+        }
+        "ui.auto_name_separated_clips" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                app.ui.auto_name_separated_clips = value;
+            }
+            json!({"value": app.ui.auto_name_separated_clips})
+        }
+        "ui.auto_name_memory_locations" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.auto_name_memory_locations != value {
+                    app.ui.auto_name_memory_locations = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.auto_name_memory_locations})
+        }
+        "ui.auto_marker_color" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.auto_marker_color != value {
+                    app.ui.auto_marker_color = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.auto_marker_color})
+        }
+        "ui.clip_gain_nudge" => {
+            if let Some(value) = p.get("step_db") {
+                let Some(step) = value.as_f64().filter(|step| step.is_finite() && *step > 0.0) else {
+                    return Some(Err("`step_db` must be positive and finite".into()));
+                };
+                if app.ui.clip_gain_nudge_db != step {
+                    app.ui.clip_gain_nudge_db = step;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"step_db": app.ui.clip_gain_nudge_db})
+        }
+        "ui.audio_clip_double_click" => {
+            if let Some(action) = p.get("action") {
+                let Ok(action) = serde_json::from_value::<crate::preferences::AudioClipDoubleClick>(action.clone()) else {
+                    return Some(Err("`action` must be select, name_dialog, or clip_effects".into()));
+                };
+                if app.ui.audio_clip_double_click != action {
+                    app.ui.audio_clip_double_click = action;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"action": app.ui.audio_clip_double_click})
+        }
+        "ui.new_tracks_tick_timebase" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.new_tracks_tick_timebase != value {
+                    app.ui.new_tracks_tick_timebase = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.new_tracks_tick_timebase})
+        }
+        "ui.new_playlists_at_top" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be boolean".into()));
+                };
+                if app.ui.new_playlists_at_top != value {
+                    app.ui.new_playlists_at_top = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.new_playlists_at_top})
+        }
+        "ui.auto_click_track" => {
+            if let Some(value) = p.get("value") {
+                let Some(value) = value.as_bool() else {
+                    return Some(Err("`value` must be a boolean".into()));
+                };
+                if app.ui.auto_click_track != value {
+                    app.ui.auto_click_track = value;
+                    app.recent_changed = true;
+                }
+            }
+            json!({"value": app.ui.auto_click_track})
+        }
+        "ui.session_checkpoints" => return Some(set_session_checkpoints(app, p)),
+
         "ui.sends_default" => {
             // No `level` reads the value back; a `level` that is not a string is an error, so
             // `{"level": 0}` cannot look like it set 0 dB while changing nothing.
@@ -873,44 +1355,134 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.ui.sends_default = level;
             json!({"level": level.id()})
         }
-        "ui.set" => match serde_json::to_value(&app.ui) {
-            Ok(mut cur) => {
-                if let (Some(obj), Some(patch)) = (cur.as_object_mut(), p.as_object()) {
-                    for (k, v) in patch {
-                        obj.insert(k.clone(), v.clone());
-                    }
-                }
-                match serde_json::from_value::<crate::UiState>(cur) {
-                    Ok(ns) => {
-                        if let Err(error) = crate::docking::validate(&ns.docking).and_then(|()| crate::docking::validate_mix(&ns.mix_docking)) {
-                            return Some(Err(error));
-                        }
-                        let closed_preferences = app.ui.show_preferences && !ns.show_preferences;
-                        crate::docking::cancel_replaced_state(app, &ns);
-                        app.ui = ns;
-                        app.ui.undo_levels = app.ui.undo_levels.clamp(1, 64);
-                        app.engine.set_history_limit(app.ui.undo_levels);
-                        // The list is newest first, so this keeps the newest, as `recent::note` does.
-                        app.ui.recent_sessions.truncate(crate::dialogs::recent::MAX_RECENT);
-                        if closed_preferences {
-                            app.preferences.discard_draft();
-                        }
-                        json!({"ui": app.ui})
-                    }
-                    Err(e) => return Some(Err(format!("bad ui state: {e}"))),
+        "ui.zoom_toggle_settings" => {
+            let settings = &mut app.ui.zoom_toggle;
+            let mut next = *settings;
+            for (key, value) in [
+                ("last_scale", &mut next.last_scale),
+                ("collapse_range", &mut next.collapse_range),
+                ("waveforms_and_notes", &mut next.waveforms_and_notes),
+                ("separate_grid", &mut next.separate_grid),
+                ("follow_selection", &mut next.follow_selection),
+            ] {
+                if let Some(input) = p.get(key) {
+                    let Some(flag) = input.as_bool() else {
+                        return Some(Err(format!("{key} must be a boolean")));
+                    };
+                    *value = flag;
                 }
             }
-            Err(e) => return Some(Err(e.to_string())),
-        },
+            *settings = next;
+            json!(next)
+        }
+        "automation.latch_prime" => return Some(app.latch_prime_command(p)),
+        "automation.release_latched" => return Some(app.release_latched_automation(p)),
+        "automation.preview" => return Some(app.automation_preview_command(p)),
+        "automation.mute_hold" => return Some(app.mute_hold_command(p)),
+        "automation.write_back_to_punch" => return Some(app.write_back_to_punch()),
+        "automation.write_to_end_on_stop" => return Some(app.write_to_end_command(p)),
+        "ui.save_logs" => return Some(save_logs(app, p)),
+        "ui.set" => return Some(set_ui_state(app, p)),
         _ => return None,
     };
     Some(Ok(r))
+}
+
+fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
+    let mut current = serde_json::to_value(&app.ui).map_err(|error| error.to_string())?;
+    if let (Some(current), Some(patch)) = (current.as_object_mut(), patch.as_object()) {
+        current.extend(patch.iter().map(|(key, value)| (key.clone(), value.clone())));
+    }
+    let next: crate::UiState = serde_json::from_value(current).map_err(|error| format!("bad ui state: {error}"))?;
+    if next.automation_match_ms > crate::preferences::MAX_AUTOMATION_MATCH_MS {
+        return Err(format!("automation_match_ms must be 0 to {}", crate::preferences::MAX_AUTOMATION_MATCH_MS));
+    }
+    if !(1..=crate::preferences::MAX_CONTROLLER_PENCIL_MS).contains(&next.midi_controller_pencil_ms) {
+        return Err(format!("midi_controller_pencil_ms must be 1 to {}", crate::preferences::MAX_CONTROLLER_PENCIL_MS));
+    }
+    if !(1..=86_400).contains(&next.edit_length_seconds) {
+        return Err("edit_length_seconds must be 1 to 86400".into());
+    }
+    if !(0.0..=100.0).contains(&next.automation_thin_tolerance) {
+        return Err("automation_thin_tolerance must be 0 to 100 dB".into());
+    }
+    if !next.renderer_monitor_default.is_valid() {
+        return Err("monitor trim values must be between -24 and 12 dB".into());
+    }
+    if !next.renderer_monitor_presets.iter().all(|(name, profile)| soundcraft_model::renderer_monitor::Preset::valid_name(name) && profile.is_valid())
+    {
+        return Err("renderer presets require a name and valid monitor trim".into());
+    }
+    crate::docking::validate(&next.docking).and_then(|()| crate::docking::validate_mix(&next.mix_docking))?;
+
+    let closed_preferences = app.ui.show_preferences && !next.show_preferences;
+    let opened_editor = (!app.ui.show_midi_editor && next.show_midi_editor) || (!app.ui.show_score && next.show_score);
+    app.recent_changed |= app.ui.midi_controller_pencil_ms != next.midi_controller_pencil_ms
+        || app.ui.clear_range_on_musical_editor_open != next.clear_range_on_musical_editor_open
+        || app.ui.favorite_plugins != next.favorite_plugins
+        || app.ui.insert_default_presets != next.insert_default_presets
+        || app.ui.plugin_menu_organization != next.plugin_menu_organization
+        || app.ui.renderer_monitor_default != next.renderer_monitor_default
+        || app.ui.renderer_monitor_presets != next.renderer_monitor_presets
+        || app.ui.default_eq != next.default_eq
+        || app.ui.default_dynamics != next.default_dynamics
+        || app.ui.group_link_presets != next.group_link_presets
+        || app.ui.absolute_group_pan != next.absolute_group_pan
+        || app.ui.delay_time_mode != next.delay_time_mode;
+    if app.ui.edit_selection_follows_clip_list != next.edit_selection_follows_clip_list {
+        app.clip_list_selection = None;
+        app.recent_changed = true;
+    }
+    crate::docking::cancel_replaced_state(app, &next);
+    app.recent_changed |= app.ui.console_monitor_indicators != next.console_monitor_indicators
+        || app.ui.mute_armed_while_stopped != next.mute_armed_while_stopped
+        || app.ui.noise_burst_protection != next.noise_burst_protection;
+    let was_allowed = app.automation_recording_allowed();
+    app.ui = next;
+
+    if opened_editor {
+        app.clear_musical_editor_range();
+    }
+    let allowed = app.automation_recording_allowed();
+    if was_allowed != allowed {
+        app.reset_record_automation_span();
+        if allowed {
+            app.clamp_latch_punch_to_playhead(app.engine.transport.position);
+        }
+    }
+    if !app.ui.allow_latch_prime_in_stop {
+        app.clear_latch_primes();
+    }
+    app.ui.undo_levels = app.ui.undo_levels.clamp(1, 64);
+    app.engine.set_history_limit(app.ui.undo_levels);
+    // The list is newest first, so this keeps the newest, as `recent::note` does.
+    app.ui.recent_sessions.truncate(crate::dialogs::recent::MAX_RECENT);
+    if closed_preferences {
+        app.preferences.discard_draft();
+    }
+    Ok(json!({"ui": app.ui}))
 }
 
 /// Parity including UI-layer commands.
 pub fn parity() -> Value {
     let extra = ui_aliases();
     catalog::parity_with(&extra)
+}
+
+fn save_logs(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
+    use std::path::{Path, PathBuf};
+    let service = app.services.save_logs.as_ref().ok_or_else(|| crate::localization::text("Saving logs is not available here.").to_owned())?;
+    let path = match params.get("path") {
+        Some(value) => PathBuf::from(value.as_str().filter(|path| !path.is_empty()).ok_or_else(|| crate::localization::text("Choose a file path."))?),
+        None => {
+            let pick = app.services.pick_save.as_ref().ok_or_else(|| crate::localization::text("Choose a file path.").to_owned())?;
+            let Some(path) = pick("ui.save_logs", Path::new("SoundCraft Logs.zip")) else { return Ok(json!({"saved": false})) };
+            path
+        }
+    };
+    let files = service(&path)?;
+    app.ui.status = crate::localized_format!("Saved diagnostic logs to {path}", path = path.display());
+    Ok(json!({"saved": true, "path": path, "files": files}))
 }
 
 #[cfg(test)]
@@ -961,6 +1533,42 @@ mod tests {
         assert!(app.ui.show_preferences);
         invoke_menu(&mut app, "setup.preferences", "Setup > Preferences...");
         assert!(app.ui.show_preferences);
+    }
+
+    #[test]
+    fn opening_musical_editors_can_collapse_the_edit_range_without_changing_clips() {
+        use soundcraft_time::Range;
+
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("track.new", json!({"name": "Notes", "kind": "midi"})).unwrap();
+        let clip = app.run("midi.new_clip", json!({"track": "Notes", "start": 1_000, "end": 13_000})).unwrap()["clip"].as_u64().unwrap();
+        app.run("midi.note_add", json!({"clip": clip, "pitch": 60, "start_ticks": 20, "length_ticks": 80})).unwrap();
+        let id = soundcraft_model::ClipId(clip);
+        let notes_before = app.engine.session().find_clip(id).unwrap().1.content.clone();
+        let range = Range::new(5_000, 10_000);
+        for (open, close) in
+            [("window.midi_editor", "window.midi_editor"), ("window.midi_front", "window.midi_back"), ("window.score", "window.score")]
+        {
+            app.run(close, json!({"value": false})).unwrap();
+            for enabled in [false, true] {
+                app.run("ui.set", json!({"clear_range_on_musical_editor_open": enabled})).unwrap();
+                let edit = &mut app.engine.session_mut().edit;
+                edit.link_timeline_edit = false;
+                edit.timeline_selection = Range::new(30_000, 40_000);
+                edit.selection = range;
+                edit.selected_clips = vec![id];
+                app.run(open, json!({"value": true})).unwrap();
+                let edit = &app.engine.session().edit;
+                assert_eq!(edit.selection, if enabled { Range::point(range.start) } else { range });
+                assert_eq!(edit.timeline_selection, Range::new(30_000, 40_000));
+                assert_eq!(edit.selected_clips, [id]);
+                assert_eq!(app.engine.session().find_clip(id).unwrap().1.content, notes_before);
+                app.engine.session_mut().edit.selection = range;
+                app.run(open, json!({"value": true})).unwrap();
+                assert_eq!(app.engine.session().edit.selection, range, "refocusing an open editor keeps the new range");
+                app.run(close, json!({"value": false})).unwrap();
+            }
+        }
     }
 
     /// Generic UI-state updates clamp and immediately synchronize the engine history limit.
@@ -1078,10 +1686,16 @@ mod tests {
     fn mix_view_aliases_are_allocated_once() {
         let first = ui_aliases();
         let second = ui_aliases();
-        let a = first.iter().find(|(path, _)| path.contains("Mix Window Views > All")).map(|(path, _)| *path).unwrap();
-        let b = second.iter().find(|(path, _)| path.contains("Mix Window Views > All")).map(|(path, _)| *path).unwrap();
-        assert!(std::ptr::eq(a, b));
-        assert_eq!(first.iter().filter(|(path, _)| path.contains("Mix Window Views")).count(), 14);
+        let prefix = "View > Mix Window Views > ";
+        let mut paths = std::collections::BTreeSet::new();
+        for (path, command) in first.iter().filter(|(path, _)| path.starts_with(prefix)) {
+            let (other, _) = second.iter().find(|(candidate, _)| candidate == path).unwrap();
+            assert!(std::ptr::eq(*path, *other));
+            assert_eq!(*command, "view.mix_section");
+            assert!(paths.insert(*path), "duplicate alias {path}");
+        }
+        assert!(paths.contains("View > Mix Window Views > All"));
+        assert!(paths.contains("View > Mix Window Views > Mic Preamps"));
     }
 
     #[test]
@@ -1283,8 +1897,6 @@ mod tests {
             ("View > Transport > Ableton Link", "Tempo Sync"),
             ("Track > ARA Plugins > Melodyne", "No ARA plug-ins"),
             ("Clip > ARA Plugins > Melodyne", "No ARA plug-ins"),
-            ("View > Mix Window Views > HEAT", "Analog Saturation"),
-            ("Options > Activate HEAT", "Activate Analog Saturation"),
         ] {
             assert!(catalog::is_placeholder(path), "{path} is not listed as a placeholder");
             let node = leaf(&tree, path).unwrap_or_else(|| panic!("placeholder missing from the menu: {path}"));
@@ -1295,6 +1907,42 @@ mod tests {
         // The flag command behind Tempo Sync is still registered (ids stay), only its menu item is a
         // placeholder: nothing claims a synchronization protocol we do not implement.
         assert!(soundcraft_engine::find_command("view.transport_ableton_link").is_some());
+    }
+
+    #[test]
+    fn the_instrument_monitoring_menu_saves_the_follow_selection_choice() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        let path = "Options > Monitor MIDI on Selected Instrument";
+        let command = command_for_path(path, &ui_aliases()).unwrap();
+        assert_eq!(item_state(&app, path, Some(&command)), (true, false));
+        invoke_menu(&mut app, &command, path);
+        assert_eq!(item_state(&app, path, Some(&command)), (true, true));
+        let (bytes, _) = soundcraft_engine::io::session_bundle(app.engine.session()).unwrap();
+        let mut reopened = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        soundcraft_engine::io::open_session_bytes(&mut reopened.engine, "Monitoring.scraftz", &bytes).unwrap();
+        assert_eq!(item_state(&reopened, path, Some(&command)), (true, true));
+        invoke_menu(&mut reopened, &command, path);
+        assert_eq!(item_state(&reopened, path, Some(&command)), (true, false));
+        assert!(reopened.engine.undo_history().is_empty());
+    }
+
+    #[test]
+    fn analog_saturation_menus_activate_processing_and_reveal_its_controls() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        let view = "View > Mix Window Views > HEAT";
+        let activate = "Options > Activate HEAT";
+        let aliases = ui_aliases();
+        for (path, command, label) in
+            [(view, "view.mix_section", "Analog Saturation"), (activate, "options.analog_saturation", "Activate Analog Saturation")]
+        {
+            assert_eq!(command_for_path(path, &aliases).as_deref(), Some(command));
+            assert_eq!(display_menu_label(path, path.rsplit(" > ").next().unwrap()), label);
+            assert_eq!(item_state(&app, path, Some(command)), (true, false));
+            invoke_menu(&mut app, command, path);
+            assert_eq!(item_state(&app, path, Some(command)), (true, true));
+        }
+        assert!(app.ui.mix_views.iter().any(|view| view == "analog_saturation"));
+        assert!(soundcraft_model::console::ConsoleColoration::of(&app.engine.session().edit).enabled);
     }
 
     #[test]
@@ -1319,5 +1967,80 @@ mod tests {
         ] {
             assert_eq!(retired_feature_label(label), None, "{label}");
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod commit_plugin_returns_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, Session, TrackKind};
+
+    #[test]
+    fn commit_routing_prints_two_aligned_clap_return_stems_only_when_included() {
+        let _palette = crate::theme::lock_test_palette();
+        crate::clap_test_fixture::fixture_dir();
+        let mut s = Session::default();
+        s.edit.delay_compensation = true;
+        let source_track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Source"));
+        let a = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Return A"));
+        let b = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Return B"));
+        let a_bus = s.add_bus("First return", ChannelFormat::Stereo);
+        let b_bus = s.add_bus("Second return", ChannelFormat::Stereo);
+        s.track_mut(a).unwrap().mixer.input = Route::Bus(a_bus);
+        s.track_mut(b).unwrap().mixer.input = Route::Bus(b_bus);
+        let mut generated = vec![0.0; 4096];
+        generated[1300] = 0.5;
+        let rate = s.sample_rate.hz();
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            "Original generated impulse",
+            craft_audio::AudioBuffer { sample_rate: rate, channels: vec![generated.clone(), generated] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(s.new_clip_id(), "Impulse", source, 0, 0, 4096);
+        soundcraft_engine::edit::place_clip(&mut s, source_track, clip);
+        let mut engine = soundcraft_engine::Engine::new(s);
+        engine.execute("mix.insert", &json!({"track": source_track, "slot": 0, "plugin": "clap:org.soundcraft.test.aux-stems"})).unwrap();
+        for (port, bus) in [(51, a_bus), (52, b_bus)] {
+            engine.execute("mix.plugin_aux_output", &json!({"track": source_track, "slot": 0, "port": port, "bus": bus})).unwrap();
+        }
+        engine.execute("mix.insert", &json!({"track": a, "slot": 0, "plugin": "clap:org.soundcraft.test.offline-effect"})).unwrap();
+        let original = engine.session().clone();
+        let mut excluded = soundcraft_engine::Engine::new(original.clone());
+        let regular = excluded.execute("track.commit", &json!({"track": source_track, "include_plugin_returns": false})).unwrap();
+        assert_eq!(regular["tracks"].as_array().unwrap().len(), 1);
+        assert_eq!(excluded.session().tracks.len(), 4);
+        assert!(!excluded.session().track(a).unwrap().inactive);
+        assert!(!excluded.session().track(b).unwrap().inactive);
+
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(850.0, 640.0))
+            .build_ui_state(move |ui, app| commit_routing_menu(app, ui, Some(&[source_track.0])), app);
+        h.run_steps(3);
+        h.get_by_label("Commit Routing").click();
+        h.run_steps(2);
+        h.get_by_label("Include Plugin Auxiliary Returns").click();
+        h.run_steps(2);
+        h.get_by_label("Commit").click();
+        h.run_steps(3);
+        let s = h.state().engine.session();
+        assert_eq!(s.tracks.len(), 6, "{}", h.state().ui.status);
+        for (name, expected) in [("Source.cm", 0.5f32), ("Return A.cm", 0.25), ("Return B.cm", -0.375)] {
+            let track = s.tracks.iter().find(|track| track.name == name).unwrap();
+            let clip = &track.clips()[0];
+            assert_eq!(clip.start, 0);
+            let audio = s.pool.get(clip.source().unwrap()).unwrap();
+            for ch in &audio.buffer.channels {
+                let (index, sample) = ch.iter().enumerate().max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).unwrap();
+                assert_eq!(index, 1300, "{name}");
+                assert!((*sample - expected).abs() < 1e-6, "{name} {sample}");
+            }
+        }
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(h.state().engine.session().tracks, original.tracks);
     }
 }

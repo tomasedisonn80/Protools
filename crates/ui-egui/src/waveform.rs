@@ -1,7 +1,7 @@
 //! Clip waveforms, drawn per physical pixel, or as a line through the samples at the sample level.
 
 use egui::{Color32, Mesh, Painter, Rect, Shape, Stroke, pos2, vec2};
-use soundcraft_model::{Clip, Session, SourceAudio};
+use soundcraft_model::{Clip, Session, SourceAudio, TimelineAxis, TimelineScale, TrackId, track_waveform_scale};
 use soundcraft_time::Samples;
 
 /// Where to draw: the painter, the session and the timeline rect that maps samples to x.
@@ -14,75 +14,96 @@ pub struct Canvas<'a> {
 
 /// Draw a clip's audio across `body`, one band per channel, `channels` of them at most.
 pub fn draw(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32) {
-    for (ch, band) in bands(body, channels.min(audio.peaks.len()).max(1)).enumerate() {
-        channel(canvas, clip, audio, ch, band, wave);
+    draw_scaled(canvas, clip, audio, channels, body, wave, canvas.s.edit.zoom.waveform_zoom);
+}
+
+pub(crate) fn track_zoom(s: &Session, track: TrackId) -> f32 {
+    s.edit.zoom.waveform_zoom * track_waveform_scale(&s.edit, track) as f32
+}
+
+pub(crate) fn draw_scaled(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, channels: usize, body: Rect, wave: Color32, zoom: f32) {
+    for (ch, band) in bands(body, channel_count(audio, channels)).enumerate() {
+        channel(canvas, clip, audio, ch, band, wave, zoom);
     }
 }
 
-fn bands(body: Rect, n: usize) -> impl Iterator<Item = Rect> {
+pub(crate) fn channel_count(audio: &SourceAudio, track_channels: usize) -> usize {
+    track_channels.min(audio.peaks.len()).max(1)
+}
+
+pub(crate) fn bands(body: Rect, n: usize) -> impl Iterator<Item = Rect> {
     let h = body.height() / n as f32;
     (0..n).map(move |k| Rect::from_min_size(pos2(body.min.x, body.min.y + h * k as f32), vec2(body.width(), h)))
 }
 
-fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band: Rect, wave: Color32) {
+fn channel(canvas: Canvas<'_>, clip: &Clip, audio: &SourceAudio, ch: usize, band: Rect, wave: Color32, zoom: f32) {
     let Canvas { painter, s, tl } = canvas;
     let (Some(samples), Some(peaks)) = (audio.channel(ch), audio.peaks.get(ch)) else { return };
-    let Some(g) = Grid::new(painter, s, tl, band) else { return };
-    let (rectified, power, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.power"), s.edit.flag("waveform.outlines"));
-    let origin = clip.start.saturating_sub(clip.source_offset()) as f64;
-    let gain = |pos: f64| clip.gain_at((pos as Samples).saturating_sub(clip.start).min(clip.length).max(0)) * s.edit.zoom.waveform_zoom;
-    if g.step <= 1.0 {
-        let first = (g.pos_at(g.vis.min.x) - origin).floor().max(0.0) as usize;
-        let last = (g.pos_at(g.vis.max.x) - origin).ceil() as usize;
-        let from = first.saturating_sub(1);
-        let points = samples.get(from..samples.len().min(last.saturating_add(2))).unwrap_or_default().iter().zip(from..).map(|(&v, i)| {
-            let pos = origin + i as f64;
-            pos2(g.x_at(pos), g.cy - level(v * gain(pos)) * g.half)
-        });
-        painter.add(Shape::line(points.collect(), Stroke::new(g.weight, wave)));
-        return;
-    }
-    let (start, overlap) = (g.start() - origin, g.overlap());
-    let spans = if power {
-        peaks.rms_spans(samples, start, g.step, overlap, g.cols).into_iter().map(|r| r.map(|r| (-r, r))).collect()
-    } else {
-        peaks.spans(samples, start, g.step, overlap, g.cols)
-    };
-    let base = g.cy + g.half;
-    let ys: Vec<Option<(f32, f32)>> = spans
-        .into_iter()
-        .enumerate()
-        .map(|(c, span)| {
-            let (lo, hi) = span?;
-            let k = gain((g.k0 + c as f64 + 0.5) * g.step);
-            Some(if rectified {
-                (base - level(lo.abs().max(hi.abs()) * k) * g.half * 2.0, base)
-            } else {
-                (g.cy - level(hi * k) * g.half, g.cy - level(lo * k) * g.half)
+    Grid::visible(painter, s, tl, band, |painter, g| {
+        let (rectified, power, outlines) = (s.edit.flag("waveform.rectified"), s.edit.flag("waveform.power"), s.edit.flag("waveform.outlines"));
+        let origin = clip.start.saturating_sub(clip.source_offset()) as f64;
+        let bypassed = soundcraft_model::clip_gain::bypassed(&s.edit, clip.id);
+        let gain = |pos: f64| {
+            let relative = (pos as Samples).saturating_sub(clip.start).clamp(0, clip.length.max(0));
+            soundcraft_model::clip_gain::at(clip, relative, bypassed) * zoom
+        };
+        if g.step <= 1.0 {
+            let first = (g.pos_at(g.vis.min.x) - origin).floor().max(0.0) as usize;
+            let last = (g.pos_at(g.vis.max.x) - origin).ceil() as usize;
+            let from = first.saturating_sub(1);
+            let points = samples.get(from..samples.len().min(last.saturating_add(2))).unwrap_or_default().iter().zip(from..).map(|(&v, i)| {
+                let pos = origin + i as f64;
+                pos2(g.x_at(pos), g.cy - level(v * gain(pos)) * g.half)
+            });
+            painter.add(Shape::line(points.collect(), Stroke::new(g.weight, wave)));
+            return;
+        }
+        let (start, overlap) = (g.start() - origin, g.overlap());
+        let spans = if power {
+            peaks.rms_spans(samples, start, g.step, overlap, g.cols).into_iter().map(|r| r.map(|r| (-r, r))).collect()
+        } else {
+            peaks.spans(samples, start, g.step, overlap, g.cols)
+        };
+        let base = g.cy + g.half;
+        let ys: Vec<Option<(f32, f32)>> = spans
+            .into_iter()
+            .enumerate()
+            .map(|(c, span)| {
+                let (lo, hi) = span?;
+                let k = gain((g.k0 + c as f64 + 0.5) * g.step);
+                Some(if rectified {
+                    (base - level(lo.abs().max(hi.abs()) * k) * g.half * 2.0, base)
+                } else {
+                    (g.cy - level(hi * k) * g.half, g.cy - level(lo * k) * g.half)
+                })
             })
-        })
-        .collect();
-    g.paint(painter, &ys, wave, outlines, rectified);
+            .collect();
+        g.paint(painter, &ys, wave, outlines, rectified);
+    });
 }
 
 /// Draw a take while it records across `body`, one band per channel: `blocks` holds each channel's
 /// (min, max) per block of input frames, the blocks `block_len` timeline samples long from
 /// timeline position `origin`.
 pub fn draw_live(canvas: Canvas<'_>, origin: f64, block_len: f64, blocks: &[Vec<(f32, f32)>], body: Rect, wave: Color32) {
+    draw_live_scaled(canvas, origin, block_len, blocks, body, wave, canvas.s.edit.zoom.waveform_zoom);
+}
+
+pub(crate) fn draw_live_scaled(canvas: Canvas<'_>, origin: f64, block_len: f64, blocks: &[Vec<(f32, f32)>], body: Rect, wave: Color32, zoom: f32) {
     let Canvas { painter, s, tl } = canvas;
-    let zoom = s.edit.zoom.waveform_zoom;
     for (blocks, band) in blocks.iter().zip(bands(body, blocks.len())) {
-        let Some(g) = Grid::new(painter, s, tl, band) else { continue };
-        let ys: Vec<Option<(f32, f32)>> = (0..g.cols)
-            .map(|c| {
-                let a = g.start() + c as f64 * g.step - origin;
-                let (i, j) = ((a / block_len).floor().max(0.0) as usize, ((a + g.step + g.overlap()) / block_len).ceil().max(0.0) as usize);
-                let (lo, hi) =
-                    blocks.get(i..j.min(blocks.len()))?.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), b| (lo.min(b.0), hi.max(b.1)));
-                (lo <= hi).then(|| (g.cy - level(hi * zoom) * g.half, g.cy - level(lo * zoom) * g.half))
-            })
-            .collect();
-        g.paint(painter, &ys, wave, false, false);
+        Grid::visible(painter, s, tl, band, |painter, g| {
+            let ys: Vec<Option<(f32, f32)>> = (0..g.cols)
+                .map(|c| {
+                    let a = g.start() + c as f64 * g.step - origin;
+                    let (i, j) = ((a / block_len).floor().max(0.0) as usize, ((a + g.step + g.overlap()) / block_len).ceil().max(0.0) as usize);
+                    let (lo, hi) =
+                        blocks.get(i..j.min(blocks.len()))?.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), b| (lo.min(b.0), hi.max(b.1)));
+                    (lo <= hi).then(|| (g.cy - level(hi * zoom) * g.half, g.cy - level(lo * zoom) * g.half))
+                })
+                .collect();
+            g.paint(painter, &ys, wave, false, false);
+        });
     }
 }
 
@@ -112,7 +133,52 @@ struct Grid {
 }
 
 impl Grid {
-    fn new(painter: &Painter, s: &Session, tl: Rect, band: Rect) -> Option<Grid> {
+    /// Musical projection is affine between tempo changes. Keep the existing waveform sampling
+    /// for each visible interval, clipped at the exact timeline position of every tempo change.
+    fn visible(painter: &Painter, s: &Session, tl: Rect, band: Rect, mut draw: impl FnMut(&Painter, Grid)) {
+        let zoom = s.edit.zoom;
+        let spp = zoom.samples_per_px.max(0.01);
+        if TimelineScale::for_session(s) == TimelineScale::Samples {
+            if let Some(grid) = Self::new(painter, band, tl.min.x, zoom.scroll as f64, spp) {
+                draw(painter, grid);
+            }
+            return;
+        }
+
+        use crate::edit_window::{sample_at, x_of};
+        let vis = painter.clip_rect().intersect(band);
+        if !vis.is_positive() {
+            return;
+        }
+        let first_tick = s.tempo.samples_to_ticks_f(sample_at(s, tl, vis.left()), s.sample_rate);
+        let axis = TimelineAxis::new(s);
+        let events = s.tempo.tempos();
+        let index = events.partition_point(|event| event.tick as f64 <= first_tick);
+        let mut current = events.get(index.saturating_sub(1)).copied().unwrap_or(soundcraft_time::TempoEvent { tick: 0, bpm: 120.0 });
+        let mut clip_left = vis.left();
+        for next in events[index..].iter().map(Some).chain(std::iter::once(None)) {
+            let right = next.map_or(vis.right(), |event| x_of(s, tl, s.tempo.tick_to_samples(event.tick, s.sample_rate)));
+            if right > clip_left {
+                // Anchor close to the painted pixels to retain precision far into a session.
+                let at = sample_at(s, tl, clip_left);
+                let x = x_of(s, tl, at);
+                let local = axis.local_samples_per_px(spp, current.bpm);
+                let segment = painter.with_clip_rect(vis.with_min_x(clip_left).with_max_x(right.min(vis.right())));
+                if let Some(grid) = Self::new(&segment, band, x, at as f64, local) {
+                    draw(&segment, grid);
+                }
+            }
+            if right >= vis.right() {
+                break;
+            }
+            if let Some(next) = next {
+                current = *next;
+                clip_left = clip_left.max(right);
+            }
+        }
+    }
+
+    fn new(painter: &Painter, band: Rect, tl_x: f32, scroll: f64, spp: f64) -> Option<Grid> {
         let vis = painter.clip_rect().intersect(band);
         if !vis.is_positive() {
             return None;
@@ -120,14 +186,12 @@ impl Grid {
         let ppp = painter.pixels_per_point();
         let px = 1.0 / ppp;
         let weight = ppp.round().max(1.0) * px;
-        let spp = s.edit.zoom.samples_per_px.max(0.01);
         let step = spp * f64::from(px);
-        let scroll = s.edit.zoom.scroll as f64;
         let p0 = (vis.min.x * ppp).floor();
-        let k0 = ((scroll + f64::from((p0 + 0.5) * px - tl.min.x) * spp) / step).floor();
+        let k0 = ((scroll + f64::from((p0 + 0.5) * px - tl_x) * spp) / step).floor();
         let cy = ((band.center().y - weight * 0.5) * ppp).round() * px + weight * 0.5;
         let cols = ((vis.max.x * ppp).ceil() - p0).max(0.0) as usize;
-        Some(Grid { vis, tl_x: tl.min.x, scroll, spp, step, px, weight, cy, half: band.height() * 0.46, p0, k0, cols })
+        Some(Grid { vis, tl_x, scroll, spp, step, px, weight, cy, half: band.height() * 0.46, p0, k0, cols })
     }
 
     fn pos_at(&self, x: f32) -> f64 {

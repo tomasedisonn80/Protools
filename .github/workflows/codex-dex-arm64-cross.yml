@@ -1,0 +1,61 @@
+name: Codex-Dex Apple Silicon cross-build
+
+on:
+  push:
+    branches: [Codex-Dex]
+    paths:
+      - .github/workflows/codex-dex-arm64-cross.yml
+      - docs/codex-dex/verification.md
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.95.0
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  SOUNDCRAFT_BUILD_SHA: ${{ github.sha }}
+
+jobs:
+  macos-arm64:
+    if: github.ref == 'refs/heads/Codex-Dex'
+    name: macOS arm64 from Intel
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the Apple Silicon target
+        env:
+          TARGET_TRIPLE: aarch64-apple-darwin
+        run: |
+          test "$(uname -m)" = x86_64
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET_TRIPLE"
+      - name: Build and verify the package
+        env:
+          TARGET_TRIPLE: aarch64-apple-darwin
+          PACKAGE_ARCH: aarch64
+          EXPECTED_MACHINE: arm64
+          DIST: ${{ runner.temp }}/codex-dex-dist
+          CARGO_TARGET_DIR: ${{ runner.temp }}/codex-dex-target
+        run: |
+          export SOUNDCRAFT_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0])')-codex-dex.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          bash packaging/macos/package.sh --arch "$PACKAGE_ARCH"
+          package_dir="$CARGO_TARGET_DIR/macos-package"
+          app="$package_dir/SoundCraft.app/Contents/MacOS/SoundCraft"
+          cli="$package_dir/soundcraft-cli-$SOUNDCRAFT_VERSION-macos-$PACKAGE_ARCH/soundcraft-cli"
+          for executable in "$app" "$cli"; do
+            test "$(lipo -archs "$executable")" = "$EXPECTED_MACHINE"
+          done
+          cd "$DIST"
+          unzip -tq ./*.zip
+          printf '%s\n' "$SOUNDCRAFT_BUILD_SHA" > SOURCE-COMMIT
+          shasum -a 256 ./*.dmg ./*.zip SOURCE-COMMIT > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundcraft-codex-dex-macos-aarch64-cross
+          path: ${{ runner.temp }}/codex-dex-dist
+          if-no-files-found: error
+          retention-days: 90

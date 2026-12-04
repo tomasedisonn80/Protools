@@ -65,27 +65,56 @@ pub(super) fn empty_slot(p: &egui::Painter, r: Rect, hovered: bool, mark: Mark) 
     draw_mark(p, r, mark, color);
 }
 
+pub(super) struct SendSlotFace {
+    pub level: f32,
+    pub pre_fader: bool,
+    pub active: bool,
+}
+
+/// Paint the mode at the right edge of the label area and return the space it takes.
+fn draw_send_status(p: &egui::Painter, r: Rect, send: &SendSlotFace, compact: bool) -> f32 {
+    let t = Tokens::current();
+    let text = if !send.active {
+        "OFF"
+    } else if send.pre_fader {
+        "PRE"
+    } else {
+        "POST"
+    };
+    let label = crate::localization::text(text);
+    let color = if send.active && send.pre_fader { t.accent } else { t.text_dim };
+    let galley = p.layout_no_wrap(label.to_owned(), bold(if compact { 6.5 } else { 7.5 }), color);
+    let size = galley.size();
+    let y = if compact { r.max.y - size.y - 1.0 } else { r.center().y - size.y * 0.5 };
+    p.with_clip_rect(r).galley(pos2(r.max.x - size.x - 1.0, y), galley, color);
+    size.x + 3.0
+}
+
 /// A used slot, a button a point bigger than the empty cell: the mark, a groove, the name
 /// centred, and for sends a level box at the right. It doesn't brighten on hover, which would
 /// cost its name contrast.
-pub(super) fn used_slot(p: &egui::Painter, r: Rect, faces: [Color32; 2], mark: Mark, name: &str, color: Color32, level: Option<f32>) {
+pub(super) fn used_slot(p: &egui::Painter, r: Rect, faces: [Color32; 2], mark: Mark, name: &str, color: Color32, send: Option<SendSlotFace>) {
     let t = Tokens::current();
     let outer = r.expand(1.0);
     let top = raised_key(p, outer, faces, false);
     draw_mark(p, r, mark, if matches!(mark, Mark::Dot) { t.slot_mark.lerp_to_gamma(color, 0.35) } else { color });
     if r.width() < COMPACT_SLOT {
+        if let Some(send) = send {
+            draw_send_status(p, r, &send, true);
+        }
         return;
     }
     let groove_x = r.min.x + 10.5;
     groove(p, groove_x, r.y_range(), top);
     let mut text = r.with_min_x(groove_x + 1.5);
-    if let Some(k) = level {
+    if let Some(send) = send {
         let well = level_icon(r);
         p.rect_filled(well, 1.0, Color32::BLACK);
         let inner = well.shrink(1.0);
         p.rect_filled(inner, 0.0, Color32::from_rgb(36, 38, 8));
-        p.rect_filled(inner.with_min_y(inner.max.y - inner.height() * k.clamp(0.0, 1.0)), 0.0, Color32::from_rgb(51, 49, 11));
+        p.rect_filled(inner.with_min_y(inner.max.y - inner.height() * send.level.clamp(0.0, 1.0)), 0.0, Color32::from_rgb(51, 49, 11));
         text.max.x = well.min.x - 1.0;
+        text.max.x = (text.max.x - draw_send_status(p, text, &send, false)).max(text.min.x);
     }
     let g = p.layout_no_wrap(name.to_string(), bold(NAME_SIZE), color);
     let x = if g.size().x <= text.width() { text.center().x - g.size().x / 2.0 } else { text.min.x + 1.0 };
@@ -103,21 +132,26 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     let t = Tokens::current();
     let id = track.id;
     let ins = track.mixer.inserts.get(slot).cloned().flatten();
+    let session = app.engine.session();
+    let cached_slot = soundcraft_model::freeze::cache(session, track).is_some_and(|cache| cache.covers(slot) && session.pool.contains(cache.source));
     let resp = ui.interact(r, ui.scope_id().with(("ins", id.0, slot)), Sense::click());
     resp.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localized_format!("Insert {} for {}", (b'A' + slot as u8) as char, track.name))
+        let label = crate::localized_format!("Insert {} for {}", (b'A' + slot as u8) as char, track.name);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, label);
+        info.current_text_value = ins.as_ref().filter(|insert| !insert.preset.is_empty()).map(|insert| insert.preset.clone());
+        info
     });
     let info = ins.as_ref().and_then(|i| plugin_info(&i.plugin));
     let name = ins.as_ref().map(|i| info.map_or(i.plugin.as_str(), |p| p.short_name)).unwrap_or_default();
     match &ins {
         None => empty_slot(ui.painter(), r, resp.hovered(), Mark::Dot),
         Some(i) => {
-            let faces = if i.bypass { t.slot_bypassed } else { t.slot_face };
+            let faces = if i.bypass || !i.active || cached_slot { t.slot_bypassed } else { t.slot_face };
             let color = if info.is_some() { t.text } else { t.text_dim };
             used_slot(ui.painter(), r, faces, Mark::Dot, name, color, None);
         }
     }
-    if resp.clicked() && ins.is_some() {
+    if resp.clicked() && ins.is_some() && !cached_slot {
         if ui.input(|i| i.modifiers.command) {
             let _ = app.run("mix.insert_bypass", json!({"track": id.0, "slot": slot}));
         } else if !app.ui.plugin_windows.contains(&(id, slot)) {
@@ -125,7 +159,11 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
         }
     }
     let cmd = if ui.ctx().os().is_mac() { "⌘" } else { "Ctrl+" };
-    let tip = format!("{name}: click to open · {cmd}click to bypass · right-click to change");
+    let tip = if cached_slot {
+        crate::localization::text("Frozen Insert").to_owned()
+    } else {
+        format!("{name}: click to open · {cmd}click to bypass · right-click to change")
+    };
     let menu_resp = if ins.is_none() { resp.clone() } else { resp.clone().on_hover_text(tip) };
     let popup = if ins.is_none() { egui::Popup::menu(&menu_resp) } else { egui::Popup::context_menu(&menu_resp) };
     let popup = popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);

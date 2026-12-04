@@ -1,11 +1,12 @@
 use super::{MeterDisplay, OutputTrouble, Player, SoundApp, Trouble};
 
 impl SoundApp {
-    /// Whether the meters are live: while playing, and while armed or input-monitored tracks are heard.
+    /// Whether the meters are live: during playback or while input monitoring is active.
     pub(crate) fn meters_live(&self) -> bool {
+        let session = self.engine.session();
         self.engine.transport.playing
-            || (self.recorder.is_some() && self.engine.session().tracks.iter().any(|t| t.mixer.input_monitor || t.mixer.record_arm))
-            || (self.midi_connected() && self.engine.session().tracks.iter().any(|t| t.kind.is_midi() && soundcraft_mix::midi_thru(t)))
+            || (self.recorder.is_some() && session.tracks.iter().any(|t| t.mixer.input_monitor || t.mixer.record_arm))
+            || (self.midi_connected() && soundcraft_mix::has_midi_thru(session))
     }
 
     /// Reopens the audio devices with `cfg` (Setup › Playback Engine › Apply), keeping the
@@ -89,7 +90,8 @@ impl SoundApp {
     /// as a slow disk loses input.
     pub(super) fn watch_input(&mut self) {
         let recording = self.engine.transport.recording;
-        let Some(r) = &mut self.recorder else { return };
+        let routed = self.routed_recorder.is_some();
+        let Some(r) = self.routed_recorder.as_mut().or(self.recorder.as_mut()) else { return };
         let Some(trouble) = r.trouble() else {
             let lost = r.lost_ms();
             if recording && lost > self.lost_shown {
@@ -103,8 +105,10 @@ impl SoundApp {
         }
         let (what, then) = match trouble {
             Trouble::Device(what) => {
-                self.recorder = None;
-                self.recorder_failed = true;
+                if !routed {
+                    self.recorder = None;
+                    self.recorder_failed = true;
+                }
                 (what, crate::localization::text("Reconnect it, then use Reconnect audio device in Setup › Playback Engine."))
             }
             Trouble::Disk(what) => (what, crate::localization::text("Check the disk, then record again.")),
@@ -277,7 +281,12 @@ mod tests {
 /// record-enabled or input-monitored. A MIDI or instrument track listens to MIDI devices, so
 /// arming one does not open an audio device or complain that there is none.
 pub(super) fn wants_audio_input(s: &soundcraft_model::Session) -> bool {
-    s.tracks.iter().any(|t| !t.kind.is_midi() && (t.mixer.input_monitor || t.mixer.record_arm))
+    s.tracks.iter().any(|t| {
+        !t.kind.is_midi()
+            && !matches!(t.mixer.input, soundcraft_model::Route::Bus(_))
+            && (t.mixer.input_monitor || (t.mixer.record_arm && !soundcraft_engine::record_safe(&s.edit, t.id)))
+            && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id)
+    })
 }
 
 #[cfg(test)]

@@ -1,7 +1,8 @@
-use super::layout::track_height;
+use super::layout::displayed_track_height;
 use super::tracks::in_edit_window;
 use super::universe::content_end;
 use super::{Rect, Samples, Sense, SoundApp, Tokens, TrackId, Ui, json, pos2, vec2};
+use soundcraft_model::TimelineAxis;
 
 /// Scroll Into View: track `id` to the top, as far as the scroll bar reaches. A track the Edit
 /// window doesn't show (hidden, or in a closed folder) leaves the view where it is.
@@ -9,11 +10,12 @@ pub(super) fn scroll_into_view(app: &mut SoundApp, id: TrackId, view_h: f32) {
     let s = app.engine.session();
     let (mut top, mut total, mut found) = (0.0, 0.0, false);
     for t in s.tracks.iter().filter(|t| in_edit_window(s, t)) {
+        let height = displayed_track_height(t, &app.playlist_visibility, &s.edit) + 1.0;
         found |= t.id == id;
         if !found {
-            top += track_height(t) + 1.0;
+            top += height;
         }
-        total += track_height(t) + 1.0;
+        total += height;
     }
     if found {
         let l = &mut app.edit_layout;
@@ -43,13 +45,16 @@ pub(super) fn scroll_and_zoom(app: &mut SoundApp, ui: &Ui, area: Rect, tl: Rect)
 }
 
 fn pan(app: &mut SoundApp, px: f64) {
-    let z = app.engine.session().edit.zoom;
-    let want = (z.scroll as f64 + app.edit_layout.scroll_carry + px * z.samples_per_px).clamp(0.0, soundcraft_engine::cmd::MAX_POSITION as f64);
+    let s = app.engine.session();
+    let z = s.edit.zoom;
+    let axis = TimelineAxis::new(s);
+    let want = (axis.project(z.scroll) + app.edit_layout.scroll_carry + px * z.samples_per_px)
+        .clamp(0.0, axis.project(soundcraft_engine::cmd::MAX_POSITION));
     if want.is_nan() {
         return;
     }
-    let to = soundcraft_time::to_samples(want);
-    app.edit_layout.scroll_carry = want - to as f64;
+    let to = axis.unproject(want);
+    app.edit_layout.scroll_carry = want - axis.project(to);
     if to != z.scroll {
         let _ = app.engine.execute("view.scroll", &json!({"to": to}));
     }
@@ -61,10 +66,14 @@ pub(super) fn hscrollbar(app: &mut SoundApp, ui: &mut Ui, sb: Rect, tl: Rect) {
     ui.painter().rect_filled(sb, 0.0, t.panel_bg);
     let end = content_end(app, ui.ctx());
     let s = app.engine.session();
+    let axis = TimelineAxis::new(s);
     let vis = f64::from(tl.width()) * s.edit.zoom.samples_per_px;
-    let total = (end.saturating_add(s.sample_rate.samples(30.0)).max(1) as f64).max(s.edit.zoom.scroll as f64 + vis);
+    let minimum = s.sample_rate.samples(f64::from(app.ui.edit_length_seconds.clamp(1, 86_400)));
+    let extent = if end > 0 { end.saturating_add(s.sample_rate.samples(30.0)) } else { 0 };
+    let scroll = axis.project(s.edit.zoom.scroll);
+    let total = axis.project(extent.max(minimum)).max(scroll + vis);
     let frac = (vis / total).clamp(0.02, 1.0) as f32;
-    let off = (s.edit.zoom.scroll as f64 / total).clamp(0.0, 1.0) as f32;
+    let off = (scroll / total).clamp(0.0, 1.0) as f32;
     let thumb = Rect::from_min_size(pos2(sb.min.x + sb.width() * off, sb.min.y + 3.0), vec2((sb.width() * frac).max(24.0), sb.height() - 6.0));
     ui.painter().rect_filled(thumb, 3.0, t.button_hi);
     let resp = ui.interact(sb, ui.scope_id().with("hscroll"), Sense::drag());
@@ -83,22 +92,43 @@ pub fn zoom_toggle(app: &mut SoundApp) {
         return;
     }
     let [x0, y0, x1, y1] = app.edit_layout.timeline;
-    let _ = app.run("view.zoom_toggle", json!({"width_px": x1 - x0, "height_px": y1 - y0}));
+    let settings = app.ui.zoom_toggle;
+    let _ = app.run(
+        "view.zoom_toggle",
+        json!({
+            "width_px": x1 - x0,
+            "height_px": y1 - y0,
+            "last_scale": settings.last_scale,
+            "collapse_range": settings.collapse_range,
+            "waveforms_and_notes": settings.waveforms_and_notes,
+            "separate_grid": settings.separate_grid,
+            "follow_selection": settings.follow_selection,
+        }),
+    );
 }
 
-/// Zoom Toggle scrolls the first track it fitted to the top, and back when it turns off.
+/// Zoom Toggle keeps the first fitted track visible, then restores the previous vertical scroll.
 pub(super) fn follow_zoom_toggle(app: &mut SoundApp) {
     let l = &mut app.edit_layout;
-    match (&app.engine.session().edit.zoom_toggle, l.zoom_back) {
-        (Some(z), None) => {
-            l.zoom_back = Some(l.scroll_y);
-            let content_top = l.rows.first().map_or(0.0, |(_, r)| r[1]);
-            if let Some((_, r)) = l.rows.iter().find(|(id, _)| z.heights.iter().any(|(t, _)| t.0 == *id)) {
-                l.scroll_y = r[1] - content_top;
-            }
+    let Some(zoom) = &app.engine.session().edit.zoom_toggle else {
+        if let Some(scroll) = l.zoom_back.take() {
+            l.scroll_y = scroll;
         }
-        (None, Some(y)) => (l.scroll_y, l.zoom_back) = (y, None),
-        _ => {}
+        l.zoom_tracks.clear();
+        return;
+    };
+    let entering = l.zoom_back.is_none();
+    l.zoom_back.get_or_insert(l.scroll_y);
+    let changed = !l.zoom_tracks.iter().eq(zoom.heights.iter().map(|(id, _)| id));
+    if entering || changed {
+        l.zoom_tracks.clear();
+        l.zoom_tracks.extend(zoom.heights.iter().map(|(id, _)| *id));
+        if let Some(&id) = l.zoom_tracks.first() {
+            let view_height = l.timeline[3] - l.timeline[1];
+            scroll_into_view(app, id, view_height);
+        } else if let Some(scroll) = l.zoom_back {
+            l.scroll_y = scroll;
+        }
     }
 }
 

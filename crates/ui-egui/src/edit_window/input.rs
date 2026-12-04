@@ -1,4 +1,4 @@
-use super::automation::{automation_id, breakpoint_at, plugin_range, shown_automation};
+use super::automation::{auto_value, automation_id, breakpoint_at, lane_range, plugin_range, shown_automation, update_pencil_pattern};
 use super::clips::fade_control_position;
 use super::drag::{drag_snap, fade_curve_drag_value, fade_drag_range, spot_or_run};
 use super::layout::{sample_at, x_of};
@@ -127,20 +127,54 @@ struct LaneCtx<'a> {
 fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rect, tl: Rect) -> egui::Response {
     let id = ui.scope_id().with(("lane", track.id.0));
     let resp = ui.interact(lane, id, Sense::click_and_drag());
+    if zoom_pointer_on_lane(app, ui) {
+        return resp;
+    }
     // The clip menu is attached before the early return below: once the menu is open the pointer
     // is over the popup, the lane has no hover position, and the rest of this function bails out.
     // The clip is remembered at the right-click so the menu keeps its target while it is used.
     let menu_clip_id = id.with("menu_clip");
+    let menu_position_id = id.with("menu_position");
     if resp.secondary_clicked() {
-        let clip = resp.interact_pointer_pos().and_then(|p| {
-            let s = app.engine.session();
-            clip_at(track, sample_at(s, tl, p.x).max(0)).map(|c| c.id)
+        let at = resp.interact_pointer_pos().map(|p| sample_at(app.engine.session(), tl, p.x).max(0));
+        let clip = at.and_then(|at| clip_at(track, at).map(|c| c.id));
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(menu_clip_id, clip);
+            d.insert_temp(menu_position_id, at);
         });
-        ui.ctx().data_mut(|d| d.insert_temp(menu_clip_id, clip));
     }
     // The clip may have been removed or moved since the right-click; only use it if it still exists.
     let menu_clip = ui.ctx().data(|d| d.get_temp::<Option<ClipId>>(menu_clip_id)).flatten().filter(|c| track.clips().iter().any(|x| x.id == *c));
-    resp.context_menu(|ui| clip_context_menu(app, ui, menu_clip));
+    resp.context_menu(|ui| {
+        clip_context_menu(app, ui, menu_clip);
+        ui.separator();
+        if ui.button(crate::localization::text("Add Track Marker")).clicked() {
+            let at = ui.ctx().data(|d| d.get_temp::<Option<Samples>>(menu_position_id)).flatten();
+            let at = at.unwrap_or(app.engine.session().edit.selection.start);
+            let _ = app.run("markers.add", json!({"track": track.id.0, "at": at}));
+            ui.close();
+        }
+        let mut visible = soundcraft_engine::cmd::track_marker_visibility(app.engine.session(), track.id);
+        if ui.checkbox(&mut visible, crate::localization::text("Show Track Markers")).changed() {
+            let _ = app.run("view.track_marker_visibility", json!({"track": track.id.0, "visible": visible}));
+            ui.close();
+        }
+    });
+    if track.kind == soundcraft_model::TrackKind::Video
+        && track.playlist().is_some()
+        && !soundcraft_engine::cmd::video_edit_locked(app.engine.session(), track.id)
+    {
+        if resp.dnd_hover_payload::<crate::state::DragPicture>().is_some() {
+            ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
+        }
+        if let Some(source) = resp.dnd_release_payload::<crate::state::DragPicture>()
+            && let Some(pointer) = ui.ctx().pointer_latest_pos()
+        {
+            let s = app.engine.session();
+            let at = drag_snap(s, sample_at(s, tl, pointer.x).max(0), ui.input(|i| i.modifiers.command));
+            let _ = app.run("video.place_source", json!({"source": source.0, "track": track.id, "at": at}));
+        }
+    }
     // Audio files dropped from the Clip List.
     if let Some(src) = resp.dnd_release_payload::<crate::DragSource>()
         && let Some(p) = ui.ctx().pointer_latest_pos()
@@ -153,6 +187,16 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
     if resp.dnd_hover_payload::<crate::DragSource>().is_some() {
         ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
     }
+    if resp.dnd_hover_payload::<crate::DragCapture>().is_some_and(|capture| capture.accepts(track.kind)) {
+        ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
+    }
+    if let Some(capture) = resp.dnd_release_payload::<crate::DragCapture>().filter(|capture| capture.accepts(track.kind))
+        && let Some(pointer) = ui.ctx().pointer_latest_pos()
+    {
+        let session = app.engine.session();
+        let at = drag_snap(session, sample_at(session, tl, pointer.x).max(0), ui.input(|i| i.modifiers.command));
+        let _ = app.run("clip.place_captured", json!({"capture": capture.id, "track": track.id, "at": at}));
+    }
     // Audio files dropped from outside onto an instrument track load its sampler.
     if track.kind == soundcraft_model::TrackKind::Instrument {
         crate::sampler_window::drop_target(app, ui.ctx(), lane, track.id);
@@ -163,7 +207,6 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
 /// Hit-test the press point against breakpoints, fade handles and clip bodies.
 fn hit_test<'a>(inp: &LaneInput<'a>, command: bool) -> LaneHits<'a> {
     let (track, lane, tl, s, tool, origin, at_origin) = (inp.track, inp.lane, inp.tl, inp.s, inp.tool, inp.origin, inp.at_origin);
-    let auto_view = &inp.auto_view;
     let point_hit = if command || matches!(tool, Tool::Smart | Tool::Grabber | Tool::Pencil) {
         shown_automation(track).and_then(|param| breakpoint_at(s, tl, lane, track, &param, origin).map(|at| (param, at)))
     } else {
@@ -172,7 +215,7 @@ fn hit_test<'a>(inp: &LaneInput<'a>, command: bool) -> LaneHits<'a> {
     let body_hit = clip_at(track, at_origin);
     // Check fade endpoints before clip bodies: a full-length fade can end exactly
     // at the next clip's start, where `clip_at` would otherwise choose that neighbour.
-    let fade_handle = if tool == Tool::Smart && auto_view.is_none() {
+    let fade_handle = if tool == Tool::Smart && point_hit.is_none() {
         track
             .clips()
             .iter()
@@ -182,7 +225,7 @@ fn hit_test<'a>(inp: &LaneInput<'a>, command: bool) -> LaneHits<'a> {
     } else {
         None
     };
-    let curve_handle = if tool == Tool::Smart && auto_view.is_none() && fade_handle.is_none() {
+    let curve_handle = if tool == Tool::Smart && point_hit.is_none() && fade_handle.is_none() {
         body_hit.and_then(|c| fade_curve_handle_at(s, tl, lane, c, origin).map(|side| (c, side)))
     } else {
         None
@@ -252,6 +295,21 @@ fn fade_corner_at(inp: &LaneInput<'_>, hits: &LaneHits<'_>) -> Option<bool> {
     }
 }
 
+fn grab_clip(app: &mut SoundApp, s: &Session, clip: &Clip, track: TrackId, grab_at: Samples, alt: bool) -> Option<Gesture> {
+    if alt && soundcraft_engine::cmd::midi_render_format(s, clip, track).is_some() {
+        return Some(Gesture::RenderMidiClip { clip: clip.id, offset: grab_at - clip.start, landing: None });
+    }
+    let ids = if s.edit.selected_clips.contains(&clip.id) { s.edit.selected_clips.as_slice() } else { std::slice::from_ref(&clip.id) };
+    let members = soundcraft_engine::cmd::clip_group_members(s, ids);
+    match soundcraft_engine::cmd::loop_move_clips(s, &members) {
+        Ok(clips) => Some(Gesture::MoveClips { clips, grab_at, delta: 0, from_track: track, to_track: track, midi_drop: None }),
+        Err(error) => {
+            app.engine.message(error.to_string());
+            None
+        }
+    }
+}
+
 /// Start the gesture a press begins: a breakpoint, clip gain, a fade or the tool's own.
 fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Response, gain_drag: Option<Clip>) {
     let LaneCtx { inp, hits, mods, p, at, eff, fade_corner, .. } = c;
@@ -260,6 +318,7 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
     let (mods, p, at, eff, fade_corner) = (*mods, *p, *at, *eff, *fade_corner);
     if resp.drag_started()
         && let Some((param, at)) = &point_hit
+        && (eff != Tool::Pencil || app.ui.pencil_pattern.is_none() || mods.command)
     {
         app.gesture = Some(Gesture::Breakpoint { track: track.id, param: param.clone(), at: *at });
     } else if let Some(c) = gain_drag {
@@ -294,20 +353,57 @@ fn start_gesture(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::
     } else if resp.drag_started() {
         app.gesture = match eff {
             Tool::Selector | Tool::Smart => Some(Gesture::Select { track: track.id, anchor: snap(s, at_origin), tracks: vec![track.id] }),
-            Tool::Grabber => hit.as_ref().map(|c| {
-                let clips = if s.edit.selected_clips.contains(&c.id) { s.edit.selected_clips.clone() } else { vec![c.id] };
-                Gesture::MoveClips { clips, grab_at: at_origin, delta: 0, from_track: track.id, to_track: track.id }
+            Tool::Grabber => hit.as_ref().and_then(|clip| grab_clip(app, s, clip, track.id, at_origin, mods.alt)),
+            Tool::Trim => hit.as_ref().map(|c| {
+                let start = near_edge(inp, c) != Some(false) && at_origin - c.start < c.end() - at_origin;
+                let to = if start { c.start } else { c.end() };
+                if mods.alt
+                    && resp.drag_started_by(egui::PointerButton::Primary)
+                    && c.is_audio()
+                    && !ops::locked(c)
+                    && s.edit.edit_mode != EditMode::Spot
+                {
+                    return Gesture::StretchEdge { clip: c.id, start, to };
+                }
+                let audition = mods.shift
+                    && resp.drag_started_by(egui::PointerButton::Primary)
+                    && c.is_audio()
+                    && !c.edit_locked
+                    && !app.is_playing()
+                    && !app.engine.transport.recording
+                    && s.edit.edit_mode != EditMode::Spot;
+                if start {
+                    Gesture::TrimStart { clip: c.id, track: track.id, to, audition }
+                } else {
+                    Gesture::TrimEnd { clip: c.id, track: track.id, to, audition }
+                }
             }),
-            Tool::Trim => hit.as_ref().map(|c| match near_edge(inp, c) {
-                Some(false) => Gesture::TrimEnd { clip: c.id, track: track.id, to: c.end() },
-                _ if at_origin - c.start < c.end() - at_origin => Gesture::TrimStart { clip: c.id, track: track.id, to: c.start },
-                _ => Gesture::TrimEnd { clip: c.id, track: track.id, to: c.end() },
-            }),
-            Tool::Scrubber => Some(Gesture::Scrub { last: at }),
+            Tool::Scrubber if resp.drag_started_by(egui::PointerButton::Primary) && !app.is_playing() && !app.engine.transport.recording => {
+                Some(Gesture::Scrub { track: track.id, last: at_origin, anchor: mods.shift.then_some(s.edit.selection.start) })
+            }
+            Tool::Scrubber => None,
             Tool::Pencil if auto_view.is_none() && track.kind.is_midi() => {
                 hit.is_none().then_some(Gesture::MidiClip { track: track.id, from: at_origin, to: at_origin })
             }
-            Tool::Pencil => Some(Gesture::Pencil { track: track.id, points: Vec::new() }),
+            Tool::Pencil => {
+                if let (Some(shape), Some(param)) = (app.ui.pencil_pattern, auto_view) {
+                    let value = auto_value(lane, lane_range(track, param), origin.y);
+                    let mut pattern = crate::PencilPattern {
+                        track: track.id,
+                        param: param.clone(),
+                        shape,
+                        start: at_origin.max(0),
+                        first_value: value,
+                        end: at_origin.max(0),
+                        other_value: value,
+                        points: Vec::new(),
+                    };
+                    update_pencil_pattern(&mut pattern, s, track, lane, inp.tl, p);
+                    Some(Gesture::PencilPattern(pattern))
+                } else {
+                    Some(Gesture::Pencil { track: track.id, points: Vec::new() })
+                }
+            }
             Tool::Zoom => Some(Gesture::ZoomBox { start: origin.x }),
         };
     }
@@ -361,10 +457,7 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
                     ids.push(c.id.0);
                     let _ = app.run("edit.select", json!({"clips": ids}));
                     if s.edit.edit_mode == EditMode::Spot {
-                        match Spot::clips(s, vec![c.id], None, 0) {
-                            Some(spot) => app.dialogs.set(Dialog::Spot(spot)),
-                            None => app.dialogs.open = None,
-                        }
+                        spot_or_run(app, Spot::clips(s, vec![c.id], None, 0));
                     }
                 }
             }
@@ -416,7 +509,18 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
     {
         let _ = app.run("edit.select", json!({"clips": [c.id.0]}));
         if eff == Tool::Grabber && matches!(c.content, ClipContent::Midi { .. }) {
-            app.ui.show_midi_editor = true;
+            crate::docking::request_midi_clip_editor(app);
+        } else if c.is_audio()
+            && matches!(eff, Tool::Selector | Tool::Grabber | Tool::Smart)
+            && auto_view.is_none()
+            && s.edit.edit_mode != EditMode::Spot
+        {
+            use crate::preferences::AudioClipDoubleClick;
+            match app.ui.audio_clip_double_click {
+                AudioClipDoubleClick::Select => {}
+                AudioClipDoubleClick::NameDialog => app.dialogs.open_rename_clip(c.id, &c.name),
+                AudioClipDoubleClick::ClipEffects => app.ui.show_clip_effects = true,
+            }
         }
     }
 }
@@ -425,6 +529,10 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
 /// trim, fade, automation and clip editing.
 pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rect, tl: Rect) {
     let resp = lane_menu_and_drops(app, ui, track, lane, tl);
+    if zoom_pointer_on_lane(app, ui) {
+        zoom_pointer(app, ui, &resp, lane, tl);
+        return;
+    }
     let s = app.engine.session_arc();
     let tool = s.edit.tool;
     let mods = ui.input(|i| i.modifiers);
@@ -448,6 +556,9 @@ pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, l
             _ => egui::CursorIcon::Default,
         };
         ui.ctx().set_cursor_icon(icon);
+        if eff == Tool::Grabber && hits.hit.as_ref().is_some_and(|clip| soundcraft_engine::cmd::midi_render_format(&s, clip, track.id).is_some()) {
+            egui::Tooltip::for_widget(&resp).show(|ui| ui.label(crate::localization::text("Alt-drag to an audio track to render a copy")));
+        }
     }
     let fade_corner = fade_corner_at(&inp, &hits);
     let curve_handle = hits.curve_handle;
@@ -491,6 +602,75 @@ pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, l
     }
 }
 
+fn zoom_pointer_on_lane(app: &SoundApp, ui: &Ui) -> bool {
+    app.edit_layout.zoom_once
+        || (app.engine.session().edit.tool == Tool::Zoom
+            && (app.edit_layout.zoom_drag.is_some() || ui.input(|i| i.modifiers == egui::Modifiers::SHIFT)))
+}
+
+pub(super) fn zoom_pointer(app: &mut SoundApp, ui: &Ui, response: &egui::Response, area: Rect, tl: Rect) {
+    let modifiers = ui.input(|i| i.modifiers);
+    let out = modifiers.alt;
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(if out { egui::CursorIcon::ZoomOut } else { egui::CursorIcon::ZoomIn });
+    }
+    let Some(pointer) = response.interact_pointer_pos() else { return };
+    let primary = egui::PointerButton::Primary;
+    if app.edit_layout.zoom_drag.is_some() {
+        return;
+    }
+    if modifiers == egui::Modifiers::SHIFT
+        && response.drag_started_by(primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        super::zoom_drag::start(app, origin, pointer, tl);
+        return;
+    }
+    if response.clicked_by(primary) {
+        let _ = app.run("view.zoom_by", json!({"factor": if out { 0.5 } else { 2.0 }, "x": pointer.x - tl.min.x}));
+        app.edit_layout.zoom_once = false;
+    } else if response.dragged_by(primary) {
+        if response.drag_started_by(primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            app.gesture = Some(Gesture::ZoomBox { start: origin.x });
+        }
+        if let Some(Gesture::ZoomBox { start }) = app.gesture {
+            let span = Rect::from_min_max(pos2(start.min(pointer.x), area.min.y), pos2(start.max(pointer.x), area.max.y));
+            let tokens = Tokens::current();
+            ui.painter().rect(span.intersect(area), 0.0, tokens.selection, Stroke::new(1.0, tokens.accent), StrokeKind::Inside);
+        }
+    }
+}
+
+/// The computed lane supports timeline selection through the normal insertion and range
+/// gestures, with no breakpoint, clip, or drop targets.
+pub(super) fn composite_interaction(app: &mut SoundApp, ui: &Ui, track: &Track, lane: Rect, tl: Rect, value: String) {
+    let id = ui.scope_id().with(("volume_composite", track.id.0));
+    let response = ui.interact(lane, id, Sense::click_and_drag()).on_hover_text(&value);
+    response.widget_info(|| {
+        let name = crate::localized_format!("Volume Composite for {}", track.name);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), name);
+        info.current_text_value = Some(value.clone());
+        info
+    });
+    ui.ctx().accesskit_node_builder(id, |node| node.set_read_only());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+    }
+    let session = app.engine.session_arc();
+    let sample = |p: Pos2| sample_at(&session, tl, p.x).max(0);
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = ui.input(|input| input.pointer.press_origin())
+    {
+        app.gesture = Some(Gesture::Select { track: track.id, anchor: snap(&session, sample(origin)), tracks: vec![track.id] });
+    } else if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        place_insertion(app, ui, &session, track.id, sample(pos), ui.input(|input| input.modifiers.shift));
+    }
+}
+
 fn place_insertion(app: &mut SoundApp, ui: &Ui, s: &Session, track: TrackId, at: Samples, extend: bool) {
     let at = snap(s, at);
     let sel = s.edit.selection;
@@ -499,9 +679,9 @@ fn place_insertion(app: &mut SoundApp, ui: &Ui, s: &Session, track: TrackId, at:
         json!({"start": r.start, "end": r.end})
     } else if extend && !s.edit.selected_tracks.is_empty() {
         let tracks: Vec<u64> = s.edit.selected_tracks.iter().chain([&track]).map(|t| t.0).collect();
-        json!({"tracks": tracks, "start": sel.start.min(at), "end": sel.end.max(at)})
+        json!({"tracks": tracks, "start": sel.start.min(at), "end": sel.end.max(at), "origin_track": track})
     } else {
-        json!({"tracks": [track.0], "start": at})
+        json!({"tracks": [track.0], "start": at, "origin_track": track})
     };
     let rev = app.engine.revision;
     let _ = app.run("edit.select", params);
@@ -544,6 +724,12 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
     // A clip of the edit selection acts on the whole selection (the commands default to it); any other clip acts alone.
     let in_selection = clip_in_selection(app.engine.session(), c);
     let target = if in_selection { json!({}) } else { json!({"clips": [c.0]}) };
+    if app.engine.session().find_clip(c).is_some_and(|(_, clip)| clip.is_video())
+        && ui.button(crate::localization::text("Extract Movie Audio at Clip")).clicked()
+    {
+        let _ = app.run("video.extract_audio", json!({"clip": c}));
+        ui.close();
+    }
     for (label, cmd) in [
         ("Mute/Unmute", "edit.mute_clips"),
         ("Edit Lock/Unlock", "clip.edit_lock"),
@@ -575,6 +761,17 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
             // Selected clips go by id (an empty range), so clips between them that the span covers stay. The clicked
             // clip's track satisfies Clear's track check even when the track selection was emptied meanwhile.
             let _ = app.run("edit.clear", json!({"clips": selected, "tracks": track, "start": 0}));
+        }
+    }
+    if ui.button(crate::localization::text("Delete Clip and Keep Selection")).clicked() {
+        let _ = app.run("edit.delete_clip_keep_selection", json!({"clip": c.0}));
+    }
+    if in_selection && app.engine.session().edit.selected_clips.is_empty() {
+        if ui.button(crate::localization::text("Clear Front Layer")).clicked() {
+            let _ = app.run("edit.clear_front_layer", json!({}));
+        }
+        if ui.button(crate::localization::text("Clear All Layers")).clicked() {
+            let _ = app.run("edit.clear", json!({}));
         }
     }
 }

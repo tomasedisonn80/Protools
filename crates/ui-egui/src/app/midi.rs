@@ -3,9 +3,71 @@
 
 use super::{Range, Samples, SoundApp, json};
 use soundcraft_engine::io::{MidiPass, MidiTakeEvent};
+use soundcraft_model::MidiInput;
 use soundcraft_playback::midi::MidiInputs;
 
+const ACTIVITY_PULSE_SECONDS: f64 = 0.25;
+
+#[derive(Default)]
+pub(crate) struct MidiActivity {
+    input: ActivityPulse,
+    playback: ActivityPulse,
+}
+
+#[derive(Default)]
+struct ActivityPulse {
+    count: u32,
+    until: f64,
+}
+
+impl ActivityPulse {
+    fn update(&mut self, count: u32, now: f64, enabled: bool) {
+        if !enabled || (count == 0 && count != self.count) {
+            self.until = 0.0;
+        } else if count != self.count {
+            self.until = now + ACTIVITY_PULSE_SECONDS;
+        }
+        self.count = count;
+    }
+}
+
 impl SoundApp {
+    pub(crate) fn midi_activity_indicators(&self) -> Option<[bool; 2]> {
+        self.engine
+            .session()
+            .edit
+            .flag("view.midi_input_display")
+            .then_some([self.midi_activity.input.until > self.uptime, self.midi_activity.playback.until > self.uptime])
+    }
+
+    pub(crate) fn service_midi_activity(&mut self, ctx: &egui::Context) {
+        let enabled = self.engine.session().edit.flag("view.midi_input_display");
+        let input = self.midi_inputs.as_ref().map_or(0, |inputs| inputs.feed().activity().0);
+        let playback = self.player.as_ref().map_or(0, soundcraft_playback::Player::clip_midi_blocks);
+        self.midi_activity.input.update(input, self.uptime, enabled);
+        self.midi_activity.playback.update(playback, self.uptime, enabled);
+        if enabled && (self.midi_inputs.is_some() || self.player.is_some()) {
+            ctx.request_repaint_after_secs(0.06);
+        }
+    }
+
+    /// Keys routed to an armed or monitored MIDI track, even if MIDI Thru is off.
+    pub(crate) fn toolbar_midi_pitches(&self) -> Option<u128> {
+        let feed = self.midi_inputs.as_ref()?.feed();
+        if feed.connected() == 0 {
+            return None;
+        }
+        let session = self.engine.session();
+        let selected = soundcraft_mix::midi_thru_target(session);
+        let routes = session
+            .tracks
+            .iter()
+            .filter(|track| track.kind.is_midi() && soundcraft_mix::midi_thru_for(track, selected))
+            .map(|track| MidiInput::of(&track.mixer.input));
+        routes.clone().next()?;
+        Some(feed.held_pitches_where(|device, channel| routes.clone().any(|input| input.accepts(device, channel))))
+    }
+
     /// Whether a MIDI input port is open.
     pub(crate) fn midi_connected(&self) -> bool {
         self.midi_inputs.as_ref().is_some_and(|m| m.feed().connected() > 0)
@@ -28,17 +90,18 @@ impl SoundApp {
     }
 
     /// A record pass starts: whatever was played before is not part of it.
-    pub(crate) fn begin_midi_take(&mut self) {
+    pub(crate) fn begin_midi_take(&mut self, wait_for_note: bool) {
         if let Some(m) = &self.midi_inputs {
             m.feed().take_recorded(&mut self.midi_take);
             m.feed().take_recorded_lost();
         }
         self.midi_take.clear();
+        self.midi.recorded_pitches.clear();
         self.midi_take_lost = 0;
         self.midi_take_inputs = soundcraft_engine::io::midi_record_inputs(&self.engine);
         // From here on what is played belongs to the pass (punching in while playing: also what
         // the audio engine takes in before it hears of the pass).
-        if let Some(m) = &self.midi_inputs {
+        if !wait_for_note && let Some(m) = &self.midi_inputs {
             m.feed().begin_pass();
         }
     }
@@ -93,6 +156,7 @@ impl SoundApp {
     /// and where that stopped inside the loop; keys still down end there. Returns how many
     /// clips, and what to tell the user when the take is not complete.
     pub(crate) fn finish_midi_take(&mut self, range: Range, with_audio: bool, confirmed: bool, pass: MidiPass) -> (usize, Option<String>) {
+        self.midi.recorded_pitches.clear();
         let Some(m) = &self.midi_inputs else { return (0, None) };
         let feed = m.feed();
         feed.take_recorded(&mut self.midi_take);
@@ -125,13 +189,88 @@ impl SoundApp {
         (take.clips.len(), midi_take_problem(take.gaps, uncollected, confirmed))
     }
 
+    /// Translate MIDI Machine Control from the selected port and device ID into regular
+    /// transport requests before the desktop consumes them.
+    pub(crate) fn receive_midi_machine_control(&mut self) {
+        use soundcraft_playback::midi::MachineCommand;
+
+        let Some(inputs) = &self.midi_inputs else { return };
+        let messages = inputs.feed().take_machine_control();
+        if messages.is_empty() {
+            return;
+        }
+        let (source, device_id) = soundcraft_engine::cmd::midi_machine_control(self.engine.session());
+        let Some(source) = source.filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name)) else { return };
+        let source = inputs.feed().ports().assign(source);
+        let mut playing = self.is_playing();
+        for message in messages {
+            if source == u8::MAX || message.port != source || message.device != device_id {
+                continue;
+            }
+            let request = match message.command {
+                MachineCommand::Play if playing => continue,
+                MachineCommand::Play => {
+                    playing = true;
+                    soundcraft_engine::TransportRequest::Play
+                }
+                MachineCommand::Stop => {
+                    playing = false;
+                    soundcraft_engine::TransportRequest::Stop
+                }
+            };
+            self.engine.transport_requests.push(request);
+        }
+    }
+
+    pub(crate) fn midi_surface_source(&self) -> Option<(&str, u8)> {
+        let inputs = self.midi_inputs.as_ref()?;
+        let (source, channel) = soundcraft_engine::cmd::midi_surface(self.engine.session());
+        let source = source.filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name))?;
+        Some((source, channel))
+    }
+
+    pub(crate) fn receive_midi_surface(&mut self) {
+        use soundcraft_playback::midi::SurfaceAction;
+
+        let Some(inputs) = &self.midi_inputs else { return };
+        let route = self.midi_surface_source().and_then(|(name, channel)| {
+            let port = inputs.feed().ports().assign(name);
+            (port != u8::MAX).then_some((port, channel - 1))
+        });
+        let actions = inputs.feed().take_surface_actions(route);
+        for action in actions {
+            match action {
+                SurfaceAction::Play => {
+                    let _ = self.run("transport.play", json!({}));
+                }
+                SurfaceAction::Stop => {
+                    let _ = self.run("transport.stop", json!({}));
+                }
+                SurfaceAction::Parameter { cc, value } => {
+                    if let Some(binding) = soundcraft_engine::cmd::midi_surface_parameter(self.engine.session(), cc) {
+                        let parameter = binding.parameter;
+                        let value = parameter.from_normalized(f32::from(value) / 127.0);
+                        self.move_insert_parameter(binding.track, binding.slot, parameter.id, value, false);
+                    }
+                }
+                SurfaceAction::Fader { strip, value } => {
+                    if let Some(track) = self.engine.session().tracks.get(usize::from(strip)).map(|track| track.id) {
+                        self.move_track_fader(track, soundcraft_model::fader_pos_to_db(f32::from(value) / 127.0), false);
+                    }
+                }
+            }
+        }
+    }
+
     /// Open the MIDI inputs once, hand them to the audio engine, and keep following devices that
     /// are plugged in or removed. Collects what is played while recording.
-    pub(crate) fn service_midi(&mut self, now: f64) {
+    pub(crate) fn service_midi(&mut self, now: f64, ctx: &egui::Context) {
         let Some(p) = &self.player else { return };
         match &mut self.midi_inputs {
             None => {
                 let m = MidiInputs::open(self.ui.midi_inputs_off.clone());
+                let ctx = ctx.clone();
+                m.feed().set_transport_wakeup(std::sync::Arc::new(move || ctx.request_repaint()));
                 p.set_midi(std::sync::Arc::clone(m.feed()));
                 self.midi_inputs = Some(m);
                 self.midi_scan_at = now;
@@ -142,7 +281,13 @@ impl SoundApp {
                     m.rescan();
                 }
                 if self.engine.transport.recording {
+                    let count = self.midi_take.len();
                     m.feed().take_recorded(&mut self.midi_take);
+                    if !self.engine.session().edit.flag("midi.filter.notes") {
+                        collect_recorded_pitches(&mut self.midi.recorded_pitches, &self.midi_take_inputs, &self.midi_take[count..], |port| {
+                            m.feed().ports().name(port)
+                        });
+                    }
                     self.midi_take_lost = self.midi_take_lost.saturating_add(u64::from(m.feed().take_recorded_lost()));
                     // A take longer than the engine keeps: say so instead of growing without end.
                     let most = soundcraft_engine::io::MAX_MIDI_TAKE_EVENTS;
@@ -163,6 +308,26 @@ impl SoundApp {
         }
         // The session's own record of the devices in use follows the switch.
         let _ = self.run("setup.midi_input_devices", json!({ if on { "enable" } else { "disable" }: [name] }));
+    }
+}
+
+/// Retain the pitches heard by each recording track so the editor can add rows during the take.
+fn collect_recorded_pitches<'a>(
+    pitches: &mut std::collections::HashMap<soundcraft_model::TrackId, [bool; 128]>,
+    inputs: &[(soundcraft_model::TrackId, soundcraft_model::Route)],
+    events: &[soundcraft_playback::midi::RecordedMidi],
+    port_name: impl Fn(u8) -> Option<&'a str>,
+) {
+    for event in events {
+        if event.status & 0xF0 == 0x90 && event.data2 & 0x7F > 0 {
+            let port = port_name(event.port);
+            let channel = event.status & 0x0F;
+            for (track, route) in inputs {
+                if soundcraft_model::MidiInput::of(route).accepts(port, channel) {
+                    pitches.entry(*track).or_insert([false; 128])[usize::from(event.data1 & 0x7F)] = true;
+                }
+            }
+        }
     }
 }
 
@@ -232,6 +397,23 @@ fn midi_take_problem(gaps: usize, uncollected: u64, confirmed: bool) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::{MidiPass, Range, midi_pass_waits, midi_take_problem, midi_take_span, pass_stop, pass_with_known_stop};
+
+    #[test]
+    fn incoming_pitches_follow_each_recording_tracks_device_and_channel() {
+        use soundcraft_model::{MidiInput, TrackId};
+        use soundcraft_playback::midi::RecordedMidi;
+
+        let keys = TrackId(1);
+        let pads = TrackId(2);
+        let inputs =
+            [(keys, MidiInput { device: Some("Keys"), channel: Some(2) }.route()), (pads, MidiInput { device: Some("Pads"), channel: None }.route())];
+        let event = |port, status, data1, data2| RecordedMidi { at: 0, port, status, data1, data2 };
+        let events = [event(0, 0x92, 61, 90), event(0, 0x93, 63, 90), event(0, 0x92, 64, 0), event(1, 0x93, 67, 90)];
+        let mut pitches = std::collections::HashMap::new();
+        super::collect_recorded_pitches(&mut pitches, &inputs, &events, |port| ["Keys", "Pads"].get(usize::from(port)).copied());
+        assert!(pitches[&keys][61] && !pitches[&keys][63] && !pitches[&keys][64] && !pitches[&keys][67]);
+        assert!(pitches[&pads][67] && !pitches[&pads][61]);
+    }
 
     #[test]
     fn the_stop_of_a_loop_pass_is_not_used_when_entries_of_the_take_went_missing() {

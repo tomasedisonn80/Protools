@@ -3,7 +3,7 @@
 //! Each note plays the sample pitched from its root note (an octave up plays twice as fast) with
 //! 4-point cubic interpolation, which also converts the sample's own rate to the host's. Key and
 //! velocity ranges, an amp ADSR with velocity sensitivity, a sample start point, forward or
-//! ping-pong loops, and gate or one-shot playback. The host hands the audio over with
+//! ping-pong loops, and gate, one-shot or monophonic legato playback. The host hands the audio over with
 //! [`Plugin::set_sample`]; without one the Sampler is silent.
 
 use std::sync::Arc;
@@ -13,7 +13,10 @@ use crate::params::{Params, choice, lin, log, param_plumbing, toggle};
 use crate::util::{Smoother, frames_in, ms_to_samples, sane_channels, sane_sr};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, SampleSource, Unit, db_to_gain};
 
-const PLAY_MODES: &[&str] = &["Gate", "One Shot"];
+mod legato;
+use legato::{Glide, HeldNotes};
+
+const PLAY_MODES: &[&str] = &["Gate", "One Shot", "Legato Glide"];
 const LOOP_MODES: &[&str] = &["Off", "Forward", "Ping-Pong"];
 
 const ROOT: usize = 0;
@@ -35,8 +38,10 @@ const LOOP_MODE: usize = 15;
 const LOOP_START: usize = 16;
 const LOOP_END: usize = 17;
 const LEVEL: usize = 18;
+const END: usize = 19;
+const GLIDE_TIME: usize = 20;
 
-static SAMPLER_PARAMS: [ParamInfo; 19] = [
+static SAMPLER_PARAMS: [ParamInfo; 21] = [
     lin("root_note", "Root Note", 0.0, 127.0, 60.0, Unit::None),
     lin("transpose", "Transpose", -48.0, 48.0, 0.0, Unit::Semitones),
     lin("fine_tune", "Fine Tune", -100.0, 100.0, 0.0, Unit::Cents),
@@ -56,6 +61,8 @@ static SAMPLER_PARAMS: [ParamInfo; 19] = [
     lin("loop_start", "Loop Start", 0.0, 100.0, 0.0, Unit::Percent),
     lin("loop_end", "Loop End", 0.0, 100.0, 100.0, Unit::Percent),
     lin("level", "Level", -48.0, 12.0, 0.0, Unit::Db),
+    lin("end", "Sample End", 0.0, 100.0, 100.0, Unit::Percent),
+    lin("glide_time", "Glide Time", 0.0, 2_000.0, 100.0, Unit::Ms),
 ];
 
 pub static SAMPLER_INFO: PluginInfo = PluginInfo {
@@ -88,6 +95,7 @@ struct Voice {
     /// Read position in sample frames.
     pos: f64,
     step: f64,
+    glide: Option<Glide>,
     forward: bool,
     looping: bool,
     env: Adsr,
@@ -95,7 +103,7 @@ struct Voice {
 
 impl Voice {
     const fn new() -> Self {
-        Self { note: 0, held: false, gain: 0.0, pos: 0.0, step: 1.0, forward: true, looping: false, env: Adsr::new() }
+        Self { note: 0, held: false, gain: 0.0, pos: 0.0, step: 1.0, glide: None, forward: true, looping: false, env: Adsr::new() }
     }
 
     fn active(&self) -> bool {
@@ -104,6 +112,14 @@ impl Voice {
 
     fn stop(&mut self) {
         *self = Voice::new();
+    }
+
+    fn glide_to(&mut self, note: u8, target: f64, frames: usize) {
+        self.note = note;
+        self.glide = Glide::new(self.step, target, frames);
+        if self.glide.is_none() {
+            self.step = target;
+        }
     }
 }
 
@@ -118,7 +134,10 @@ struct Derived {
     vels: (u8, u8),
     sens: f32,
     one_shot: bool,
+    legato: bool,
+    glide_frames: usize,
     start: f64,
+    end: f64,
     loop_mode: LoopMode,
     /// Loop start and end as fractions of the sample (start <= end).
     loop_span: (f64, f64),
@@ -167,6 +186,7 @@ pub struct Sampler {
     /// The sample's own rate.
     sample_sr: f32,
     voices: [Voice; VOICES],
+    held_notes: HeldNotes,
     events: EventQueue,
     rates: AdsrRates,
     level: Smoother,
@@ -190,7 +210,10 @@ impl Sampler {
                 vels: (1, 127),
                 sens: 0.7,
                 one_shot: false,
+                legato: false,
+                glide_frames: 0,
                 start: 0.0,
+                end: 1.0,
                 loop_mode: LoopMode::Off,
                 loop_span: (0.0, 1.0),
             },
@@ -200,6 +223,7 @@ impl Sampler {
             len: 0,
             sample_sr: 48_000.0,
             voices: [Voice::new(); VOICES],
+            held_notes: HeldNotes::new(),
             events: EventQueue::new(),
             rates: AdsrRates::default(),
             level: Smoother::new(1.0),
@@ -209,6 +233,10 @@ impl Sampler {
     }
 
     fn update(&mut self) {
+        let legato = self.p.choice(PLAY_MODE) == 2;
+        if legato != self.d.legato {
+            self.clear_voices();
+        }
         let v = |i| self.p.v(i);
         let pct = |i| f64::from(v(i) / 100.0).clamp(0.0, 1.0);
         let (ls, le) = (pct(LOOP_START), pct(LOOP_END));
@@ -220,7 +248,10 @@ impl Sampler {
             vels: ordered(whole(v(VEL_LOW), 1), whole(v(VEL_HIGH), 1)),
             sens: (v(VEL_SENS) / 100.0).clamp(0.0, 1.0),
             one_shot: self.p.choice(PLAY_MODE) == 1,
+            legato,
+            glide_frames: ms_to_samples(v(GLIDE_TIME), self.sr).round() as usize,
             start: pct(START),
+            end: pct(END),
             loop_mode: match self.p.choice(LOOP_MODE) {
                 1 => LoopMode::Forward,
                 2 => LoopMode::PingPong,
@@ -232,6 +263,10 @@ impl Sampler {
         self.level.set(db_to_gain(v(LEVEL)));
     }
 
+    fn end_frame(&self) -> usize {
+        if self.d.one_shot { (self.d.end * self.len as f64).round() as usize } else { self.len }
+    }
+
     /// The loop region in sample frames, when it is long enough to loop.
     fn loop_frames(&self) -> Option<(f64, f64)> {
         if self.d.loop_mode == LoopMode::Off {
@@ -239,7 +274,7 @@ impl Sampler {
         }
         let len = self.len as f64;
         let (a, b) = (self.d.loop_span.0 * len, self.d.loop_span.1 * len);
-        (b - a >= 1.0).then_some((a, b))
+        (b - a >= 1.0 && b <= self.end_frame() as f64).then_some((a, b))
     }
 
     fn start_note(&mut self, note: u8, vel: u8) {
@@ -252,17 +287,43 @@ impl Sampler {
         if self.len == 0 || note < d.keys.0 || note > d.keys.1 || vel < d.vels.0 || vel > d.vels.1 {
             return;
         }
-        let semis = if d.key_track { f64::from(note) - d.root } else { 0.0 } + d.offset;
-        let step = f64::from(self.sample_sr) / f64::from(self.sr) * 2f64.powf(semis / 12.0);
-        if !step.is_finite() || step <= 0.0 {
+        let start = d.start * self.len.saturating_sub(1) as f64;
+        if start >= self.end_frame() as f64 {
             return;
         }
-        if !d.one_shot {
-            // Retriggering a held key releases the earlier voice instead of stacking it.
-            self.stop_note(note);
+        let Some(step) = self.step_for_key(note) else { return };
+        let idx = if d.legato {
+            self.held_notes.press(note);
+            let voice = &mut self.voices[0];
+            if voice.held && voice.active() {
+                voice.glide_to(note, step, d.glide_frames);
+                return;
+            }
+            0
+        } else {
+            if !d.one_shot {
+                // Retriggering a held key releases the earlier voice instead of stacking it.
+                self.stop_note(note);
+            }
+            self.free_voice()
+        };
+        let looping = self.loop_frames().is_some_and(|(_, end)| start < end);
+        let gain = (1.0 - d.sens) + d.sens * f32::from(vel) / 127.0;
+        if let Some(v) = self.voices.get_mut(idx) {
+            *v = Voice { note, held: !d.one_shot, gain, pos: start, step, looping, ..Voice::new() };
+            v.env.gate_on();
         }
-        let idx = self
-            .voices
+    }
+
+    fn step_for_key(&self, note: u8) -> Option<f64> {
+        let d = self.d;
+        let semis = if d.key_track { f64::from(note) - d.root } else { 0.0 } + d.offset;
+        let step = f64::from(self.sample_sr) / f64::from(self.sr) * 2f64.powf(semis / 12.0);
+        (step.is_finite() && step > 0.0).then_some(step.min(MAX_STEP))
+    }
+
+    fn free_voice(&self) -> usize {
+        self.voices
             .iter()
             .position(|v| !v.active())
             .or_else(|| {
@@ -272,17 +333,26 @@ impl Sampler {
                     .min_by(|(_, a), (_, b)| (a.held, a.env.level).partial_cmp(&(b.held, b.env.level)).unwrap_or(std::cmp::Ordering::Equal))
                     .map(|(i, _)| i)
             })
-            .unwrap_or(0);
-        let start = d.start * self.len.saturating_sub(1) as f64;
-        let looping = self.loop_frames().is_some_and(|(_, end)| start < end);
-        let gain = (1.0 - d.sens) + d.sens * f32::from(vel) / 127.0;
-        if let Some(v) = self.voices.get_mut(idx) {
-            *v = Voice { note, held: !d.one_shot, gain, pos: start, step: step.min(MAX_STEP), forward: true, looping, env: Adsr::new() };
-            v.env.gate_on();
-        }
+            .unwrap_or(0)
+    }
+
+    fn clear_voices(&mut self) {
+        self.voices.fill(Voice::new());
+        self.held_notes.clear();
     }
 
     fn stop_note(&mut self, note: u8) {
+        if self.d.legato {
+            self.held_notes.release(note);
+            if self.voices[0].held
+                && self.voices[0].note == note
+                && let Some(previous) = self.held_notes.last()
+                && let Some(step) = self.step_for_key(previous)
+            {
+                self.voices[0].glide_to(previous, step, self.d.glide_frames);
+                return;
+            }
+        }
         for v in self.voices.iter_mut().filter(|v| v.held && v.note == note) {
             v.held = false;
             v.env.gate_off();
@@ -292,14 +362,16 @@ impl Sampler {
     fn apply(&mut self, kind: EventKind) {
         match kind {
             EventKind::On(n, v) => self.start_note(n, v),
+            EventKind::DrumHit(..) => {}
             EventKind::Off(n) => self.stop_note(n),
             EventKind::AllOff => {
+                self.held_notes.clear();
                 for v in &mut self.voices {
                     v.held = false;
                     v.env.gate_off();
                 }
             }
-            EventKind::Sustain(_) | EventKind::Bend(_) | EventKind::ResetControllers => {}
+            EventKind::Sustain(_) | EventKind::Bend(_) | EventKind::ResetControllers | EventKind::Expression(_) => {}
         }
     }
 
@@ -308,22 +380,29 @@ impl Sampler {
     fn render_frame(&mut self, io: &mut [Vec<f32>], ch: usize, n: usize, level: f32) {
         let Some(sample) = self.sample.as_deref() else { return };
         let nch = sample.num_channels();
-        let len = self.len as f64;
+        let end = self.end_frame();
         let mode = self.d.loop_mode;
         let region = self.loop_frames();
         for v in &mut self.voices {
             if !v.active() {
                 continue;
             }
+            let r = if v.looping { region } else { None };
+            if r.is_none() && v.pos >= end as f64 {
+                // A live edit may move the exclusive end behind an already playing voice.
+                v.stop();
+                continue;
+            }
             let a = v.env.next(&self.rates) * v.gain * level;
             for (c, b) in io.iter_mut().take(ch).enumerate() {
                 let src = if nch == 1 { 0 } else { c };
                 if let (Some(x), Some(data)) = (b.get_mut(n), sample.channel(src)) {
-                    *x += hermite(data, v.pos) * a;
+                    // Keep interpolation taps on the retained side of the playback edit.
+                    *x += hermite(&data[..data.len().min(end)], v.pos) * a;
                 }
             }
-            let r = if v.looping { region } else { None };
-            advance(v, len, r, mode);
+            Glide::advance(&mut v.glide, &mut v.step);
+            advance(v, end as f64, r, mode);
         }
     }
 }
@@ -381,9 +460,7 @@ impl Plugin for Sampler {
     }
 
     fn reset(&mut self) {
-        for v in &mut self.voices {
-            v.stop();
-        }
+        self.clear_voices();
         self.events.clear();
         self.level.snap();
     }
@@ -425,7 +502,7 @@ impl Plugin for Sampler {
     fn tail_samples(&self) -> usize {
         let release = ms_to_samples(self.p.v(RELEASE), self.sr);
         // A one-shot keeps playing its sample after the note ends.
-        let rest = if self.d.one_shot { self.len as f32 * self.sr / self.sample_sr } else { 0.0 };
+        let rest = if self.d.one_shot { self.end_frame() as f32 * self.sr / self.sample_sr } else { 0.0 };
         let t = release + rest;
         if t.is_finite() { t.min(1.0e9) as usize } else { 0 }
     }
@@ -443,9 +520,7 @@ impl Plugin for Sampler {
     }
 
     fn set_sample(&mut self, sample: Option<Arc<dyn SampleSource>>) -> bool {
-        for v in &mut self.voices {
-            v.stop();
-        }
+        self.clear_voices();
         self.len = sample.as_deref().map_or(0, |s| if s.num_channels() == 0 { 0 } else { s.frames() });
         let rate = sample.as_deref().map_or(self.sr, |s| s.sample_rate());
         // An unusable rate plays at the host rate rather than not at all.

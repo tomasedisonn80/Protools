@@ -74,7 +74,9 @@ pub(crate) fn tab_has_work(app: &SoundApp) -> bool {
 pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
     // Cmd+= and Cmd+0 are Mix/Edit and Quantize to Grid, not egui's built-in interface zoom.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
-    if crate::framework::widget_has_keyboard(ctx) || dialog_open(app) {
+    let tempo_focus = app.edit_layout.tempo_editor.focused(ctx);
+    let computer_keyboard = crate::midi_keyboard::focused(app, ctx);
+    if dialog_open(app) || (crate::framework::widget_has_keyboard(ctx) && !tempo_focus && !computer_keyboard) {
         return;
     }
     // A scripted press is identified by its exact position in this pass's events, not by matching
@@ -88,7 +90,9 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
             .iter()
             .enumerate()
             .filter_map(|(index, e)| match e {
-                egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers } => {
+                egui::Event::Key { key, physical_key, pressed: true, repeat, modifiers }
+                    if !computer_keyboard || !crate::midi_keyboard::plays(physical_key.unwrap_or(*key), *modifiers) =>
+                {
                     Some((*key, *physical_key, *modifiers, *repeat && !scripted.contains(&index)))
                 }
                 _ => None,
@@ -97,7 +101,32 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
     });
     // Cmd and Ctrl are separate keys only on macOS (asked at runtime so the web build in a Mac browser agrees).
     let mac = ctx.os() == egui::os::OperatingSystem::Mac;
+    let (tempo_copy, tempo_paste) = if tempo_focus {
+        ctx.input(|i| {
+            (i.events.iter().any(|event| matches!(event, egui::Event::Copy)), i.events.iter().any(|event| matches!(event, egui::Event::Paste(_))))
+        })
+    } else {
+        (false, false)
+    };
+    if tempo_copy {
+        crate::edit_window::tempo_editor::copy(app);
+    }
+    if tempo_paste {
+        crate::edit_window::tempo_editor::paste(app, None);
+    }
     for (key, physical, mods, repeat) in events {
+        if tempo_focus && !repeat {
+            if matches!(key, Key::Plus | Key::Equals | Key::Minus) && !mods.command && !mods.ctrl && !mods.alt && !mods.shift {
+                crate::edit_window::tempo_editor::nudge(app, if key == Key::Minus { -1 } else { 1 });
+            } else if mods_match(Modifiers::COMMAND, mods, mac) && key == Key::C && !tempo_copy {
+                crate::edit_window::tempo_editor::copy(app);
+            } else if mods_match(Modifiers::COMMAND, mods, mac) && key == Key::V && !tempo_paste {
+                crate::edit_window::tempo_editor::paste(app, None);
+            } else if key == Key::Z && mods.command {
+                registered(app, key, mods, mac);
+            }
+            continue;
+        }
         if repeat {
             if let Some((id, params)) = repeating_command(key, mods, mac) {
                 let _ = app.run(id, params);
@@ -118,6 +147,11 @@ pub fn handle(app: &mut SoundApp, ctx: &egui::Context) {
 /// Run the registry or UI command whose shortcut is this chord. Returns whether one matched.
 fn registered(app: &mut SoundApp, key: Key, mods: Modifiers, mac: bool) -> bool {
     if let Some(id) = command_for(key, mods, mac) {
+        if matches!(id, "track.next_playlist" | "track.previous_playlist")
+            && (!(app.ui.mix_separate || app.ui.window == MainWindow::Edit) || piano_roll_has_pointer(app))
+        {
+            return true;
+        }
         if !crate::menus::invoke_shortcut_dialog(app, id) {
             let _ = app.run(id, json!({}));
         }
@@ -240,6 +274,10 @@ fn fixed(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
             cycle_edit_mode(app);
             true
         }
+        Key::F5 if mods_match(Modifiers::SHIFT, m, mac) => {
+            let _ = app.run("view.zoom_once", json!({}));
+            true
+        }
         Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 if plain => {
             let _ = app.run("edit.tool", json!({"tool": tool_key(app, key)}));
             true
@@ -270,7 +308,8 @@ fn fixed_more(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
         // Alt+Tab goes back (off macOS the desktop takes Alt+Tab, so Ctrl+Tab does) and Shift extends the selection.
         // Cmd+Alt+Tab is Tab to Transient, and the Mac's Control+Tab is Pro Tools' Go to Next Clip.
         Key::Tab if !(m.command && (mac || m.alt)) && !(mac && m.ctrl) => {
-            let _ = app.run("edit.tab", json!({"back": m.alt || (!mac && m.ctrl), "extend": m.shift}));
+            let params = tab_params(app, m.alt || (!mac && m.ctrl), m.shift);
+            let _ = app.run("edit.tab", params);
             true
         }
         // The registry's key families "Cmd+Alt+0-5" and "Cmd+Ctrl+1-5", which `parse` can't read ("Cmd+Alt+[ / ]" is in `zoom_key`).
@@ -290,6 +329,11 @@ fn fixed_more(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
             let _ = app.run(id, if tracks.is_empty() { json!({}) } else { json!({"tracks": tracks}) });
             true
         }
+        Key::P | Key::Semicolon if mac && m.ctrl && !m.command && !m.shift && !m.alt && app.ui.window == MainWindow::Edit => {
+            let id = if key == Key::P { "edit.move_selection_up" } else { "edit.move_selection_down" };
+            let _ = app.run(id, json!({}));
+            true
+        }
         // Extend Edit Down is Control+Shift+;, which macOS sends as Control+:.
         Key::Semicolon | Key::Colon if mac && m.ctrl && m.shift && !m.alt && !m.command => {
             let _ = app.run("edit.extend_selection_down", json!({}));
@@ -298,6 +342,13 @@ fn fixed_more(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
         // Ctrl+Shift+Up/Down nudge clip gain off macOS too (the registry's Ctrl is the Mac Control key).
         Key::ArrowUp | Key::ArrowDown if !mac && m.ctrl && m.shift && !m.alt => {
             let id = if key == Key::ArrowUp { "clip.gain_nudge_up" } else { "clip.gain_nudge_down" };
+            let _ = app.run(id, json!({}));
+            true
+        }
+        Key::ArrowUp | Key::ArrowDown
+            if plain && (app.ui.mix_separate || app.ui.window == MainWindow::Edit) && app.is_playing() && !piano_roll_has_pointer(app) =>
+        {
+            let id = if key == Key::ArrowUp { "edit.capture_selection_start" } else { "edit.capture_selection_end" };
             let _ = app.run(id, json!({}));
             true
         }
@@ -448,14 +499,8 @@ fn commands_focus(app: &mut SoundApp, key: Key, shift: bool) -> bool {
             let _ = app.run("view.zoom_preset", json!({"preset": digit(key)}));
             return true;
         }
-        Key::P => {
-            move_selection_track(app, -1);
-            return true;
-        }
-        Key::Semicolon => {
-            move_selection_track(app, 1);
-            return true;
-        }
+        Key::P => "edit.move_selection_up",
+        Key::Semicolon => "edit.move_selection_down",
         Key::L | Key::Quote => {
             tab_clip(app, key == Key::L);
             return true;
@@ -468,19 +513,6 @@ fn commands_focus(app: &mut SoundApp, key: Key, shift: bool) -> bool {
     };
     let _ = app.run(id, json!({}));
     true
-}
-
-/// Move the edit selection to the track above/below (P / ;).
-fn move_selection_track(app: &mut SoundApp, dir: i64) {
-    let s = app.engine.session();
-    let visible: Vec<u64> = s.tracks.iter().filter(|t| !t.hidden).map(|t| t.id.0).collect();
-    let Some(cur) = s.edit.selected_tracks.first().map(|t| t.0) else { return };
-    let Some(i) = visible.iter().position(|t| *t == cur) else { return };
-    let j = (i as i64 + dir).clamp(0, visible.len() as i64 - 1) as usize;
-    if let Some(t) = visible.get(j) {
-        let sel = s.edit.selection;
-        let _ = app.run("edit.select", json!({"tracks": [t], "start": sel.start, "end": sel.end, "exact": true}));
-    }
 }
 
 /// Tab to the previous/next clip boundary on the selected tracks (L / ').
@@ -509,6 +541,17 @@ fn centre_on_selection(app: &mut SoundApp, end: bool) -> bool {
     let at = if end { sel.end } else { sel.start };
     let _ = app.run("view.scroll", json!({"to": at.saturating_sub(soundcraft_time::to_samples(half)).max(0)}));
     true
+}
+
+fn tab_params(app: &SoundApp, back: bool, extend: bool) -> serde_json::Value {
+    let mut params = json!({"back": back, "extend": extend});
+    if (app.ui.mix_separate || app.ui.window == MainWindow::Edit)
+        && midi_editor_drawn(app)
+        && let Some(lane) = app.docking_context.as_ref().and_then(crate::midi_editor::visible_controller_tab_lane)
+    {
+        params["visible_cc"] = json!(lane);
+    }
+    params
 }
 
 /// Whether the MIDI editor's body was drawn on the last frame, and is still in front: docking

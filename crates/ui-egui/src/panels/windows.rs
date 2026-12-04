@@ -1,25 +1,43 @@
 //! Secondary floating windows (Window menu).
 
 use crate::SoundApp;
-use crate::theme::{Tokens, mono, rgb};
-use egui::{Color32, Sense, vec2};
+use crate::theme::{Tokens, mono};
+use egui::{Color32, Sense, Ui, vec2};
 use serde_json::{Value, json};
-use soundcraft_model::{AutomationMode, ClipContent, SESSION_EXTENSION};
+use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
+use soundcraft_model::{AutomationMode, ClipContent, ClipId, Session};
 use soundcraft_playback::AudioConfig;
 use soundcraft_playback::devices::{AudioSystem, DeviceInfo};
 use std::sync::Arc;
 
+mod clip_eq;
+mod color_palette;
+mod deck;
+mod disk_usage;
+mod io_path_color;
+mod layout_transfer;
+mod loudness;
+mod machine_output;
+mod transcript;
+mod workspace;
+pub(crate) use color_palette::ColorPaletteState;
+pub(crate) use layout_transfer::portable_configurations;
+pub(crate) use transcript::TranscriptWindow;
+pub(crate) use workspace::{WorkspaceWindows, reveal_source_folder};
+
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audio_health(app, ctx);
+    loudness::show(app, ctx);
     automation(app, ctx);
-    color_palette(app, ctx);
-    disk_usage(app, ctx);
+    color_palette::show(app, ctx);
+    disk_usage::show(app, ctx);
     system_usage(app, ctx);
     task_manager(app, ctx);
     metadata(app, ctx);
     event_list(app, ctx);
     midi_keyboard(app, ctx);
-    workspace(app, ctx);
+    workspace::show(app, ctx);
+    transcript::show(app, ctx);
     configurations(app, ctx);
     playback_engine(app, ctx);
     io_setup(app, ctx);
@@ -93,6 +111,11 @@ fn win(ctx: &egui::Context, open: &mut bool, title: &str, size: egui::Vec2, body
 fn automation(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_automation;
     win(ctx, &mut open, "Automation", vec2(260.0, 260.0), |ui| {
+        let mut suspended = app.engine.session().edit.flag(soundcraft_model::AUTOMATION_SUSPENDED);
+        if ui.checkbox(&mut suspended, crate::localization::text("Suspend Automation")).changed() {
+            let _ = app.run("automation.suspend", json!({"value": suspended}));
+        }
+        ui.separator();
         ui.label(crate::localization::text("Write automation for the selected tracks:"));
         let tracks = app.engine.session().edit.selected_tracks.clone();
         ui.horizontal_wrapped(|ui| {
@@ -111,16 +134,83 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             }
         });
+        let can_release = tracks.iter().any(|&track| app.can_release_latch(track));
+        if ui.add_enabled(can_release, egui::Button::new(crate::localization::text("Release Latched Automation"))).clicked()
+            && let Err(error) = app.run("automation.release_latched", json!({}))
+        {
+            app.ui.status = crate::localization::error_text(&error);
+        }
         ui.separator();
+        if app.ui.allow_latch_prime_in_stop {
+            ui.horizontal_wrapped(|ui| {
+                if let Some(at) = app.latch_punch_at {
+                    ui.label(crate::localized_format!("Latch punch at sample {}", at));
+                    if ui.add_enabled(!app.is_playing(), egui::Button::new(crate::localization::text("Clear Punch"))).clicked() {
+                        let _ = app.run("automation.latch_prime", json!({"action": "clear_punch"}));
+                    }
+                }
+                if ui.add_enabled(!app.is_playing(), egui::Button::new(crate::localization::text("Set Punch at Edit Insertion"))).clicked() {
+                    let _ = app.run("automation.latch_prime", json!({"action": "set_punch"}));
+                }
+                if ui.add_enabled(app.can_prepare_saved_latch(), egui::Button::new(crate::localization::text("Resume Last Latch Pass"))).clicked() {
+                    let _ = app.run("automation.latch_prime", json!({"action": "resume_last"}));
+                }
+            });
+        }
+        if !app.latch_primes.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(crate::localized_format!("Primed controls: {}", app.latch_primes.len()));
+                if ui.button(crate::localization::text("Clear Latch Primes")).clicked() {
+                    let _ = app.run("automation.latch_prime", json!({"action": "clear"}));
+                }
+            });
+            ui.separator();
+        }
         ui.label(crate::localization::text("Enabled parameters"));
-        for f in ["volume", "pan", "mute", "send level", "send pan", "send mute", "plugin"] {
-            let id = format!("automation.enable.{}", f.replace(' ', "_"));
-            let mut on = !app.engine.session().edit.flag(&format!("{id}.off"));
-            if crate::widgets::checkbox(ui, &mut on, f).changed() {
-                app.engine.session_mut().edit.set_flag(&format!("{id}.off"), !on);
+        for kind in soundcraft_model::AutomationWriteType::ALL {
+            let mut on = !app.engine.session().edit.flag(kind.disarmed_flag());
+            if crate::widgets::checkbox(ui, &mut on, crate::localization::text(kind.label())).changed() {
+                let _ = app.run("automation.write_enable", json!({"type": kind.id(), "value": on}));
             }
         }
         ui.separator();
+        if let Some(controls) = app.volume_preview_controls() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::localized_format!("Proposed faders: {}", controls));
+                let stored = app.preview_auditions_stored();
+                let (label, action) =
+                    if stored { ("Listen to Proposed Automation", "audition_proposed") } else { ("Listen to Stored Automation", "audition_stored") };
+                if ui.add_enabled(controls > 0, egui::Button::new(crate::localization::text(label))).clicked() {
+                    let _ = app.run("automation.preview", json!({"action": action}));
+                }
+                if ui.add_enabled(controls > 0, egui::Button::new(crate::localization::text("Commit Preview"))).clicked()
+                    && let Err(error) = app.run("automation.preview", json!({"action": "commit"}))
+                {
+                    app.ui.status = crate::localization::error_text(&error);
+                }
+                if ui.button(crate::localization::text("Cancel Preview")).clicked() {
+                    let _ = app.run("automation.preview", json!({"action": "cancel"}));
+                }
+            });
+        } else if ui.button(crate::localization::text("Preview Faders")).clicked()
+            && let Err(error) = app.run("automation.preview", json!({"action": "begin"}))
+        {
+            app.ui.status = crate::localization::error_text(&error);
+        }
+        ui.separator();
+        captured_automation_controls(app, ui);
+        if ui.add_enabled(app.is_playing(), egui::Button::new(crate::localization::text("Write Back to Punch"))).clicked()
+            && let Err(error) = app.run("automation.write_back_to_punch", json!({}))
+        {
+            app.ui.status = crate::localization::error_text(&error);
+        }
+        let mut write_to_end = app.automation_write_end.is_some();
+        if ui.checkbox(&mut write_to_end, crate::localization::text("Write to End on Stop")).changed() {
+            let _ = app.run("automation.write_to_end_on_stop", json!({"value": write_to_end}));
+        }
+        if let Some(end) = app.automation_write_end {
+            ui.label(crate::localized_format!("Write endpoint at sample {}", end));
+        }
         if ui.button(crate::localization::text("Write to Current")).clicked() {
             let _ = app.run("automation.write_to_current", json!({}));
         }
@@ -131,44 +221,66 @@ fn automation(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.show_automation = open;
 }
 
-fn color_palette(app: &mut SoundApp, ctx: &egui::Context) {
-    let mut open = app.ui.show_color_palette;
-    win(ctx, &mut open, "Color Palette", vec2(300.0, 140.0), |ui| {
-        ui.label(crate::localization::text("Apply to selected tracks (Shift: selected clips)"));
-        ui.horizontal_wrapped(|ui| {
-            for (i, c) in soundcraft_model::TRACK_COLORS.iter().enumerate() {
-                let (r, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                ui.painter().rect_filled(r, 3.0, rgb(*c));
-                if resp.clicked() {
-                    if ui.input(|x| x.modifiers.shift) {
-                        let _ = app.run("clip.color", json!({"color": c}));
-                    } else {
-                        let _ = app.run("track.color", json!({"color": i}));
-                    }
-                }
-            }
-        });
-        ui.separator();
-        ui.add(
-            egui::Slider::new(&mut app.ui.track_tint, 0.0..=1.0).show_value(false).text(crate::localization::text("Track tint in the Edit window")),
-        );
-    });
-    app.ui.show_color_palette = open;
+fn captured_automation_controls(app: &mut SoundApp, ui: &mut Ui) {
+    if ui.button(crate::localization::text("Capture Shown Automation")).clicked() {
+        let _ = app.run("automation.capture_current", json!({}));
+    }
+    let captured = app.engine.captured_automation_count();
+    if captured > 0 {
+        ui.label(crate::localized_format!("Captured controls: {}", captured));
+        if ui.button(crate::localization::text("Add Shown Automation to Capture")).clicked() {
+            let _ = app.run("automation.capture_current", json!({"append": true}));
+        }
+    }
+    let capture_ready = captured > 0 && !app.engine.session().edit.selection.is_empty();
+    if ui.add_enabled(capture_ready, egui::Button::new(crate::localization::text("Write Captured Automation"))).clicked() {
+        let _ = app.run("automation.punch_capture", json!({}));
+    }
+    if ui.add_enabled(captured > 0, egui::Button::new(crate::localization::text("Write Capture to Next Breakpoints"))).clicked()
+        && let Ok(result) = app.run("automation.punch_capture_to_next", json!({}))
+        && let Some(skipped) = result["skipped"].as_u64().filter(|&n| n != 0)
+    {
+        app.ui.status = crate::localized_format!("Skipped {} captured controls with no later breakpoint.", skipped);
+    }
 }
 
-fn disk_usage(app: &mut SoundApp, ctx: &egui::Context) {
-    let mut open = app.ui.show_disk_usage;
-    win(ctx, &mut open, "Disk Usage", vec2(360.0, 160.0), |ui| {
-        let s = app.engine.session();
-        let bytes: u64 = s.sources.iter().map(|x| x.frames * u64::from(x.channels) * 4).sum();
-        ui.label(crate::localized_format!("Session media: {} files, {:.1} MB in memory (32-bit float)", s.sources.len(), bytes as f64 / 1_048_576.0));
-        let per_min = f64::from(s.sample_rate.hz()) * 60.0 * 3.0 / 1_048_576.0;
-        ui.label(crate::localized_format!("Recording at 24-bit uses {per_min:.1} MB per mono track-minute", per_min = per_min));
-        if let Some(p) = &app.engine.path {
-            ui.label(crate::localized_format!("Session file: {p}", p = p));
-        }
-    });
-    app.ui.show_disk_usage = open;
+#[cfg(test)]
+mod captured_automation_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{AutoParam, ChannelFormat, TrackKind};
+    use soundcraft_time::Range;
+
+    #[test]
+    fn automation_window_writes_capture_to_next_from_an_insertion() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let lane = session.track_mut(track).unwrap().lane_mut(&AutoParam::Volume);
+        lane.set_point(0, -18.0);
+        lane.set_point(100, -6.0);
+        lane.set_point(200, -10.0);
+        session.edit.selection = Range::point(50);
+        app.run("automation.capture_current", json!({"track": track, "parameters": ["volume"], "at": 0})).unwrap();
+
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(720.0, 420.0))
+            .build_ui_state(captured_automation_controls_ui, app);
+        harness.run_steps(2);
+        harness.get_by_label("Write Capture to Next Breakpoints").click();
+        harness.run_steps(2);
+        let lane = harness.state().engine.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+        assert_eq!(lane.value_at(50, 0.0), -18.0);
+        assert_eq!(lane.value_at(99, 0.0), -18.0);
+        assert_eq!(lane.value_at(100, 0.0), -6.0);
+        assert_eq!(lane.value_at(200, 0.0), -10.0);
+    }
+
+    fn captured_automation_controls_ui(ui: &mut egui::Ui, app: &mut SoundApp) {
+        captured_automation_controls(app, ui);
+    }
 }
 
 fn system_usage(app: &mut SoundApp, ctx: &egui::Context) {
@@ -192,16 +304,20 @@ fn system_usage(app: &mut SoundApp, ctx: &egui::Context) {
 
 fn task_manager(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_task_manager;
-    win(ctx, &mut open, "Task Manager", vec2(320.0, 120.0), |ui| {
+    win(ctx, &mut open, "Task Manager", vec2(360.0, 320.0), |ui| {
         match &app.bounce {
             Some(b) => {
                 ui.label(crate::localized_format!("Bouncing {} ({:.0}%)", b.path().display(), b.progress() * 100.0));
                 ui.add(egui::ProgressBar::new(b.progress()));
             }
-            None => {
+            None if app.media_tasks.is_empty() => {
                 ui.label(crate::localization::text("No background tasks are running."));
             }
+            None => {}
         }
+        ui.checkbox(&mut app.ui.defer_media_during_playback, crate::localization::text("Defer media work during playback"))
+            .on_hover_text(crate::localization::text("Pause media copies and Workspace indexing while the session plays or records."));
+        app.media_tasks.show(ui, &app.services);
         ui.label(
             egui::RichText::new(crate::localization::text("Renders and AudioSuite processes run to completion before returning."))
                 .small()
@@ -215,11 +331,18 @@ fn metadata(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_metadata;
     win(ctx, &mut open, "Metadata Inspector", vec2(380.0, 260.0), |ui| {
         let s = app.engine.session();
+        let (min, max) = soundcraft_engine::session_metadata::tempo_range(s);
+        let tempo = if min == max {
+            crate::localized_format!("{min} BPM", min = min)
+        } else {
+            crate::localized_format!("{min}–{max} BPM", min = min, max = max)
+        };
         ui.label(egui::RichText::new(&s.name).strong());
         egui::Grid::new("meta").num_columns(2).striped(true).show(ui, |ui| {
             for (k, v) in [
                 ("Sample rate", format!("{} Hz", s.sample_rate.hz())),
-                ("Bit depth", format!("{:?}", s.bit_depth)),
+                ("Bit depth", crate::localization::text(crate::dialogs::session_depth_label(s.bit_depth)).into()),
+                ("Tempo range", tempo),
                 ("Timecode rate", s.frame_rate.label().to_string()),
                 ("Tracks", s.tracks.len().to_string()),
                 ("Clips", s.tracks.iter().map(|t| t.clips().len()).sum::<usize>().to_string()),
@@ -233,57 +356,343 @@ fn metadata(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
         ui.separator();
-        let mut c = s.comments.clone();
-        ui.label(crate::localization::text("Session comments"));
-        if ui.text_edit_multiline(&mut c).changed() {
-            app.engine.session_mut().comments = c;
+        let credits = soundcraft_engine::session_metadata::SessionCredits::from_session(s);
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            for (label, value) in [
+                ("Session title", credits.title),
+                ("Artists", credits.artists.join(", ")),
+                ("Contributors", credits.contributors.join(", ")),
+                ("Recording location", credits.recording_location),
+                ("Session comments", s.comments.clone()),
+            ] {
+                ui.label(egui::RichText::new(crate::localization::text(label)).strong());
+                if value.is_empty() {
+                    ui.label("—");
+                } else {
+                    ui.label(value);
+                }
+            }
+        });
+        if ui.button(crate::localization::text("Edit Session Metadata")).clicked() {
+            app.dialogs.open = Some(crate::dialogs::Dialog::SessionCredits(crate::dialogs::CreditsDraft::new(s)));
         }
     });
     app.ui.show_metadata = open;
 }
 
-/// MIDI Event List for the target clip: velocity is editable, start/pitch/length are read-only, and notes can be
-/// deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MidiEventFilter {
+    #[default]
+    All,
+    Notes,
+    ControlChanges,
+    PitchBend,
+    ChannelPressure,
+    PolyPressure,
+    ProgramChanges,
+    SysEx,
+}
+
+impl MidiEventFilter {
+    const ALL: [Self; 8] =
+        [Self::All, Self::Notes, Self::ControlChanges, Self::PitchBend, Self::ChannelPressure, Self::PolyPressure, Self::ProgramChanges, Self::SysEx];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "All events",
+            Self::Notes => "Notes",
+            Self::ControlChanges => "Control Changes (CC)",
+            Self::PitchBend => "Pitch Bend",
+            Self::ChannelPressure => "Channel Pressure",
+            Self::PolyPressure => "Polyphonic Pressure",
+            Self::ProgramChanges => "Program Changes",
+            Self::SysEx => "System Exclusive",
+        }
+    }
+
+    fn controller(kind: CtrlKind) -> Self {
+        match kind {
+            CtrlKind::Cc(_) => Self::ControlChanges,
+            CtrlKind::PitchBend => Self::PitchBend,
+            CtrlKind::ChannelPressure => Self::ChannelPressure,
+            CtrlKind::PolyPressure(_) => Self::PolyPressure,
+            CtrlKind::Program => Self::ProgramChanges,
+        }
+    }
+}
+
+enum MidiEventRow<'a> {
+    Note(usize, &'a Note),
+    Controller(&'a CtrlEvent),
+    SysEx(&'a SysExEvent),
+}
+
+impl MidiEventRow<'_> {
+    fn tick(&self) -> i64 {
+        match self {
+            Self::Note(_, note) => note.start,
+            Self::Controller(event) => event.tick,
+            Self::SysEx(event) => event.tick,
+        }
+    }
+}
+
+fn midi_event_rows(sequence: &Sequence, filter: MidiEventFilter) -> Vec<MidiEventRow<'_>> {
+    let mut rows = Vec::new();
+    if matches!(filter, MidiEventFilter::All | MidiEventFilter::Notes) {
+        rows.extend(sequence.notes.iter().enumerate().map(|(index, note)| MidiEventRow::Note(index, note)));
+    }
+    if !matches!(filter, MidiEventFilter::Notes | MidiEventFilter::SysEx) {
+        rows.extend(
+            sequence
+                .ctrls
+                .iter()
+                .filter(|event| filter == MidiEventFilter::All || filter == MidiEventFilter::controller(event.kind))
+                .map(MidiEventRow::Controller),
+        );
+    }
+    if matches!(filter, MidiEventFilter::All | MidiEventFilter::SysEx) {
+        rows.extend(sequence.sysex.iter().map(MidiEventRow::SysEx));
+    }
+    rows.sort_by_key(MidiEventRow::tick);
+    rows
+}
+
+pub(crate) struct EventListNoteDraft {
+    clip: ClipId,
+    index: usize,
+    snapshot: Arc<Session>,
+    start: String,
+    pitch: String,
+    length: String,
+    focus_start: bool,
+    error: Option<String>,
+}
+
+impl EventListNoteDraft {
+    fn params(&self, session: &Session) -> Result<Value, &'static str> {
+        fn notes(session: &Session, id: ClipId) -> Option<&[Note]> {
+            let (_, clip) = session.find_clip(id)?;
+            let ClipContent::Midi { sequence } = &clip.content else { return None };
+            Some(&sequence.notes)
+        }
+        let Some(original_notes) = notes(&self.snapshot, self.clip) else { return Err("The note is no longer available.") };
+        let Some(original) = original_notes.get(self.index) else { return Err("The note is no longer available.") };
+        if notes(session, self.clip) != Some(original_notes) {
+            return Err("The clip's notes changed. Reopen the note to edit it.");
+        }
+        let start = self
+            .start
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|start| *start >= 0 || *start == original.start)
+            .ok_or("Enter a start of zero ticks or later.")?;
+        let pitch = self.pitch.trim().parse::<u8>().ok().filter(|pitch| *pitch <= 127).ok_or("Enter a MIDI pitch from 0 to 127.")?;
+        let length = self
+            .length
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|length| *length > 0 && start.checked_add(*length).is_some())
+            .ok_or("Enter a positive duration in ticks.")?;
+        let mut params = json!({"clip": self.clip.0, "index": self.index});
+        if start != original.start {
+            params["start_ticks"] = json!(start);
+        }
+        if pitch != original.pitch {
+            params["pitch"] = json!(pitch);
+        }
+        if length != original.length {
+            params["length_ticks"] = json!(length);
+        }
+        Ok(params)
+    }
+}
+
+fn edit_event_list_note(app: &mut SoundApp, ui: &mut egui::Ui, clip: ClipId) {
+    let Some(mut draft) = app.midi_event_note.take().filter(|draft| draft.clip == clip) else { return };
+    ui.label(crate::localization::text("Edit MIDI Note"));
+    ui.horizontal_wrapped(|ui| {
+        for (label, field) in
+            [("Note start (ticks)", &mut draft.start), ("Note pitch (MIDI number)", &mut draft.pitch), ("Note duration (ticks)", &mut draft.length)]
+        {
+            let label = ui.label(crate::localization::text(label));
+            let input = ui.add(egui::TextEdit::singleline(field).desired_width(72.0)).labelled_by(label.id);
+            if std::mem::take(&mut draft.focus_start) {
+                input.request_focus();
+            }
+        }
+    });
+    let (apply, cancel) = ui
+        .horizontal(|ui| {
+            (ui.button(crate::localization::text("Apply Note Edit")).clicked(), ui.button(crate::localization::text("Cancel")).clicked())
+        })
+        .inner;
+    if cancel {
+        return;
+    }
+    if apply {
+        match draft.params(app.engine.session()) {
+            Ok(params) => {
+                if params.get("start_ticks").is_none() && params.get("pitch").is_none() && params.get("length_ticks").is_none() {
+                    return;
+                }
+                match app.run("midi.note_edit", params) {
+                    Ok(result) => {
+                        if let Some(index) = result["index"].as_u64().and_then(|index| usize::try_from(index).ok()) {
+                            follow_event_list_edit(app, clip, draft.index, index);
+                        }
+                        return;
+                    }
+                    Err(error) => draft.error = Some(error),
+                }
+            }
+            Err(error) => draft.error = Some(crate::localization::text(error).to_owned()),
+        }
+    }
+    if let Some(error) = &draft.error {
+        ui.colored_label(Tokens::current().rec, error);
+    }
+    ui.separator();
+    app.midi_event_note = Some(draft);
+}
+
+fn follow_event_list_edit(app: &mut SoundApp, clip: ClipId, from: usize, to: usize) {
+    for selected in app.midi.selected.iter_mut().filter(|note| note.clip == clip) {
+        selected.index = match selected.index {
+            index if index == from => to,
+            index if from < index && index <= to => index - 1,
+            index if to <= index && index < from => index + 1,
+            index => index,
+        };
+    }
+}
+
+/// Display the selected clip's MIDI events. Note velocity and deletion keep their original note indices.
 fn event_list(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_event_list;
     win(ctx, &mut open, "MIDI Event List", vec2(420.0, 360.0), |ui| {
+        let filter = &mut app.midi_event_filter;
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_label(crate::localization::text("Event type")).selected_text(crate::localization::text(filter.label())).show_ui(
+                ui,
+                |ui| {
+                    for choice in MidiEventFilter::ALL {
+                        ui.selectable_value(filter, choice, crate::localization::text(choice.label()));
+                    }
+                },
+            );
+            if ui.add_enabled(*filter != MidiEventFilter::All, egui::Button::new(crate::localization::text("Clear Filter"))).clicked() {
+                *filter = MidiEventFilter::All;
+            }
+        });
+        let filter = *filter;
         let Some(cid) = crate::midi_editor::target_clip(app) else {
+            app.midi_event_note = None;
             ui.label(crate::localization::text("Select a MIDI clip."));
             return;
         };
-        let notes = match app.engine.session().find_clip(cid).map(|(_, c)| c.content.clone()) {
-            Some(ClipContent::Midi { sequence }) => sequence.notes,
-            _ => Vec::new(),
-        };
+        edit_event_list_note(app, ui, cid);
+        let session = app.engine.session_arc();
+        let Some((_, clip)) = session.find_clip(cid) else { return };
+        let ClipContent::Midi { sequence } = &clip.content else { return };
+        let rows = midi_event_rows(sequence, filter);
+        if rows.is_empty() {
+            ui.label(crate::localization::text("No events match the filter."));
+            return;
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
-            egui::Grid::new("evl").num_columns(5).striped(true).show(ui, |ui| {
-                for h in ["Start (ticks)", "Note", "Vel", "Length", ""] {
+            egui::Grid::new("evl").num_columns(6).striped(true).show(ui, |ui| {
+                for h in ["Start (ticks)", "Event", "Channel", "Value", "Length", ""] {
                     ui.label(egui::RichText::new(crate::localization::text(h)).strong());
                 }
                 ui.end_row();
-                for (i, n) in notes.iter().enumerate() {
-                    ui.label(egui::RichText::new(n.start.to_string()).font(mono(11.0)));
-                    ui.label(soundcraft_midi::note_name(n.pitch));
-                    let mut v = i64::from(n.velocity);
-                    if ui.add(egui::DragValue::new(&mut v).range(1..=127)).accessible_name(crate::localization::text("Note velocity")).changed() {
-                        let _ = app.engine.execute("midi.note_edit", &json!({"clip": cid.0, "index": i, "velocity": v}));
-                    }
-                    ui.label(n.length.to_string());
-                    if crate::widgets::close_button(ui, "Delete note").clicked() {
-                        let _ = app.run("midi.note_delete", json!({"clip": cid.0, "indices": [i]}));
-                    }
+                for row in rows {
+                    ui.label(egui::RichText::new(row.tick().to_string()).font(mono(11.0)));
+                    event_list_row(app, ui, cid, row, &session);
                     ui.end_row();
                 }
             });
         });
     });
     app.ui.show_event_list = open;
+    if !open {
+        app.midi_event_note = None;
+    }
+}
+
+fn event_list_row(app: &mut SoundApp, ui: &mut egui::Ui, cid: ClipId, row: MidiEventRow<'_>, session: &Arc<Session>) {
+    match row {
+        MidiEventRow::Note(index, note) => {
+            ui.label(soundcraft_midi::note_name(note.pitch));
+            ui.label((u16::from(note.channel) + 1).to_string());
+            let mut velocity = i64::from(note.velocity);
+            if ui.add(egui::DragValue::new(&mut velocity).range(1..=127)).accessible_name(crate::localization::text("Note velocity")).changed() {
+                let _ = app.engine.execute("midi.note_edit", &json!({"clip": cid.0, "index": index, "velocity": velocity}));
+            }
+            ui.label(note.length.to_string());
+            ui.horizontal(|ui| {
+                let note_name = soundcraft_midi::note_name(note.pitch);
+                let edit_name = crate::localized_format!("Edit note {note} at tick {tick}", note = note_name, tick = note.start);
+                if ui.button(crate::localization::text("Edit")).accessible_name(edit_name).clicked() {
+                    app.midi_event_note = Some(EventListNoteDraft {
+                        clip: cid,
+                        index,
+                        snapshot: Arc::clone(session),
+                        start: note.start.to_string(),
+                        pitch: note.pitch.to_string(),
+                        length: note.length.to_string(),
+                        focus_start: true,
+                        error: None,
+                    });
+                }
+                if crate::widgets::close_button(ui, "Delete note").clicked() {
+                    let _ = app.run("midi.note_delete", json!({"clip": cid.0, "indices": [index]}));
+                }
+            });
+        }
+        MidiEventRow::Controller(event) => {
+            let name = match event.kind {
+                CtrlKind::Cc(number) => crate::localized_format!("CC {number}", number = number),
+                CtrlKind::PolyPressure(key) => crate::localized_format!("Polyphonic Pressure {note}", note = soundcraft_midi::note_name(key)),
+                kind => crate::localization::text(MidiEventFilter::controller(kind).label()).to_owned(),
+            };
+            ui.label(name);
+            ui.label((u16::from(event.channel) + 1).to_string());
+            ui.label(event.value.to_string());
+            ui.label("");
+            ui.label("");
+        }
+        MidiEventRow::SysEx(event) => {
+            ui.label(crate::localization::text(MidiEventFilter::SysEx.label()));
+            ui.label("");
+            ui.label(crate::localized_format!("{count} bytes", count = event.data.len()));
+            ui.label("");
+            ui.label("");
+        }
+    }
 }
 
 fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_midi_keyboard;
-    win(ctx, &mut open, "MIDI Keyboard", vec2(640.0, 110.0), |ui| {
+    win(ctx, &mut open, "MIDI Keyboard", vec2(640.0, 190.0), |ui| {
+        crate::midi_keyboard::controls(app, ui);
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for (name, field) in [
+                ("Step length (ticks)", egui::DragValue::new(&mut app.ops.step_duration_ticks).range(1..=soundcraft_time::TICKS_PER_QUARTER * 64)),
+                ("Tuplet notes", egui::DragValue::new(&mut app.ops.step_tuplet_notes).range(1..=16)),
+                ("In time of", egui::DragValue::new(&mut app.ops.step_tuplet_in_time_of).range(1..=16)),
+                ("Gate (%)", egui::DragValue::new(&mut app.ops.step_gate_percent).range(1..=100)),
+            ] {
+                let label = ui.label(crate::localization::text(name));
+                ui.add(field).labelled_by(label.id);
+            }
+        });
+        ui.checkbox(&mut app.midi_step.enabled, crate::localization::text("Step Input from MIDI"));
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(400.0), 80.0), Sense::click());
+        let resp = resp.accessible_name(crate::localization::text("Step input keys"));
         let whites = 28;
         let w = r.width() / whites as f32;
         let mut wi = 0;
@@ -312,121 +721,261 @@ fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
                 wi += 1;
             }
         }
-        if let Some(p) = clicked
-            && let Some(cid) = crate::midi_editor::target_clip(app)
+        if let Some(pitch) = clicked
+            && let Some(track) = app.step_input_track()
         {
-            // Step input: add the note at the insertion point (relative to the clip) and advance.
-            let s = app.engine.session();
-            let (clip_start, at) = (s.find_clip(cid).map_or(0, |(_, c)| c.start), s.edit.selection.start);
-            let rel = s.tempo.samples_to_ticks(at, s.sample_rate) - s.tempo.samples_to_ticks(clip_start, s.sample_rate);
-            let len = soundcraft_time::TICKS_PER_QUARTER / 2;
-            let _ = app.run("midi.note_add", json!({"clip": cid.0, "pitch": p, "start_ticks": rel.max(0), "length_ticks": len}));
-            let s = app.engine.session();
-            let next = s.tempo.tick_to_samples(s.tempo.samples_to_ticks(at, s.sample_rate) + len, s.sample_rate);
-            let _ = app.run("transport.locate", json!({"at": next}));
+            app.enter_step(track, [(pitch, 100)]);
         }
         ui.label(
-            egui::RichText::new(crate::localization::text("Click keys to step-enter notes into the selected MIDI clip at the insertion point."))
-                .small(),
+            egui::RichText::new(crate::localization::text(if app.midi_step.enabled {
+                "Play a note or chord and release the keys to enter one step."
+            } else {
+                "Click keys to step-enter notes into the selected MIDI clip at the insertion point."
+            }))
+            .small(),
         );
     });
     app.ui.show_midi_keyboard = open;
 }
 
-fn workspace(app: &mut SoundApp, ctx: &egui::Context) {
-    let mut open = app.ui.show_workspace;
-    if !open {
-        return;
-    }
-    egui::Window::new(crate::localization::text("Workspace"))
-        .id(egui::Id::unique("Workspace"))
-        .open(&mut open)
-        .default_size(vec2(460.0, 420.0))
-        .show(ctx, |ui| {
-            let dir =
-                if app.ui.workspace_dir.is_empty() { std::env::var("HOME").unwrap_or_else(|_| ".".into()) } else { app.ui.workspace_dir.clone() };
-            ui.horizontal(|ui| {
-                if ui.button(crate::localization::text("⬆")).on_hover_text(crate::localization::text("Parent folder")).clicked()
-                    && let Some(p) = std::path::Path::new(&dir).parent()
-                {
-                    app.ui.workspace_dir = p.to_string_lossy().into_owned();
-                }
-                ui.label(egui::RichText::new(&dir).small());
-            });
-            ui.separator();
-            // Names stay paths: a name that is not valid Unicode is shown lossily, and opening it says so.
-            let mut entries: Vec<(std::path::PathBuf, String, bool)> = std::fs::read_dir(&dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .filter_map(|e| {
-                            let path = e.path();
-                            let name = e.file_name().to_string_lossy().into_owned();
-                            if name.starts_with('.') {
-                                return None;
-                            }
-                            let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
-                            let ext = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or("").to_ascii_lowercase();
-                            (is_dir
-                                || craft_audio::DECODE_EXTENSIONS.contains(&ext.as_str())
-                                || ["mid", "midi", SESSION_EXTENSION].contains(&ext.as_str()))
-                            .then_some((path, name, is_dir))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            entries.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.to_lowercase().cmp(&b.1.to_lowercase())));
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                for (path, name, is_dir) in entries.into_iter().take(2000) {
-                    let label = if is_dir { format!("📁 {name}") } else { format!("🔊 {name}") };
-                    let r = ui.selectable_label(false, label);
-                    if r.double_clicked() {
-                        if is_dir {
-                            // The folder is kept as text in the preferences.
-                            match crate::dialogs::unicode(&path) {
-                                Ok(p) => app.ui.workspace_dir = p.to_owned(),
-                                Err(e) => app.ui.status = crate::localization::error_text(&e.to_string()),
-                            }
-                        } else {
-                            crate::dialogs::open_path(app, &path);
-                        }
-                    }
-                }
-            });
-            ui.label(
-                egui::RichText::new(crate::localization::text("Double-click to import audio/MIDI at the insertion point or open a session.")).small(),
-            );
-        });
-    app.ui.show_workspace = open;
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum LayoutScope {
+    #[default]
+    All,
+    Edit,
+    Mix,
 }
 
-/// Window Configurations window: capture the current UI state and restore a saved configuration after validating both
-/// dock layouts.
+impl LayoutScope {
+    fn parse(value: Option<&Value>) -> Result<Self, String> {
+        match value.and_then(Value::as_str) {
+            None if value.is_none() => Ok(Self::All),
+            Some("all") => Ok(Self::All),
+            Some("edit") => Ok(Self::Edit),
+            Some("mix") => Ok(Self::Mix),
+            _ => Err("window configuration scope must be all, edit, or mix".into()),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Edit => "edit",
+            Self::Mix => "mix",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        crate::localization::text(match self {
+            Self::All => "All Windows",
+            Self::Edit => "Edit Window",
+            Self::Mix => "Mix Window",
+        })
+    }
+
+    fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::All => &[],
+            Self::Edit => {
+                &["docking", "edit_views", "show_tracks_list", "show_clip_list", "show_memory_locations", "show_undo_history", "show_universe"]
+            }
+            Self::Mix => &["mix_docking", "mix_views", "narrow_mix"],
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LayoutHistory {
+    scope: LayoutScope,
+    active: Option<usize>,
+    undo: Vec<LayoutChange>,
+    redo: Vec<LayoutChange>,
+    import: layout_transfer::Import,
+}
+
+impl LayoutHistory {
+    pub(super) fn active(&self, configurations: usize) -> Option<usize> {
+        self.active.filter(|&index| index < configurations)
+    }
+
+    fn configuration_removed(&mut self, index: usize) {
+        let reindex = |active: &mut Option<usize>| {
+            *active = active.and_then(|active| match active.cmp(&index) {
+                std::cmp::Ordering::Less => Some(active),
+                std::cmp::Ordering::Equal => None,
+                std::cmp::Ordering::Greater => Some(active - 1),
+            });
+        };
+        reindex(&mut self.active);
+        for entry in self.undo.iter_mut().chain(&mut self.redo) {
+            reindex(&mut entry.before_active);
+            reindex(&mut entry.after_active);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LayoutChange {
+    before: Value,
+    after: Value,
+    before_active: Option<usize>,
+    after_active: Option<usize>,
+}
+
+fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> {
+    let mut snap = app.ui.clone();
+    snap.configurations.clear();
+    snap.favorite_plugins.clear();
+    snap.workspace_favorite_folders.clear();
+    snap.workspace_asset_favorites = Default::default();
+    snap.workspace_asset_ratings = Default::default();
+    snap.workspace_library_roots.clear();
+    snap.workspace_transfer_only_roots.clear();
+    snap.defer_media_during_playback = false;
+    snap.insert_default_presets.clear();
+    snap.plugin_menu_organization = Default::default();
+    snap.renderer_monitor_default = Default::default();
+    snap.renderer_monitor_presets.clear();
+    snap.default_eq = None;
+    snap.default_dynamics = None;
+    snap.group_link_presets.clear();
+    snap.docking_version = crate::docking::LAYOUT_VERSION;
+    let mut value = serde_json::to_value(&snap).map_err(|error| error.to_string())?;
+    let Some(fields) = value.as_object_mut() else { return Err("window settings could not be recorded".into()) };
+    if scope != LayoutScope::All {
+        fields.retain(|key, _| key == "docking_version" || scope.fields().contains(&key.as_str()));
+    }
+    fields.insert("layout_scope".into(), json!(scope.id()));
+    Ok(value)
+}
+
+pub(crate) fn configuration_command(app: &mut SoundApp, command: &str, params: &Value) -> Result<Value, String> {
+    match command {
+        "window.config_new" | "window.config_update" => save_configuration(app, params, command == "window.config_update"),
+        "window.config_import" => layout_transfer::command(app, params),
+        "window.config_recall" => {
+            let index = params.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()).unwrap_or(usize::MAX);
+            let saved = app.ui.configurations.get(index).map(|(_, saved)| saved.clone()).ok_or("select a saved window configuration")?;
+            let changed = recall_tracked(app, &saved, index)?;
+            Ok(json!({"changed": changed}))
+        }
+        "window.layout_undo" | "window.layout_redo" => {
+            let changed = step_layout(app, command == "window.layout_redo")?;
+            Ok(json!({"changed": changed}))
+        }
+        _ => Err("unknown window configuration command".into()),
+    }
+}
+
+fn save_configuration(app: &mut SoundApp, params: &Value, update: bool) -> Result<Value, String> {
+    let index = if update {
+        Some(
+            app.layout_history
+                .active(app.ui.configurations.len())
+                .ok_or_else(|| crate::localization::text("Recall a window configuration before updating it.").to_owned())?,
+        )
+    } else {
+        None
+    };
+    let old = index.and_then(|index| app.ui.configurations.get(index));
+    let scope = LayoutScope::parse(params.get("scope").or_else(|| old.and_then(|(_, saved)| saved.get("layout_scope"))))?;
+    match scope {
+        LayoutScope::All => crate::docking::validate(&app.ui.docking).and_then(|()| crate::docking::validate_mix(&app.ui.mix_docking))?,
+        LayoutScope::Edit => crate::docking::validate(&app.ui.docking)?,
+        LayoutScope::Mix => crate::docking::validate_mix(&app.ui.mix_docking)?,
+    }
+    let name = params.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+    let snapshot = layout_snapshot(app, scope)?;
+    if let Some(index) = index {
+        let (old_name, old_snapshot) = &mut app.ui.configurations[index];
+        if let Some(name) = name {
+            *old_name = name;
+        }
+        *old_snapshot = snapshot;
+    } else {
+        let n = app.ui.configurations.len() + 1;
+        app.ui.configurations.push((name.unwrap_or_else(|| format!("Configuration {n}")), snapshot));
+        app.layout_history.active = Some(n - 1);
+    }
+    Ok(json!({"configurations": app.ui.configurations.len(), "active": app.layout_history.active}))
+}
+
+fn recall_tracked(app: &mut SoundApp, saved: &Value, index: usize) -> Result<bool, String> {
+    let scope = LayoutScope::parse(saved.get("layout_scope"))?;
+    let before = layout_snapshot(app, scope)?;
+    let before_active = app.layout_history.active;
+    apply_configuration(app, saved, scope, false)?;
+    let after = layout_snapshot(app, scope)?;
+    let after_active = Some(index);
+    app.layout_history.active = after_active;
+    if before == after && before_active == after_active {
+        return Ok(false);
+    }
+    if app.layout_history.undo.len() >= 32 {
+        app.layout_history.undo.remove(0);
+    }
+    app.layout_history.undo.push(LayoutChange { before, after, before_active, after_active });
+    app.layout_history.redo.clear();
+    Ok(true)
+}
+
+fn step_layout(app: &mut SoundApp, redo: bool) -> Result<bool, String> {
+    let from = if redo { &app.layout_history.redo } else { &app.layout_history.undo };
+    let Some(change) = from.last().cloned() else { return Ok(false) };
+    let saved = if redo { &change.after } else { &change.before };
+    let scope = LayoutScope::parse(saved.get("layout_scope"))?;
+    apply_configuration(app, saved, scope, false)?;
+    app.layout_history.active = if redo { change.after_active } else { change.before_active };
+    if redo {
+        app.layout_history.redo.pop();
+        app.layout_history.undo.push(change);
+    } else {
+        app.layout_history.undo.pop();
+        app.layout_history.redo.push(change);
+    }
+    Ok(true)
+}
+
+/// Capture, recall or navigate the saved layouts without changing the session edit history.
 fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_configurations;
     win(ctx, &mut open, "Window Configurations", vec2(320.0, 240.0), |ui| {
-        if ui.button(crate::localization::text("New Configuration…")).clicked() {
-            let n = app.ui.configurations.len() + 1;
-            let mut snap = app.ui.clone();
-            snap.configurations.clear();
-            snap.docking_version = crate::docking::LAYOUT_VERSION;
-            if let Ok(v) = serde_json::to_value(&snap) {
-                app.ui.configurations.push((format!("Configuration {n}"), v));
+        ui.horizontal(|ui| {
+            let scope = &mut app.layout_history.scope;
+            egui::ComboBox::from_label(crate::localization::text("Configuration Scope")).selected_text(scope.label()).show_ui(ui, |ui| {
+                for value in [LayoutScope::All, LayoutScope::Edit, LayoutScope::Mix] {
+                    ui.selectable_value(scope, value, value.label());
+                }
+            });
+            if ui.button(crate::localization::text("New Configuration…")).clicked() {
+                let _ = app.run("window.config_new", json!({"scope": app.layout_history.scope.id()}));
             }
-        }
+        });
         ui.separator();
-        let list = app.ui.configurations.clone();
-        for (i, (name, v)) in list.iter().enumerate() {
+        let names: Vec<_> = app.ui.configurations.iter().map(|(name, _)| name.clone()).collect();
+        for (i, name) in names.iter().enumerate() {
             ui.horizontal(|ui| {
-                if ui.button(format!("{}  {name}", i + 1)).clicked()
-                    && let Err(error) = recall_configuration(app, v)
-                {
-                    app.ui.status = crate::localized_format!("Window configuration could not be restored: {error}", error = error);
+                let active = app.layout_history.active == Some(i);
+                if ui.add(egui::Button::new(format!("{}  {name}", i + 1)).selected(active)).clicked() {
+                    let _ = app.run("window.config_recall", json!({"index": i}));
                 }
                 if crate::widgets::close_button(ui, "Remove configuration").clicked() {
                     app.ui.configurations.remove(i);
+                    app.layout_history.configuration_removed(i);
                 }
             });
         }
+        ui.horizontal(|ui| {
+            for (label, command, enabled) in [
+                ("Undo Layout Recall", "window.layout_undo", !app.layout_history.undo.is_empty()),
+                ("Redo Layout Recall", "window.layout_redo", !app.layout_history.redo.is_empty()),
+            ] {
+                if ui.add_enabled(enabled, egui::Button::new(crate::localization::text(label))).clicked() {
+                    let _ = app.run(command, json!({}));
+                }
+            }
+        });
+        layout_transfer::show(app, ui);
     });
     app.ui.show_configurations = open;
 }
@@ -434,9 +983,20 @@ fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
 /// Restore a window layout while retaining current application preferences and any open draft.
 /// A configuration saved before the current panel layouts gets the default layouts.
 pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), String> {
-    let mut saved = saved.clone();
+    let scope = LayoutScope::parse(saved.get("layout_scope"))?;
+    apply_configuration(app, saved, scope, true)
+}
+
+fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sync_history_limit: bool) -> Result<(), String> {
+    if scope.fields().iter().any(|&field| saved.get(field).is_none()) {
+        return Err("scoped configuration is incomplete".into());
+    }
+    let mut saved = layout_transfer::for_recall(&app.ui, saved, scope)?;
     crate::docking::reset_old_layouts(&mut saved);
     let mut st = serde_json::from_value::<crate::UiState>(saved).map_err(|error| error.to_string())?;
+    if scope != LayoutScope::All {
+        return apply_scoped_configuration(app, st, scope);
+    }
     crate::docking::validate(&st.docking).and_then(|()| crate::docking::validate_mix(&st.mix_docking))?;
     st.configurations = app.ui.configurations.clone();
     st.theme = app.ui.theme;
@@ -446,13 +1006,194 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.preferences_page = app.ui.preferences_page;
     st.preferences_window_pos = app.ui.preferences_window_pos;
     st.reduce_visual_effects = app.ui.reduce_visual_effects;
+    st.tooltips = app.ui.tooltips;
     st.undo_levels = app.ui.undo_levels.clamp(1, 64);
+    st.undo_history_show_timestamps = app.ui.undo_history_show_timestamps;
+    st.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
+    st.edit_selection_follows_clip_list = app.ui.edit_selection_follows_clip_list;
     st.sends_default = app.ui.sends_default;
+    st.absolute_group_pan = app.ui.absolute_group_pan;
+    st.delay_time_mode = app.ui.delay_time_mode;
+    st.zoom_toggle = app.ui.zoom_toggle;
+    st.edit_length_seconds = app.ui.edit_length_seconds;
+    st.release_input_on_disarm = app.ui.release_input_on_disarm;
+    st.auto_name_separated_clips = app.ui.auto_name_separated_clips;
+    st.preserve_fades_when_editing = app.ui.preserve_fades_when_editing;
+    st.auto_name_memory_locations = app.ui.auto_name_memory_locations;
+    st.auto_marker_color = app.ui.auto_marker_color;
+    st.clip_gain_nudge_db = app.ui.clip_gain_nudge_db;
+    st.audio_clip_double_click = app.ui.audio_clip_double_click;
+    st.fade_presets = app.ui.fade_presets.clone();
+    st.midi_clip_double_click_separate = app.ui.midi_clip_double_click_separate;
+    st.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
+    st.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+    st.new_playlists_at_top = app.ui.new_playlists_at_top;
+    st.show_target_playlists_after_send = app.ui.show_target_playlists_after_send;
+    st.auto_click_track = app.ui.auto_click_track;
+    st.enable_automation_in_record = app.ui.enable_automation_in_record;
+    st.console_monitor_indicators = app.ui.console_monitor_indicators;
+    st.mute_armed_while_stopped = app.ui.mute_armed_while_stopped;
+    st.clear_range_on_musical_editor_open = app.ui.clear_range_on_musical_editor_open;
+    st.after_write = app.ui.after_write;
+    st.trim_coalesce = app.ui.trim_coalesce;
+    st.include_sends_in_trim = app.ui.include_sends_in_trim;
+    st.automation_match_ms = app.ui.automation_match_ms;
+    st.thin_automation_after_pass = app.ui.thin_automation_after_pass;
+    st.auto_arm_plugin_automation = app.ui.auto_arm_plugin_automation;
+    st.automation_thin_tolerance = app.ui.automation_thin_tolerance;
+    st.recent_sessions = app.ui.recent_sessions.clone();
+    st.favorite_plugins = app.ui.favorite_plugins.clone();
+    st.workspace_favorite_folders.clone_from(&app.ui.workspace_favorite_folders);
+    st.workspace_asset_favorites.clone_from(&app.ui.workspace_asset_favorites);
+    st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
+    st.workspace_library_roots.clone_from(&app.ui.workspace_library_roots);
+    st.workspace_transfer_only_roots.clone_from(&app.ui.workspace_transfer_only_roots);
+    st.defer_media_during_playback = app.ui.defer_media_during_playback;
+    st.insert_default_presets = app.ui.insert_default_presets.clone();
+    st.plugin_menu_organization = app.ui.plugin_menu_organization;
+    st.renderer_monitor_default = app.ui.renderer_monitor_default;
+    st.renderer_monitor_presets.clone_from(&app.ui.renderer_monitor_presets);
+    st.default_eq = app.ui.default_eq.clone();
+    st.default_dynamics = app.ui.default_dynamics.clone();
+    st.group_link_presets = app.ui.group_link_presets.clone();
+    st.session_locations = app.ui.session_locations.clone();
+    st.session_templates = app.ui.session_templates.clone();
+    st.historical_checkpoints = app.ui.historical_checkpoints;
+    st.score_entry = app.ui.score_entry;
     st.show_configurations = true;
     crate::docking::cancel_replaced_state(app, &st);
-    app.engine.set_history_limit(st.undo_levels);
+    if sync_history_limit {
+        app.engine.set_history_limit(st.undo_levels);
+    }
     app.ui = st;
     Ok(())
+}
+
+fn apply_scoped_configuration(app: &mut SoundApp, saved: crate::UiState, scope: LayoutScope) -> Result<(), String> {
+    let mut next = app.ui.clone();
+    match scope {
+        LayoutScope::Edit => {
+            crate::docking::validate(&saved.docking)?;
+            next.docking = saved.docking;
+            next.edit_views = saved.edit_views;
+            next.show_tracks_list = saved.show_tracks_list;
+            next.show_clip_list = saved.show_clip_list;
+            next.show_memory_locations = saved.show_memory_locations;
+            next.show_undo_history = saved.show_undo_history;
+            next.show_universe = saved.show_universe;
+        }
+        LayoutScope::Mix => {
+            crate::docking::validate_mix(&saved.mix_docking)?;
+            next.mix_docking = saved.mix_docking;
+            next.mix_views = saved.mix_views;
+            next.narrow_mix = saved.narrow_mix;
+        }
+        LayoutScope::All => return Ok(()),
+    }
+    crate::docking::cancel_replaced_state(app, &next);
+    app.ui = next;
+    Ok(())
+}
+
+#[cfg(test)]
+mod configuration_tests {
+    use super::{SoundApp, configurations, json};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn configuration_panel(app: SoundApp) -> Harness<'static, SoundApp> {
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .build_ui_state(|ui, app: &mut SoundApp| configurations(app, ui.ctx()), app);
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn a_mix_only_configuration_recalls_its_controls_without_replacing_the_edit_layout() {
+        let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, crate::Services::default());
+        app.ui.show_configurations = true;
+        app.ui.mix_views = vec!["io".into(), "comments".into()];
+        app.ui.narrow_mix = true;
+        app.run("window.config_new", json!({"scope": "mix", "name": "Mix only"})).unwrap();
+        assert!(app.ui.configurations[0].1.get("docking").is_none());
+        app.ui.mix_views.clear();
+        app.ui.narrow_mix = false;
+        app.ui.edit_views = vec!["color".into()];
+        app.ui.show_tracks_list = false;
+        let edit_docking = app.ui.docking.clone();
+        let mut h = configuration_panel(app);
+        h.get_by_label("1  Mix only").click();
+        h.run_steps(2);
+        let ui = &h.state().ui;
+        assert!(ui.narrow_mix);
+        assert_eq!(ui.mix_views, ["io", "comments"]);
+        assert_eq!(ui.edit_views, ["color"]);
+        assert_eq!(ui.docking, edit_docking);
+        assert!(!ui.show_tracks_list);
+    }
+
+    #[test]
+    fn manual_and_automatic_updates_save_only_the_recalled_configuration() {
+        let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, crate::Services::default());
+        app.ui.show_configurations = true;
+        app.run("window.config_new", json!({"scope": "edit", "name": "A"})).unwrap();
+        app.run("ui.dock", json!({"operation": "float", "panel": "tracks", "rect": [80, 90, 260, 400]})).unwrap();
+        app.run("window.config_new", json!({"scope": "edit", "name": "B"})).unwrap();
+        let a = app.ui.configurations[0].clone();
+        let b = app.ui.configurations[1].clone();
+        let project = app.engine.session_arc();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_step_dt(0.25).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                configurations(app, ui.ctx());
+                crate::extra_windows::show(app, ui.ctx());
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_label("1  A").click();
+        h.run_steps(2);
+        let app = h.state_mut();
+        assert_eq!(app.layout_history.active, Some(0));
+        app.run("ui.dock", json!({"operation": "float", "panel": "clips", "rect": [280, 140, 260, 320]})).unwrap();
+        let manual = super::layout_snapshot(app, super::LayoutScope::Edit).unwrap();
+        crate::menus::invoke_menu(app, "window.config_update", "Window > Configurations > Update Active Configuration");
+        assert_ne!(manual, a.1);
+        assert_eq!(app.ui.configurations, [("A".into(), manual.clone()), b.clone()]);
+
+        app.run("window.config_auto_update", json!({"value": true})).unwrap();
+        app.run("ui.dock", json!({"operation": "float", "panel": "tracks", "rect": [430, 280, 230, 410]})).unwrap();
+        let automatic = super::layout_snapshot(app, super::LayoutScope::Edit).unwrap();
+        assert_ne!(automatic, manual);
+        h.run_steps(12);
+        let app = h.state();
+        assert_eq!(app.ui.configurations, [("A".into(), automatic), b]);
+        assert!(std::sync::Arc::ptr_eq(&app.engine.session_arc(), &project));
+    }
+
+    #[test]
+    fn undo_and_redo_of_layout_recall_never_consume_edit_history() {
+        let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, crate::Services::default());
+        app.ui.show_configurations = true;
+        app.ui.edit_views = vec!["io".into()];
+        app.run("window.config_new", json!({"scope": "edit", "name": "Editing"})).unwrap();
+        app.ui.edit_views = vec!["comments".into()];
+        let clip = app.engine.session().track_by_name("Kick").unwrap().clips()[0].id;
+        app.engine.execute("clip.gain", &json!({"clip": clip, "db": -3.0})).unwrap();
+        let project = app.engine.session_arc();
+        let edits = app.engine.timed_undo_history();
+        let mut h = configuration_panel(app);
+        h.get_by_label("1  Editing").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.edit_views, ["io"]);
+        h.get_by_label("Undo Layout Recall").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.edit_views, ["comments"]);
+        h.get_by_label("Redo Layout Recall").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.edit_views, ["io"]);
+        assert_eq!(h.state().engine.timed_undo_history(), edits);
+        assert!(std::sync::Arc::ptr_eq(&h.state().engine.session_arc(), &project));
+    }
 }
 
 /// The audio systems as last enumerated (enumerating probes devices: done when the window opens
@@ -524,6 +1265,108 @@ fn midi_event_text(e: &soundcraft_mix::LiveMidi) -> String {
     }
 }
 
+fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let source = soundcraft_engine::cmd::midi_timecode_source(app.engine.session());
+    let mut selected = source.map(str::to_owned);
+    let mut changed = false;
+    egui::ComboBox::from_label(crate::localization::text("MIDI Timecode Source"))
+        .selected_text(source.unwrap_or(crate::localization::text("None")))
+        .show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+            for port in app.midi_inputs.iter().flat_map(|inputs| inputs.ports()).filter(|port| port.open) {
+                changed |= ui.selectable_value(&mut selected, Some(port.name.clone()), &port.name).changed();
+            }
+        });
+    if changed {
+        let _ = app.run("setup.midi_timecode_input", json!({"source": selected}));
+    }
+    let mut online = app.engine.session().edit.flag("options.transport_online");
+    if ui.checkbox(&mut online, crate::localization::text("Transport Online")).changed() {
+        let _ = app.run("options.transport_online", json!({"value": online}));
+    }
+    ui.horizontal(|ui| {
+        let label = ui.label(crate::localization::text("Stable timecode before play (frames)"));
+        let mut frames = soundcraft_engine::cmd::midi_timecode_lock_frames(app.engine.session());
+        if ui.add(egui::DragValue::new(&mut frames).range(0..=u16::MAX)).labelled_by(label.id).changed() {
+            let _ = app.run("setup.midi_timecode_stability", json!({"frames": frames}));
+        }
+    });
+    ui.collapsing(crate::localization::text("External timecode span"), |ui| external_timecode_span_controls(app, ui));
+}
+
+fn external_timecode_span_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
+    #[derive(Clone)]
+    struct Draft {
+        saved: Option<[String; 2]>,
+        bounds: [String; 2],
+    }
+    let session = app.engine.session();
+    let saved = soundcraft_engine::cmd::external_timecode_span(session).map(|span| span.labels(session.frame_rate));
+    let id = ui.make_persistent_id("external_timecode_span");
+    let mut draft = ui
+        .data(|data| data.get_temp::<Draft>(id))
+        .filter(|draft| draft.saved == saved)
+        .unwrap_or_else(|| Draft { saved: saved.clone(), bounds: saved.clone().unwrap_or_default() });
+    let text = crate::localization::text;
+    ui.horizontal_wrapped(|ui| {
+        for (field, label) in draft.bounds.iter_mut().zip(["Earliest external timecode", "Latest external timecode"]) {
+            let label = ui.label(text(label));
+            ui.add(egui::TextEdit::singleline(field).desired_width(110.0).hint_text("HH:MM:SS:FF")).labelled_by(label.id);
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button(text("Apply timecode span")).clicked() {
+            let _ = app.run("setup.external_timecode_span", json!({"start":draft.bounds[0],"end":draft.bounds[1]}));
+        }
+        if ui.add_enabled(saved.is_some(), egui::Button::new(text("Clear timecode span"))).clicked() {
+            let _ = app.run("setup.external_timecode_span", json!({"start":null,"end":null}));
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(id, draft));
+}
+
+fn midi_machine_control(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (source, mut device_id) = soundcraft_engine::cmd::midi_machine_control(app.engine.session());
+    let mut selected = source.map(str::to_owned);
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        let label = crate::localization::text("Machine Control Source");
+        egui::ComboBox::from_label(label).selected_text(source.unwrap_or(crate::localization::text("None"))).show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+            for port in app.midi_inputs.iter().flat_map(|inputs| inputs.ports()).filter(|port| port.open) {
+                changed |= ui.selectable_value(&mut selected, Some(port.name.clone()), &port.name).changed();
+            }
+        });
+        let device = ui.label(crate::localization::text("Machine Control Device ID"));
+        changed |= ui.add(egui::DragValue::new(&mut device_id).range(0..=127)).labelled_by(device.id).changed();
+    });
+    if changed {
+        let _ = app.run("setup.midi_machine_control", json!({"source": selected, "device_id": device_id}));
+    }
+}
+
+fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (source, mut channel) = soundcraft_engine::cmd::midi_surface(app.engine.session());
+    let mut selected = source.map(str::to_owned);
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_label(crate::localization::text("Control Surface Source"))
+            .selected_text(source.unwrap_or(crate::localization::text("None")))
+            .show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+                for port in app.midi_inputs.iter().flat_map(|inputs| inputs.ports()).filter(|port| port.open) {
+                    changed |= ui.selectable_value(&mut selected, Some(port.name.clone()), &port.name).changed();
+                }
+            });
+        let label = ui.label(crate::localization::text("Control Surface Channel"));
+        changed |= ui.add(egui::DragValue::new(&mut channel).range(1..=16)).labelled_by(label.id).changed();
+    });
+    ui.label(crate::localization::text("CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop."));
+    if changed {
+        let _ = app.run("setup.midi_surface", json!({"source": selected, "channel": channel}));
+    }
+}
+
 /// The MIDI inputs of Setup › Playback Engine: every input port with a switch, and on request what
 /// arrives from it, to see that a keyboard gets through.
 fn midi_inputs(app: &mut SoundApp, ui: &mut egui::Ui) {
@@ -591,6 +1434,65 @@ fn midi_inputs(app: &mut SoundApp, ui: &mut egui::Ui) {
         ui.ctx().request_repaint_after_secs(0.1);
     }
     ui.data_mut(|d| d.insert_temp(debug_id, debug));
+}
+
+fn midi_output_destinations(ui: &egui::Ui) -> Arc<Vec<String>> {
+    let ports_id = egui::Id::unique("midi_beat_clock_destinations");
+    ui.ctx().data(|data| data.get_temp::<Arc<Vec<String>>>(ports_id)).unwrap_or_else(|| {
+        let ports = Arc::new(soundcraft_playback::beat_clock::destinations());
+        ui.ctx().data_mut(|data| data.insert_temp(ports_id, Arc::clone(&ports)));
+        ports
+    })
+}
+
+fn midi_timecode_output(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let session = app.engine.session();
+    let original = soundcraft_playback::timecode_output::destination(session);
+    let mut selected = original.map(str::to_owned);
+    let ports = midi_output_destinations(ui);
+    let mut changed = false;
+    egui::ComboBox::from_label(crate::localization::text("MIDI Timecode Destination"))
+        .selected_text(original.unwrap_or(crate::localization::text("None")))
+        .show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+            for port in ports.iter() {
+                changed |= ui.selectable_value(&mut selected, Some(port.clone()), port).changed();
+            }
+        });
+    if selected.is_some() && !soundcraft_playback::timecode_output::supported(session.frame_rate) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localization::text("MIDI Timecode output supports 24, 25, 29.97 Drop, and 30 fps."));
+    }
+    if let Some(error) = app.player.as_ref().and_then(|player| player.midi_timecode_output_error()) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localized_format!("MIDI Timecode output: {error}", error = error));
+    }
+    if changed {
+        let _ = app.run("setup.midi_timecode_output", json!({"destination": selected}));
+    }
+}
+
+fn midi_beat_clock(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let (mut enabled, original, mut offset) = soundcraft_playback::beat_clock::settings(app.engine.session());
+    let mut selected = original.map(str::to_owned);
+    let ports = midi_output_destinations(ui);
+    let mut changed = ui.checkbox(&mut enabled, crate::localization::text("Send MIDI Beat Clock")).changed();
+    ui.horizontal_wrapped(|ui| {
+        egui::ComboBox::from_label(crate::localization::text("Beat Clock Destination"))
+            .selected_text(original.unwrap_or(crate::localization::text("None")))
+            .show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+                for port in ports.iter() {
+                    changed |= ui.selectable_value(&mut selected, Some(port.clone()), port).changed();
+                }
+            });
+        let label = ui.label(crate::localization::text("Beat Clock Offset (samples)"));
+        changed |= ui.add(egui::DragValue::new(&mut offset).range(-10_000_000..=10_000_000)).labelled_by(label.id).changed();
+    });
+    if let Some(error) = app.player.as_ref().and_then(|player| player.midi_beat_clock_error()) {
+        ui.colored_label(ui.visuals().warn_fg_color, crate::localized_format!("MIDI Beat Clock output: {error}", error = error));
+    }
+    if changed {
+        let _ = app.run("setup.midi_beat_clock", json!({"enabled": enabled, "offset": offset, "destination": selected}));
+    }
 }
 
 /// What the Playback Engine says when a change made elsewhere replaced its unapplied edits.
@@ -749,7 +1651,19 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
             app.reconnect_audio();
         }
         ui.separator();
+        midi_beat_clock(app, ui);
+        ui.separator();
         midi_inputs(app, ui);
+        ui.separator();
+        ui.strong(crate::localization::text("MIDI Machine Control"));
+        midi_machine_control(app, ui);
+        machine_output::show(app, ui);
+        ui.separator();
+        midi_surface(app, ui);
+        ui.separator();
+        midi_timecode_input(app, ui);
+        midi_timecode_output(app, ui);
+        ui.collapsing(crate::localization::text("External deck"), |ui| deck::show(app, ui));
     });
     if refresh {
         audio_systems(ctx, true);
@@ -766,6 +1680,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
             d.remove_temp::<(AudioConfig, AudioConfig)>(draft_id);
             d.remove_temp::<bool>(replaced_id);
             d.remove_temp::<Arc<Vec<AudioSystem>>>(egui::Id::unique("audio_systems"));
+            d.remove_temp::<Arc<Vec<String>>>(egui::Id::unique("midi_beat_clock_destinations"));
         });
     }
     app.ui.show_playback_engine = open;
@@ -895,9 +1810,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_io_setup;
     win(ctx, &mut open, "I/O Setup", vec2(420.0, 300.0), |ui| {
         ui.label(egui::RichText::new(crate::localization::text("Busses")).strong());
-        let busses: Vec<(String, String)> = app.engine.session().busses.iter().map(|b| (b.name.clone(), b.format.label().to_string())).collect();
-        egui::Grid::new("busses").num_columns(3).striped(true).show(ui, |ui| {
-            for (name, fmt) in busses {
+        let busses = app.engine.session().busses.clone();
+        egui::Grid::new("busses").num_columns(4).striped(true).show(ui, |ui| {
+            for bus in busses {
+                let name = bus.name;
                 let key = egui::Id::unique(("bus_name", name.clone()));
                 let mut edit: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| name.clone());
                 let r =
@@ -906,7 +1822,8 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 if r.lost_focus() && edit != name {
                     let _ = app.run("setup.io", json!({"action": "rename_bus", "name": name, "new_name": edit}));
                 }
-                ui.label(fmt);
+                ui.label(bus.format.label());
+                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Bus(bus.id), &name, "set_bus_color");
                 if ui.small_button(crate::localization::text("Delete")).clicked() {
                     let _ = app.run("setup.io", json!({"action": "delete_bus", "name": name}));
                 }
@@ -935,7 +1852,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localized_format!("{n} ch", n = main.channels())).small());
         });
         for o in app.engine.session().outputs.clone() {
-            ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
+            ui.horizontal(|ui| {
+                ui.label(crate::localized_format!("{} — {} from channel {}", o.name, o.format.label(), o.first_channel + 1));
+                io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(&o.name), &o.name, "set_output_color");
+            });
         }
     });
     app.ui.show_io_setup = open;
@@ -968,8 +1888,8 @@ pub fn shortcuts_window(app: &mut SoundApp, ctx: &egui::Context) {
 pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_clip_effects;
     win(ctx, &mut open, "Clip Effects", vec2(560.0, 420.0), |ui| {
-        let clip = app.engine.session().edit.selected_clips.first().copied().or_else(|| {
-            let s = app.engine.session();
+        let s = app.engine.session();
+        let clip = s.edit.selected_clips.iter().copied().find(|&id| s.find_clip(id).is_some_and(|(_, c)| c.is_audio())).or_else(|| {
             s.tracks
                 .iter()
                 .filter(|t| s.edit.selected_tracks.contains(&t.id))
@@ -995,58 +1915,305 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
                 let _ = app.run("edit.clear_clip_effects", json!({"clips": [cid.0]}));
             }
         });
-        let get = |app: &SoundApp, k: &str, d: f32| app.engine.session().edit.values.get(&format!("clip_fx.{}.{k}", cid.0)).map_or(d, |v| *v as f32);
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.columns(2, |cols| {
-                for (col, (title, plugin, prefix)) in cols.iter_mut().zip([("EQ", "eq_7band", "eq."), ("Dynamics", "compressor", "comp.")]) {
-                    col.label(egui::RichText::new(title).strong());
-                    let Some(info) = soundcraft_dsp::plugin_info(plugin) else { continue };
-                    for p in info.params {
-                        let key = format!("{prefix}{}", p.id);
-                        let mut v = get(app, &key, p.default);
-                        let before = v;
-                        let mut wide = f64::from(v);
-                        crate::widgets::FineSlider::new(&mut wide, f64::from(p.min)..=f64::from(p.max))
-                            .text(p.name)
-                            .logarithmic(p.taper == soundcraft_dsp::Taper::Log && p.min > 0.0)
-                            .default_value(f64::from(p.default))
-                            .show(col);
-                        v = wide as f32;
-                        if (v - before).abs() > f32::EPSILON {
-                            let gesture = format!("cfx:{}:{key}", cid.0);
-                            // An Alt-click that resets the value is its own undo step, even
-                            // right after typing in the value box, which keeps the merge open.
-                            // During an automation pass the merge holds the pass's key, and the
-                            // reset joins the pass's undo step.
-                            if col.input(|i| i.modifiers.alt && i.pointer.any_released()) && app.engine.merge_key() == Some(gesture.as_str()) {
-                                app.engine.end_merge();
-                            }
-                            let mut m = serde_json::Map::new();
-                            m.insert(key.clone(), json!(v));
-                            let _ = app.engine.execute_merged("clip.effects_set", &json!({"clips": [cid.0], "params": m}), &gesture);
-                        }
-                    }
-                }
-            });
-            let mut g = get(app, "gain", 0.0);
-            let before = g;
-            let mut wide = f64::from(g);
-            crate::widgets::FineSlider::new(&mut wide, -36.0..=24.0)
-                .text(crate::localization::text("Clip effects gain (dB)"))
-                .default_value(0.0)
-                .show(ui);
-            g = wide as f32;
-            if (g - before).abs() > f32::EPSILON {
-                let gesture = format!("cfx:{}:gain", cid.0);
-                // An Alt-click that resets the gain is its own undo step, as on the parameters above.
-                if ui.input(|i| i.modifiers.alt && i.pointer.any_released()) && app.engine.merge_key() == Some(gesture.as_str()) {
-                    app.engine.end_merge();
-                }
-                let _ = app.engine.execute_merged("clip.effects_set", &json!({"clips": [cid.0], "params": {"gain": g}}), &gesture);
+            let mut inverted = soundcraft_mix::clip_effects_status(app.engine.session(), cid).input_inverted;
+            if ui.checkbox(&mut inverted, crate::localization::text("Invert Input Polarity")).changed() {
+                let _ = app.run("clip.effects_polarity", json!({"clips": [cid.0], "value": inverted}));
             }
+            clip_fx_gain_slider(app, ui, cid, soundcraft_mix::CLIP_FX_INPUT_TRIM, "Clip effects input trim (dB)", f64::from(soundcraft_dsp::MIN_DB));
+            ui.horizontal_wrapped(|ui| {
+                clip_input_cut(app, ui, cid, soundcraft_mix::ClipInputCut::Low);
+                clip_input_cut(app, ui, cid, soundcraft_mix::ClipInputCut::High);
+            });
+            clip_effect_order_picker(app, ui, cid);
+            let status = soundcraft_mix::clip_effects_status(app.engine.session(), cid);
+            clip_eq::show(&mut app.engine, ui, cid, status.bypassed || status.eq_bypassed);
+            ui.columns(2, |cols| {
+                let [eq, dynamics] = cols else { return };
+                eq.label(egui::RichText::new(crate::localization::text("EQ")).strong());
+                clip_eq_bypass(app, eq, cid);
+                clip_effect_module(app, eq, cid, "eq_7band", "eq.");
+                let mode = clip_dynamics_selector(app, dynamics, cid);
+                clip_effect_module(app, dynamics, cid, mode.plugin(), mode.prefix());
+            });
+            clip_fx_gain_slider(app, ui, cid, "gain", "Clip effects gain (dB)", -36.0);
         });
     });
     app.ui.show_clip_effects = open;
+}
+
+fn clip_effect_order_picker(app: &mut SoundApp, ui: &mut Ui, clip: ClipId) {
+    use soundcraft_mix::{ClipEffectOrder, ClipEffectStage};
+
+    let before = ClipEffectOrder::of(app.engine.session(), clip);
+    let mut order = before;
+    let label = |order: ClipEffectOrder| order.stages().map(|stage| crate::localization::text(stage.label())).join(" → ");
+    let caption = crate::localization::text("Effect order");
+    egui::ComboBox::new(("clip_effect_order", clip.0), caption)
+        .selected_text(label(order))
+        .show_ui(ui, |ui| {
+            for candidate in ClipEffectOrder::ALL {
+                ui.selectable_value(&mut order, candidate, label(candidate));
+            }
+        })
+        .response
+        .accessible_name(caption);
+    if order != before {
+        let _ = app.run("clip.effects_order", json!({"clips": [clip], "order": order.stages().map(ClipEffectStage::id)}));
+    }
+}
+
+fn clip_input_cut(app: &mut SoundApp, ui: &mut Ui, clip: ClipId, cut: soundcraft_mix::ClipInputCut) {
+    use soundcraft_mix::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, ClipInputCut};
+    let (mut enabled, frequency) = cut.settings(app.engine.session(), clip);
+    let (toggle, label) = match cut {
+        ClipInputCut::Low => ("Low Cut", "Low Cut Frequency (Hz)"),
+        ClipInputCut::High => ("High Cut", "High Cut Frequency (Hz)"),
+    };
+    ui.group(|ui| {
+        if ui.checkbox(&mut enabled, crate::localization::text(toggle)).changed() {
+            set_clip_fx_number(app, clip, cut.enabled_key(), f64::from(u8::from(enabled)), None);
+        }
+        let mut hz = f64::from(frequency);
+        let response = crate::widgets::FineSlider::new(&mut hz, f64::from(CLIP_CUT_MIN_HZ)..=f64::from(CLIP_CUT_MAX_HZ))
+            .text(crate::localization::text(label))
+            .logarithmic(true)
+            .default_value(f64::from(cut.default_hz()))
+            .show(ui);
+        if response.changed() {
+            set_clip_fx_number(app, clip, cut.frequency_key(), hz, Some(ui));
+        }
+        if response.drag_stopped() || response.lost_focus() {
+            app.engine.end_merge();
+        }
+    });
+}
+
+fn clip_eq_bypass(app: &mut SoundApp, ui: &mut Ui, clip: ClipId) {
+    let mut bypass = soundcraft_mix::clip_effects_status(app.engine.session(), clip).eq_bypassed;
+    if ui.checkbox(&mut bypass, crate::localization::text("Bypass EQ")).changed() {
+        set_clip_fx_number(app, clip, soundcraft_mix::CLIP_EQ_BYPASS, f64::from(u8::from(bypass)), None);
+    }
+}
+
+fn set_clip_fx_number(app: &mut SoundApp, clip: ClipId, key: &str, value: f64, merge_ui: Option<&Ui>) {
+    let mut params = serde_json::Map::new();
+    params.insert(key.to_owned(), json!(value));
+    let command = json!({"clips": [clip.0], "params": params});
+    if let Some(ui) = merge_ui {
+        let gesture = format!("cfx:{}:{key}", clip.0);
+        // Alt-click after text entry starts a separate undo step. A held automation pass
+        // continues using its own undo key.
+        if ui.input(|i| i.modifiers.alt && i.pointer.any_released()) && app.engine.merge_key() == Some(gesture.as_str()) {
+            app.engine.end_merge();
+        }
+        let _ = app.engine.execute_merged("clip.effects_set", &command, &gesture);
+    } else {
+        let _ = app.run("clip.effects_set", command);
+    }
+}
+
+fn clip_fx_gain_slider(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::ClipId, key: &str, label: &str, min_db: f64) {
+    let stored = format!("clip_fx.{}.{key}", clip.0);
+    let before = app.engine.session().edit.values.get(&stored).copied().unwrap_or_default();
+    let mut value = before;
+    crate::widgets::FineSlider::new(&mut value, min_db..=f64::from(soundcraft_mix::CLIP_FX_MAX_GAIN_DB))
+        .text(crate::localization::text(label))
+        .default_value(0.0)
+        .show(ui);
+    if (value - before).abs() > f64::EPSILON {
+        set_clip_fx_number(app, clip, key, value, Some(ui));
+    }
+}
+
+fn clip_dynamics_selector(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::ClipId) -> soundcraft_mix::ClipDynamics {
+    use soundcraft_mix::ClipDynamics;
+    let before = ClipDynamics::of(app.engine.session(), clip);
+    let mut mode = before;
+    let label = |mode| {
+        crate::localization::text(match mode {
+            ClipDynamics::Compressor => "Compressor",
+            ClipDynamics::Gate => "Expander/Gate",
+        })
+    };
+    let caption = crate::localization::text("Dynamics Processor");
+    egui::ComboBox::new(("clip_dynamics", clip.0), caption)
+        .selected_text(label(mode))
+        .show_ui(ui, |ui| {
+            for option in [ClipDynamics::Compressor, ClipDynamics::Gate] {
+                ui.selectable_value(&mut mode, option, label(option));
+            }
+        })
+        .response
+        .accessible_name(caption);
+    if mode != before {
+        let _ = app.run("clip.effects_set", json!({"clips": [clip.0], "dynamics": mode.id()}));
+    }
+    ClipDynamics::of(app.engine.session(), clip)
+}
+
+fn clip_effect_module(app: &mut SoundApp, ui: &mut Ui, clip: soundcraft_model::ClipId, plugin: &str, prefix: &str) {
+    let Some(info) = soundcraft_dsp::plugin_info(plugin) else { return };
+    for p in info.params {
+        let key = format!("{prefix}{}", p.id);
+        let stored = format!("clip_fx.{}.{key}", clip.0);
+        let before = app.engine.session().edit.values.get(&stored).copied().unwrap_or_else(|| f64::from(p.default));
+        let mut value = before;
+        crate::widgets::FineSlider::new(&mut value, f64::from(p.min)..=f64::from(p.max))
+            .text(crate::localization::text(p.name))
+            .logarithmic(p.taper == soundcraft_dsp::Taper::Log && p.min > 0.0)
+            .default_value(f64::from(p.default))
+            .show(ui);
+        if (value - before).abs() > f64::EPSILON {
+            set_clip_fx_number(app, clip, &key, value, Some(ui));
+        }
+    }
+}
+
+#[cfg(test)]
+mod clip_dynamics_tests {
+    use super::*;
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    use soundcraft_mix::ClipDynamics;
+    use soundcraft_model::{ChannelFormat, Clip, SourceId, TrackKind};
+
+    #[test]
+    fn clip_effects_input_cut_controls_remain_on_when_eq_is_bypassed() {
+        use egui::accesskit::Toggled;
+        use soundcraft_mix::{ClipInputCut, clip_effects_status};
+
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = session.new_clip_id();
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "Test clip", SourceId(9), 0, 0, 100));
+        app.run("clip.effects_set", json!({"clip": clip, "params": {"eq.mid_gain": 6.0, "filter.low_cut_hz": 400.0, "filter.high_cut_hz": 6000.0}}))
+            .unwrap();
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(900.0, 600.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                clip_input_cut(app, ui, clip, ClipInputCut::Low);
+                clip_input_cut(app, ui, clip, ClipInputCut::High);
+                clip_eq_bypass(app, ui, clip);
+            },
+            app,
+        );
+        harness.run_steps(3);
+        for label in ["Low Cut", "High Cut", "Bypass EQ"] {
+            harness.get_by_label(label).click();
+            harness.run_steps(2);
+        }
+        for label in ["Low Cut", "High Cut", "Bypass EQ"] {
+            assert_eq!(harness.get_by_label(label).accesskit_node().toggled(), Some(Toggled::True));
+        }
+        let session = harness.state().engine.session();
+        assert_eq!(ClipInputCut::Low.settings(session, clip), (true, 400.0));
+        assert_eq!(ClipInputCut::High.settings(session, clip), (true, 6000.0));
+        assert!(clip_effects_status(session, clip).eq_bypassed);
+    }
+
+    #[test]
+    fn clip_effects_polarity_checkbox_follows_the_selected_clip() {
+        use egui::accesskit::Toggled;
+        use soundcraft_mix::clip_effects_status;
+
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let target = session.new_clip_id();
+        let other = session.new_clip_id();
+        session
+            .track_mut(track)
+            .unwrap()
+            .playlist_mut()
+            .unwrap()
+            .clips
+            .extend([Clip::audio(target, "Selected", SourceId(9), 0, 0, 100), Clip::audio(other, "Other", SourceId(9), 0, 100, 100)]);
+        session.edit.selected_clips = vec![target];
+        app.ui.show_clip_effects = true;
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app: &mut SoundApp| clip_effects(app, ui.ctx()), app);
+        harness.run_steps(3);
+        let label = "Invert Input Polarity";
+        assert_eq!(harness.get_by_label(label).accesskit_node().toggled(), Some(Toggled::False));
+        harness.get_by_label(label).click();
+        harness.run_steps(2);
+        assert_eq!(harness.get_by_label(label).accesskit_node().toggled(), Some(Toggled::True));
+        harness.state_mut().engine.session_mut().edit.selected_clips = vec![other];
+        harness.run_steps(2);
+        assert_eq!(harness.get_by_label(label).accesskit_node().toggled(), Some(Toggled::False));
+        assert!(clip_effects_status(harness.state().engine.session(), target).input_inverted);
+        assert!(!clip_effects_status(harness.state().engine.session(), other).input_inverted);
+    }
+
+    #[test]
+    fn clip_effects_shows_independent_input_trim_and_output_gain_values() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let clip = session.new_clip_id();
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "Selected", SourceId(9), 0, 0, 100));
+        session.edit.selected_clips = vec![clip];
+        app.run("clip.effects_set", json!({"clip": clip, "params": {"input_trim": -80.0, "gain": -6.0}})).unwrap();
+
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(800.0, 360.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                clip_fx_gain_slider(
+                    app,
+                    ui,
+                    clip,
+                    soundcraft_mix::CLIP_FX_INPUT_TRIM,
+                    "Clip effects input trim (dB)",
+                    f64::from(soundcraft_dsp::MIN_DB),
+                );
+                clip_fx_gain_slider(app, ui, clip, "gain", "Clip effects gain (dB)", -36.0);
+            },
+            app,
+        );
+        harness.run_steps(2);
+        for (label, value) in [("Clip effects input trim (dB)", -80.0), ("Clip effects gain (dB)", -6.0)] {
+            let node = harness.query_all_by_label(label).find(|node| node.accesskit_node().role() == egui::Role::Slider).unwrap();
+            assert_eq!(node.accesskit_node().numeric_value(), Some(value));
+        }
+        let edit = &harness.state().engine.session().edit;
+        assert_eq!(edit.values.get(&format!("clip_fx.{}.input_trim", clip.0)), Some(&-80.0));
+        assert_eq!(edit.values.get(&format!("clip_fx.{}.gain", clip.0)), Some(&-6.0));
+    }
+
+    #[test]
+    fn clip_dynamics_selector_applies_gate_to_the_selected_clip_only() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let session = app.engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let selected = session.new_clip_id();
+        let other = session.new_clip_id();
+        let lane = session.track_mut(track).unwrap().playlist_mut().unwrap();
+        lane.clips.extend([Clip::audio(selected, "Selected", SourceId(9), 0, 0, 100), Clip::audio(other, "Other", SourceId(9), 0, 100, 100)]);
+
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(640.0, 360.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                let mode = clip_dynamics_selector(app, ui, selected);
+                clip_effect_module(app, ui, selected, mode.plugin(), mode.prefix());
+            },
+            app,
+        );
+        harness.run_steps(2);
+        harness.query_all_by_label("Dynamics Processor").find(|node| node.accesskit_node().role() == egui::Role::ComboBox).unwrap().click();
+        harness.run_steps(2);
+        harness.get_by_label("Expander/Gate").click();
+        harness.run_steps(2);
+        let session = harness.state().engine.session();
+        assert_eq!(ClipDynamics::of(session, selected), ClipDynamics::Gate);
+        assert_eq!(ClipDynamics::of(session, other), ClipDynamics::Compressor);
+    }
 }
 
 #[cfg(test)]

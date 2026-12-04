@@ -28,15 +28,19 @@ pub fn loops(range: Range) -> bool {
     range.len() > 64
 }
 
+pub mod beat_clock;
 pub mod devices;
 pub mod midi;
+mod midi_output;
+pub use midi_output::MachineControlPacket;
 pub mod record;
+pub mod timecode_output;
 
 pub use devices::AudioConfig;
 
 use soundcraft_dsp::{Plugin, PluginEditor, PluginStateReader};
 use soundcraft_mix::{MAX_CHANNELS, MixEngine, PreparedInstance, StripMeter, itu_stereo_fold, main_channels};
-use soundcraft_model::{Session, TrackId};
+use soundcraft_model::{BusId, Session, SourceId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
@@ -53,7 +57,12 @@ pub use callback::AudioHealth;
 /// marked thread itself; the cpal callbacks here set it.
 pub use soundcraft_mix::{mark_audio_thread, on_audio_thread};
 
+mod audition;
 mod callback;
+mod loudness;
+pub use loudness::{LoudnessHistory, LoudnessPoint, LoudnessReading};
+mod file_preview;
+mod scrub;
 mod stream;
 
 use callback::{AudioState, Fault, Side, take_meter_snapshot};
@@ -73,6 +82,9 @@ use stream::{Opened, build_output, first_started, open_device, running_buffer, s
 pub struct MeterSnapshot {
     pub tracks: HashMap<TrackId, StripMeter>,
     pub main: StripMeter,
+    pub busses: HashMap<BusId, StripMeter>,
+    /// Total compensated output delay of the latest render or stopped-path report.
+    pub output_delay_samples: Option<usize>,
     /// Something was written since the UI last took the values.
     fresh: bool,
 }
@@ -92,10 +104,18 @@ impl MeterSnapshot {
         self.fresh = true;
     }
 
+    fn accumulate_busses(&mut self, busses: &HashMap<BusId, StripMeter>) {
+        self.busses.retain(|id, _| busses.contains_key(id));
+        for (id, meter) in busses {
+            self.busses.entry(*id).or_default().accumulate(meter);
+        }
+    }
+
     /// Start a new accumulation period, keeping every entry and its storage.
     fn reset_levels(&mut self) {
         self.main.reset_levels();
         self.tracks.values_mut().for_each(StripMeter::reset_levels);
+        self.busses.values_mut().for_each(StripMeter::reset_levels);
         self.fresh = false;
     }
 
@@ -131,8 +151,11 @@ enum Cmd {
     Session(Arc<Session>, Vec<PreparedInstance>),
     /// Where the callback sends the snapshots it replaces (freeing one takes thousands of frees).
     OldSessions(SyncSender<Arc<Session>>),
+    ScrubOutput(Arc<scrub::ScrubOutput>),
     Input(Arc<record::InputRing>),
+    RoutedCapture(Option<record::RoutedCapture>),
     Midi(Arc<midi::MidiFeed>),
+    NoteAudition(Option<soundcraft_mix::AuditionEvent>),
     /// Recording on or off. Switching it off carries the number of the pass that ends
     /// (`MidiFeed::end_pass`; 0: nobody waits for it), which the callback acknowledges.
     Recording(bool, u64),
@@ -141,18 +164,58 @@ enum Cmd {
         end: Option<Samples>,
         looped: Option<Range>,
     },
+    PlayOnMidi(PlaySpan),
     Stop,
+    Audition(Option<(SourceId, usize)>),
     Locate(Samples),
     /// Tracks the latest session no longer has (worked out on the UI thread): their meters go.
     Forget(Vec<TrackId>),
 }
 
+#[derive(Clone, Copy)]
+struct PlaySpan {
+    from: Samples,
+    end: Option<Samples>,
+    looped: Option<Range>,
+}
+
 struct Shared {
     position: AtomicI64,
     playing: AtomicBool,
+    waiting_for_midi_note: AtomicBool,
+    mute_armed_while_stopped: AtomicBool,
+    noise_burst_protection: AtomicBool,
     /// Speed × 1000.
     speed: AtomicU32,
     meters: Mutex<MeterSnapshot>,
+    offline_preview: scrub::OfflineAudition,
+    loudness: Mutex<loudness::Published>,
+    loudness_reset: std::sync::atomic::AtomicU64,
+    beat_clock: Arc<midi_output::Output>,
+    timecode_output: Arc<midi_output::Output>,
+    clip_midi_blocks: AtomicU32,
+    file_preview: file_preview::FilePreview,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            position: AtomicI64::new(0),
+            playing: AtomicBool::new(false),
+            waiting_for_midi_note: AtomicBool::new(false),
+            mute_armed_while_stopped: AtomicBool::new(false),
+            noise_burst_protection: AtomicBool::new(false),
+            speed: AtomicU32::new(1000),
+            meters: Mutex::new(MeterSnapshot::default()),
+            offline_preview: scrub::OfflineAudition::default(),
+            loudness: Mutex::default(),
+            loudness_reset: std::sync::atomic::AtomicU64::new(0),
+            beat_clock: Default::default(),
+            timecode_output: Default::default(),
+            clip_midi_blocks: AtomicU32::new(0),
+            file_preview: file_preview::FilePreview::default(),
+        }
+    }
 }
 
 /// What stopped the audio output.
@@ -175,6 +238,7 @@ pub struct Player {
     watch: Mutex<Option<(u64, std::time::Instant)>>,
     tx: Sender<Cmd>,
     side: Mutex<Side>,
+    scrub: Arc<scrub::ScrubOutput>,
     #[cfg(not(target_arch = "wasm32"))]
     _stream: Option<cpal::Stream>,
     #[cfg(target_arch = "wasm32")]
@@ -194,6 +258,35 @@ pub struct Player {
 }
 
 impl Player {
+    /// A native test player whose callback is advanced by the caller without a sound device.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn callback_fixture(session: Arc<Session>) -> (Self, impl FnMut(&mut [f32])) {
+        let rate = session.sample_rate.hz();
+        let shared = Arc::new(Shared::default());
+        let (tx, rx) = channel();
+        let (garbage_tx, garbage_rx) = channel();
+        let mut state = AudioState::new(rx, Arc::clone(&shared), session, f64::from(rate), garbage_tx);
+        let player = Player {
+            shared,
+            fault: Arc::default(),
+            watch: Mutex::new(None),
+            tx,
+            side: Mutex::new(Side::new(rate as f32, garbage_rx)),
+            scrub: Arc::default(),
+            _stream: None,
+            device_name: "Fixture stereo output".into(),
+            device_rate: rate,
+            device_channels: 2,
+            device_buffer: None,
+            device_buffer_range: None,
+            device_buffer_running: None,
+            silent: false,
+        };
+        let _ = player.tx.send(Cmd::ScrubOutput(Arc::clone(&player.scrub)));
+        (player, move |output| state.fill(output, 2))
+    }
+
     /// Open the default output device. Never fails: without a device it runs a silent clock.
     pub fn new(session: Arc<Session>) -> Player {
         Player::with_config(session, &AudioConfig::default())
@@ -204,7 +297,8 @@ impl Player {
     pub fn with_config(session: Arc<Session>, cfg: &AudioConfig) -> Player {
         let p = Player::open(Arc::clone(&session), cfg);
         p.side().return_old_sessions(&p.tx);
-        // Hand the initial session's third-party plugins over.
+        let _ = p.tx.send(Cmd::ScrubOutput(Arc::clone(&p.scrub)));
+        // Hand over the plugins prepared for the initial session.
         p.update_session(session);
         p
     }
@@ -213,7 +307,8 @@ impl Player {
     /// stopped asking for audio while playing.
     pub fn trouble(&self) -> Option<OutputTrouble> {
         #[cfg(not(target_arch = "wasm32"))]
-        let stalled = {
+        // A manually stepped callback fixture has no device driving its heartbeat.
+        let stalled = self._stream.is_some() && {
             let playing = self.shared.playing.load(Ordering::Relaxed) && !self.silent;
             stalled(&mut self.watch.lock().unwrap_or_else(PoisonError::into_inner), self.fault.beats.load(Ordering::Relaxed), playing)
         };
@@ -243,12 +338,7 @@ impl Player {
     /// the shared player state. If no configuration starts or the device cannot open, fall back to a silent clock at
     /// the session rate.
     fn open(session: Arc<Session>, cfg: &AudioConfig) -> Player {
-        let shared = Arc::new(Shared {
-            position: AtomicI64::new(0),
-            playing: AtomicBool::new(false),
-            speed: AtomicU32::new(1000),
-            meters: Mutex::new(MeterSnapshot::default()),
-        });
+        let shared = Arc::new(Shared::default());
         let want = session.sample_rate.hz();
         let want_ch = u16::try_from(main_channels(&session)).unwrap_or(2);
         let side_rate = session.sample_rate.as_f64() as f32;
@@ -303,6 +393,7 @@ impl Player {
                             watch: Mutex::new(None),
                             tx,
                             side: new_side(grx),
+                            scrub: Arc::default(),
                             _stream: Some(stream),
                             device_name: name,
                             device_rate: rate,
@@ -382,6 +473,7 @@ impl Player {
             watch: Mutex::new(None),
             tx,
             side,
+            scrub: Arc::default(),
             _stream: None,
             device_name: "No audio device (silent)".into(),
             device_rate: rate,
@@ -407,6 +499,7 @@ impl Player {
             fault: Arc::default(),
             tx,
             side,
+            scrub: Arc::default(),
             _stream: None,
             device_name: "No audio device".into(),
             device_rate: session.sample_rate.hz(),
@@ -419,10 +512,19 @@ impl Player {
     }
 
     /// Sends a new session snapshot to the audio thread, with freshly created (state-restored,
-    /// prepared) instances of any third-party plugin it newly needs. Call on the UI thread.
+    /// prepared) instances of plugins that require off-thread setup. Call on the UI thread.
     pub fn update_session(&self, s: Arc<Session>) {
         let (instances, gone) = {
             let mut side = self.side();
+            let (enabled, destination, offset) = beat_clock::settings(&s);
+            let destination = destination.filter(|_| enabled);
+            if let Err(error) = side.beat_clock.set(&self.shared.beat_clock, destination, offset, Some(0xFC)) {
+                log::warn!("MIDI Beat Clock output: {error}");
+            }
+            let output = timecode_output::destination(&s).filter(|_| timecode_output::supported(s.frame_rate));
+            if let Err(error) = side.timecode_output.set(&self.shared.timecode_output, output, 0, None) {
+                log::warn!("MIDI Timecode output: {error}");
+            }
             (side.prepare(&s), side.gone_tracks(&s))
         };
         let _ = self.tx.send(Cmd::Session(s, instances));
@@ -506,11 +608,114 @@ impl Player {
         self.side().editors.get_mut(&(track, slot))?.value_text(id, value)
     }
 
+    /// Report a failure to open the selected MIDI Beat Clock output.
+    pub fn midi_beat_clock_error(&self) -> Option<String> {
+        self.side().beat_clock.error.clone()
+    }
+
+    /// Report a failure to open the selected MIDI Timecode output.
+    pub fn midi_timecode_output_error(&self) -> Option<String> {
+        self.side().timecode_output.error.clone()
+    }
+
     /// Start playback at `from`, stopping at `end`, or looping `looped`.
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.stop_scrub();
         self.shared.position.store(from, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Play { from, end, looped });
+    }
+
+    /// Arm a stopped MIDI record pass at `from` and start it on the first accepted note.
+    pub fn record_on_first_midi_note(&self, feed: &midi::MidiFeed, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.stop_scrub();
+        self.shared.position.store(from, Ordering::Relaxed);
+        self.shared.waiting_for_midi_note.store(true, Ordering::Release);
+        feed.begin_pass();
+        let _ = self.tx.send(Cmd::PlayOnMidi(PlaySpan { from, end, looped }));
+    }
+
+    /// Audition one source channel (zero-based) independently of the session transport.
+    pub fn audition_channel(&self, source: SourceId, channel: usize) {
+        let _ = self.tx.send(Cmd::Audition(Some((source, channel))));
+    }
+
+    /// Stop the current source audition without changing the transport.
+    pub fn stop_audition(&self) {
+        let _ = self.tx.send(Cmd::Audition(None));
+    }
+
+    /// Prepare device-rate stereo for a Workspace preview on a non-realtime thread.
+    pub fn prepare_file_preview(audio: &craft_audio::AudioBuffer, device_rate: u32) -> Vec<[f32; 2]> {
+        scrub::file_preview_frames(audio, device_rate)
+    }
+
+    /// Prepare a complete file for looped audition, rejecting input beyond the device-rate preview budget.
+    pub fn prepare_file_preview_loop(audio: &craft_audio::AudioBuffer, device_rate: u32) -> Option<Vec<[f32; 2]>> {
+        scrub::file_preview_loop_frames(audio, device_rate)
+    }
+
+    /// Play prepared Workspace audio without moving or starting the project transport.
+    pub fn play_file_preview(&self, frames: Vec<[f32; 2]>) -> bool {
+        self.start_file_preview(frames, None)
+    }
+
+    /// Repeat the complete prepared file, beginning the first pass at the waveform cue.
+    pub fn loop_file_preview(&self, frames: Vec<[f32; 2]>, start: usize) -> bool {
+        self.start_file_preview(frames, Some(start))
+    }
+
+    fn start_file_preview(&self, frames: Vec<[f32; 2]>, loop_start: Option<usize>) -> bool {
+        if self.silent || frames.is_empty() {
+            return false;
+        }
+        self.shared.file_preview.replace(frames, loop_start);
+        true
+    }
+
+    /// Stop Workspace audio without affecting playback, scrubbing or Clip List audition.
+    pub fn stop_file_preview(&self) {
+        self.shared.file_preview.clear();
+    }
+
+    pub fn file_preview_active(&self) -> bool {
+        self.shared.file_preview.active()
+    }
+
+    /// Monitor an offline render without changing the project transport.
+    pub fn play_offline_preview(&self, processed: &craft_audio::AudioBuffer, dry: &craft_audio::AudioBuffer, bypass: bool) -> bool {
+        if self.silent {
+            return false;
+        }
+        let processed = scrub::file_preview_frames(processed, self.device_rate);
+        if processed.is_empty() {
+            return false;
+        }
+        let dry = scrub::file_preview_frames(dry, self.device_rate);
+        self.shared.offline_preview.replace(processed, dry, bypass);
+        true
+    }
+
+    pub fn set_offline_preview_bypass(&self, bypass: bool) {
+        self.shared.offline_preview.set_bypass(bypass);
+    }
+
+    pub fn stop_offline_preview(&self) {
+        self.shared.offline_preview.clear();
+    }
+
+    pub fn offline_preview_active(&self) -> bool {
+        self.shared.offline_preview.active()
+    }
+
+    /// Set the independent Workspace level in dB. The device callback applies it to queued audio.
+    pub fn set_file_preview_gain_db(&self, db: f32) {
+        self.shared.file_preview.set_gain_db(db);
+    }
+
+    /// Take left and right post-gain peaks since the last Workspace poll, excluding project audio.
+    pub fn take_file_preview_peaks(&self) -> Option<[f32; 2]> {
+        self.shared.file_preview.take_peaks()
     }
 
     /// Feed live input (from a `record::Recorder`) into the mix for input monitoring.
@@ -518,12 +723,36 @@ impl Player {
         let _ = self.tx.send(Cmd::Input(ring));
     }
 
+    /// Prepare a take recorder fed by the completed mix block. The same callback can capture
+    /// device channels and internal buses on one clock when both are armed.
+    pub fn routed_recorder(&self, sample_rate: u32, inputs: Vec<record::RoutedInput>) -> record::Recorder {
+        let (recorder, capture) = record::Recorder::routed(sample_rate, inputs);
+        let _ = self.tx.send(Cmd::RoutedCapture(Some(capture)));
+        recorder
+    }
+
+    pub fn clear_routed_recorder(&self) {
+        let _ = self.tx.send(Cmd::RoutedCapture(None));
+    }
+
     /// Play MIDI devices through record-enabled and input-monitored MIDI and instrument tracks.
     pub fn set_midi(&self, feed: Arc<midi::MidiFeed>) {
         let _ = self.tx.send(Cmd::Midi(feed));
     }
 
+    /// Play a short editor preview through one track's instrument while stopped.
+    pub fn audition_note(&self, track: TrackId, pitch: u8, velocity: u8) {
+        let event = soundcraft_mix::AuditionEvent { track, pitch: pitch.min(127), velocity: velocity.clamp(1, 127) };
+        let _ = self.tx.send(Cmd::NoteAudition(Some(event)));
+    }
+
+    /// Release the editor preview, leaving monitored MIDI devices alone.
+    pub fn stop_note_audition(&self) {
+        let _ = self.tx.send(Cmd::NoteAudition(None));
+    }
+
     pub fn set_recording(&self, on: bool) {
+        self.stop_scrub();
         let _ = self.tx.send(Cmd::Recording(on, 0));
     }
 
@@ -531,17 +760,65 @@ impl Player {
     /// audio thread answers on the feed once the MIDI played up to here is written down
     /// ([`midi::MidiFeed::captured`]).
     pub fn end_recording(&self, pass: u64) {
+        self.stop_scrub();
         let _ = self.tx.send(Cmd::Recording(false, pass));
     }
 
+    /// Silence device frames whose rendered signal exceeds +20 dBFS before output clipping.
+    pub fn protect_against_noise_bursts(&self, enabled: bool) {
+        self.shared.noise_burst_protection.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Suppress automatic stopped audio input while keeping explicit input monitoring available.
+    pub fn mute_armed_while_stopped(&self, enabled: bool) {
+        self.shared.mute_armed_while_stopped.store(enabled, Ordering::Relaxed);
+    }
+
     pub fn stop(&self) {
+        self.stop_offline_preview();
+        self.stop_scrub();
         self.shared.playing.store(false, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Stop);
     }
 
     pub fn locate(&self, at: Samples) {
+        self.stop_scrub();
         self.shared.position.store(at, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Locate(at));
+    }
+
+    /// Audition a stopped pointer traversal without advancing the transport. Main-thread only.
+    pub fn scrub(&self, session: &Session, track: TrackId, from: Samples, to: Samples) {
+        self.scrub_span(session, track, None, from, to);
+    }
+
+    /// Audition a trim traversal using only the addressed clip, including available source handles.
+    pub fn scrub_clip(&self, session: &Session, track: TrackId, clip: &soundcraft_model::Clip, from: Samples, to: Samples) {
+        self.scrub_span(session, track, Some(clip), from, to);
+    }
+
+    fn scrub_span(&self, session: &Session, track: TrackId, clip: Option<&soundcraft_model::Clip>, from: Samples, to: Samples) {
+        if !self.is_playing() && !self.silent && from != to {
+            self.scrub.push(&scrub::render(session, track, clip, from, to, self.device_rate));
+        }
+    }
+
+    /// Play a full-speed preview of one track while stopped, independently of the transport.
+    pub fn audition_track_range(&self, session: &Session, track: TrackId, range: Range) -> bool {
+        if self.is_playing() || self.silent {
+            return false;
+        }
+        let frames = scrub::render_audition(session, track, range, self.device_rate);
+        if frames.is_empty() {
+            return false;
+        }
+        self.scrub.replace(frames);
+        true
+    }
+
+    /// Discard any preview audio the device has not yet requested.
+    pub fn stop_scrub(&self) {
+        self.scrub.clear();
     }
 
     pub fn set_speed(&self, speed: f32) {
@@ -554,6 +831,11 @@ impl Player {
         self.shared.speed.load(Ordering::Relaxed) as f32 / 1000.0
     }
 
+    /// The change counter for rendered blocks with MIDI clip activity.
+    pub fn clip_midi_blocks(&self) -> u32 {
+        self.shared.clip_midi_blocks.load(Ordering::Relaxed)
+    }
+
     pub fn position(&self) -> Samples {
         self.shared.position.load(Ordering::Relaxed)
     }
@@ -562,10 +844,31 @@ impl Player {
         self.shared.playing.load(Ordering::Relaxed)
     }
 
+    pub fn waiting_for_midi_note(&self) -> bool {
+        self.shared.waiting_for_midi_note.load(Ordering::Acquire)
+    }
+
     /// A copy of the meters accumulated since the last [`Player::take_meters`], leaving them in
     /// place (for inspection; the UI takes them instead).
     pub fn meters(&self) -> MeterSnapshot {
         self.shared.meters.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Latest main-output loudness. Polling never clears the measurement.
+    pub fn loudness(&self) -> LoudnessReading {
+        let reading = self.shared.loudness.lock().unwrap_or_else(PoisonError::into_inner);
+        if reading.generation == self.shared.loudness_reset.load(Ordering::Relaxed) { reading.reading } else { LoudnessReading::default() }
+    }
+
+    /// Rolling loudness and true-peak history, ordered from oldest to newest.
+    pub fn loudness_history(&self) -> LoudnessHistory {
+        let reading = self.shared.loudness.lock().unwrap_or_else(PoisonError::into_inner);
+        if reading.generation == self.shared.loudness_reset.load(Ordering::Relaxed) { reading.history.snapshot() } else { LoudnessHistory::default() }
+    }
+
+    /// Start a new measurement without moving the transport.
+    pub fn reset_loudness(&self) {
+        self.shared.loudness_reset.fetch_add(1, Ordering::Relaxed);
     }
 
     /// Take the meters accumulated since the last call into reusable UI storage and start a new

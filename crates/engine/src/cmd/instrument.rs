@@ -19,6 +19,15 @@ pub fn specs() -> Vec<CommandSpec> {
             set_instrument
         ),
         cmd!(
+            "mix.midi_transposer",
+            "MIDI Transposer",
+            [],
+            None,
+            "{track?, semitones?: integer from -127 to 127, bypass?: bool, remove?: bool} — install, edit, bypass or remove the transposer before an instrument",
+            has_selection,
+            set_midi_transposer
+        ),
+        cmd!(
             "mix.instrument_param",
             "Set Instrument Parameter",
             [],
@@ -28,6 +37,46 @@ pub fn specs() -> Vec<CommandSpec> {
             set_instrument_param
         ),
     ]
+}
+
+fn set_midi_transposer(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_mix::{MIDI_TRANSPOSER_BYPASS_PREFIX, MIDI_TRANSPOSER_PREFIX, midi_transposer};
+
+    let id = "mix.midi_transposer";
+    let track = tracks_required(e, id, p)?.first().copied().ok_or_else(|| bad(id, "no track"))?;
+    if !e.session().track(track).is_some_and(|track| track.kind == TrackKind::Instrument && track.instrument.is_some()) {
+        return Err(bad(id, "select a track with an instrument"));
+    }
+    let flag = |key| p.get(key).map(|value: &Value| value.as_bool().ok_or_else(|| bad(id, format!("`{key}` must be a boolean")))).transpose();
+    let bypass = flag("bypass")?;
+    let remove = flag("remove")?.unwrap_or_default();
+    let semitones = p
+        .get("semitones")
+        .map(|value| {
+            value.as_i64().filter(|value| (-127..=127).contains(value)).ok_or_else(|| bad(id, "`semitones` must be an integer from -127 to 127"))
+        })
+        .transpose()?;
+    if remove && (semitones.is_some() || bypass.is_some()) {
+        return Err(bad(id, "remove cannot be combined with semitones or bypass"));
+    }
+
+    let setting = midi_transposer(e.session(), track);
+    let value_key = format!("{MIDI_TRANSPOSER_PREFIX}{}", track.0);
+    let bypass_key = format!("{MIDI_TRANSPOSER_BYPASS_PREFIX}{}", track.0);
+    if remove {
+        let edit = &mut e.session_mut().edit;
+        edit.values.remove(&value_key);
+        edit.set_flag(&bypass_key, false);
+        return Ok(json!({"track": track, "installed": false}));
+    }
+    let semitones = semitones
+        .or_else(|| setting.map(|setting| i64::from(setting.semitones)))
+        .ok_or_else(|| bad(id, "`semitones` required to install a transposer"))?;
+    let bypass = bypass.or_else(|| setting.map(|setting| setting.bypass)).unwrap_or_default();
+    let edit = &mut e.session_mut().edit;
+    edit.values.insert(value_key, semitones as f64);
+    edit.set_flag(&bypass_key, bypass);
+    Ok(json!({"track": track, "installed": true, "semitones": semitones, "bypass": bypass}))
 }
 
 /// Fields `mix.instrument` reads. Anything else (a parameter written beside `plugin`, say) used to
@@ -67,6 +116,7 @@ fn set_instrument(e: &mut Engine, p: &Value) -> Result<Value> {
     for (k, v) in values {
         ins.params.insert(k, v);
     }
+    soundcraft_model::plugin_aux::clear_slot(&mut e.session_mut().edit, t, None);
     if let Some(tr) = e.session_mut().track_mut(t) {
         tr.instrument = Some(ins);
     }

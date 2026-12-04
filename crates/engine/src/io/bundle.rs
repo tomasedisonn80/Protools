@@ -29,7 +29,11 @@ pub fn session_bundle(session: &Session) -> Result<(Vec<u8>, Session)> {
 /// [`session_bundle`], refused when it would hold more than `limits` allows.
 fn session_bundle_within(session: &Session, limits: BundleLimits) -> Result<(Vec<u8>, Session)> {
     let shared = craft_scraft_format::BundleLimits { entries: limits.entries, bytes: limits.bytes, session_bytes: session_limit() };
-    craft_scraft_format::write_bundle(session, shared).map_err(|error| EngineError::Io(error.to_string()))
+    // The shared portable bundle writes one interleaved file for each logical source.
+    let mut bundled = session.clone();
+    super::split_source::clear(&mut bundled);
+    super::native_source::clear(&mut bundled);
+    craft_scraft_format::write_bundle(&bundled, shared).map_err(|error| EngineError::Io(error.to_string()))
 }
 
 /// Save as a bundle named after `path`'s file name, delivered through the host ([`write_file`]).

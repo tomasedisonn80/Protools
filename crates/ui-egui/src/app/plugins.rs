@@ -1,5 +1,8 @@
 use super::{SoundApp, TrackId, json, mix_window};
 
+mod preset_compare;
+pub(crate) use preset_compare::{PresetComparison, PresetCycle};
+
 /// The plugins whose state the session takes this frame, out of those changed in their editors
 /// (`pending`, kept across frames). A plugin editor doesn't say when a gesture ends: a plugin's
 /// gesture lasts while its editor reports a change every frame, and its state is read on the first
@@ -38,6 +41,25 @@ pub(crate) fn editor_changes(
 }
 
 impl SoundApp {
+    pub(super) fn capture_insert_before_deactivation(&mut self, params: &serde_json::Value) {
+        let Some(player) = &self.player else { return };
+        if params.get("value").is_some_and(|value| value.as_bool() != Some(false)) {
+            return;
+        }
+        let Ok(tracks) = soundcraft_engine::cmd::tracks_required(&self.engine, "mix.insert_active", params) else { return };
+        let Some((&track, slot)) = tracks.first().zip(soundcraft_engine::cmd::insert_slot(&params["slot"])) else { return };
+        let active_hosted = self
+            .engine
+            .session()
+            .track(track)
+            .and_then(|track| track.mixer.inserts.get(slot))
+            .and_then(Option::as_ref)
+            .is_some_and(|insert| insert.active && soundcraft_mix::is_third_party(&insert.plugin));
+        if active_hosted {
+            self.store_plugin_states(player.capture_states_of(&[(track, slot)]));
+        }
+    }
+
     /// Reads every live third-party plugin's state and stores it on its insert
     /// (`mix.insert_state`), so saves and bounces include it.
     pub fn capture_plugin_states(&mut self) {
@@ -48,6 +70,9 @@ impl SoundApp {
 
     pub(crate) fn store_plugin_states(&mut self, states: soundcraft_playback::PluginStates) {
         for (t, slot, data) in states {
+            if self.preset_is_auditioning(t, slot) {
+                continue;
+            }
             let slot = if slot == soundcraft_mix::INSTRUMENT_SLOT { json!("instrument") } else { json!(slot) };
             let params = json!({"track": t.0, "slot": slot, "state": soundcraft_model::b64::encode(&data)});
             // A state read while a knob is dragged (or a pass recorded) joins that gesture, so it

@@ -2,45 +2,111 @@
 
 use crate::{Engine, EngineError, Result};
 use serde_json::Value;
+use soundcraft_model::SessionPosition;
 use soundcraft_model::{ClipId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::sync::OnceLock;
 
+mod midi_studio;
+pub use midi_studio::{MidiStudioProfile, midi_studio_input_alias, midi_studio_profiles};
 mod aaf;
 mod audio_midi;
 mod audiosuite;
 mod auto_rename;
+mod automation_pattern;
+mod beat_anchors;
+mod bounce_destination;
+mod bounce_presets;
+mod bounce_sources;
 mod clap;
 mod clip;
+mod clip_groups;
 mod clip_list;
 mod clip_more;
+mod clip_pitch;
+mod clip_stretch_input;
+mod clip_tempo;
+pub(crate) mod clip_warp;
+mod drum_pattern;
+mod drum_pattern_export;
+mod drum_pattern_step;
+mod drum_samples;
 mod edit;
 mod edit_more;
+mod elastic_transfer;
 mod event;
 mod event_more;
+mod field_recorder;
 mod file;
+mod groove;
 mod health;
 mod instrument;
+mod marker_batch;
 mod midi;
 mod mix;
 mod more_util;
 mod options;
+mod playlist_groups;
 mod plugin_state;
 mod query;
 mod room_tone;
 pub(crate) mod sampler;
+pub mod sampler_macro;
 mod setup_more;
+pub use setup_more::{
+    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_machine_control_output,
+    midi_surface, midi_surface_parameter, midi_timecode_lock_frames, midi_timecode_source,
+};
 mod strip_silence;
 mod surround;
 mod tab;
 mod track;
+mod track_bounce;
 mod track_more;
+mod transcript;
 mod transport;
+pub use transport::{dynamic_playback_range, dynamic_playback_start, midi_machine_control_online, serial_deck_online};
 mod video;
+mod video_frames;
 mod view;
 mod view_more;
 mod vst3;
 mod zoom_toggle;
+
+pub use audio_midi::audio_midi_drop_range;
+pub use clip::elastic_ratio;
+pub(crate) use clip::loop_fades::loop_fade_original;
+pub(crate) use clip::loop_resize::convert_copy_rate as convert_loop_copy_rate;
+pub(crate) use clip::loop_resize::original as loop_template_source;
+pub use clip::loop_resize::{is_loop_period_edge, is_loop_resize_edge, loop_move_clips};
+pub(crate) use clip::{prepare_elastic_clip, warp_original};
+pub(crate) use clip_groups::composite_span as clip_group_span;
+pub use clip_groups::gain::{ClipGroupGain, selected as selected_clip_group_gain};
+pub use clip_groups::members as clip_group_members;
+pub use clip_groups::trim::is_member as is_clip_group_trim_member;
+pub(crate) use clip_groups::trim::retained_sources as trimmed_group_sources;
+pub(crate) use clip_pitch::pitch_correction_original;
+pub use clip_pitch::selected_pitch_shift;
+pub use clip_stretch_input::{MIN_ELASTIC_INPUT_DB, elastic_input_db};
+pub(crate) use clip_tempo::workspace_source_tempo;
+pub use clip_tempo::{
+    ClipSourceBar, ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, declared_clip_meter, declared_clip_tempo, valid_declared_tempo,
+};
+pub use clip_warp::{ExteriorWarpPreview, ExteriorWarpSegment, WarpAnchor, WarpMap, preview_exterior_warp, warp_map};
+pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
+pub(crate) use event::{project_musical_markers, set_marker_ticks};
+pub use event_more::{BeatTrigger, BeatTriggerCollection, MidiChordTrigger, beat_trigger_collection_names, held_chord_name, input_quantize_options};
+pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
+pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
+pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note_start_delta};
+pub(crate) use video::establish_picture_import_rate;
+pub(crate) use video::locked_picture_edit;
+pub use video::{
+    PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_preview_quality, picture_pull, picture_raster,
+    picture_viewing_space, video_edit_locked,
+};
+pub use view::{secondary_timecode_rate, timecode_at_rate};
+pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]
 mod panic_probe {
@@ -63,12 +129,25 @@ mod panic_probe {
     }
 }
 
+pub use audiosuite::{audio_process_supports_handles, audio_process_supports_reverse};
+pub use automation_pattern::{AutomationPattern, automation_pattern_points};
+pub use bounce_destination::{bounce_folder, project_bounce_path};
+pub use bounce_presets::{AacBounceRate, BouncePreset, bounce_preset_names};
+pub use bounce_sources::{
+    BounceBatch, BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, bounce_batch_job, delivery_reports,
+    supports_companion_mp3, usable_bounce_source_names,
+};
+pub use clip::midi_render::midi_render_format;
 pub use clip_more::is_looped;
-pub use file::bounce_job;
+pub use file::{bounce_job, movie_bounce_job};
+pub use track::frozen_track_ids;
+pub use track_bounce::track_bounce_job;
 
 pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;
-pub use tab::tab_stop_ahead;
+pub use tab::{MidiTabLane, tab_stop_ahead};
+pub use track_more::PresetRecall;
+pub use track_more::playlist_assignment_compatible;
 
 pub type Run = fn(&mut Engine, &Value) -> Result<Value>;
 /// `Err(reason)` = disabled.
@@ -135,6 +214,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
     SPECS.get_or_init(|| {
         let mut v = Vec::new();
         v.extend(file::specs());
+        v.extend(bounce_presets::specs());
         v.extend(aaf::specs());
         v.extend(edit::specs());
         v.extend(edit_more::specs());
@@ -142,7 +222,9 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(track::specs());
         v.extend(clip::specs());
         v.extend(event::specs());
+        v.extend(groove::specs());
         v.extend(mix::specs());
+        v.extend(automation_pattern::specs());
         v.extend(options::specs());
         v.extend(transport::specs());
         v.extend(tab::specs());
@@ -155,6 +237,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(track_more::specs());
         v.extend(clip_more::specs());
         v.extend(clip_list::specs());
+        v.extend(field_recorder::specs());
         v.extend(auto_rename::specs());
         v.extend(event_more::specs());
         v.extend(setup_more::specs());
@@ -164,10 +247,16 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(plugin_state::specs());
         v.extend(instrument::specs());
         v.extend(sampler::specs());
+        v.extend(sampler_macro::specs());
+        v.extend(drum_samples::specs());
+        v.extend(drum_pattern::specs());
+        v.extend(drum_pattern_export::specs());
+        v.extend(drum_pattern_step::specs());
         v.extend(video::specs());
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());
         v.extend(room_tone::specs());
+        v.extend(transcript::specs());
         #[cfg(test)]
         v.extend(panic_probe::specs());
         v
@@ -190,7 +279,11 @@ pub fn has_tracks(e: &Engine) -> std::result::Result<(), String> {
 
 pub fn has_selection(e: &Engine) -> std::result::Result<(), String> {
     let s = e.session();
-    if s.edit.selected_tracks.is_empty() && s.edit.selected_clips.is_empty() { Err("nothing is selected".into()) } else { Ok(()) }
+    if s.edit.selected_tracks.is_empty() && s.edit.selected_clips.is_empty() && e.header_tracks().is_empty() {
+        Err("nothing is selected".into())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn has_range(e: &Engine) -> std::result::Result<(), String> {
@@ -240,6 +333,11 @@ pub fn str_param<'a>(p: &'a Value, key: &str) -> Option<&'a str> {
     p.get(key).and_then(Value::as_str)
 }
 
+/// Parse a numeric or lettered mixer insert slot.
+pub fn insert_slot(value: &Value) -> Option<usize> {
+    mix::slot_value(value, soundcraft_model::INSERT_SLOTS)
+}
+
 /// Resolve a track from `track` (id number or name) params.
 pub fn track_param(e: &Engine, cmd: &str, p: &Value, key: &str) -> Result<Option<TrackId>> {
     let Some(v) = p.get(key) else { return Ok(None) };
@@ -277,7 +375,7 @@ pub fn tracks_param(e: &Engine, cmd: &str, p: &Value) -> Result<Vec<TrackId>> {
     if let Some(t) = track_param(e, cmd, p, "track")? {
         return Ok(vec![t]);
     }
-    Ok(e.target_tracks())
+    if cmd.starts_with("track.") || cmd.starts_with("mix.") { Ok(e.header_tracks()) } else { Ok(e.target_tracks()) }
 }
 
 /// Like `tracks_param` but errors when empty.
@@ -321,7 +419,7 @@ fn position_param_raw(e: &Engine, cmd: &str, p: &Value, key: &str) -> Result<Opt
             }
         };
         for f in fmts {
-            if let Ok(x) = s.parse_position(body, f) {
+            if let Ok(x) = s.parse_timeline_position(body, f) {
                 return Ok(Some(x));
             }
         }

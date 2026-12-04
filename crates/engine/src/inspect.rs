@@ -2,8 +2,14 @@
 
 use crate::Engine;
 use serde_json::{Value, json};
+use soundcraft_model::TrackPitch;
 use soundcraft_model::{Clip, ClipContent, ClipId, Track, TrackId};
 use soundcraft_time::TimeFormat;
+
+mod session_text;
+mod session_text_timecode;
+pub use session_text::session_text;
+pub(crate) use session_text::{SessionTextOptions, session_text_with};
 
 fn clip_json(e: &Engine, c: &Clip) -> Value {
     let s = e.session();
@@ -61,6 +67,9 @@ fn track_json(e: &Engine, t: &Track, full: bool) -> Value {
         "hidden": t.hidden, "inactive": t.inactive, "view": t.view, "height": t.height.label(),
         "automation": t.automation.iter().filter(|l| !l.points.is_empty()).map(|l| json!({"param": l.param.label(), "points": if full { json!(l.points) } else { json!(l.points.len()) }})).collect::<Vec<_>>(),
     });
+    if t.kind.is_midi() {
+        v["unpitched"] = json!(e.session().edit.track_unpitched(t.id));
+    }
     if let Some(i) = &t.instrument {
         v["instrument"] = json!(i.plugin);
     }
@@ -72,17 +81,22 @@ fn track_json(e: &Engine, t: &Track, full: bool) -> Value {
 
 pub fn session(e: &Engine, full: bool) -> Value {
     let s = e.session();
+    let (min_bpm, max_bpm) = crate::session_metadata::tempo_range(s);
     json!({
         "name": s.name, "path": e.path, "dirty": e.is_dirty(), "sample_rate": s.sample_rate.hz(), "bit_depth": s.bit_depth,
-        "frame_rate": s.frame_rate.label(), "tempo": s.tempo.tempos(), "meter": s.tempo.meters(), "main_format": s.main_format().label(),
+        "frame_rate": s.frame_rate.label(), "recording_format": soundcraft_model::recording::RecordingFormat::of(s).label(),
+        "split_mono": soundcraft_model::recording::split_mono(s),
+        "tempo": s.tempo.tempos(), "meter": s.tempo.meters(), "main_format": s.main_format().label(),
+        "tempo_range": {"min_bpm": min_bpm, "max_bpm": max_bpm}, "credits": crate::session_metadata::SessionCredits::from_session(s), "comments": s.comments,
         "length_samples": s.content_end(),
         "tracks": s.tracks.iter().map(|t| track_json(e, t, full)).collect::<Vec<_>>(),
         "busses": s.busses.iter().map(|b| json!({"id": b.id, "name": b.name, "format": b.format.label()})).collect::<Vec<_>>(),
         "markers": s.markers.iter().map(|m| json!({"id": m.id, "number": m.number, "name": m.name, "kind": m.kind, "start": m.start, "end": m.end})).collect::<Vec<_>>(),
-        "groups": s.groups.iter().map(|g| json!({"id": g.id, "name": g.name, "letter": g.letter, "members": g.members, "active": g.active})).collect::<Vec<_>>(),
+        "groups": s.groups.iter().map(|g| json!({"id": g.id, "name": g.name, "letter": g.letter, "key": crate::group_keys::GroupKey::of(g).to_string(), "members": g.members, "active": g.active, "follow_shared": crate::group_links::follows_shared(g)})).collect::<Vec<_>>(),
         "sources": s.sources.iter().map(|x| json!({
             "id": x.id, "name": x.name, "channels": x.channels, "frames": x.frames, "path": x.path,
-            "loaded": s.pool.contains(x.id),
+            "loaded": s.pool.contains(x.id), "split_files": crate::io::split_source::channel_paths(s, x),
+            "preserve_native": crate::io::native_source::digest(s, x.id).is_some(),
         })).collect::<Vec<_>>(),
         "selection": {"start": s.edit.selection.start, "end": s.edit.selection.end, "tracks": s.edit.selected_tracks, "clips": s.edit.selected_clips},
         "edit_mode": s.edit.edit_mode, "tool": s.edit.tool, "grid": s.edit.grid.label(), "nudge": s.edit.nudge.label(),
@@ -105,50 +119,6 @@ pub fn clip(e: &Engine, id: ClipId) -> Option<Value> {
         }
         v
     })
-}
-
-/// Plain-text session report (File › Export › Session Info as Text).
-pub fn session_text(e: &Engine) -> String {
-    let s = e.session();
-    let fmt = |x| s.format_position(x, TimeFormat::MinSecs);
-    let mut out = String::new();
-    out.push_str(&format!("SESSION NAME:\t{}\nSAMPLE RATE:\t{}\nBIT DEPTH:\t{:?}\nTIMECODE FORMAT:\t{}\n# OF AUDIO TRACKS:\t{}\n# OF AUDIO CLIPS:\t{}\n# OF AUDIO FILES:\t{}\n\n",
-        s.name, s.sample_rate.hz(), s.bit_depth, s.frame_rate.label(),
-        s.tracks.iter().filter(|t| t.kind == soundcraft_model::TrackKind::Audio).count(),
-        s.tracks.iter().filter(|t| t.kind == soundcraft_model::TrackKind::Audio).map(|t| t.clips().len()).sum::<usize>(), s.sources.len()));
-    out.push_str("F I L E S  I N  S E S S I O N\nFilename\tLocation\n");
-    for src in &s.sources {
-        out.push_str(&format!("{}\t{}\n", src.name, src.path));
-    }
-    out.push_str("\nT R A C K  L I S T I N G\n");
-    for t in &s.tracks {
-        out.push_str(&format!(
-            "TRACK NAME:\t{}\nCOMMENTS:\t{}\nSTATE:\t{}{}{}\n",
-            t.name,
-            t.comments,
-            if t.inactive { "Inactive " } else { "" },
-            if t.mixer.mute { "Muted " } else { "" },
-            if t.mixer.solo { "Solo" } else { "" }
-        ));
-        out.push_str("CHANNEL\tEVENT\tCLIP NAME\tSTART TIME\tEND TIME\tDURATION\tSTATE\n");
-        for (i, c) in t.clips().iter().enumerate() {
-            out.push_str(&format!(
-                "1\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                i + 1,
-                c.name,
-                fmt(c.start),
-                fmt(c.end()),
-                fmt(c.length),
-                if c.muted { "Muted" } else { "Unmuted" }
-            ));
-        }
-        out.push('\n');
-    }
-    out.push_str("M A R K E R S  L I S T I N G\n#\tLOCATION\tNAME\n");
-    for m in &s.markers {
-        out.push_str(&format!("{}\t{}\t{}\n", m.number, fmt(m.start), m.name));
-    }
-    out
 }
 
 #[cfg(test)]

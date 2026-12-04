@@ -10,7 +10,7 @@ use serde_json::json;
 use soundcraft_engine::edit as ops;
 use soundcraft_model::{AutoParam, Clip, ClipContent, ClipId, EditMode, Session, Tool, Track, TrackHeight, TrackId, TrackKind};
 use soundcraft_time::{GridValue, NoteValue, Range, Samples, TimeFormat, format_position};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 mod automation;
@@ -20,10 +20,14 @@ mod header;
 mod input;
 mod layout;
 mod overlay;
+mod playlist_visibility;
 mod rulers;
 mod scroll;
+mod tempo_draft;
+pub(crate) mod tempo_editor;
 mod tracks;
 mod universe;
+mod zoom_drag;
 
 #[cfg(test)]
 use automation::automation_id;
@@ -52,6 +56,7 @@ pub use layout::{
 use overlay::overlay;
 #[cfg(test)]
 use overlay::playhead_colour;
+pub(crate) use playlist_visibility::PlaylistVisibility;
 pub use rulers::ruler_height;
 #[cfg(test)]
 use rulers::{arrow_half, selection_marker_colour, selection_markers};
@@ -60,18 +65,33 @@ pub use scroll::zoom_toggle;
 #[cfg(test)]
 use scroll::{FollowFrame, follow_update};
 use scroll::{follow_zoom_toggle, hscrollbar, scroll_and_zoom, scroll_into_view};
-pub(crate) use tracks::{click_track, height_targets, track_context_menu};
+pub(crate) use tracks::{
+    batch_rename_track_item, click_track, create_track_context_menu, create_track_from_last, height_targets, playlist_selection_filter_item,
+    track_context_menu,
+};
 use tracks::{in_edit_window, track_row};
 use universe::universe;
 
+impl SoundApp {
+    pub(crate) fn cancel_zoom_once(&mut self) {
+        if std::mem::take(&mut self.edit_layout.zoom_once) && matches!(self.gesture, Some(Gesture::ZoomBox { .. })) {
+            self.gesture = None;
+        }
+    }
+}
+
 pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
+    if ui.input(|i| !i.focused || i.key_pressed(egui::Key::Escape)) {
+        app.cancel_zoom_once();
+    }
+    zoom_drag::update(app, ui.ctx());
     drive_drag(app, ui.ctx());
     egui::Panel::top("edit_toolbar").exact_size(toolbar::HEIGHT).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| toolbar::show(app, ui));
     egui::Panel::bottom("edit_status").exact_size(22.0).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| status_bar(app, ui));
     egui::Panel::bottom("lower_dock_tabs").exact_size(22.0).frame(egui::Frame::NONE.fill(t.panel_bg2)).show(ui, |ui| dock_tabs(app, ui));
     if app.ui.show_universe {
-        egui::Panel::top("universe").exact_size(64.0).frame(egui::Frame::NONE.fill(Tokens::current().universe_bg)).show(ui, |ui| universe(app, ui));
+        universe(app, ui);
     }
     crate::docking::show(app, ui, crate::MainWindow::Edit);
 }
@@ -109,7 +129,14 @@ fn status_bar(app: &mut SoundApp, ui: &mut Ui) {
         soundcraft_model::BitDepthSetting::Float32 => crate::localization::text("32-bit float"),
     };
     let tracks = if s.tracks.len() == 1 { crate::localized_format!("1 track") } else { crate::localized_format!("{n} tracks", n = s.tracks.len()) };
-    let mut left = crate::localized_format!("{} · {} Hz · {} · {} · {}", s.name, s.sample_rate.hz(), depth, tracks, app.ui.status);
+    let status = app.engine.playlist_range_name().map(|name| crate::localized_format!("Auditioning take {}", name));
+    let status = status.as_deref().unwrap_or(&app.ui.status);
+    if !status.is_empty() {
+        let response = ui.interact(r, ui.scope_id().with("edit_status_message"), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status));
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
+    let mut left = crate::localized_format!("{} · {} Hz · {} · {} · {}", s.name, s.sample_rate.hz(), depth, tracks, status);
     soundcraft_model::truncate_chars(&mut left, 4 * soundcraft_model::MAX_NAME_CHARS);
     ui.painter().text(pos2(r.min.x + 10.0, r.center().y), Align2::LEFT_CENTER, left, regular(11.0), t.text_dim);
     let undo = app.engine.undo_label().map_or(String::new(), |l| crate::localized_format!("Undo {l}", l = crate::localization::text(l)));
@@ -155,7 +182,13 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     app.edit_layout.timeline = [tl.min.x, tl.min.y, tl.max.x, tl.max.y];
     follow_zoom_toggle(app);
     ui.painter().rect_filled(full, 0.0, t.window_bg);
-    scroll_and_zoom(app, ui, full, tl);
+    let tempo_top =
+        rulers.iter().position(|r| r == "tempo_editor").map(|i| rulers_rect.min.y + 3.0 + rulers[..i].iter().map(|r| ruler_height(r)).sum::<f32>());
+    let tempo_axis = tempo_top
+        .is_some_and(|top| ui.rect_contains_pointer(Rect::from_min_max(pos2(tl.min.x, top), pos2(tl.max.x, top + ruler_height("tempo_editor")))));
+    if !tempo_axis {
+        scroll_and_zoom(app, ui, full, tl);
+    }
     draw_rulers(app, ui, rulers_rect, tl, &rulers);
     views_button(app, ui, rulers_rect);
     column_titles(ui, app.engine.session(), rulers_rect, &cols);
@@ -166,8 +199,9 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     let mut y = tl.min.y - app.edit_layout.scroll_y;
     app.edit_layout.rows.clear();
     let mut content_h = 0.0;
-    for t in app.engine.session().tracks.iter().filter(|x| in_edit_window(app.engine.session(), x)) {
-        let h = track_height(t);
+    let session = app.engine.session();
+    for t in session.tracks.iter().filter(|track| in_edit_window(session, track)) {
+        let h = layout::displayed_track_height(t, &app.playlist_visibility, &session.edit);
         app.edit_layout.rows.push((t.id.0, [full.min.x, y, tl.max.x, y + h]));
         y += h + 1.0;
         content_h += h + 1.0;
@@ -176,27 +210,49 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     let clip_rect = Rect::from_min_max(pos2(full.min.x, tl.min.y), pos2(full.max.x, tl.max.y));
     let grid = clips::GridLines::new(app.engine.session(), tl);
     let grid_revision = app.engine.revision;
+    let marker_session = app.engine.session_arc();
+    let mut track_markers: BTreeMap<TrackId, Vec<_>> = BTreeMap::new();
+    if marker_session.edit.flag("view.marker.track_lane") {
+        for marker in &marker_session.markers {
+            if let Some(track) = marker.track
+                && soundcraft_engine::cmd::track_marker_visibility(&marker_session, track)
+            {
+                track_markers.entry(track).or_default().push(marker);
+            }
+        }
+    }
+    let monitored = marker_session
+        .tracks
+        .iter()
+        .any(|track| track.view == soundcraft_model::VOLUME_COMPOSITE_VIEW && in_edit_window(&marker_session, track))
+        .then(|| app.playback_session());
+    let rows = tracks::TrackRows { tl, cols: &cols, grid: &grid, monitored: monitored.as_deref() };
     for (id, r) in app.edit_layout.rows.clone() {
         let row = rect(r);
         if row.max.y >= clip_rect.min.y && row.min.y <= clip_rect.max.y {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(row));
             child.set_clip_rect(clip_rect);
-            track_row(app, &mut child, TrackId(id), row, tl, &cols, &grid);
+            let track = TrackId(id);
+            track_row(app, &mut child, track, row, &rows);
+            if let Some(markers) = track_markers.get(&track) {
+                draw_track_markers(app, &mut child, &marker_session, row, tl, markers);
+            }
         }
     }
     // Keep one consistent grid snapshot during this pass, then refresh after a row edits it.
     if app.engine.revision != grid_revision {
         ui.ctx().request_repaint();
     }
-    // Below the tracks a click clears the selection and a double-click opens New Tracks.
+    // Below the tracks a click clears the selection and a double-click creates a track.
     let empty = Rect::from_min_max(pos2(full.min.x, y.max(tl.min.y)), tl.max);
     if empty.height() > 4.0 {
         let resp = ui.interact(empty, ui.scope_id().with("empty"), Sense::click());
         if resp.double_clicked() {
-            let _ = app.dialogs.open_for_command(&app.engine, "track.new");
+            create_track_from_last(app, ui.input(|i| i.modifiers.shift));
         } else if resp.clicked() {
             let _ = app.run("edit.select_none", json!({}));
         }
+        resp.context_menu(|ui| create_track_context_menu(app, ui));
     }
     overlay(app, ui, tl, Rect::from_min_max(pos2(tl.min.x, rulers_rect.min.y), tl.max));
     let _ = header;
@@ -214,6 +270,36 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
         let resp = ui.interact(vs, ui.scope_id().with("vscroll"), Sense::drag());
         if resp.dragged() {
             app.edit_layout.scroll_by(resp.drag_delta().y / frac, tl.height());
+        }
+    }
+}
+
+fn draw_track_markers(app: &mut SoundApp, ui: &mut Ui, s: &Session, row: Rect, tl: Rect, markers: &[&soundcraft_model::MemoryLocation]) {
+    let lane = Rect::from_min_max(pos2(tl.min.x, row.min.y + 1.0), pos2(tl.max.x, row.max.y.min(row.min.y + 15.0)));
+    let painter = ui.painter().with_clip_rect(lane.intersect(ui.clip_rect()));
+    let t = Tokens::current();
+    for m in markers {
+        let x = x_of(s, tl, m.start);
+        if !lane.x_range().contains(x) {
+            continue;
+        }
+        let track_color = if s.edit.flag("view.marker.track_lane_color") { m.track.and_then(|id| s.track(id)).map(|t| t.color) } else { None };
+        let color = m.color.or(track_color).map_or(Color32::from_rgb(232, 200, 64), rgb);
+        let name = painter.layout_no_wrap(m.name.clone(), bold(10.0), t.marker_text);
+        let hit = Rect::from_min_max(pos2(x - 3.0, lane.min.y), pos2(x + name.size().x + 10.0, lane.max.y)).intersect(lane);
+        painter.rect_filled(hit, 2.0, t.marker_ruler);
+        painter.add(Shape::convex_polygon(
+            vec![pos2(x - 3.0, lane.min.y + 2.0), pos2(x + 5.0, lane.min.y + 2.0), pos2(x, lane.max.y - 2.0)],
+            color,
+            Stroke::NONE,
+        ));
+        painter.galley(pos2(x + 7.0, lane.center().y - name.size().y * 0.5), name, t.marker_text);
+        let response = ui.interact(hit, ui.scope_id().with(("track_marker", m.id.0)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &m.name));
+        if response.double_clicked() {
+            app.dialogs.open_rename_marker(m.id, &m.name);
+        } else if response.clicked() {
+            let _ = app.run("markers.recall", json!({"id": m.id.0, "extend": ui.input(|i| i.modifiers.shift)}));
         }
     }
 }

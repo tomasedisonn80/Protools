@@ -1,6 +1,8 @@
 use super::{AutoParam, Samples, Session, TICKS_PER_QUARTER, Track, Transport, db_to_gain};
 use soundcraft_dsp::MIN_DB;
-use soundcraft_model::AutomationLane;
+use soundcraft_model::{AutomationLane, AutomationLaneAccess::Read, EditState, automation_lane_enabled};
+
+pub(crate) mod surround;
 
 pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: bool) -> Transport {
     let sr = s.sample_rate;
@@ -48,15 +50,90 @@ impl Level<'_> {
 }
 
 /// A track's volume: its automation lane when the mode reads it, else the fader.
-pub(crate) fn volume_level(t: &Track) -> Level<'_> {
-    if t.mixer.automation_mode.reads()
-        && t.mixer.automation_mode != soundcraft_model::AutomationMode::Write
+pub(crate) fn volume_level<'a>(t: &'a Track, edit: &soundcraft_model::EditState) -> Level<'a> {
+    if soundcraft_model::automation_volume_reads(edit, t)
         && let Some(l) = t.lane(&AutoParam::Volume)
         && !l.points.is_empty()
     {
         return Level::Lane(l, t.mixer.volume_db);
     }
     Level::Fixed(t.mixer.volume_db)
+}
+
+/// A stored relative fader offset in dB.
+fn trim_level<'a>(t: &'a Track, edit: &EditState) -> Level<'a> {
+    soundcraft_model::volume_trim_lane(t)
+        .filter(|lane| {
+            !edit.flag(soundcraft_model::AUTOMATION_SUSPENDED) && !lane.points.is_empty() && automation_lane_enabled(edit, Read, t.id, &lane.param)
+        })
+        .map_or(Level::Fixed(0.0), |lane| Level::Lane(lane, 0.0))
+}
+
+/// The base fader and its relative trim as read by the mixer. The result is the track's
+/// fader gain before VCA offsets, mute, panning, and output routing.
+#[derive(Clone, Copy)]
+pub struct FaderAutomation<'a> {
+    pub(crate) levels: [Level<'a>; 2],
+    pub(crate) max_db: f32,
+}
+
+#[derive(Clone, Copy)]
+pub struct FaderAutomationSample {
+    pub base_db: f32,
+    pub trim_db: f32,
+    pub effective_db: f32,
+    pub gain: f32,
+}
+
+impl<'a> FaderAutomation<'a> {
+    pub fn new(track: &'a Track, edit: &soundcraft_model::EditState) -> Self {
+        let levels = [volume_level(track, edit), trim_level(track, edit)];
+        let max_db = if track.kind == soundcraft_model::TrackKind::Master { 200.0 } else { 12.0 };
+        Self { levels, max_db }
+    }
+
+    pub fn at(&self, pos: Samples) -> FaderAutomationSample {
+        let [base_db, trim_db] = self.levels.map(|level| level.at(pos));
+        let db = base_db + trim_db;
+        let effective_db = if db.is_nan() { MIN_DB } else { db.clamp(MIN_DB, self.max_db) };
+        FaderAutomationSample { base_db, trim_db, effective_db, gain: gain(db, self.max_db) }
+    }
+
+    pub fn max_db(&self) -> f32 {
+        self.max_db
+    }
+
+    pub fn next_breakpoint(&self, pos: Samples) -> Option<Samples> {
+        self.levels.iter().filter_map(|level| level.next_point(pos)).min()
+    }
+}
+
+/// The automation terms that offset a VCA member's own volume lane.
+pub struct VcaMemberLevel<'a> {
+    member: FaderAutomation<'a>,
+    master: Level<'a>,
+}
+
+impl<'a> VcaMemberLevel<'a> {
+    pub fn new(session: &'a Session, member: &'a Track) -> Option<Self> {
+        let master = session.track(soundcraft_model::TrackId(member.mixer.vca?))?;
+        if master.kind != soundcraft_model::TrackKind::Vca {
+            return None;
+        }
+        Some(Self { member: FaderAutomation::new(member, &session.edit), master: volume_level(master, &session.edit) })
+    }
+
+    pub fn offset_at(&self, at: Samples) -> f32 {
+        self.member.levels[1].at(at) + self.master.at(at)
+    }
+
+    pub fn effective_at(&self, at: Samples) -> f32 {
+        self.member.levels[0].at(at) + self.offset_at(at)
+    }
+
+    pub fn next_offset_breakpoint(&self, at: Samples) -> Option<Samples> {
+        [self.member.levels[1], self.master].iter().filter_map(|level| level.next_point(at)).min()
+    }
 }
 
 /// Calls `f(i, j, d0, d1)` for each stretch `i..=j` of the block at `pos` over which the sum of
@@ -165,11 +242,13 @@ pub(crate) fn copy_with_gain(levels: &[Level<'_>], pos: Samples, frames: usize, 
     });
 }
 
-pub(crate) fn pan_at(t: &Track, idx: usize, pos: Samples) -> f32 {
+pub(crate) fn pan_at(t: &Track, idx: usize, pos: Samples, suspended: bool, edit: &EditState) -> f32 {
     let base = t.mixer.pan.get(idx).copied().unwrap_or(if idx == 0 { 0.0 } else { 1.0 });
-    if t.mixer.automation_mode.reads()
+    if !suspended
+        && t.mixer.automation_mode.reads()
         && let Some(l) = t.lane(&AutoParam::Pan(u8::try_from(idx).unwrap_or(0)))
         && !l.points.is_empty()
+        && automation_lane_enabled(edit, Read, t.id, &l.param)
     {
         return l.value_at(pos, base);
     }
@@ -182,9 +261,10 @@ const PAN_STEP: Samples = 64;
 
 /// The position to read the pan at for the frames from `start` of the block at `pos`, and the end
 /// of the frames that share it. Without pan automation the whole block shares one pan.
-pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize) -> (Samples, usize) {
-    let automated = t.mixer.automation_mode.reads() && t.automation.iter().any(|l| matches!(l.param, AutoParam::Pan(_)) && !l.points.is_empty());
-    if !automated {
+pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize, suspended: bool, surround: bool) -> (Samples, usize) {
+    let stereo =
+        !suspended && t.mixer.automation_mode.reads() && t.automation.iter().any(|l| matches!(l.param, AutoParam::Pan(_)) && !l.points.is_empty());
+    if !stereo && !surround {
         return (pos, frames);
     }
     let here = pos.saturating_add(start as i64);
@@ -193,12 +273,19 @@ pub(crate) fn pan_segment(t: &Track, pos: Samples, start: usize, frames: usize) 
     (at, start.saturating_add(left).min(frames))
 }
 
-pub(crate) fn send_level(t: &Track, i: usize, base: f32, pos: Samples) -> f32 {
-    if t.mixer.automation_mode.reads()
-        && let Some(l) = t.lane(&AutoParam::SendLevel(u8::try_from(i).unwrap_or(0)))
-        && !l.points.is_empty()
-    {
-        return l.value_at(pos, base).clamp(soundcraft_dsp::MIN_DB, crate::SEND_LEVEL_MAX_DB);
+pub(crate) fn send_level(t: &Track, i: usize, base: f32, pos: Samples, edit: &EditState) -> f32 {
+    let lane = t
+        .mixer
+        .automation_mode
+        .reads()
+        .then(|| t.lane(&AutoParam::SendLevel(u8::try_from(i).unwrap_or(0))))
+        .flatten()
+        .filter(|lane| !lane.points.is_empty() && automation_lane_enabled(edit, Read, t.id, &lane.param));
+    let trim =
+        soundcraft_model::send_trim_lane(t, i).filter(|lane| !lane.points.is_empty() && automation_lane_enabled(edit, Read, t.id, &lane.param));
+    if lane.is_none() && trim.is_none() {
+        return base;
     }
-    base
+    let db = lane.map_or(base, |lane| lane.value_at(pos, base)) + trim.map_or(0.0, |trim| trim.value_at(pos, 0.0));
+    db.clamp(soundcraft_dsp::MIN_DB, crate::SEND_LEVEL_MAX_DB)
 }

@@ -1,12 +1,18 @@
 //! Borrowed document equality for the saved-state indicator.
 
-use soundcraft_model::{EditState, Mixer, Session, Track};
+use soundcraft_model::{EditState, Mixer, Session, TRACK_WAVEFORM_SCALE_PREFIX, Track};
 
 /// Equal apart from navigation and live input flags, without copying document data.
 pub(super) fn same_document(saved: &Session, doc: &Session) -> bool {
     document_values(saved, &saved.edit) == document_values(doc, &saved.edit)
+        && same_edit_values(&saved.edit, &doc.edit)
         && saved.tracks.len() == doc.tracks.len()
         && saved.tracks.iter().zip(&doc.tracks).all(|(saved, doc)| track_values(saved) == track_values(doc))
+}
+
+fn same_edit_values(saved: &EditState, doc: &EditState) -> bool {
+    let persistent = |(key, _): &(&String, &f64)| !key.starts_with(TRACK_WAVEFORM_SCALE_PREFIX);
+    saved.values.iter().filter(persistent).eq(doc.values.iter().filter(persistent))
 }
 
 /// Borrow persistent session fields; track fields are compared separately.
@@ -146,7 +152,7 @@ fn edit_values<'a>(edit: &'a EditState, navigation: &'a EditState) -> impl Parti
         keyboard_focus,
         timeline_selection: _,
         flags,
-        values,
+        values: _,
     } = edit;
     // Borrow the saved navigation on both sides instead of overwriting a document clone.
     // Keeping these values in the comparison also preserves PartialEq for non-finite zooms.
@@ -202,7 +208,6 @@ fn edit_values<'a>(edit: &'a EditState, navigation: &'a EditState) -> impl Parti
             keyboard_focus,
             &navigation.timeline_selection,
             flags,
-            values,
         ),
     )
 }

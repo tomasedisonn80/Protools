@@ -61,6 +61,8 @@ pub fn open_path(app: &mut SoundApp, path: &std::path::Path) {
         run_or_ask(app, "session.open", json!({"path": p}))
     } else if lower.ends_with(".aaf") {
         app.run("window.import_aaf", json!({"path": p}))
+    } else if lower.ends_with(".omf") {
+        app.run("file.import_omf", json!({"path": p}))
     } else if lower.ends_with(".mid") || lower.ends_with(".midi") || lower.ends_with(".smf") {
         app.run("file.import_midi", json!({"path": p}))
     } else {
@@ -100,6 +102,10 @@ pub(super) fn open_pending_session(app: &mut SoundApp) {
         Ok(missing) => {
             // This path replaces the document without going through `SoundApp::run`.
             app.document_replaced();
+            let plugins = soundcraft_engine::io::missing_plugins(app.engine.session());
+            if !plugins.is_empty() {
+                app.dialogs.open_missing_plugins(&app.engine, plugins);
+            }
             if missing.is_empty() {
                 crate::localized_format!("Opened {name}", name = name)
             } else {
@@ -132,19 +138,29 @@ fn path_key(id: &str) -> Option<&'static str> {
 pub(super) fn path_dialog(id: &str, home: &str, name: &str) -> Option<Dialog> {
     let spec = soundcraft_engine::command_specs().iter().find(|c| c.id == id)?;
     let key = path_key(id)?;
-    let importing = id.contains("import") || id.contains("open");
+    let importing = id.contains("import") || id.contains("open") || matches!(id, "track.load_preset" | "track.preset_receiver");
     let ext = match id {
         "file.export_midi" => ".mid",
+        "file.export_mxf_audio" => ".mxf",
+        "file.export_aaf" => ".aaf",
+        "file.export_omf" => ".omf",
         "file.export_sibelius" => ".musicxml",
         "file.print_score" => ".svg",
         "file.export_clip_groups" => ".scgrp",
-        "file.export_session_text" => ".txt",
+        "track.save_preset" | "setup.midi_studio_export" => ".json",
         _ if id.contains("session") => ".scraft",
         _ => "",
     };
     let path = if importing || key == "dir" { format!("{home}/") } else { format!("{home}/{name}{ext}") };
     let title = format!("{} — {}", spec.menu.last().copied().unwrap_or("File"), spec.label.trim_end_matches("..."));
-    Some(Dialog::PathPrompt { cmd: id.into(), title, path, key: key.into() })
+    match id {
+        "file.export_aaf" => Some(Dialog::ExportAaf { title, path, render_fades: false, embedded: false, align_to_frames: false }),
+        "file.export_clips" => {
+            Some(Dialog::ExportClips { path, format: craft_audio::EncodeFormat::Wav, sample_rate: None, precision: Default::default() })
+        }
+        "file.export_midi" => Some(Dialog::ExportMidi { title, path, single_track: false }),
+        _ => Some(Dialog::PathPrompt { cmd: id.into(), title, path, key: key.into() }),
+    }
 }
 
 pub(super) fn default_dir() -> String {

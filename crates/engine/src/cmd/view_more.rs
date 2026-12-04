@@ -1,11 +1,12 @@
 //! More View menu commands: Edit-window column views, extra rulers, marker displays, clip
 //! display options, waveform styles, expanded sends, transport views and other view toggles.
 //! Every setting is saved with the session in `edit.flags` (or `edit.rulers` for rulers).
-use super::{CommandSpec, always, str_param};
+use super::{CommandSpec, always, bad, str_param, track_param};
 
-use super::more_util::{exclusive_flag, set_flags, toggle_flag};
+use super::more_util::{exclusive_flag, set_flags, set_text, text, toggle_flag};
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
+use soundcraft_model::{Session, TrackId};
 
 /// A view toggle: `{value?: bool}` sets it, otherwise it flips.
 macro_rules! flag {
@@ -73,6 +74,48 @@ pub const RULERS: [&str; 15] = [
     "markers5",
 ];
 const MARKER_RULERS: [&str; 5] = ["markers", "markers2", "markers3", "markers4", "markers5"];
+pub(super) const TRACK_MARKER_LANE_FLAG: &str = "view.marker.track_lane";
+
+fn track_marker_hidden_key(track: TrackId) -> String {
+    format!("{TRACK_MARKER_LANE_FLAG}.hidden.{}", track.0)
+}
+
+pub fn track_marker_visibility(s: &Session, track: TrackId) -> bool {
+    !s.edit.flag(&track_marker_hidden_key(track))
+}
+
+fn set_track_marker_visibility(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "view.track_marker_visibility";
+    let track = track_param(e, id, p, "track")?.ok_or_else(|| bad(id, "`track` required"))?;
+    let previous = track_marker_visibility(e.session(), track);
+    let visible = p.get("visible").map_or(Some(!previous), Value::as_bool).ok_or_else(|| bad(id, "`visible` must be true or false"))?;
+    if visible != previous {
+        e.session_mut().edit.set_flag(&track_marker_hidden_key(track), !visible);
+    }
+    Ok(json!({"track": track, "visible": visible}))
+}
+
+fn marker_ruler_name_key(ruler: &str) -> Option<String> {
+    MARKER_RULERS[1..].contains(&ruler).then(|| format!("view.ruler_name.{ruler}"))
+}
+
+pub fn marker_ruler_name(s: &Session, ruler: &str) -> Option<String> {
+    text(&s.edit, &marker_ruler_name_key(ruler)?)
+}
+
+fn rename_marker_ruler(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "view.rename_marker_ruler";
+    let ruler = str_param(p, "ruler").ok_or_else(|| bad(id, "`ruler` required"))?;
+    let key = marker_ruler_name_key(ruler).ok_or_else(|| bad(id, "choose markers2, markers3, markers4 or markers5"))?;
+    let name = str_param(p, "name").ok_or_else(|| bad(id, "`name` required"))?;
+    let clean = name.trim().chars().filter(|c| !c.is_control()).take(200).collect::<String>();
+    let name = clean.trim();
+    let previous = text(&e.session().edit, &key);
+    if previous.as_deref().unwrap_or_default() != name {
+        set_text(&mut e.session_mut().edit, &key, Some(name));
+    }
+    Ok(json!({"ruler": ruler, "name": name}))
+}
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -98,6 +141,15 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "view.ruler_markers3", "Markers 3", ["View", "Rulers"], None, "{visible?: bool}", always, |e, p| toggle_ruler(e, p, "markers3")),
         cmd!(noundo "view.ruler_markers4", "Markers 4", ["View", "Rulers"], None, "{visible?: bool}", always, |e, p| toggle_ruler(e, p, "markers4")),
         cmd!(noundo "view.ruler_markers5", "Markers 5", ["View", "Rulers"], None, "{visible?: bool}", always, |e, p| toggle_ruler(e, p, "markers5")),
+        cmd!(
+            "view.rename_marker_ruler",
+            "Rename Marker Ruler",
+            [],
+            None,
+            "{ruler: markers2|markers3|markers4|markers5, name: string}",
+            always,
+            rename_marker_ruler
+        ),
         cmd!(noundo "view.ruler_all_markers", "All Marker Rulers", ["View", "Rulers"], None, "{visible?: bool} — shows (or hides) all five marker rulers", always, |e, p| {
             let s = e.session_mut();
             let vis = p.get("visible").and_then(Value::as_bool).unwrap_or(!MARKER_RULERS.iter().all(|r| s.edit.rulers.iter().any(|x| x == r)));
@@ -122,6 +174,7 @@ pub fn specs() -> Vec<CommandSpec> {
         flag!("view.ruler_key_staff", "Key Signature Staff", ["View", "Rulers", "Key Signature"], "view.ruler.key_staff"),
         // Marker displays.
         flag!("view.marker_track_lane", "Track Lane", ["View", "Marker Displays"], "view.marker.track_lane"),
+        cmd!(noundo "view.track_marker_visibility", "Track Marker Visibility", [], None, "{track: id|name, visible?: bool}", always, set_track_marker_visibility),
         flag!("view.marker_ruler_lines", "Ruler Lines", ["View", "Marker Displays"], "view.marker.ruler_lines"),
         flag!("view.marker_folder_lines", "Folder Lines", ["View", "Marker Displays"], "view.marker.folder_lines"),
         flag!("view.marker_ruler_lane_color", "Ruler Lane Color", ["View", "Marker Displays"], "view.marker.ruler_lane_color"),

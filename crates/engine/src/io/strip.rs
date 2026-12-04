@@ -11,12 +11,57 @@ pub fn bounded_to_track(s: &Session, t: TrackId, r: Range) -> Range {
     Range::new(start, r.end.min(end).max(start))
 }
 
+/// Frequency range emphasized during audio beat detection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransientBand {
+    #[default]
+    Full,
+    Low,
+    High,
+}
+
+impl TransientBand {
+    pub const ALL: [Self; 3] = [Self::Full, Self::Low, Self::High];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full Spectrum",
+            Self::Low => "Low Frequencies",
+            Self::High => "High Frequencies",
+        }
+    }
+
+    fn apply(self, audio: &mut [Vec<f32>], sample_rate: f32) {
+        use soundcraft_dsp::biquad::{Biquad, FilterType};
+        let (kind, cutoff) = match self {
+            Self::Full => return,
+            Self::Low => (FilterType::LowPass, 350.0),
+            Self::High => (FilterType::HighPass, 2_500.0),
+        };
+        // Fourth-order Butterworth sections. Each channel starts from independent filter state.
+        let first = Biquad::design(kind, cutoff, 0.541_196_1, 0.0, sample_rate);
+        let second = Biquad::design(kind, cutoff, 1.306_563, 0.0, sample_rate);
+        for channel in audio {
+            let (mut first, mut second) = (first, second);
+            first.process_block(channel);
+            second.process_block(channel);
+        }
+    }
+}
+
 /// Transient positions (absolute) in a track's clips within `r`.
 pub fn transients_in(s: &Session, t: TrackId, r: Range, sens: f32) -> Vec<Samples> {
+    transients_in_band(s, t, r, sens, TransientBand::Full)
+}
+
+pub(crate) fn transients_in_band(s: &Session, t: TrackId, r: Range, sens: f32, band: TransientBand) -> Vec<Samples> {
     let r = if r.is_empty() { Range::new(0, s.content_end()) } else { r };
     let r = bounded_to_track(s, t, r);
-    let audio = soundcraft_mix::render_clips(s, t, r);
-    soundcraft_dsp::offline::detect_transients(&audio, s.sample_rate.as_f64() as f32, sens).into_iter().map(|i| r.start + i as i64).collect()
+    let mut audio = soundcraft_mix::render_clips(s, t, r);
+    let sample_rate = s.sample_rate.as_f64() as f32;
+    band.apply(&mut audio, sample_rate);
+    soundcraft_dsp::offline::detect_transients(&audio, sample_rate, sens).into_iter().map(|i| r.start + i as i64).collect()
 }
 
 /// What Strip Silence does with the clips inside the selection once it has found the silence.

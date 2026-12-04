@@ -271,30 +271,50 @@ The code never panics on bad input: errors are values, and a malformed file or a
 produces a message, never a crash. `cargo xtask ci` runs formatting, clippy, the tests, the asset
 and layering checks and the WebAssembly build.
 
+## Codex-Dex development branch
+
+Codex-Dex tracks SoundCraft workflow parity against Avid's public documentation through Pro Tools 2026.11.
+The [1,000-workflow inventory](docs/codex-dex/parity.md) records each gap, baseline evidence, and
+acceptance check. Linux regression evidence covers **699 workflows**, including bus and renderer masters, sampler controls, MIDI Studio profiles, and group gain and crossfade curves.
+**301 inventory entries remain open.**
+[Linux verification](docs/codex-dex/verification.md)
+
+The full native Linux desktop and CLI build at `33333272` reopened an edited 11-track project,
+exercised MIDI and Score range selection, tiled the native Edit and Mix windows, and exported
+48 kHz WAV and MP3. The verification page lists exact tests and source revisions.
+
+### Codex-Dex downloads
+
+| Platform | Source commit | Artifact |
+| --- | --- | --- |
+| Windows x86 (32-bit) | `f111cb2e` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004/artifacts/15784367771) |
+| Intel macOS | `f111cb2e` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004/artifacts/15782584104) |
+| Apple Silicon | `f111cb2e` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47222320028/artifacts/15783991977) |
+
+Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
+installer platform and both portable executables were verified as 32-bit x86. The two macOS app and
+CLI bundles were independently verified as x86_64 and ARM64, respectively. The macOS apps use ad-hoc
+signing and are unnotarized. GitHub reported a capacity limit for native Apple Silicon runners.
+[Windows x86 workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Intel macOS workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Apple Silicon packaging workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320028) · [Native Apple Silicon runner attempt](https://github.com/tomasedisonn80/Protools/actions/runs/47219129160)
+
+An earlier packaging run used commit `12af9656`.
+[Windows and native macOS jobs](https://github.com/tomasedisonn80/Protools/actions/runs/47227615131) · [Apple Silicon cross-build job](https://github.com/tomasedisonn80/Protools/actions/runs/47227615124)
+
 ## Status and roadmap
 
-SoundCraft is **pre-alpha**: it covers 94 % of the incumbent's menu items (measured), about 70 % of
-its features by presence, and is roughly 40 % of the way to replacing it for real work: record,
-edit, mix and bounce work end to end, but choosing an audio interface and buffer size,
-recording MIDI from a controller and session interchange (AAF/OMF) are still missing, and those
-are the alpha checklist.
+Codex-Dex is a **pre-alpha development branch**. The Linux checks cover audio recording, editing,
+mixing, and delivery using generated sessions. The playback layer supports audio-device selection
+and MIDI input. Session interchange supports linked AAF import and export, including mixed-rate
+WAV sources on import. Standard mono and stereo gain operations preserve editable gains in linked AAFs.
+The bounded legacy PCM OMF path supports import and export with linked WAV media. The remaining inventory
+includes additional interchange, hardware integration, editing, and delivery workflows. [Branch inventory](docs/codex-dex/parity.md)
 
-**Translations:** the Brazilian Portuguese (`pt-BR`) catalog is **100 % complete** for every fixed
-UI string found in the current source — menus, dialogs and buttons, tooltips (including those
-localized inside buttons and toggles), accessibility names, the Edit-window status bar, the
-remove-session question, formatted messages, engine error templates and engine error text at display
-time. All these entries are covered by a test, placeholders match, keys are unique, and the
-`pt-BR` catalog is chosen automatically when `ui.language` is `pt-BR` (or "Portuguese (Brazil)")
-under `Setup › Appearance`. Engine errors keep their run-time values and a decimal comma in
-`pt-BR`. The remaining localization work is a native-speaker (human) review of wording plus CJK /
-Devanagari / Arabic font fallbacks and RTL layout — not new UI translation. The status, the stage
-and our effort estimates are in [`ROADMAP.md`](ROADMAP.md); the full assessment is in
-[`docs/target-app-parity.md`](docs/target-app-parity.md), the ranked list of what's missing in
-[`docs/gaps.md`](docs/gaps.md), and the menu-by-menu comparison in
-[`docs/parity-checklist.md`](docs/parity-checklist.md). Bug reports and wish lists are
-very welcome, in the issues or on Discord.
+Brazilian Portuguese (`pt-BR`) is available under **Setup › Appearance**. The catalog supports
+localized menus, dialogs, accessibility names, and engine messages. The upstream plan and historical
+comparisons are kept in the [roadmap](ROADMAP.md), [application assessment](docs/target-app-parity.md),
+[gap list](docs/gaps.md), and [menu comparison](docs/parity-checklist.md).
 
-## Downloads
+## Upstream SoundCraft releases
 
 **Download SoundCraft** from GitHub: the [latest release](https://github.com/storytold/soundcraft/releases/latest) has every build listed below, and [all releases](https://github.com/storytold/soundcraft/releases) have earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
 

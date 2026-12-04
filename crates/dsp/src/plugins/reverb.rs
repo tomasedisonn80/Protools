@@ -1,5 +1,5 @@
-//! Room Reverb and Plate Reverb: pre-delay → allpass input diffusion → 8-line feedback delay
-//! network (Hadamard mixing, per-line RT60 gains, in-loop HF damping, gentle delay modulation).
+//! Room Reverb and Plate Reverb: early reflection taps and an independently mixed late tail.
+//! The tail uses allpass input diffusion and an 8-line feedback delay network.
 
 use crate::biquad::{Biquad, FilterType};
 use crate::params::{Params, lin, log};
@@ -11,6 +11,9 @@ const DIFFUSERS: usize = 4;
 const MAX_PREDELAY_MS: f32 = 250.0;
 const SIZE_MIN: f32 = 0.35;
 const SIZE_MAX: f32 = 1.6;
+const LAST_REFLECTION_MS: f32 = 19.4;
+// Left and right arrival times and relative amplitudes for four nearby surfaces.
+const REFLECTIONS: [(f32, f32, f32); 4] = [(5.9, 7.1, 0.30), (8.3, 11.3, 0.22), (12.9, 14.5, 0.17), (17.7, LAST_REFLECTION_MS, 0.12)];
 
 struct Config {
     delays_ms: [f32; LINES],
@@ -40,12 +43,14 @@ macro_rules! reverb_params {
             lin("diffusion", "Diffusion", 0.0, 100.0, $diff, Unit::Percent),
             lin("width", "Width", 0.0, 100.0, 100.0, Unit::Percent),
             log("low_cut", "Low Cut", 20.0, 1000.0, 20.0, Unit::Hz),
+            lin("early_reflections", "Early Reflections", 0.0, 100.0, 0.0, Unit::Percent),
+            lin("late_tail", "Late Tail", 0.0, 100.0, 100.0, Unit::Percent),
         ]
     };
 }
 
-static ROOM_PARAMS: [ParamInfo; 8] = reverb_params!(25.0, 10.0, 1.2, 6000.0, 70.0);
-static PLATE_PARAMS: [ParamInfo; 8] = reverb_params!(30.0, 20.0, 2.5, 10000.0, 85.0);
+static ROOM_PARAMS: [ParamInfo; 10] = reverb_params!(25.0, 10.0, 1.2, 6000.0, 70.0);
+static PLATE_PARAMS: [ParamInfo; 10] = reverb_params!(30.0, 20.0, 2.5, 10000.0, 85.0);
 
 pub static ROOM_INFO: PluginInfo = PluginInfo {
     id: "room_reverb",
@@ -132,6 +137,8 @@ pub struct Reverb {
     size: Smoother,
     pre_ms: Smoother,
     width: Smoother,
+    early: Smoother,
+    late: Smoother,
     lfo: f32,
 }
 
@@ -162,6 +169,8 @@ impl Reverb {
             size: Smoother::new(1.0),
             pre_ms: Smoother::new(0.0),
             width: Smoother::new(1.0),
+            early: Smoother::new(0.0),
+            late: Smoother::new(1.0),
             lfo: 0.0,
         };
         r.update();
@@ -181,6 +190,8 @@ impl Reverb {
         self.pre_ms.set(self.p.v(1));
         self.size.set(self.size_factor());
         self.width.set(self.p.v(6) / 100.0);
+        self.early.set(self.p.v(8) / 100.0);
+        self.late.set(self.p.v(9) / 100.0);
         let lc = self.p.v(7);
         let sr = self.sr;
         for b in &mut self.lowcut {
@@ -198,6 +209,17 @@ impl Reverb {
             let secs = ms * size * 0.001;
             *g = 10f32.powf(-3.0 * secs / rt60).min(0.9999);
         }
+    }
+
+    fn reflections(&self, pre: f32, samples_per_ms: f32) -> (f32, f32) {
+        let mut left = 0.0;
+        let mut right = 0.0;
+        for (left_ms, right_ms, gain) in REFLECTIONS {
+            // The newest input sample is one tap behind the write head.
+            left += self.pre[0].read(1.0 + pre + left_ms * samples_per_ms) * gain;
+            right += self.pre[1].read(1.0 + pre + right_ms * samples_per_ms) * gain;
+        }
+        (left + 0.22 * right, right + 0.22 * left)
     }
 }
 
@@ -248,7 +270,7 @@ impl Plugin for Reverb {
         self.sr = sane_sr(sample_rate);
         self.ch = sane_channels(channels);
         let sr = self.sr;
-        let pre_max = ms_to_samples(MAX_PREDELAY_MS, sr) as usize + 4;
+        let pre_max = ms_to_samples(MAX_PREDELAY_MS + LAST_REFLECTION_MS * SIZE_MAX, sr) as usize + 4;
         self.pre.iter_mut().for_each(|d| d.allocate(pre_max));
         for (side, aps) in self.diff.iter_mut().enumerate() {
             let spread = if side == 0 { 1.0 } else { 1.071 };
@@ -264,6 +286,8 @@ impl Plugin for Reverb {
         self.size.set_time(200.0, sr);
         self.pre_ms.set_time(100.0, sr);
         self.width.set_time(30.0, sr);
+        self.early.set_time(30.0, sr);
+        self.late.set_time(30.0, sr);
         self.update();
         self.reset();
     }
@@ -282,6 +306,8 @@ impl Plugin for Reverb {
         self.size.snap();
         self.pre_ms.snap();
         self.width.snap();
+        self.early.snap();
+        self.late.snap();
         self.update_gains();
         self.lfo = 0.0;
     }
@@ -302,6 +328,7 @@ impl Plugin for Reverb {
             self.update_gains();
         }
         let size = self.size.value();
+        let reflection_scale = ms_to_samples(size, sr);
         let base: [f32; LINES] = self.cfg.delays_ms.map(|ms| ms_to_samples(ms * size, sr));
         for n in 0..frames {
             let (xl, xr) = input_pair(io, ch, n);
@@ -336,8 +363,15 @@ impl Plugin for Reverb {
             }
             let wl = 0.4 * (o[0] - o[2] + o[4] - o[6]);
             let wr = 0.4 * (o[1] - o[3] + o[5] - o[7]);
-            let wl = self.lowcut[0].process_sample(wl);
-            let wr = self.lowcut[1].process_sample(wr);
+            let late = self.late.next();
+            let mut wl = self.lowcut[0].process_sample(wl) * late;
+            let mut wr = self.lowcut[1].process_sample(wr) * late;
+            let early = self.early.next();
+            if early > 0.0 {
+                let (left, right) = self.reflections(pre, reflection_scale);
+                wl += early * left;
+                wr += early * right;
+            }
             let w = self.width.next();
             let mid = 0.5 * (wl + wr);
             let side = 0.5 * (wl - wr) * w;

@@ -1,6 +1,6 @@
 use super::gui::{GuiInner, GuiLink};
 use super::host::{HostState, host_get_extension, host_request_callback, host_request_process, host_request_restart};
-use super::instance::Instance;
+use super::instance::{Instance, SAMPLE_INPUT_EXTENSION, SampleInput};
 use super::{
     Arc, CLAP_EXT_AUDIO_PORTS, CLAP_EXT_GUI, CLAP_EXT_LATENCY, CLAP_EXT_NOTE_PORTS, CLAP_EXT_PARAMS, CLAP_EXT_STATE, CLAP_PLUGIN_FACTORY_ID,
     CLAP_VERSION, CString, ClapError, EVENT_CAP, HashMap, MAX_FEATURES, MAX_PLUGINS_PER_FACTORY, Mutex, OnceLock, Path, PathBuf, PoisonError, c_void,
@@ -188,6 +188,7 @@ impl Bundle {
             plugin,
             params: std::ptr::null(),
             ports: std::ptr::null(),
+            sample_input: std::ptr::null(),
             latency: std::ptr::null(),
             notes: std::ptr::null(),
             state_ext: std::ptr::null(),
@@ -216,6 +217,7 @@ impl Bundle {
         }
         inst.params = inst.extension::<clap_plugin_params>(CLAP_EXT_PARAMS);
         inst.ports = inst.extension::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS);
+        inst.sample_input = inst.extension::<SampleInput>(SAMPLE_INPUT_EXTENSION);
         inst.latency = inst.extension::<clap_plugin_latency>(CLAP_EXT_LATENCY);
         inst.notes = inst.extension::<clap_plugin_note_ports>(CLAP_EXT_NOTE_PORTS);
         inst.state_ext = inst.extension::<clap_plugin_state>(CLAP_EXT_STATE);

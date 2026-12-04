@@ -1,9 +1,10 @@
 //! Tab and Tab to Transient: the insertion point or selection end to the next or previous clip boundary, transient or note.
-use super::{CommandSpec, always, bool_or};
+use super::{CommandSpec, always, bool_or, has_range};
 
 use crate::{Engine, Result, TransportRequest, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{Clip, ClipContent, Session, SourceAudio, TrackId};
+use soundcraft_midi::{CtrlEvent, CtrlKind};
+use soundcraft_model::{Clip, ClipContent, ClipId, Session, SourceAudio, TrackId};
 use soundcraft_time::{Range, SampleRate, Samples};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
@@ -26,15 +27,60 @@ struct Analysed {
     hits: Vec<Samples>,
 }
 
+/// The controller lane currently displayed for a MIDI clip. Only Tab to Transients uses it.
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+pub struct MidiTabLane {
+    pub clip: ClipId,
+    pub controller: u8,
+    pub channel: u8,
+}
+
+impl MidiTabLane {
+    pub fn displays(self, event: &CtrlEvent, clip_ticks: i64) -> bool {
+        event.kind == CtrlKind::Cc(self.controller)
+            && event.channel == self.channel
+            && (0..clip_ticks).contains(&event.tick)
+            && (0..=127).contains(&event.value)
+    }
+}
+
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(noundo "edit.tab", "Tab", [], None, "{back?: bool, extend?: bool (extend the selection)}", always, tab)]
+    vec![
+        cmd!(
+            noundo "edit.tab", "Tab", [], None,
+            "{back?: bool, extend?: bool, visible_cc?: {clip, controller: 0..127, channel: 0..15}}",
+            always, tab
+        ),
+        cmd!(noundo "edit.tab_shrink_start", "Shrink Edit Start to Next Edit Point", ["Edit", "Selection"], None, "{}", has_range, shrink_start),
+    ]
+}
+
+fn shrink_start(e: &mut Engine, _: &Value) -> Result<Value> {
+    let s = e.session();
+    let selection = s.edit.selection;
+    let mut result = selection;
+    if !selection.is_empty()
+        && let Some(start) = stop(s, selection.start, false, None).filter(|at| *at < selection.end)
+    {
+        result = Range::new(start, selection.end);
+        set_selection(e.session_mut(), result);
+    }
+    Ok(json!({"selection": result}))
 }
 
 fn tab(e: &mut Engine, p: &Value) -> Result<Value> {
     let (back, extend) = (bool_or(p, "back", false), bool_or(p, "extend", false));
+    let lane: Option<MidiTabLane> = p
+        .get("visible_cc")
+        .filter(|value| !value.is_null())
+        .map(|value| serde_json::from_value(value.clone()).map_err(|error| super::bad("edit.tab", error.to_string())))
+        .transpose()?;
+    if lane.is_some_and(|lane| lane.controller > 127 || lane.channel > 15) {
+        return Err(super::bad("edit.tab", "visible controller and channel must be within MIDI range"));
+    }
     let s = e.session();
     let sel = s.edit.selection;
-    let to = |from| stop(s, from, back);
+    let to = |from| stop(s, from, back, lane);
     let next = match (extend, back) {
         (false, _) => to(sel.start).map(Range::point),
         (true, false) => to(sel.end).map(|x| Range::new(sel.start, x)),
@@ -46,16 +92,20 @@ fn tab(e: &mut Engine, p: &Value) -> Result<Value> {
     };
     let Some(r) = next else { return Ok(json!({"selection": sel})) };
     let s = e.session_mut();
-    s.edit.selection = r;
-    s.edit.selected_clips.clear();
-    if s.edit.link_timeline_edit {
-        s.edit.timeline_selection = r;
-    }
+    set_selection(s, r);
     if !extend {
         s.edit.playhead = r.start;
         e.transport_requests.push(TransportRequest::Locate(r.start));
     }
     Ok(json!({"selection": r}))
+}
+
+pub(super) fn set_selection(s: &mut Session, r: Range) {
+    s.edit.selection = r;
+    s.edit.selected_clips.clear();
+    if s.edit.link_timeline_edit {
+        s.edit.timeline_selection = r;
+    }
 }
 
 /// Whether Tab has a stop after the insertion point or the selection's start. Every stop of a clip lies at or before
@@ -66,36 +116,42 @@ pub fn tab_stop_ahead(s: &Session) -> bool {
 }
 
 /// The nearest stop after `from` (before it when `back`) on the selected tracks.
-fn stop(s: &Session, from: Samples, back: bool) -> Option<Samples> {
+fn stop(s: &Session, from: Samples, back: bool, lane: Option<MidiTabLane>) -> Option<Samples> {
     let nearer = |x: Samples, best: Option<Samples>| {
         if back { x < from && best.is_none_or(|b| x > b) } else { x > from && best.is_none_or(|b| x < b) }
     };
     let transients = s.edit.tab_to_transient;
     let tracks: Vec<_> = s.tracks.iter().filter(|t| s.edit.selected_tracks.contains(&t.id)).collect();
     let mut stops = Vec::new();
+    let mut cc_stops = Vec::new();
     for c in tracks.iter().flat_map(|t| t.clips()) {
         let sync = (c.sync_point > 0 && c.sync_point < c.length).then_some(c.start.saturating_add(c.sync_point));
-        let notes: Vec<Samples> = match &c.content {
-            ClipContent::Midi { sequence } if transients => {
-                let base = s.tempo.samples_to_ticks(c.start, s.sample_rate);
-                let ticks = sequence.notes.iter().flat_map(|n| {
-                    let on = base.saturating_add(n.start);
-                    [on, on.saturating_add(n.length)]
-                });
-                ticks.map(|tick| s.tempo.tick_to_samples(tick, s.sample_rate)).filter(|x| c.range().contains(*x)).collect()
-            }
-            _ => Vec::new(),
-        };
-        stops.extend([c.start, c.end()].into_iter().chain(sync).chain(notes));
+        stops.extend([c.start, c.end()].into_iter().chain(sync));
+        if transients && let ClipContent::Midi { sequence } = &c.content {
+            let base = s.tempo.samples_to_ticks(c.start, s.sample_rate);
+            let notes = sequence.notes.iter().flat_map(|n| {
+                let on = base.saturating_add(n.start);
+                [on, on.saturating_add(n.length)]
+            });
+            let length = s.tempo.samples_to_ticks(c.end(), s.sample_rate).saturating_sub(base).max(1);
+            let controller = lane.filter(|lane| lane.clip == c.id).into_iter().flat_map(|lane| {
+                sequence.ctrls.iter().filter(move |event| lane.displays(event, length)).map(|event| base.saturating_add(event.tick))
+            });
+            let sample = |tick| s.tempo.tick_to_samples(tick, s.sample_rate);
+            let inside = |sample: &Samples| c.range().contains(*sample);
+            stops.extend(notes.map(sample).filter(inside));
+            cc_stops.extend(controller.map(sample).filter(inside));
+        }
     }
     let mut best = None;
-    for &x in &stops {
+    for &x in stops.iter().chain(&cc_stops) {
         if nearer(x, best) {
             best = Some(x);
         }
     }
     if transients {
         // A hit right at a clip start or note is the same stop, not a second one a few samples later.
+        // Controller stops remain independent of nearby audio hits.
         let gap = s.sample_rate.samples(0.01).unsigned_abs();
         let apart = |x: Samples| stops.iter().all(|b| b.abs_diff(x) > gap);
         for t in &tracks {
@@ -259,6 +315,35 @@ mod tests {
     }
 
     #[test]
+    fn shrinking_the_edit_start_steps_only_through_strictly_internal_boundaries() {
+        for linked in [false, true] {
+            let mut s = Session::new("Shrink selection", SampleRate::HZ_48000);
+            let selected = audio_track(&mut s, "Selected", &[(1.0, 0.5), (2.0, 1.0)], vec![0.0; at(1.0) as usize]);
+            audio_track(&mut s, "Unselected", &[(0.9, 0.5)], vec![0.0; at(1.0) as usize]);
+            let timeline = soundcraft_time::Range::new(at(5.0), at(6.0));
+            s.edit.timeline_selection = timeline;
+            s.edit.link_timeline_edit = linked;
+            s.edit.playhead = at(0.25);
+            let mut e = Engine::new(s);
+            e.execute("edit.select", &json!({"tracks": [selected.0], "start": at(0.8), "end": at(2.0)})).unwrap();
+            let before = e.session_arc();
+            let history = e.undo_history().len();
+            for start in [1.0, 1.5, 1.5] {
+                let expected = soundcraft_time::Range::new(at(start), at(2.0));
+                assert_eq!(e.execute("edit.tab_shrink_start", &json!({})).unwrap()["selection"], json!(expected));
+                let s = e.session();
+                assert_eq!(s.edit.selection, expected);
+                assert_eq!(s.edit.timeline_selection, if linked { expected } else { timeline });
+                assert_eq!(s.edit.selected_tracks, [selected]);
+                assert_eq!(s.edit.playhead, before.edit.playhead);
+                assert_eq!(s.tracks, before.tracks);
+                assert!(e.transport_requests.is_empty());
+                assert_eq!(e.undo_history().len(), history);
+            }
+        }
+    }
+
+    #[test]
     fn tab_to_transient_finds_the_same_hits_both_ways_across_analysis_blocks() {
         let planted = [0.5, 1.7, 9.9, 10.1, 15.0, 19.95, 23.0];
         let mut s = Session::new("t", SampleRate::HZ_48000);
@@ -300,5 +385,50 @@ mod tests {
             assert!((stops[i] - at(want)).abs() < 256, "{stops:?}");
         }
         assert_eq!([stops[1], stops[3], stops[5]], [on, off, at(4.0)]);
+    }
+
+    #[test]
+    fn tab_only_considers_the_requested_controller_on_the_selected_clip_and_channel() {
+        use soundcraft_midi::{CtrlEvent, CtrlKind};
+        let mut s = Session::new("Controller stops", SampleRate::HZ_48000);
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("MIDI"));
+        let id = s.new_clip_id();
+        let clip_start = at(1.0);
+        let clip_length = at(0.5) + 4;
+        let clip_end = clip_start + clip_length;
+        let cc = |tick, channel, number, value| CtrlEvent { tick, channel, kind: CtrlKind::Cc(number), value };
+        let sequence = Sequence {
+            ctrls: vec![cc(-10, 0, 64, 127), cc(96, 1, 64, 127), cc(192, 0, 1, 100), cc(288, 0, 64, 127), cc(480, 0, 64, 0), cc(960, 0, 64, 127)],
+            ..Sequence::default()
+        };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(id, "Authored controller data", clip_start, clip_length, sequence));
+        let mut engine = Engine::new(s);
+        let lane = json!({"clip": id.0, "controller": 64, "channel": 0});
+        let select = |engine: &mut Engine| {
+            engine.execute("edit.select", &json!({"tracks": [track.0], "start": clip_start})).unwrap();
+        };
+        select(&mut engine);
+        engine.execute("edit.tab", &json!({"visible_cc": lane})).unwrap();
+        assert_eq!(engine.session().edit.selection.start, clip_end);
+
+        engine.execute("options.tab_to_transient", &json!({"value": true})).unwrap();
+        select(&mut engine);
+        assert!(engine.execute("edit.tab", &json!({"visible_cc": {"clip": id.0, "controller": 128, "channel": 0}})).is_err());
+        assert_eq!(engine.session().edit.selection.start, clip_start);
+        // Tick 288 and tick 480 from the clip start at 120 BPM and 48 kHz.
+        for position in [55_200, 60_000] {
+            engine.execute("edit.tab", &json!({"visible_cc": lane})).unwrap();
+            assert_eq!(engine.session().edit.selection.start, position);
+        }
+        // The rounded last tick would be inside the sample span, but the lane does not draw it.
+        engine.execute("edit.tab", &json!({"visible_cc": lane})).unwrap();
+        assert_eq!(engine.session().edit.selection.start, clip_end);
+        engine.execute("edit.tab", &json!({"back": true, "visible_cc": lane})).unwrap();
+        assert_eq!(engine.session().edit.selection.start, at(1.25));
+        engine.execute("edit.tab", &json!({"back": true, "visible_cc": lane})).unwrap();
+        assert_eq!(engine.session().edit.selection.start, 55_200);
+        select(&mut engine);
+        engine.execute("edit.tab", &json!({})).unwrap();
+        assert_eq!(engine.session().edit.selection.start, clip_end);
     }
 }

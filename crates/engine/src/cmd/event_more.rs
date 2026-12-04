@@ -12,8 +12,16 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_midi::Note;
 use soundcraft_midi::ops::QuantizeOptions;
-use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Session, TrackId, TrackKind};
+use soundcraft_model::{BeatAnchors, BeatUnit, MeterClick, TempoNotation};
+use soundcraft_model::{ChannelFormat, Clip, ClipContent, ClipId, MarkerKind, Session, Track, TrackId, TrackKind};
 use soundcraft_time::{MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, TempoMap};
+
+mod source_meter;
+mod trigger_collections;
+pub use trigger_collections::{BeatTrigger, BeatTriggerCollection, beat_trigger_collection_names};
+mod trigger_gap_fill;
+mod trigger_map;
+mod trigger_separation;
 
 /// Most tempo events one curve may write.
 const MAX_TEMPO_EVENTS: i64 = 10_000;
@@ -74,7 +82,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Stretch...",
             ["Event", "Tempo Operations"],
             None,
-            "{start?, end?, factor? | length?: new length} — scales the tempo inside the selection so it lasts `factor` times as long",
+            "{ticks?: [tempo event tick], start?, end?, factor? | length?: new sample length} — with ticks resizes event spacing at original BPM; otherwise scales BPM in the selection",
             always,
             tempo_stretch
         ),
@@ -93,7 +101,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Step Input...",
             ["Event", "MIDI Operations"],
             None,
-            "{track?, pitch?: 60 | pitches?: [..], duration?: '1/8'|ticks, velocity?: 100, rest?: bool, advance?: true}",
+            "{track?, pitch?: 60 | pitches?: [..] | notes?: [{pitch, velocity}], duration?: '1/8'|ticks, tuplet?: {notes, in_time_of}, gate_percent?: 1..100, velocity?: 100, rest?: bool, advance?: true}",
             has_tracks,
             step_input
         ),
@@ -116,7 +124,16 @@ pub fn specs() -> Vec<CommandSpec> {
             |e, p| performance(e, p, true)
         ),
         cmd!(noundo "event.midi_track_offsets", "MIDI Track Offsets", ["Event"], None, "{track?, offset?: samples|{seconds}} — sets (or lists) per-track MIDI playback offsets", always, midi_offsets),
-        cmd!(noundo "event.midi_rtp", "MIDI Real-Time Properties", ["Event"], None, "{tracks?, velocity?: ±127, transpose?: ±127, duration?: % (100), delay?: ticks, clear?: bool}", always, midi_rtp),
+        cmd!(
+            "event.midi_clip_rtp",
+            "MIDI Clip Real-Time Properties",
+            [],
+            None,
+            "{clip? | clips?, velocity?: ±127, transpose?: ±127, duration?: percent, clear?: bool}",
+            always,
+            midi_clip_rtp
+        ),
+        cmd!(noundo "event.midi_rtp", "MIDI Real-Time Properties", ["Event"], None, "{tracks?, velocity?: ±127, transpose?: ±127, duration?: % (100), delay?: ticks | delay_ms?: milliseconds, quantize?: bool, quantize_grid?: note value | ticks, clear?: bool}", always, midi_rtp),
         cmd!(
             "event.extract_chords",
             "Extract Chords from Selection",
@@ -131,19 +148,56 @@ pub fn specs() -> Vec<CommandSpec> {
             "Beat Analysis",
             ["Event"],
             None,
-            "{tracks?, start?, end?, sensitivity?: 0.5, separate?: false, set_tempo?: false}",
+            "{tracks?, start?, end?, sensitivity?: 0.5, midi_chord_trigger?: first_note|loudest_note, frequency_band?: full|low|high, source_meter?: {numerator, denominator, bars}, separate?: false, pre_hit_ms?: 0..1000, set_tempo?: false}",
             has_range,
             beat_detective
+        ),
+        cmd!(
+            "event.trigger_collection",
+            "Beat Trigger Collection",
+            [],
+            None,
+            "{action?: list|load|append, name?, start?, end?, duplicate_ms?: 15, triggers?: [{sample, bar, beat, tracks}]}",
+            always,
+            trigger_collections::command
+        ),
+        cmd!(
+            "event.tempo_map_from_triggers",
+            "Generate Tempo Map from Triggers",
+            [],
+            None,
+            "{start?, end?, triggers: [{sample, bar, beat}], preserve_samples?: bool, clips?} — fits approved triggers while keeping the surrounding tempo map",
+            has_range,
+            trigger_map::apply
         ),
         cmd!(
             "event.identify_beat",
             "Identify Beat...",
             ["Event"],
             Some("Cmd+I"),
-            "{start?, end?, bars?: 1, beats?: 0} — sets the tempo so the selection lasts that many bars",
-            has_range,
+            "{at, bar, beat?: 1, tick?: 0} anchors a beat to a sample; {start?, end?, bars?: 1, beats?: 0} sets tempo across the selection",
+            always,
             identify_beat
         ),
+        cmd!(
+            "event.beat_fill_gaps",
+            "Fill Beat Gaps",
+            [],
+            None,
+            "{tracks?, start?, end?, transition_ms?: 0..1000} — fills internal gaps from available source handles",
+            has_range,
+            trigger_gap_fill::apply
+        ),
+        cmd!(
+            "event.beat_anchor_move",
+            "Move Beat Anchor",
+            [],
+            None,
+            "{tick: absolute musical tick, at: audio position}",
+            always,
+            super::beat_anchors::move_anchor
+        ),
+        cmd!("event.beat_anchor_remove", "Remove Beat Anchor", [], None, "{tick: absolute musical tick}", always, super::beat_anchors::remove),
         cmd!(
             "event.retrospective_record",
             "Retrospective Record",
@@ -158,8 +212,15 @@ pub fn specs() -> Vec<CommandSpec> {
 
 fn time_state(s: &Session) -> Value {
     json!({
-        "tempos": s.tempo.tempos(),
-        "meters": s.tempo.meters(),
+        "tempos": s.tempo.tempos().iter().map(|event| {
+            let unit = s.tempo_unit(event.tick);
+            json!({"tick": event.tick, "bpm": event.bpm, "beat_unit": unit.id(), "authored_bpm": event.bpm / unit.quarter_ratio()})
+        }).collect::<Vec<_>>(),
+        "meters": s.tempo.meters().iter().map(|event| {
+            let unit = s.meter_click_unit(event.tick).map_or_else(|| "meter_beat".into(), BeatUnit::id);
+            json!({"tick": event.tick, "numerator": event.numerator, "denominator": event.denominator, "click_unit": unit})
+        }).collect::<Vec<_>>(),
+        "beat_anchors": s.beat_anchors().iter().map(|anchor| json!({"tick": anchor.tick, "sample": anchor.sample})).collect::<Vec<_>>(),
         "song_start": s.edit.value("song.start", 0.0),
         "selection": s.edit.selection,
         "sample_rate": s.sample_rate.hz(),
@@ -208,7 +269,17 @@ fn move_song_start(e: &mut Engine, p: &Value) -> Result<Value> {
     for m in old.meters().iter().filter(|m| m.tick > 0) {
         map.set_meter((m.tick + dticks).max(1), m.numerator, m.denominator).map_err(|err| bad(id, err.to_string()))?;
     }
+    let tempo_moves: Vec<_> = old.tempos().iter().filter(|event| event.tick > 0).map(|event| (event.tick, (event.tick + dticks).max(1))).collect();
+    let meter_moves: Vec<_> = old
+        .meters()
+        .iter()
+        .skip(1)
+        .zip(map.meters().iter().skip(1))
+        .filter_map(|(from, to)| (from.tick != to.tick).then_some((from.tick, to.tick)))
+        .collect();
     s.tempo = map;
+    s.relocate_tempo_units(&tempo_moves);
+    s.relocate_meter_click_units(&meter_moves);
     let mut moved = 0;
     for tr in s.tracks.iter_mut().filter(|t| t.ticks_timebase && t.kind.has_playlist()) {
         if let Some(pl) = tr.playlist_mut() {
@@ -252,6 +323,7 @@ fn tempo_curve(e: &mut Engine, p: &Value, curve: Curve, id: &str) -> Result<Valu
     let inside: Vec<i64> = s.tempo.tempos().iter().map(|x| x.tick).filter(|t| *t > t0 && *t < t1).collect();
     for t in inside {
         s.tempo.remove_tempo(t);
+        s.set_tempo_unit(t, BeatUnit::QUARTER);
     }
     let mut n = 0;
     let mut tick = t0;
@@ -273,6 +345,9 @@ fn tempo_curve(e: &mut Engine, p: &Value, curve: Curve, id: &str) -> Result<Valu
 }
 
 fn tempo_stretch(e: &mut Engine, p: &Value) -> Result<Value> {
+    if p.get("ticks").is_some() {
+        return super::event::stretch_tempo_events(e, p);
+    }
     let id = "event.tempo_stretch";
     // Here `length` is the new length of the selection, not part of the range.
     let mut range_params = p.clone();
@@ -381,7 +456,8 @@ fn input_quantize(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(input_quantize_state(s))
 }
 
-fn quantize_opts(s: &Session) -> QuantizeOptions {
+/// The stored Input Quantize settings shared by capture and its dialog.
+pub fn input_quantize_options(s: &Session) -> QuantizeOptions {
     QuantizeOptions {
         grid_ticks: (s.edit.value("midi.input_quantize.grid_ticks", (TICKS_PER_QUARTER / 4) as f64) as i64).clamp(1, TICKS_PER_QUARTER * 16),
         strength: (s.edit.value("midi.input_quantize.strength", 100.0) / 100.0).clamp(0.0, 1.0) as f32,
@@ -407,21 +483,71 @@ fn midi_target(e: &Engine, p: &Value, id: &str) -> Result<TrackId> {
         .ok_or_else(|| bad(id, "select a MIDI or instrument track"))
 }
 
+/// Return separate cursor advance and note length in musical ticks.
+fn step_lengths(p: &Value) -> Result<(i64, i64)> {
+    let id = "event.step_input";
+    let base = note_ticks(p.get("duration"), TICKS_PER_QUARTER / 2);
+    let step = if let Some(tuplet) = p.get("tuplet") {
+        let member = |key| {
+            tuplet
+                .get(key)
+                .and_then(Value::as_i64)
+                .filter(|value| (1..=16).contains(value))
+                .ok_or_else(|| bad(id, format!("`tuplet.{key}` must be an integer from 1 to 16")))
+        };
+        let notes = member("notes")?;
+        let ticks = base * member("in_time_of")?;
+        if ticks % notes != 0 {
+            return Err(bad(id, "the tuplet step must be a whole number of ticks"));
+        }
+        ticks / notes
+    } else {
+        base
+    };
+    let gate = match p.get("gate_percent") {
+        None => 100,
+        Some(value) => {
+            value.as_i64().filter(|percent| (1..=100).contains(percent)).ok_or_else(|| bad(id, "`gate_percent` must be an integer from 1 to 100"))?
+        }
+    };
+    Ok((step, ((step * gate + 50) / 100).max(1)))
+}
+
+#[derive(serde::Deserialize)]
+struct StepNote {
+    pitch: u8,
+    velocity: u8,
+}
+
+fn step_notes(p: &Value) -> Result<Vec<StepNote>> {
+    if let Some(value) = p.get("notes") {
+        let id = "event.step_input";
+        let notes: Vec<StepNote> = serde_json::from_value(value.clone()).map_err(|_| bad(id, "notes must contain pitch and velocity"))?;
+        if notes.is_empty() || notes.len() > 16 || notes.iter().any(|note| note.pitch > 127 || !(1..=127).contains(&note.velocity)) {
+            return Err(bad(id, "supply 1–16 notes with pitches from 0 to 127 and velocities from 1 to 127"));
+        }
+        return Ok(notes);
+    }
+    let velocity = i64_or(p, "velocity", 100).clamp(1, 127) as u8;
+    Ok(match p.get("pitches").and_then(Value::as_array) {
+        Some(pitches) => {
+            pitches.iter().filter_map(Value::as_i64).map(|pitch| StepNote { pitch: pitch.clamp(0, 127) as u8, velocity }).take(16).collect()
+        }
+        None => vec![StepNote { pitch: i64_or(p, "pitch", 60).clamp(0, 127) as u8, velocity }],
+    })
+}
+
 fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "event.step_input";
     let t = midi_target(e, p, id)?;
-    let dur = note_ticks(p.get("duration"), TICKS_PER_QUARTER / 2);
-    let vel = i64_or(p, "velocity", 100).clamp(1, 127) as u8;
+    let (step, note_length) = step_lengths(p)?;
     let rest = bool_or(p, "rest", false);
-    let pitches: Vec<u8> = match p.get("pitches").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_i64).map(|x| x.clamp(0, 127) as u8).take(16).collect(),
-        None => vec![i64_or(p, "pitch", 60).clamp(0, 127) as u8],
-    };
+    let notes = step_notes(p)?;
     let s = e.session_mut();
     let sr = s.sample_rate;
     let at = s.edit.selection.start.max(0);
     let tick = s.tempo.samples_to_ticks(at, sr);
-    let end_tick = tick.saturating_add(dur);
+    let end_tick = tick.saturating_add(step);
     let end = s.tempo.tick_to_samples(end_tick, sr);
     // Continue the clip under (or ending at) the insertion point, else start a new one.
     let host = s.track(t).and_then(|tr| {
@@ -445,8 +571,15 @@ fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
         let base = tempo.samples_to_ticks(c.start, sr);
         if let ClipContent::Midi { sequence } = &mut c.content {
             if !rest {
-                for pitch in &pitches {
-                    sequence.notes.push(Note { pitch: *pitch, velocity: vel, release_velocity: 64, channel: 0, start: tick - base, length: dur });
+                for note in &notes {
+                    sequence.notes.push(Note {
+                        pitch: note.pitch,
+                        velocity: note.velocity,
+                        release_velocity: 64,
+                        channel: 0,
+                        start: tick - base,
+                        length: note_length,
+                    });
                     added += 1;
                 }
             }
@@ -504,8 +637,16 @@ fn midi_offsets(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn midi_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
     let tracks = tracks_param(e, "event.midi_rtp", p)?;
-    let s = e.session_mut();
     let clear = bool_or(p, "clear", false);
+    let ticks = p.get("delay").and_then(Value::as_f64).filter(|value| value.is_finite());
+    let ms = p
+        .get("delay_ms")
+        .map(|value| value.as_f64().filter(|value| value.is_finite()).ok_or_else(|| bad("event.midi_rtp", "`delay_ms` must be a finite number")))
+        .transpose()?;
+    if !clear && ticks.is_some() && ms.is_some() {
+        return Err(bad("event.midi_rtp", "choose either tick delay or millisecond delay"));
+    }
+    let s = e.session_mut();
     for t in &tracks {
         if clear {
             let pre = format!("rtp.{}.", t.0);
@@ -515,9 +656,57 @@ fn midi_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
         store_value(&mut s.edit, p, "velocity", &track_key("rtp", *t, "velocity"), -127.0, 127.0);
         store_value(&mut s.edit, p, "transpose", &track_key("rtp", *t, "transpose"), -127.0, 127.0);
         store_value(&mut s.edit, p, "duration", &track_key("rtp", *t, "duration"), 1.0, 1000.0);
-        store_value(&mut s.edit, p, "delay", &track_key("rtp", *t, "delay"), -1e7, 1e7);
+        if let Some(enabled) = p.get("quantize").and_then(Value::as_bool) {
+            s.edit.values.insert(track_key("rtp", *t, "quantize"), f64::from(u8::from(enabled)));
+        }
+        if let Some(grid) = p.get("quantize_grid") {
+            let ticks = note_ticks(Some(grid), TICKS_PER_QUARTER / 4).min(TICKS_PER_QUARTER * 16);
+            s.edit.values.insert(track_key("rtp", *t, "quantize_grid_ticks"), ticks as f64);
+        }
+        if let Some(ms) = ms {
+            let limit = soundcraft_mix::MIDI_RTP_MAX_DELAY_MS;
+            s.edit.values.remove(&track_key("rtp", *t, "delay"));
+            s.edit.values.insert(track_key("rtp", *t, "delay_ms"), ms.clamp(-limit, limit));
+        } else if let Some(ticks) = ticks {
+            s.edit.values.remove(&track_key("rtp", *t, "delay_ms"));
+            s.edit.values.insert(track_key("rtp", *t, "delay"), ticks.clamp(-1e7, 1e7));
+        }
     }
     Ok(json!({"rtp": values_with_prefix(&s.edit, "rtp.")}))
+}
+
+fn midi_clip_rtp(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_mix::MIDI_CLIP_RTP_PREFIX;
+
+    let command = "event.midi_clip_rtp";
+    let session = e.session();
+    let clips: Vec<_> = super::clip_ids_param(e, p)
+        .into_iter()
+        .filter(|&id| session.find_clip(id).is_some_and(|(_, clip)| matches!(clip.content, ClipContent::Midi { .. })))
+        .collect();
+    if clips.is_empty() {
+        return Err(bad(command, "select at least one MIDI clip"));
+    }
+    let clear = bool_or(p, "clear", false);
+    for clip in &clips {
+        let prefix = format!("{MIDI_CLIP_RTP_PREFIX}{}.", clip.0);
+        if clear {
+            if e.session().edit.values.range(prefix.clone()..).next().is_some_and(|(key, _)| key.starts_with(&prefix)) {
+                e.session_mut().edit.values.retain(|key, _| !key.starts_with(&prefix));
+            }
+            continue;
+        }
+        for (name, min, max) in [("velocity", -127.0, 127.0), ("transpose", -127.0, 127.0), ("duration", 1.0, 1000.0)] {
+            if let Some(value) = p.get(name).and_then(Value::as_f64).filter(|value| value.is_finite()) {
+                let key = format!("{prefix}{name}");
+                let value = value.clamp(min, max);
+                if e.session().edit.values.get(&key).copied() != Some(value) {
+                    e.session_mut().edit.values.insert(key, value);
+                }
+            }
+        }
+    }
+    Ok(json!({"clips": clips}))
 }
 
 const NOTE_NAMES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
@@ -566,6 +755,36 @@ pub fn chord_name(weights: &[f64; 12], bass: usize) -> Option<String> {
         name.push_str(NOTE_NAMES.get(bass % 12).copied().unwrap_or("C"));
     }
     Some(name)
+}
+
+/// Name only exact matches to a common chord shape, ignoring doubled octaves.
+pub fn held_chord_name(held: u128, flats: bool) -> Option<String> {
+    let bass = held.trailing_zeros() as u8 % 12;
+    let mut classes = 0u16;
+    for pitch in 0..128u8 {
+        if (held & (1u128 << pitch)) != 0 {
+            classes |= 1 << (pitch % 12);
+        }
+    }
+    if classes.count_ones() < 3 {
+        return None;
+    }
+    // Prefer a shape rooted on the bass when two interpretations use the same pitch set.
+    for offset in 0..12u8 {
+        let root = (bass + offset) % 12;
+        for (suffix, tones) in CHORDS {
+            let shape = tones.iter().fold(0u16, |shape, tone| shape | 1 << ((usize::from(root) + tone) % 12));
+            if shape == classes {
+                let mut name = format!("{}{suffix}", soundcraft_midi::pitch_class_name(root, flats));
+                if bass != root {
+                    name.push('/');
+                    name.push_str(soundcraft_midi::pitch_class_name(bass, flats));
+                }
+                return Some(name);
+            }
+        }
+    }
+    None
 }
 
 /// The most bars Extract Chords looks at (55 hours of 4/4 at 120 BPM), and notes sounding in them.
@@ -668,6 +887,66 @@ fn extract_chords(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"chords": chords, "markers": marks.len()}))
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MidiChordTrigger {
+    #[default]
+    FirstNote,
+    LoudestNote,
+}
+
+impl MidiChordTrigger {
+    pub const ALL: [Self; 2] = [Self::FirstNote, Self::LoudestNote];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FirstNote => "First Note",
+            Self::LoudestNote => "Loudest Note",
+        }
+    }
+}
+
+fn midi_trigger_attacks(s: &Session, track: &Track, range: Range, out: &mut Vec<(Samples, u8)>) {
+    let sr = s.sample_rate;
+    for clip in track.clips().iter().filter(|clip| !clip.muted && clip.range().overlaps(&range)) {
+        let ClipContent::Midi { sequence } = &clip.content else { continue };
+        let base = s.tempo.samples_to_ticks(clip.start, sr);
+        for note in sequence.notes.iter().filter(|note| note.start >= 0) {
+            let at = s.tempo.tick_to_samples(base.saturating_add(note.start), sr);
+            if range.contains(at) && clip.range().contains(at) {
+                out.push((at, note.velocity));
+            }
+        }
+    }
+}
+
+fn midi_chord_triggers(mut attacks: Vec<(Samples, u8)>, min_gap: Samples, mode: MidiChordTrigger) -> Vec<Samples> {
+    attacks.sort_unstable_by_key(|&(at, _)| at);
+    let mut beats = Vec::new();
+    let mut group: Option<(Samples, Samples, u8)> = None;
+    for (at, velocity) in attacks {
+        match &mut group {
+            // Anchor the chord window to its first attack. The chosen trigger can move later
+            // without pulling the next chord into the same group.
+            Some((first, trigger, loudest)) if at.saturating_sub(*first) < min_gap => {
+                if mode == MidiChordTrigger::LoudestNote && velocity > *loudest {
+                    *trigger = at;
+                    *loudest = velocity;
+                }
+            }
+            _ => {
+                if let Some((_, trigger, _)) = group.replace((at, at, velocity)) {
+                    beats.push(trigger);
+                }
+            }
+        }
+    }
+    if let Some((_, trigger, _)) = group {
+        beats.push(trigger);
+    }
+    beats
+}
+
 fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "event.beat_detective";
     let tracks = tracks_required(e, id, p)?;
@@ -681,10 +960,23 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
     let sens = f32_or(p, "sensitivity", 0.5).clamp(0.0, 1.0);
     let s = e.session();
     let sr = s.sample_rate;
+    let chord_trigger = match p.get("midi_chord_trigger") {
+        None => MidiChordTrigger::default(),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "midi_chord_trigger must be first_note or loudest_note"))?,
+    };
+    let source_meter = source_meter::SourceMeter::parse(p)?;
+    let padding = trigger_separation::padding(p, s)?;
+    let band = match p.get("frequency_band") {
+        None => crate::io::TransientBand::default(),
+        Some(value) => serde_json::from_value(value.clone()).map_err(|_| bad(id, "frequency_band must be full, low or high"))?,
+    };
     let mut hits: Vec<Samples> = Vec::new();
-    for t in &tracks {
-        if s.track(*t).is_some_and(|x| x.kind.has_playlist() && !x.kind.is_midi()) {
-            hits.extend(crate::io::transients_in(s, *t, r, sens));
+    let mut midi = Vec::new();
+    for track in tracks.iter().filter_map(|&track| s.track(track)) {
+        if track.kind.is_midi() {
+            midi_trigger_attacks(s, track, r, &mut midi);
+        } else if track.kind.has_playlist() {
+            hits.extend(crate::io::transients_in_band(s, track.id, r, sens, band));
         }
     }
     hits.sort_unstable();
@@ -695,6 +987,9 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
             beats.push(h);
         }
     }
+    beats.extend(midi_chord_triggers(midi, min_gap, chord_trigger));
+    beats.sort_unstable();
+    beats.dedup();
     let mut iois: Vec<f64> = beats.windows(2).filter_map(|w| Some((w.get(1)? - w.first()?) as f64)).filter(|d| *d > 0.0).collect();
     iois.sort_by(f64::total_cmp);
     let bpm = iois.get(iois.len() / 2).map(|d| {
@@ -712,25 +1007,28 @@ fn beat_detective(e: &mut Engine, p: &Value) -> Result<Value> {
     });
     let separate = bool_or(p, "separate", false);
     let set_tempo = bool_or(p, "set_tempo", false);
-    let s = e.session_mut();
-    let mut separated = 0;
-    if separate {
-        for t in &tracks {
-            for b in &beats {
-                separated += crate::edit::separate_at(s, *t, *b);
-            }
-        }
-    }
+    let separated = if separate && !beats.is_empty() { trigger_separation::separate(e.session_mut(), &tracks, r, &beats, padding) } else { 0 };
     if set_tempo && let Some(b) = bpm {
+        let s = e.session_mut();
         let tick = s.tempo.samples_to_ticks(r.start, sr);
         s.tempo.set_tempo(tick, b).map_err(|err| bad(id, err.to_string()))?;
     }
     let shown: Vec<Samples> = beats.iter().take(2000).copied().collect();
-    Ok(json!({"beats": shown, "count": beats.len(), "bpm": bpm, "separated": separated}))
+    let mut result = json!({"beats": shown, "count": beats.len(), "bpm": bpm, "separated": separated});
+    if let Some(meter) = source_meter {
+        result["source_meter"] = meter.describe(r, sr, &shown);
+    }
+    Ok(result)
 }
 
 fn identify_beat(e: &mut Engine, p: &Value) -> Result<Value> {
+    if p.get("bar").is_some() {
+        return super::beat_anchors::add(e, p);
+    }
     let id = "event.identify_beat";
+    if ["track", "tracks", "clip", "clips", "sources", "start", "end", "at"].iter().all(|key| p.get(key).is_none()) {
+        has_range(e).map_err(|err| crate::EngineError::Disabled(id.into(), err))?;
+    }
     let (r, t0, _) = selection_ticks(e, p, id)?;
     let s = e.session();
     let m = s.tempo.meter_at_tick(t0);
@@ -789,7 +1087,7 @@ fn retro_record(e: &mut Engine, p: &Value) -> Result<Value> {
     let performance = seq.clone();
     let quantized = s.edit.flag("midi.input_quantize");
     if quantized {
-        soundcraft_midi::ops::quantize(&mut seq.notes, &quantize_opts(s));
+        soundcraft_midi::ops::quantize(&mut seq.notes, &input_quantize_options(s));
         seq.sort();
     }
     let start = s.tempo.tick_to_samples(clip_tick, sr);

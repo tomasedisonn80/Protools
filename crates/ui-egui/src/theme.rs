@@ -158,6 +158,8 @@ pub struct Tokens {
     pub meter_green: Color32,
     pub meter_yellow: Color32,
     pub meter_red: Color32,
+    pub midi_velocity_low: Color32,
+    pub midi_velocity_high: Color32,
     pub fader_track: Color32,
     pub strip_bg: Color32,
     pub strip_section: Color32,
@@ -276,6 +278,8 @@ impl Tokens {
         meter_green: Color32::from_rgb(60, 200, 80),
         meter_yellow: Color32::from_rgb(230, 210, 60),
         meter_red: Color32::from_rgb(230, 50, 40),
+        midi_velocity_low: Color32::from_rgb(117, 175, 255),
+        midi_velocity_high: Color32::from_rgb(242, 170, 87),
         fader_track: Color32::from_rgb(12, 12, 12),
         strip_bg: Color32::from_rgb(46, 46, 48),
         strip_section: Color32::from_rgb(36, 36, 38),
@@ -367,6 +371,8 @@ impl Tokens {
         meter_green: Color32::from_rgb(36, 160, 58),
         meter_yellow: Color32::from_rgb(190, 162, 20),
         meter_red: Color32::from_rgb(195, 42, 35),
+        midi_velocity_low: Color32::from_rgb(117, 175, 255),
+        midi_velocity_high: Color32::from_rgb(242, 170, 87),
         fader_track: Color32::from_rgb(120, 123, 129),
         strip_bg: Color32::from_rgb(198, 200, 204),
         strip_section: Color32::from_rgb(210, 212, 216),
@@ -441,16 +447,41 @@ pub fn wants_light(ctx: &egui::Context, mode: ThemeMode) -> bool {
 
 /// A track's header and lane backgrounds in the Edit window, tinted with its colour by `tint` (0..1).
 pub fn track_backgrounds(color: [u8; 3], selected: bool, tint: f32) -> (Color32, Color32) {
-    let t = Tokens::current();
+    edit_track_backgrounds(&Tokens::current(), rgb(color), selected, tint)
+}
+
+/// The assigned color with temporary brightness and saturation adjustments for strip paint.
+pub(crate) fn strip_tint_color(color: [u8; 3], brightness: f32, saturation: f32) -> Color32 {
+    let color = rgb(color);
+    if brightness == 0.5 && saturation == 0.5 {
+        return color;
+    }
+    let adjust = |value: f32, control: f32| {
+        let offset = control.clamp(0.0, 1.0) * 2.0 - 1.0;
+        if offset < 0.0 { value + offset * value } else { value + offset * (1.0 - value) }
+    };
+    let mut hsv = egui::ecolor::HsvaGamma::from(color);
+    hsv.v = adjust(hsv.v, brightness);
+    if hsv.s > 0.0 {
+        hsv.s = adjust(hsv.s, saturation);
+    }
+    Color32::from(hsv)
+}
+
+pub(crate) fn edit_track_backgrounds(t: &Tokens, color: Color32, selected: bool, tint: f32) -> (Color32, Color32) {
     let k = tint.clamp(0.0, 1.0);
     if k <= 0.0 {
         return if selected { (t.header_selected, t.playlist_alt) } else { (t.panel_bg2, t.playlist_bg) };
     }
-    let c = rgb(color);
-    let header = t.panel_bg2.lerp_to_gamma(c, k * 0.55);
+    let header = t.panel_bg2.lerp_to_gamma(color, k * 0.55);
     let header = if selected { crate::widgets::shade(header, 0.1) } else { header };
-    let lane = if selected { t.playlist_alt } else { t.playlist_bg }.lerp_to_gamma(c, k * 0.2);
+    let lane = if selected { t.playlist_alt } else { t.playlist_bg }.lerp_to_gamma(color, k * 0.2);
     (header, lane)
+}
+
+pub(crate) fn mix_strip_background(t: &Tokens, color: Color32, selected: bool, tint: f32) -> Color32 {
+    let base = if selected { t.strip_selected } else { t.strip_bg };
+    base.lerp_to_gamma(color, tint.clamp(0.0, 1.0) * 0.15)
 }
 
 /// Track colours tinted for clip bodies.
@@ -557,8 +588,25 @@ mod tests {
 
     #[test]
     fn prefs_saved_before_track_tint_get_the_default() {
-        let ui: UiState = serde_json::from_value(json!({"theme": "light"})).unwrap();
-        assert!((ui.track_tint - 0.5).abs() < f32::EPSILON);
+        for prefs in [json!({"theme": "light"}), json!({"theme": "light", "track_tint": 0.25})] {
+            let old_amount = prefs.get("track_tint").and_then(serde_json::Value::as_f64).unwrap_or(0.5) as f32;
+            let ui: UiState = serde_json::from_value(prefs).unwrap();
+            assert_eq!(ui.track_tint, old_amount);
+            assert_eq!((ui.track_tint_brightness, ui.track_tint_saturation), (0.5, 0.5));
+        }
+    }
+
+    #[test]
+    fn the_mix_track_type_has_contrast_at_either_tint_extreme() {
+        let rgba = |color: Color32| craft_theme::Rgba(color.to_array());
+        for t in [Tokens::DARK, Tokens::LIGHT] {
+            for selected in [false, true] {
+                for color in [Color32::BLACK, Color32::WHITE] {
+                    let bg = super::mix_strip_background(&t, color, selected, 1.0);
+                    assert!(craft_theme::contrast_ratio(rgba(bg), rgba(t.text)) >= 4.5);
+                }
+            }
+        }
     }
 
     #[test]

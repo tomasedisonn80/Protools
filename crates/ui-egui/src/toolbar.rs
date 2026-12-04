@@ -1,13 +1,14 @@
 //! The Edit window toolbar.
 
 use crate::theme::{Tokens, bold, mono, regular};
-use crate::widgets::{icon_button, key, key_fill};
+use crate::widgets::{TooltipResponse, icon_button, key, key_fill};
 use crate::{SoundApp, icons};
 use egui::{Align2, Color32, CornerRadius, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 use soundcraft_engine::edit::{SHUFFLE_LOCK, SNAP_TO_GRID};
+use soundcraft_model::SessionPosition;
 use soundcraft_model::{EditMode, EditState, Session, Tool};
-use soundcraft_time::{FeetFramesValue, GridScale, GridValue, NoteValue, TimeFormat, TimecodeValue, format_length};
+use soundcraft_time::{FeetFramesValue, GridScale, GridValue, MAX_POSITION, NoteValue, Range, TimeFormat, TimecodeValue, format_length};
 
 pub const HEIGHT: f32 = 78.0;
 
@@ -34,7 +35,13 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
-                edit_modes(app, ui);
+                task_status(app, ui);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    edit_modes(app, ui);
+                    live_midi_status(app, ui);
+                });
+                midi_activity(app, ui);
                 zoom_group(app, ui);
                 tools(app, ui);
                 counters(app, ui);
@@ -44,6 +51,52 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
                 output_meter(app, ui);
             });
         });
+}
+
+fn task_status(app: &mut SoundApp, ui: &mut Ui) {
+    let label = app.media_tasks.toolbar_status(app.bounce.is_some());
+    let button = ui.add_sized(vec2(82.0, 22.0), egui::Button::new(label)).on_hover_text(crate::localization::text("Open Task Manager"));
+    ui.ctx().accesskit_node_builder(button.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    if button.clicked() {
+        if !app.ui.show_task_manager {
+            let _ = app.run("window.task_manager", json!({}));
+        }
+        ui.ctx().move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("Task Manager")));
+    }
+}
+
+fn live_midi_status(app: &SoundApp, ui: &mut Ui) {
+    let Some(pitches) = app.toolbar_midi_pitches() else { return };
+    ui.ctx().request_repaint_after_secs(0.05);
+    let text = app.midi.note_readout(pitches).unwrap_or_else(|| crate::localization::text("MIDI Input").into());
+    let (row, _) = ui.allocate_exact_size(vec2(ui.min_rect().width(), 15.0), Sense::hover());
+    let label = egui::Label::new(egui::RichText::new(&text).font(regular(11.0)).color(Tokens::current().text)).truncate();
+    let response = ui.place(row, label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &text));
+    ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+}
+
+pub(crate) fn midi_activity(app: &SoundApp, ui: &mut Ui) {
+    let Some([input, playback]) = app.midi_activity_indicators() else { return };
+    let translate = crate::localization::text;
+    let pairs = [
+        (input, translate("MIDI input active"), translate("MIDI input idle")),
+        (playback, translate("MIDI playback active"), translate("MIDI playback idle")),
+    ];
+    let tokens = Tokens::current();
+    ui.vertical(|ui| {
+        for (active, on, off) in pairs {
+            let text = if active { on } else { off };
+            let font = regular(11.0);
+            let width = ui.fonts_mut(|fonts| {
+                [on, off].into_iter().map(|text| fonts.layout_no_wrap(text.into(), font.clone(), tokens.text).size().x).fold(0.0, f32::max)
+            });
+            let color = if active { tokens.text } else { tokens.text_dim };
+            let response = ui.add_sized([width, 15.0], egui::Label::new(egui::RichText::new(text).font(font).color(color)));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, text));
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
+    });
 }
 
 struct ModeCellState {
@@ -113,7 +166,7 @@ fn edit_modes(app: &mut SoundApp, ui: &mut Ui) {
             if resp.clicked() {
                 mode_click(app, m, ui.input(|i| i.modifiers));
             }
-            resp.on_hover_text(edit_mode_tooltip(m, state.locked, &cmd, fkey));
+            resp.function_tip(edit_mode_tooltip(m, state.locked, &cmd, fkey));
         }
     });
 }
@@ -152,9 +205,8 @@ fn zoom_group(app: &mut SoundApp, ui: &mut Ui) {
                 if icon_button(ui, vec2(28.0, 22.0), "plus", false, "Zoom in (Cmd+])").clicked() {
                     let _ = app.run("view.zoom_in", json!({}));
                 }
-                if icon_button(ui, vec2(28.0, 22.0), "zoom", false, "Fill window with session (Alt+A)").clicked() {
-                    let w = ui.ctx().content_rect().width() - 420.0;
-                    let _ = app.run("view.zoom_fit", json!({"width_px": w}));
+                if icon_button(ui, vec2(28.0, 22.0), "zoom", false, "Fit session and reset scales (Alt+A)").clicked() {
+                    let _ = app.run("view.zoom_fit_all", json!({}));
                 }
             });
             ui.horizontal(|ui| {
@@ -181,10 +233,10 @@ fn zoom_group(app: &mut SoundApp, ui: &mut Ui) {
 /// The tool selector, including Smart-tool membership and Zoom Toggle.
 fn tools(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
-    let cur = app.engine.session().edit.tool;
-    // 7 buttons of 36 + 6 gaps of 2 + the group's 2 x 5 padding: no dead strip on the right (#704).
-    // ponytail: still a hand-counted width, stale if a button is added; upgrade: size the group from its content.
-    group(ui, 7.0 * 36.0 + 6.0 * 2.0 + 10.0, 52.0, |ui, r| {
+    let cur = if app.edit_layout.zoom_once { Tool::Zoom } else { app.engine.session().edit.tool };
+    let pencil = cur == Tool::Pencil;
+    let width = 7.0 * 36.0 + 6.0 * 2.0 + 10.0 + if pencil { 125.0 } else { 0.0 };
+    group(ui, width, 52.0, |ui, r| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
             let row = ui.horizontal(|ui| {
@@ -201,9 +253,39 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
                     (Tool::Pencil, "pencil"),
                 ] {
                     let smart_member = cur == Tool::Smart && matches!(tool, Tool::Trim | Tool::Selector | Tool::Grabber);
-                    let tip = format!("{}{}", crate::localization::text(tool.label()), tool.fkey().map(|k| format!(" ({k})")).unwrap_or_default());
+                    let mut tip =
+                        format!("{}{}", crate::localization::text(tool.label()), tool.fkey().map(|k| format!(" ({k})")).unwrap_or_default());
+                    if tool == Tool::Zoom {
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Shift-drag to scale time horizontally or waveforms vertically"));
+                    } else if tool == Tool::Trim {
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Shift-drag an audio edge to audition the trim"));
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Alt-drag an audio edge to stretch without changing pitch"));
+                    } else if tool == Tool::Scrubber {
+                        tip.push('\n');
+                        tip.push_str(crate::localization::text("Shift-drag to extend the edit selection from the insertion point"));
+                    }
                     if icon_button(ui, vec2(36.0, 26.0), icon, cur == tool || smart_member, &tip).clicked() {
                         let _ = app.run("edit.tool", json!({"tool": tool.id()}));
+                    }
+                }
+                if pencil {
+                    let mut pattern = app.ui.pencil_pattern;
+                    let _ = egui::ComboBox::from_id_salt("pencil-pattern")
+                        .width(98.0)
+                        .selected_text(crate::localization::text(pattern.map_or("Freehand", |shape| shape.label())))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut pattern, None, crate::localization::text("Freehand"));
+                            for shape in soundcraft_engine::cmd::AutomationPattern::ALL {
+                                ui.selectable_value(&mut pattern, Some(shape), crate::localization::text(shape.label()));
+                            }
+                        })
+                        .response
+                        .accessible_name(crate::localization::text("Pencil pattern"));
+                    if pattern != app.ui.pencil_pattern {
+                        let _ = app.run("ui.set", json!({"pencil_pattern": pattern}));
                     }
                 }
             });
@@ -214,7 +296,7 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
             let bracket = Rect::from_min_max(pos2(bx0 - 2.0, r.min.y + 1.0), pos2(bx1 + 2.0, r.min.y + 5.0));
             let resp = ui.interact(bracket.expand2(vec2(0.0, 2.0)), ui.scope_id().with("smart"), Sense::click());
             ui.painter().rect_filled(bracket, 1.0, if cur == Tool::Smart { t.accent } else { t.tool_bracket_off });
-            if resp.on_hover_text(crate::localization::text("Smart Tool (F6+F7 / F7+F8)")).clicked() {
+            if resp.function_tip(crate::localization::text("Smart Tool (F6+F7 / F7+F8)")).clicked() {
                 let _ = app.run("edit.tool", json!({"tool": "smart"}));
             }
             ui.horizontal(|ui| {
@@ -257,7 +339,7 @@ fn option_toggles(e: &EditState) -> [(&'static str, &'static str, bool, &'static
 
 fn fmt_pos(app: &SoundApp, at: i64, f: TimeFormat) -> String {
     let s = app.engine.session();
-    s.format_position(at, f)
+    s.format_timeline_position(at, f)
 }
 
 /// Main and sub position counters with their format menus, selection readouts and dirty/device status.
@@ -279,14 +361,16 @@ fn counters(app: &mut SoundApp, ui: &mut Ui) {
     // Start / End / Length.
     let s = app.engine.session();
     let rows = [
-        ("Start", fmt_pos(app, sel.start, main_fmt)),
-        ("End", fmt_pos(app, sel.end, main_fmt)),
-        ("Length", format_length(sel.start, sel.len(), main_fmt, s.sample_rate, &s.tempo, s.frame_rate)),
+        (SelectionCounter::Start, fmt_pos(app, sel.start, main_fmt)),
+        (SelectionCounter::End, fmt_pos(app, sel.end, main_fmt)),
+        (SelectionCounter::Length, format_length(sel.start, sel.len(), main_fmt, s.sample_rate, &s.tempo, s.timebase_rate(main_fmt))),
     ];
-    for (i, (label, val)) in rows.iter().enumerate() {
+    for (i, (field, val)) in rows.into_iter().enumerate() {
         let y = r.min.y + 10.0 + i as f32 * 13.0;
-        ui.painter().text(pos2(r.min.x + 214.0, y), Align2::RIGHT_CENTER, crate::localization::text(label), regular(11.0), t.counter_label);
-        ui.painter().text(pos2(r.max.x - 8.0, y), Align2::RIGHT_CENTER, val, mono(11.0), t.counter_text);
+        let label = crate::localization::text(field.label());
+        ui.painter().text(pos2(r.min.x + 214.0, y), Align2::RIGHT_CENTER, label, regular(11.0), t.counter_label);
+        let row = Rect::from_min_max(pos2(r.min.x + 220.0, y - 6.0), pos2(r.max.x - 8.0, y + 6.0));
+        selection_counter(app, ui, row, field, main_fmt, val);
     }
     // Sub counter row.
     let y = r.max.y - 11.0;
@@ -306,6 +390,88 @@ fn counters(app: &mut SoundApp, ui: &mut Ui) {
         regular(10.0),
         t.text_dim,
     );
+}
+
+#[derive(Clone, Copy)]
+enum SelectionCounter {
+    Start,
+    End,
+    Length,
+}
+
+impl SelectionCounter {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Start => "Start",
+            Self::End => "End",
+            Self::Length => "Length",
+        }
+    }
+
+    fn range(self, s: &Session, text: &str, format: TimeFormat) -> Option<Range> {
+        let selection = s.edit.selection;
+        match self {
+            Self::Length => {
+                let length = soundcraft_model::parse_timeline_duration(s, text, format, selection.start).filter(|n| *n >= 0)?;
+                let end = selection.start.checked_add(length).filter(|at| *at <= MAX_POSITION)?;
+                Some(Range::new(selection.start, end))
+            }
+            Self::Start | Self::End => {
+                let at = s.parse_timeline_position(text, format).ok().filter(|at| (0..=MAX_POSITION).contains(at))?;
+                Some(if matches!(self, Self::Start) { Range::new(at, at.max(selection.end)) } else { Range::new(at.min(selection.start), at) })
+            }
+        }
+    }
+}
+
+fn selection_counter(app: &mut SoundApp, ui: &mut Ui, rect: Rect, field: SelectionCounter, format: TimeFormat, shown: String) {
+    let id = ui.scope_id().with(("selection_counter", field.label(), format.id()));
+    let draft = id.with("draft");
+    let focused = ui.memory(|m| m.has_focus(id));
+    let (enter, escape) = ui.input(|i| (focused && i.key_pressed(egui::Key::Enter), focused && i.key_pressed(egui::Key::Escape)));
+    let mut text = if focused { ui.ctx().data(|d| d.get_temp(draft)).unwrap_or_else(|| shown.clone()) } else { shown.clone() };
+    let response = ui.put(
+        rect,
+        egui::TextEdit::singleline(&mut text)
+            .id(id)
+            .font(mono(11.0))
+            .text_color(Tokens::current().counter_text)
+            .frame(egui::Frame::NONE)
+            .margin(egui::Margin::ZERO)
+            .align(Align2::RIGHT_CENTER)
+            .desired_width(rect.width())
+            .min_size(rect.size())
+            .return_key(None),
+    );
+    ui.ctx().accesskit_node_builder(id, |node| node.set_label(crate::localization::text(field.label()).to_string()));
+    if response.gained_focus() {
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&text)));
+        state.store(ui.ctx(), id);
+    }
+    let commit = if enter && !escape {
+        if text == shown {
+            true
+        } else if let Some(range) = field.range(app.engine.session(), text.trim(), format) {
+            app.run("edit.select", json!({"start": range.start, "end": range.end})).is_ok()
+        } else {
+            app.ui.status = crate::localization::text("Enter a valid value in the main counter format.").to_string();
+            false
+        }
+    } else {
+        false
+    };
+    if escape || commit {
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
+    let focused = response.has_focus();
+    ui.ctx().data_mut(|d| {
+        if focused {
+            d.insert_temp(draft, text);
+        } else {
+            d.remove::<String>(draft);
+        }
+    });
 }
 
 /// A counter's time-format menu: picking a format runs `command` (`view.main_counter` or
@@ -339,7 +505,7 @@ fn grid_nudge(app: &mut SoundApp, ui: &mut Ui) {
         bold(11.0),
         if lines { t.mode_on_text } else { t.mode_off_text },
     );
-    if resp.on_hover_text(crate::localization::text("Show grid lines")).clicked() {
+    if resp.function_tip(crate::localization::text("Show grid lines")).clicked() {
         let _ = app.run("view.grid_lines", json!({}));
     }
     let gr = Rect::from_min_max(pos2(r.min.x + 60.0, r.min.y + 6.0), pos2(r.max.x - 4.0, r.min.y + 26.0));
@@ -587,6 +753,7 @@ fn transport(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     let playing = app.is_playing();
     let recording = app.engine.transport.recording;
+    let record_ready = app.engine.transport.record_ready;
     let looped = app.engine.session().edit.loop_playback;
     // 4 buttons of 38 + 3 gaps of 3 + the group's 2 x 5 padding (ponytail: hand-counted, as in `tools`).
     group(ui, 4.0 * 38.0 + 3.0 * 3.0 + 10.0, 64.0, |ui, g| {
@@ -600,20 +767,26 @@ fn transport(app: &mut SoundApp, ui: &mut Ui) {
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 28.0), Sense::click());
                 key(ui.painter(), r, &resp, key_fill(&resp));
                 icons::draw(ui.painter(), r.shrink(5.0), "stop", if playing { t.text } else { t.accent });
-                if resp.on_hover_text(crate::localization::text("Stop (Space)")).clicked() {
+                if resp.function_tip(crate::localization::text("Stop (Space)")).clicked() {
                     let _ = app.run("transport.stop", json!({}));
                 }
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 28.0), Sense::click());
                 key(ui.painter(), r, &resp, if playing { Color32::from_rgb(40, 90, 50) } else { key_fill(&resp) });
                 icons::draw(ui.painter(), r.shrink(5.0), "play", if playing { Color32::from_rgb(120, 255, 140) } else { t.counter_text });
-                if resp.on_hover_text(crate::localization::text("Play (Space)")).clicked() {
+                if resp.function_tip(crate::localization::text("Play (Space)")).clicked() {
                     let _ = app.run("transport.play", json!({}));
                 }
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 28.0), Sense::click());
                 key(ui.painter(), r, &resp, if recording { Color32::from_rgb(110, 30, 30) } else { key_fill(&resp) });
                 icons::draw(ui.painter(), r.shrink(5.0), "record", t.rec);
+                if record_ready {
+                    ui.painter().rect_stroke(r.shrink(2.0), 2.0, Stroke::new(1.0, t.rec), StrokeKind::Inside);
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, true, crate::localization::text("Transport Ready to Record"))
+                    });
+                }
                 // macOS gives Cmd+Space to Spotlight unless the user frees it, so name F12 first.
-                let resp = resp.on_hover_text(crate::localization::text("Record (F12 or Cmd+Space)"));
+                let resp = resp.function_tip(crate::localization::text("Record (F12 or Cmd+Space)"));
                 if let Some(why) = app.record_hint() {
                     // Below the whole group, so the hint covers none of its buttons.
                     let below = Rect::from_min_max(r.min, pos2(r.max.x, g.max.y));
@@ -671,6 +844,14 @@ fn tempo_meter(app: &mut SoundApp, ui: &mut Ui) {
         mono(11.0),
         t.counter_text,
     );
+    let tap = Rect::from_min_size(pos2(r.min.x + 6.0, r.min.y + 24.0), vec2(33.0, 15.0));
+    let response = ui.interact(tap, ui.scope_id().with("tap_tempo"), Sense::click());
+    key(ui.painter(), tap, &response, t.counter_off);
+    ui.painter().text(tap.center(), Align2::CENTER_CENTER, crate::localization::text("Tap"), bold(10.0), t.mode_off_text);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localization::text("Tap Tempo")));
+    if response.on_hover_text(crate::localization::text("Tap four times to measure the tempo at the playhead")).clicked() {
+        tap_tempo(app, ui);
+    }
     ui.painter().text(pos2(r.min.x + 70.0, r.min.y + 32.0), Align2::RIGHT_CENTER, crate::localization::text("Meter"), regular(11.0), t.counter_label);
     ui.painter().text(pos2(r.max.x - 8.0, r.min.y + 32.0), Align2::RIGHT_CENTER, meter, mono(11.0), t.counter_text);
     ui.painter().text(pos2(r.min.x + 70.0, r.min.y + 48.0), Align2::RIGHT_CENTER, crate::localization::text("Tempo"), regular(11.0), t.counter_label);
@@ -678,8 +859,54 @@ fn tempo_meter(app: &mut SoundApp, ui: &mut Ui) {
     tempo_value(app, ui, r.max.x - 8.0, r.min.y + 48.0, bpm);
     let clk = Rect::from_min_size(pos2(r.min.x + 6.0, r.min.y + 40.0), vec2(18.0, 18.0));
     icons::draw(ui.painter(), clk, "click", if click { t.counter_text } else { t.text_dim });
-    if ui.interact(clk, ui.scope_id().with("click"), Sense::click()).on_hover_text(crate::localization::text("Click")).clicked() {
+    if ui.interact(clk, ui.scope_id().with("click"), Sense::click()).function_tip(crate::localization::text("Click")).clicked() {
         let _ = app.run("options.click", json!({}));
+    }
+}
+
+#[derive(Clone)]
+struct TapHistory {
+    epoch: u64,
+    tick: i64,
+    taps: Vec<f64>,
+}
+
+fn tap_tempo(app: &mut SoundApp, ui: &Ui) {
+    use soundcraft_engine::tap_tempo::{MAX_TAP_GAP, MAX_TAPS, MIN_TAPS};
+    let at = app.position();
+    let s = app.engine.session();
+    let tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+    let tick = s.tempo.tempos().iter().rev().find(|event| event.tick <= tick).map_or(0, |event| event.tick);
+    let now = ui.input(|input| input.time);
+    let id = ui.scope_id().with("tap_tempo_history");
+    let epoch = app.doc_epoch;
+    let (taps, reset) = ui.ctx().data_mut(|data| {
+        let history = data.get_temp_mut_or_insert_with(id, || TapHistory { epoch, tick, taps: Vec::new() });
+        let reset = history.epoch != epoch || history.tick != tick || history.taps.last().is_none_or(|last| now <= *last || now - last > MAX_TAP_GAP);
+        if reset {
+            history.epoch = epoch;
+            history.tick = tick;
+            history.taps.clear();
+        }
+        if history.taps.len() >= MAX_TAPS {
+            history.taps.remove(0);
+        }
+        history.taps.push(now);
+        (history.taps.clone(), reset)
+    });
+    if reset && app.engine.merge_key().is_some_and(|key| key == "tap_tempo") {
+        app.engine.end_merge();
+    }
+    if taps.len() >= MIN_TAPS {
+        match app.engine.execute_merged("event.tempo_tap", &json!({"at": at, "taps": taps}), "tap_tempo") {
+            Ok(result) => {
+                let bpm = result["bpm"].as_f64().unwrap_or_default();
+                app.ui.status = crate::localized_format!("Measured tempo: {bpm:.2} BPM", bpm = bpm);
+            }
+            Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+        }
+    } else {
+        app.ui.status = crate::localized_format!("Tap Tempo: {count} of {needed} taps", count = taps.len(), needed = MIN_TAPS);
     }
 }
 
@@ -712,7 +939,7 @@ fn tempo_value(app: &mut SoundApp, ui: &mut Ui, right: f32, y: f32, bpm: f64) {
     if resp.drag_stopped() || resp.lost_focus() {
         app.engine.end_merge();
     }
-    resp.on_hover_text(crate::localization::text("Drag to change the tempo (Shift: fine steps), or click to type it"));
+    resp.function_tip(crate::localization::text("Drag to change the tempo (Shift: fine steps), or click to type it"));
 }
 
 /// Draws the compact stereo main-output meter.
@@ -755,6 +982,46 @@ mod tests {
     fn open(harness: &mut Harness<SoundApp>, label: &str) {
         harness.get_by_label(label).click();
         harness.run_steps(3);
+    }
+
+    #[test]
+    fn selection_counters_edit_start_end_and_length_and_discard_an_uncommitted_draft() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        s.edit.main_counter = TimeFormat::MinSecs;
+        s.edit.link_timeline_edit = false;
+        let timeline = Range::new(800, 1_200);
+        s.edit.timeline_selection = timeline;
+        let rate = s.sample_rate;
+        engine.execute("edit.select", &json!({"start": rate.samples(1.0), "end": rate.samples(4.0)})).unwrap();
+        let app = SoundApp::new(engine, None, Services::default());
+        let mut h = Harness::builder()
+            .with_size(vec2(700.0, 500.0))
+            .with_context_setup(crate::framework::install_headless)
+            .build_ui_state(|ui, app| counters(app, ui), app);
+        h.run_steps(3);
+        for (field, text, start, end) in [("Start", "0:02.250", 2.25, 4.0), ("End", "0:05.500", 2.25, 5.5), ("Length", "0:01.250", 2.25, 3.5)] {
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, field).focus();
+            h.step();
+            h.event(egui::Event::Text(text.into()));
+            h.step();
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            let edit = &h.state().engine.session().edit;
+            assert_eq!(edit.selection, Range::new(rate.samples(start), rate.samples(end)), "{field}");
+            assert_eq!(edit.timeline_selection, timeline);
+        }
+
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "End").focus();
+        h.step();
+        h.event(egui::Event::Text("0:07.000".into()));
+        h.step();
+        let current = Range::new(rate.samples(2.25), rate.samples(3.5));
+        assert_eq!(h.state().engine.session().edit.selection, current);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().engine.session().edit.selection, current);
+        assert_eq!(h.state().engine.undo_history().len(), 0);
     }
 
     /// Compact values use their corresponding counter formats and symbols.

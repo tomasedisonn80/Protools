@@ -1,7 +1,7 @@
 use super::import::add_source;
 #[cfg(test)]
 use super::midi::{MAX_MIDI_METERS, MAX_MIDI_TEMPOS, MAX_MIDI_TRACKS, import_midi_bytes};
-use super::{AudioBuffer, Clip, ClipContent, Engine, EngineError, FileFormat, Range, Result, Samples, Session, TrackId, TrackKind};
+use super::{AudioBuffer, ChannelFormat, Clip, ClipContent, Engine, EngineError, FileFormat, Range, Result, Samples, Session, TrackId, TrackKind};
 
 /// Consolidate `r` on a track into one new clip backed by a rendered source. The clip covers the
 /// whole range, silence included; a range too long to render is refused rather than shortened.
@@ -54,6 +54,10 @@ pub fn render_clip_gain(e: &mut Engine, cmd: &str, id: soundcraft_model::ClipId)
     if !c.is_audio() {
         return Ok(false);
     }
+    let bypassed = soundcraft_model::clip_gain::bypassed(&s.edit, id);
+    if bypassed && cmd == "clip.gain_render" {
+        return Err(crate::cmd::bad(cmd, "restore the clip gain before rendering it"));
+    }
     refuse_longer(s, cmd, &c.name, "render", c.length, render_limit(s.track(t).map_or(1, |x| x.channels())))?;
     let mut c2 = c.clone();
     c2.fade_in = Default::default();
@@ -68,8 +72,10 @@ pub fn render_clip_gain(e: &mut Engine, cmd: &str, id: soundcraft_model::ClipId)
     let src = add_source(s, &format!("{}_gain", c.name), buf, None, FileFormat::Wav);
     if let Some(cl) = s.find_clip_mut(id) {
         cl.content = ClipContent::Audio { source: src, offset: 0 };
-        cl.gain_db = 0.0;
-        cl.gain_env.clear();
+        if !bypassed {
+            cl.gain_db = 0.0;
+            cl.gain_env.clear();
+        }
         // The new source is the clip as it already sounds, stretch included.
         // Keeping the old ratio would play that audio through the stretch again.
         cl.stretch = 1.0;
@@ -77,18 +83,88 @@ pub fn render_clip_gain(e: &mut Engine, cmd: &str, id: soundcraft_model::ClipId)
     Ok(true)
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CommitLayout {
+    #[default]
+    Consolidated,
+    Separate,
+    MergeTails,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CommitSourceAction {
+    Keep,
+    Inactive,
+    #[default]
+    HideInactive,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum CommitAutomation {
+    #[default]
+    Legacy,
+    Editable,
+    Bake,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct CommitOptions {
+    pub layout: CommitLayout,
+    pub selection: Option<Range>,
+    pub through: Option<usize>,
+    pub source_action: CommitSourceAction,
+    pub grouped: bool,
+    pub mix_automation: CommitAutomation,
+    pub copy_sends: Option<bool>,
+    pub copy_groups: bool,
+    pub precision: Option<super::CommitPrecision>,
+}
+
+const COMMIT_TAIL_FLOOR: f32 = 0.000_031_623; // -90 dBFS
+
 /// Commit a track's inserts into a new audio track (Track › Commit).
 pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
+    commit_track_with_options(e, t, CommitOptions::default())
+}
+
+fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable: bool, bake: bool, through: Option<usize>) -> ChannelFormat {
+    let width = soundcraft_mix::insert_processing_width(track, soundcraft_mix::master_path_width(s, track), through.unwrap_or(usize::MAX));
+    let widened = (editable && track.kind == TrackKind::Instrument) || (width == 2 && (track.kind == TrackKind::Audio || editable));
+    let native = if track.channels() == 1 && widened { ChannelFormat::Stereo } else { track.format };
+    if !bake {
+        return native;
+    }
+    let layout = match track.mixer.output {
+        soundcraft_model::Route::Main => s.main_format(),
+        soundcraft_model::Route::Bus(bus) => s.bus(bus).map_or(native, |bus| bus.format),
+        _ => native,
+    };
+    if layout == ChannelFormat::Mono { ChannelFormat::Stereo } else { layout }
+}
+
+mod plugin_returns;
+pub(crate) use plugin_returns::commit_with_plugin_returns;
+
+pub(crate) fn commit_track_with_options(e: &mut Engine, t: TrackId, options: CommitOptions) -> Result<Option<TrackId>> {
+    commit_render(e, t, options, None)
+}
+
+fn commit_render(
+    e: &mut Engine,
+    t: TrackId,
+    CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups, precision }: CommitOptions,
+    prepared: Option<(Range, Vec<Vec<f32>>)>,
+) -> Result<Option<TrackId>> {
     let s = e.session();
-    let Some(tr) = s.track(t) else { return Ok(None) };
-    if !tr.kind.is_audio_path() || tr.kind == TrackKind::Master {
+    let Some(tr) = s.track(t).filter(|track| track.kind.is_audio_path() && track.kind != TrackKind::Master) else {
         return Ok(None);
-    }
+    };
     let end = tr.clips().iter().map(Clip::end).max().unwrap_or(0);
-    if end <= 0 {
+    if prepared.is_none() && (tr.clips().is_empty() || (selection.is_none() && end <= 0)) {
         return Ok(None);
     }
-    let fmt = tr.format;
+    let editable = through.is_some() || mix_automation == CommitAutomation::Editable;
+    let fmt = commit_channel_format(s, tr, editable, mix_automation == CommitAutomation::Bake, through);
     if fmt.channels() > soundcraft_mix::MAX_CHANNELS {
         return Err(EngineError::BadParams(
             "track.commit".into(),
@@ -96,42 +172,272 @@ pub fn commit_track(e: &mut Engine, t: TrackId) -> Result<Option<TrackId>> {
         ));
     }
     let too_long = || EngineError::BadParams("track.commit".into(), format!("`{}` is too long to commit within the offline render limit", tr.name));
-    let end = end.checked_add(s.sample_rate.samples(2.0)).ok_or_else(too_long)?;
-    let frames = usize::try_from(end).map_err(|_| too_long())?;
-    // The shared renderer uses a stereo main mix for mono, then folds it back to mono.
-    // Reject requests it would truncate before rendering or replacing the source track.
-    if frames > soundcraft_mix::MAX_RENDER_SAMPLES / fmt.channels().max(2) {
-        return Err(too_long());
-    }
-    let range = Range::new(0, end);
-    let audio = soundcraft_mix::render_track_pre_fader(s, t, range);
-    if audio.len() != fmt.channels() || audio.iter().any(|channel| channel.len() != frames) {
-        return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
-    }
+    let minimum_tail = s.sample_rate.samples(2.0);
     let name = format!("{}.cm", tr.name);
-    let mixer = tr.mixer.clone();
+    let mut regions = if layout == CommitLayout::Consolidated { Vec::new() } else { source_regions(tr.clips(), selection) };
+    if prepared.is_none() && layout == CommitLayout::MergeTails {
+        let prefix = through.map(|through| {
+            let mut probe = s.clone();
+            soundcraft_model::freeze::set_cache(&mut probe, t, None);
+            if let Some(track) = probe.track_mut(t) {
+                for insert in track.mixer.inserts.iter_mut().skip(through + 1) {
+                    *insert = None;
+                }
+            }
+            probe
+        });
+        regions = merge_bridged_regions(prefix.as_ref().unwrap_or(s), t, regions, minimum_tail as usize).ok_or_else(too_long)?;
+    }
+    let (range, mut audio) = if let Some(rendered) = prepared {
+        rendered
+    } else if let Some(through) = through {
+        let render_error = || {
+            EngineError::BadParams(
+                "track.commit".into(),
+                format!("Could not render `{}` through insert {}; check the insert and offline render limit", tr.name, through + 1),
+            )
+        };
+        if let Some(range) = selection {
+            let audio = soundcraft_mix::render_track_insert_prefix(s, t, range, through).ok_or_else(render_error)?;
+            (range, audio)
+        } else {
+            let end = regions.last().map_or(end, |(region, _)| region.end.max(end));
+            let audio = soundcraft_mix::render_track_insert_prefix_with_tail(s, t, &[], end, through).ok_or_else(render_error)?;
+            (Range::new(0, audio.first().map_or(0, Vec::len) as Samples), audio)
+        }
+    } else if mix_automation != CommitAutomation::Legacy {
+        let assess_tail = selection.is_none() && layout == CommitLayout::MergeTails;
+        let range = match selection {
+            Some(range) => range,
+            None if assess_tail => Range::new(0, regions.last().map_or(end, |(region, _)| region.end.max(end))),
+            None => Range::new(0, end.checked_add(minimum_tail).ok_or_else(too_long)?),
+        };
+        let output = (mix_automation == CommitAutomation::Bake).then_some(fmt);
+        let audio =
+            soundcraft_mix::render_track_commit_controls(s, t, range, output, assess_tail.then_some(minimum_tail as usize)).ok_or_else(|| {
+                EngineError::BadParams(
+                    "track.commit".into(),
+                    format!("Could not render `{}` within the offline limit; check its active inserts", tr.name),
+                )
+            })?;
+        let range = if assess_tail { Range::new(0, audio.first().map_or(0, Vec::len) as Samples) } else { range };
+        (range, audio)
+    } else if let Some(range) = selection {
+        let audio = soundcraft_mix::render_track_selection(s, t, range).ok_or_else(too_long)?;
+        (range, audio)
+    } else if layout == CommitLayout::MergeTails {
+        let end = regions.last().map_or(end, |(region, _)| region.end.max(end));
+        let audio = soundcraft_mix::render_track_pre_fader_with_tail(s, t, Range::new(0, end), minimum_tail as usize).ok_or_else(too_long)?;
+        let frames = audio.first().map_or(0, Vec::len);
+        (Range::new(0, frames as Samples), audio)
+    } else {
+        let end = end.checked_add(minimum_tail).ok_or_else(too_long)?;
+        let frames = usize::try_from(end).map_err(|_| too_long())?;
+        if frames > render_limit(fmt.channels().max(2)) {
+            return Err(too_long());
+        }
+        let range = Range::new(0, end);
+        (range, soundcraft_mix::render_track_pre_fader(s, t, range))
+    };
+    validate_commit_audio(&audio, fmt, range)?;
+    if let Some(precision) = precision {
+        precision.apply(&mut audio);
+    }
+    let regions = if layout == CommitLayout::Consolidated {
+        vec![(range, name.clone())]
+    } else {
+        let inside = regions.into_iter().filter_map(|(part, name)| part.intersect(&range).map(|part| (part, name))).collect();
+        committed_regions(inside, &audio, range, &name)
+    };
+    let mut mixer = tr.mixer.clone();
+    let mut automation = Vec::new();
+    if editable {
+        let through = through.unwrap_or(soundcraft_model::INSERT_SLOTS - 1);
+        mixer.inserts[..=through].fill(None);
+        mixer.trim_db = 0.0;
+        mixer.phase_invert = false;
+        mixer.record_arm = false;
+        mixer.input_monitor = false;
+        automation.extend(
+            tr.automation
+                .iter()
+                .filter(|lane| !matches!(lane.param, soundcraft_model::AutoParam::Plugin { slot, .. } if usize::from(slot) <= through))
+                .cloned(),
+        );
+    }
+    if copy_sends == Some(false) {
+        mixer.sends.fill(None);
+        automation.retain(|lane| !is_send_automation(&lane.param));
+    } else if copy_sends == Some(true) && !editable {
+        automation.extend(tr.automation.iter().filter(|lane| is_send_automation(&lane.param)).cloned());
+    }
+    let source_kind = tr.kind;
+    let ticks_timebase = tr.ticks_timebase;
     let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
     let s = e.session_mut();
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
+    if let Some(precision) = precision {
+        precision.set(s, src);
+    }
     let nt = s.add_track(TrackKind::Audio, fmt, Some(&name));
-    if let (Some(idx), Some(new_idx)) = (s.track_index(t), s.track_index(nt)) {
+    if !grouped && let (Some(idx), Some(new_idx)) = (s.track_index(t), s.track_index(nt)) {
         let tr = s.tracks.remove(new_idx);
         s.tracks.insert((idx + 1).min(s.tracks.len()), tr);
     }
-    let cid = s.new_clip_id();
-    if let Some(ntr) = s.track_mut(nt) {
-        ntr.mixer.volume_db = mixer.volume_db;
-        ntr.mixer.output = mixer.output.clone();
-        ntr.mixer.sends = mixer.sends.clone();
-        if let Some(pl) = ntr.playlist_mut() {
-            pl.clips.push(Clip::audio(cid, name, src, 0, 0, range.len()));
+    let clips = regions
+        .into_iter()
+        .map(|(region, name)| Clip::audio(s.new_clip_id(), name, src, region.start - range.start, region.start, region.len()))
+        .collect();
+    if editable || mix_automation == CommitAutomation::Bake {
+        carry_unrendered_routing(s, t, nt, source_kind, mix_automation == CommitAutomation::Bake);
+    }
+    if copy_sends.unwrap_or(editable || mix_automation == CommitAutomation::Bake) {
+        for slot in 0..soundcraft_model::SEND_SLOTS {
+            let inactive = s.edit.flag(&soundcraft_model::inactive_send_flag(t, slot));
+            s.edit.set_flag(&soundcraft_model::inactive_send_flag(nt, slot), inactive);
         }
     }
-    if let Some(old) = s.track_mut(t) {
-        old.inactive = true;
-        old.hidden = true;
+    if copy_groups {
+        copy_commit_group_memberships(s, t, nt);
+    }
+    if let Some(ntr) = s.track_mut(nt) {
+        ntr.ticks_timebase = ticks_timebase;
+        if editable {
+            ntr.mixer = mixer;
+        } else {
+            if mix_automation != CommitAutomation::Bake {
+                ntr.mixer.volume_db = mixer.volume_db;
+            }
+            ntr.mixer.input = mixer.input;
+            ntr.mixer.output = mixer.output;
+            ntr.mixer.solo_safe = mixer.solo_safe;
+            ntr.mixer.sends = mixer.sends;
+            if !automation.is_empty() {
+                ntr.mixer.automation_mode = mixer.automation_mode;
+            }
+        }
+        ntr.automation = automation;
+        if let Some(pl) = ntr.playlist_mut() {
+            pl.clips = clips;
+        }
+    }
+    if source_action != CommitSourceAction::Keep
+        && let Some(source) = s.track_mut(t)
+    {
+        source.inactive = true;
+        if source_action == CommitSourceAction::HideInactive {
+            source.hidden = true;
+        }
     }
     Ok(Some(nt))
+}
+
+fn validate_commit_audio(audio: &[Vec<f32>], format: ChannelFormat, range: Range) -> Result<()> {
+    if audio.len() != format.channels() || audio.iter().any(|channel| channel.len() as Samples != range.len()) {
+        return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
+    }
+    Ok(())
+}
+
+fn copy_commit_group_memberships(session: &mut Session, source: TrackId, committed: TrackId) {
+    for group in &mut session.groups {
+        if let Some(index) = group.members.iter().position(|member| *member == source) {
+            group.members.insert(index + 1, committed);
+        }
+    }
+}
+
+fn carry_unrendered_routing(s: &mut Session, source: TrackId, committed: TrackId, source_kind: TrackKind, baked: bool) {
+    use console::ConsolePlacement;
+    use soundcraft_model::{console, ignore_reported_delay_flag, inactive_output_flag, manual_delay, set_manual_delay};
+    let post = ConsolePlacement::of(&s.edit, source) == ConsolePlacement::Post && source_kind == TrackKind::Audio;
+    let bypassed = console::track_bypassed(&s.edit, source);
+    let placement = if post { ConsolePlacement::Post } else { ConsolePlacement::Pre };
+    placement.store(&mut s.edit, committed);
+    console::set_track_bypass(&mut s.edit, committed, baked || !post || bypassed);
+    let (delay, bypassed) = manual_delay(&s.edit, source);
+    set_manual_delay(&mut s.edit, committed, delay, bypassed);
+    let ignored = s.edit.flag(&ignore_reported_delay_flag(source));
+    s.edit.set_flag(&ignore_reported_delay_flag(committed), ignored);
+    let inactive = s.edit.flag(&inactive_output_flag(source));
+    s.edit.set_flag(&inactive_output_flag(committed), inactive);
+}
+
+fn is_send_automation(param: &soundcraft_model::AutoParam) -> bool {
+    use soundcraft_model::AutoParam;
+    matches!(param, AutoParam::SendLevel(_) | AutoParam::SendPan(_) | AutoParam::SendMute(_))
+}
+
+/// Retain the clip positions and examine the rendered gaps for audible effect output. All
+/// regions share the same rendered source so separate edits can still expose neighboring audio.
+fn committed_regions(mut regions: Vec<(Range, String)>, audio: &[Vec<f32>], render: Range, track_name: &str) -> Vec<(Range, String)> {
+    for index in 0..regions.len() {
+        let next = regions.get(index + 1).map_or(render.end, |(region, _)| region.start);
+        if let Some((region, _)) = regions.get_mut(index) {
+            region.end = audible_end(audio, render.start, Range::new(region.end, next)).unwrap_or(region.end);
+        }
+    }
+    let first = regions.first().map_or(render.end, |(region, _)| region.start);
+    if let Some(end) = audible_end(audio, render.start, Range::new(render.start, first)) {
+        regions.insert(0, (Range::new(render.start, end), track_name.to_owned()));
+    }
+    regions
+}
+
+/// Probe each potentially trailing region on its own so a later clip's own signal cannot be
+/// mistaken for a bridging echo. The probes only decide boundaries. The committed PCM is still
+/// rendered once through the uninterrupted track chain.
+fn merge_bridged_regions(s: &Session, track: TrackId, regions: Vec<(Range, String)>, minimum_tail: usize) -> Option<Vec<(Range, String)>> {
+    let track = s.track(track)?;
+    let inserts = track.mixer.inserts.iter().flatten().any(|insert| insert.active && !insert.bypass);
+    if regions.len() < 2 || (!inserts && track.instrument.is_none()) {
+        return Some(regions);
+    }
+    let count = regions.len();
+    let mut merged = Vec::new();
+    for (index, (mut region, name)) in regions.into_iter().enumerate() {
+        if index + 1 < count {
+            region.end = soundcraft_mix::track_insert_tail_end(s, track.id, region, minimum_tail, COMMIT_TAIL_FLOOR)?;
+        }
+        push_region(&mut merged, region, name);
+    }
+    Some(merged)
+}
+
+/// Overlapping source edits already contribute to the same rendered samples.
+fn source_regions(clips: &[Clip], selection: Option<Range>) -> Vec<(Range, String)> {
+    let floor = selection.map_or(0, |range| range.start.min(0));
+    let mut sorted: Vec<_> =
+        clips.iter().filter(|clip| clip.end() > clip.start.max(floor) && selection.is_none_or(|range| clip.range().overlaps(&range))).collect();
+    sorted.sort_by_key(|clip| clip.start);
+    let mut regions: Vec<(Range, String)> = Vec::new();
+    for clip in sorted {
+        let range = Range::new(clip.start.max(floor), clip.end());
+        push_region(&mut regions, range, format!("{}.cm", clip.name));
+    }
+    regions
+}
+
+fn push_region(regions: &mut Vec<(Range, String)>, range: Range, name: String) {
+    if let Some((last, _)) = regions.last_mut()
+        && range.start < last.end
+    {
+        last.end = last.end.max(range.end);
+    } else {
+        regions.push((range, name));
+    }
+}
+
+/// Last audible frame's exclusive end. The noise floor avoids turning numerical residue into
+/// a visible region while retaining the original PCM in the shared source.
+fn audible_end(audio: &[Vec<f32>], origin: Samples, range: Range) -> Option<Samples> {
+    let start = usize::try_from(range.start - origin).ok()?;
+    let end = usize::try_from(range.end - origin).ok()?;
+    audio
+        .iter()
+        .filter_map(|channel| channel.get(start..end)?.iter().rposition(|sample| sample.abs() > COMMIT_TAIL_FLOOR))
+        .max()
+        .map(|index| range.start + index as Samples + 1)
 }
 
 pub fn sanitize_name(n: &str) -> String {
