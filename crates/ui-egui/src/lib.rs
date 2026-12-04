@@ -65,8 +65,8 @@ pub use panels::windows;
 
 mod app;
 mod capture;
-mod midi_keyboard;
 mod catalog_audio;
+mod midi_keyboard;
 mod services;
 mod state;
 
@@ -214,6 +214,7 @@ pub struct UiState {
     pub keep_hidden_track_numbers: bool,
     /// Clip List clicks also select the matching clip in the timeline.
     pub edit_selection_follows_clip_list: bool,
+    pub convert_imported_wav_to_bwf: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
     /// Set linked panners to the adjusted value instead of moving them by the same amount.
@@ -363,6 +364,7 @@ impl Default for UiState {
             clear_range_on_musical_editor_open: false,
             keep_hidden_track_numbers: true,
             edit_selection_follows_clip_list: true,
+            convert_imported_wav_to_bwf: false,
             sends_default: preferences::SendsDefault::default(),
             absolute_group_pan: false,
             delay_time_mode: Default::default(),

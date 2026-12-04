@@ -54,6 +54,8 @@ The AAF export dialog can align edits to picture frames. It rounds each exported
 | iXML / polyphonic field-recorder metadata | read | ❌ | ❌ | G-17 |
 | Peak overviews | `.wfm` cache | ✅ (own, in memory) | — | `craft_audio::peaks`; not cached on disk |
 
+**Convert Imported WAV Files to Broadcast Wave** in Processing preferences writes managed copies of ordinary PCM WAV imports with a version 1 `bext` chunk at save. The copy uses the session's normal managed WAV precision and sample rate. For an input without a broadcast time reference, the converted file records zero.
+
 ## MIDI and notation
 
 | Format | Pro Tools | Read | Write | Tests / notes |

@@ -155,7 +155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), align_end?: bool (default follows Options)} — supports single-track PCM MXF as decoded audio",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), align_end?: bool (default follows Options), convert_to_bwf?: false (write a Broadcast Wave copy on save)} — supports single-track PCM MXF as decoded audio",
             always,
             import_audio
         ),
@@ -671,12 +671,18 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         value.as_i64().filter(|offset| *offset >= 0).ok_or_else(|| bad("file.import_audio", "`source_offset` must be nonnegative samples"))
     })?;
     let conform_loop_tempo = bool_or(p, "conform_loop_tempo", false);
-    let placement = crate::io::AudioImportPlacement { target, at, source_offset, conform_loop_tempo, align_end };
+    let convert_to_bwf = p
+        .get("convert_to_bwf")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`convert_to_bwf` must be a boolean")))?;
+    let placement = crate::io::AudioImportPlacement { target, at, source_offset, conform_loop_tempo, align_end, convert_to_bwf };
     let preserve_native = p
         .get("preserve_native")
         .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
         .transpose()?
         .unwrap_or(false);
+    if preserve_native && convert_to_bwf {
+        return Err(bad("file.import_audio", "Choose Broadcast Wave conversion or preserving the original file"));
+    }
     let quality = match p.get("resample_quality") {
         None => crate::io::ResampleQuality::default(),
         Some(value) => value

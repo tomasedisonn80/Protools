@@ -455,6 +455,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Controlled by MIDI surface" => "由 MIDI 控制台控制",
         "Convert Aux to Routing Folder" => "将辅助轨转换为路由文件夹",
         "Convert Clip Gain to Volume Automation" => "将片段增益转换为音量自动化",
+        "Convert Imported WAV Files to Broadcast Wave" => "将导入的 WAV 文件转换为广播波形",
         "Convert Volume Automation to Clip Gain" => "将音量自动化转换为片段增益",
         "Convert audio files" => "转换音频文件",
         "Convert sustain to note lengths" => "将延音转换为音符时值",

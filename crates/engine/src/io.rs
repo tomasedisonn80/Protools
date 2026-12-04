@@ -22,6 +22,7 @@ mod compact_copy;
 pub(crate) mod field_recorder;
 pub(crate) mod freeze;
 mod import;
+pub(crate) mod import_bwf;
 mod midi;
 mod midi_take;
 mod missing_plugins;
@@ -1377,6 +1378,7 @@ struct PendingAudio {
     audio: Arc<SourceAudio>,
     format: craft_audio::EncodeFormat,
     compatible_source: Option<PathBuf>,
+    bwf_time: Option<u64>,
     precision: Option<CommitPrecision>,
     folder: PathBuf,
     sources: Vec<usize>,
@@ -1592,7 +1594,9 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let encode_format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+        let bwf_time = (encode_format == EncodeFormat::Wav && import_bwf::marked(session, src.id)).then_some(src.time_reference);
         let compatible_source = if options.preserve_compatible
+            && bwf_time.is_none()
             && !convert
             && native_source::extension(src.format).is_some()
             && !options.rebuilt_audio.contains(&src.id)
@@ -1603,7 +1607,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             None
         };
         let precision = precision.get(&src.id).copied();
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), precision, folder);
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, folder);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -1642,6 +1646,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             audio: Arc::clone(audio),
             format: encode_format,
             compatible_source,
+            bwf_time,
             precision,
             folder: folder.to_owned(),
             sources: vec![i],
@@ -1738,7 +1743,10 @@ fn write_interleaved_audio(
             bytes
         } else {
             let depth = item.precision.map_or(encoding.bit_depth, CommitPrecision::bit_depth);
-            let opts = encoding.clone().with_format(item.format).with_bit_depth(depth);
+            let mut opts = encoding.clone().with_format(item.format).with_bit_depth(depth);
+            if let Some(time_reference) = item.bwf_time {
+                opts.bwf.get_or_insert_with(|| import_bwf::metadata(time_reference));
+            }
             craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
         };
         let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;

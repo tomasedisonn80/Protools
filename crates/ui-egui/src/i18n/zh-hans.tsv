@@ -1916,6 +1916,7 @@ automation	trim	微调
 	User Presets	用户预设
 	Import Timeline Markers	导入时间线标记
 	AAF timeline markers imported.	已导入 AAF 时间线标记。
+	Convert Imported WAV Files to Broadcast Wave	将导入的 WAV 文件转换为广播波形
 	Embedded audio sources: {count}	嵌入的音频源：{count}
 	Default score display grid	乐谱默认显示网格
 	Separate tags with commas	用逗号分隔标签
