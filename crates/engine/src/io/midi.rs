@@ -1,5 +1,8 @@
 use super::{ChannelFormat, Clip, ClipContent, Engine, EngineError, Result, Samples, TrackId, TrackKind};
 
+use soundcraft_midi::{Sequence, SmfTrack};
+use std::collections::BTreeMap;
+
 /// Most meter changes a MIDI file may bring into the tempo map; scores have a handful.
 pub(super) const MAX_MIDI_METERS: usize = 10_000;
 /// Most tempo changes a MIDI file may bring into the tempo map: conversions walk the tempo events.
@@ -20,7 +23,11 @@ pub(super) const MAX_MIDI_TRACKS: usize = 512;
 /// leniently it would lose the rest without saying so. Something that is not a Standard MIDI File
 /// is refused.
 pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool) -> Result<Vec<TrackId>> {
-    let smf = match soundcraft_midi::read_smf(bytes) {
+    import_midi_with_channels(e, bytes, at, tempo_map, false)
+}
+
+pub(crate) fn import_midi_with_channels(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: bool, split_channels: bool) -> Result<Vec<TrackId>> {
+    let mut smf = match soundcraft_midi::read_smf(bytes) {
         Ok(smf) => smf,
         Err(err @ (soundcraft_midi::MidiError::TooManyEvents(_) | soundcraft_midi::MidiError::TooManyTracks(_))) => {
             return Err(EngineError::Io(err.to_string()));
@@ -49,6 +56,9 @@ pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: b
         if smf.tempos.len() > MAX_MIDI_TEMPOS {
             return Err(EngineError::Io(format!("MIDI file: more than {MAX_MIDI_TEMPOS} tempo changes")));
         }
+    }
+    if split_channels && smf.format == 0 {
+        smf.tracks = smf.tracks.into_iter().flat_map(split_midi_channels).collect();
     }
     let tracks_to_import = smf.tracks.iter().filter(|tr| !tr.sequence.notes.is_empty() || !tr.sequence.ctrls.is_empty()).count();
     if tracks_to_import > MAX_MIDI_TRACKS {
@@ -103,6 +113,31 @@ pub fn import_midi_bytes(e: &mut Engine, bytes: &[u8], at: Samples, tempo_map: b
         out.push(id);
     }
     Ok(out)
+}
+
+/// Format 0 puts every channel in one track. Leave non-channel packets together on the first channel.
+fn split_midi_channels(track: SmfTrack) -> Vec<SmfTrack> {
+    let mut channels = BTreeMap::<u8, Sequence>::new();
+    for note in track.sequence.notes {
+        channels.entry(note.channel).or_default().notes.push(note);
+    }
+    for control in track.sequence.ctrls {
+        channels.entry(control.channel).or_default().ctrls.push(control);
+    }
+    if let Some(mut first) = channels.first_entry() {
+        first.get_mut().sysex = track.sequence.sysex;
+    }
+    let base = if track.name.trim().is_empty() { "MIDI" } else { track.name.trim() };
+    channels
+        .into_iter()
+        .map(|(channel, sequence)| {
+            let suffix = format!(" · Ch {}", channel + 1);
+            let mut name = base.to_owned();
+            soundcraft_model::truncate_chars(&mut name, soundcraft_model::MAX_NAME_CHARS - suffix.chars().count());
+            name.push_str(&suffix);
+            SmfTrack { name, sequence }
+        })
+        .collect()
 }
 
 /// Export MIDI clips as a format-1 SMF. `only` limits the file to those tracks.

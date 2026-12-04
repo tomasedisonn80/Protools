@@ -2225,3 +2225,4 @@ automation	trim	微调
 	{online} online · {offline} offline	{online} 在线 · {offline} 离线
 	{operator}, metadata operator {number}	{operator}，元数据运算符 {number}
 	{} · Offline	{} · 离线
+	Split format 0 by MIDI channel	按 MIDI 通道拆分格式 0

@@ -1697,6 +1697,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Speed" => "速度",
         "Spell notes with flats" => "以降号表示音名",
         "Splice" => "Splice",
+        "Split format 0 by MIDI channel" => "按 MIDI 通道拆分格式 0",
         "Split into Mono" => "拆分为单声道",
         "Split note here" => "在此处分割音符",
         "Spot" => "定位",

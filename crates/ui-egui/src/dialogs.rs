@@ -233,6 +233,10 @@ pub enum Dialog {
         path: String,
         key: String,
     },
+    ImportMidi {
+        path: String,
+        split_channels: bool,
+    },
     ImportVideo {
         path: String,
         destination: Option<TrackId>,
@@ -604,7 +608,7 @@ impl Dialogs {
             Dialog::SourceProperties(_) => "source_properties",
             Dialog::ElasticProperties(_) => "elastic_properties",
             Dialog::TrackBounce { .. } => "track_bounce",
-            Dialog::PathPrompt { .. } | Dialog::ExportAaf { .. } | Dialog::ExportMidi { .. } => "path",
+            Dialog::PathPrompt { .. } | Dialog::ImportMidi { .. } | Dialog::ExportAaf { .. } | Dialog::ExportMidi { .. } => "path",
             Dialog::ImportVideo { .. } => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
@@ -878,7 +882,7 @@ impl Dialogs {
                 template_category: None,
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
-            "file.import_midi" => Dialog::PathPrompt { cmd: id.into(), title: "Import MIDI".into(), path: home, key: "path".into() },
+            "file.import_midi" => Dialog::ImportMidi { path: home, split_channels: false },
             "file.import_video" => Dialog::ImportVideo { path: String::new(), destination: None, import_audio: true },
             "file.bounce_movie" => Dialog::BounceMovie {
                 path: bounce_dialog_path(e, "mov"),
@@ -1712,6 +1716,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::PathPrompt { title, .. } | Dialog::ExportAaf { title, .. } | Dialog::ExportMidi { title, .. } | Dialog::Number { title, .. } => {
             title.as_str()
         }
+        Dialog::ImportMidi { .. } => "Import MIDI",
         Dialog::ImportVideo { .. } => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
@@ -1883,6 +1888,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
+                }
+                Dialog::ImportMidi { path, split_channels } => {
+                    action = import_midi_form(app, ui, path, split_channels, enter);
                 }
                 Dialog::ImportVideo { path, destination, import_audio } => {
                     action = import_video_form(app, ui, path, destination, import_audio, enter);
@@ -2266,6 +2274,14 @@ fn relink_audio_form(
     let (command, field) = if substitute { ("file.substitute_missing_audio", "path") } else { ("file.relink_audio_identity", "dir") };
     path_prompt_form(app, ui, command, location, field, enter).map(|(cmd, mut params)| {
         params["source"] = json!(source);
+        (cmd, params)
+    })
+}
+
+fn import_midi_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String, split_channels: &mut bool, enter: bool) -> Option<DialogCommand> {
+    crate::widgets::checkbox(ui, split_channels, crate::localization::text("Split format 0 by MIDI channel"));
+    path_prompt_form(app, ui, "file.import_midi", path, "path", enter).map(|(cmd, mut params)| {
+        params["split_channels"] = json!(split_channels);
         (cmd, params)
     })
 }
@@ -3650,6 +3666,56 @@ mod tests {
                 assert!(frame.rgba.chunks_exact(4).any(|p| p[0] >= 192 && p[1] >= 192 && p[2] >= 192));
             } else {
                 assert!(matches!(codec, CodecConfig::Avc(_)));
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_import_dialog_splits_format_zero_notes_and_controllers_by_channel() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::ClipContent;
+
+        let file = std::env::temp_dir().join(format!("sc-midi-import-channels-{}.mid", std::process::id()));
+        // Format 0, 96 PPQ. Notes on channels 2 and 10, and a controller-only channel 5.
+        let bytes =
+            b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x18\0\x91\x3C\x64\0\x99\x26\x64\x30\xB4\x07\x50\x30\x81\x3C\x40\0\x89\x26\x40\0\xFF\x2F\0";
+        std::fs::write(&file, bytes).unwrap();
+        let picked = file.clone();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(Engine::default(), None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_midi", "File > Import > MIDI...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Split format 0 by MIDI channel").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "OK").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        std::fs::remove_file(file).unwrap();
+
+        assert!(h.state().dialogs.open_name().is_none(), "{:?}", h.state().ui.status);
+        let tracks = &h.state().engine.session().tracks;
+        assert_eq!(tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["MIDI · Ch 2", "MIDI · Ch 5", "MIDI · Ch 10"]);
+        for (track, channel) in tracks.iter().zip([1, 4, 9]) {
+            let ClipContent::Midi { sequence } = &track.clips()[0].content else { panic!("expected MIDI clip") };
+            if channel == 4 {
+                assert!(sequence.notes.is_empty());
+                assert_eq!(sequence.ctrls.iter().map(|event| (event.channel, event.tick, event.value)).collect::<Vec<_>>(), [(4, 480, 80)]);
+            } else {
+                assert!(sequence.ctrls.is_empty());
+                assert_eq!(sequence.notes.iter().map(|note| (note.channel, note.start, note.length)).collect::<Vec<_>>(), [(channel, 0, 960)]);
             }
         }
     }

@@ -2863,6 +2863,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "UNDO HISTORY" => "HISTÓRICO DE DESFAZER",
         "Import Audio" => "Importar áudio",
         "Import MIDI" => "Importar MIDI",
+        "Split format 0 by MIDI channel" => "Separar o formato 0 por canal MIDI",
         "Open Session" => "Abrir sessão",
         "Save Session As" => "Salvar sessão como",
         "Repeat" => "Repetir",
