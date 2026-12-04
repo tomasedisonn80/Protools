@@ -1996,3 +1996,5 @@ automation	trim	微调
 	Recording MIDI	正在录制 MIDI
 	No audio output is available for audition.	没有可用于试听的音频输出。
 	Preview Bypass	试听旁通
+	Resize Alternate Playlist Lane	调整备用播放列表轨道高度
+	Lane height for {}	{}的轨道高度

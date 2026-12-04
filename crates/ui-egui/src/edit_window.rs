@@ -179,7 +179,7 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
     let mut content_h = 0.0;
     let session = app.engine.session();
     for t in session.tracks.iter().filter(|track| in_edit_window(session, track)) {
-        let h = layout::displayed_track_height(t, &app.playlist_visibility, session.edit.selection);
+        let h = layout::displayed_track_height(t, &app.playlist_visibility, &session.edit);
         app.edit_layout.rows.push((t.id.0, [full.min.x, y, tl.max.x, y + h]));
         y += h + 1.0;
         content_h += h + 1.0;

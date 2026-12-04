@@ -17,7 +17,7 @@ pub(super) fn track_header(app: &mut SoundApp, ui: &mut Ui, track: &Track, head:
     }
     bg.context_menu(|ui| track_context_menu(app, ui, id));
     color_strip(app, ui, id, head);
-    resize_edge(app, ui, track, head);
+    resize_edge(app, ui, track, head.with_max_y(head.min.y + track.height.points()));
     strip_buttons(app, ui, track, head);
     name_plate(app, ui, track, head, selected);
     playlist_menu(app, ui, track, head, head_bg);

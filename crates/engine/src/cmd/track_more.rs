@@ -262,6 +262,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_tracks,
             playlist_assignment::reorder
         ),
+        cmd!(noundo "track.playlist_lane_height", "Resize Alternate Playlist Lane", [], None, "{track, index, height: points | null}", has_tracks, playlist_assignment::resize),
         cmd!(
             query "track.playlist_cycle_range",
             "Audition Alternate Audio in Selection",

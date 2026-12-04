@@ -3043,6 +3043,51 @@ fn dragging_a_clip_within_its_alternate_lane_keeps_the_comp_and_survives_reopen(
 }
 
 #[test]
+fn resizing_one_alternate_lane_preserves_main_clip_hit_targets_and_neighbor_height() {
+    use soundcraft_model::{ChannelFormat, FileFormat, Playlist, playlist_lane};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("edit.tool", &json!({"tool": "grabber"})).unwrap();
+    let s = engine.session_mut();
+    let id = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Lane fixture"));
+    s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Next track"));
+    let buffer = craft_audio::AudioBuffer { sample_rate: s.sample_rate.hz(), channels: vec![vec![0.25; 12_000]] };
+    let source = soundcraft_engine::io::add_source(s, "Generated audio", buffer, None, FileFormat::Wav);
+    let main = Clip::audio(s.new_clip_id(), "Main", source, 0, 16_000, 9_000);
+    let cid = main.id;
+    let track = s.track_mut(id).unwrap();
+    track.view = "playlists".into();
+    track.playlists[0].clips.push(main);
+    track.playlists.push(Playlist::new("First alternate"));
+    track.playlists.push(Playlist::new("Second alternate"));
+    let original = track.height;
+    let mut h = harness_with(engine);
+    let first = "Lane height for First alternate";
+    let second = "Lane height for Second alternate";
+    let from = h.get_by_role_and_label(Role::Slider, first).rect().center();
+    let old_second = h.get_by_role_and_label(Role::Slider, second).rect();
+    let next_track = row(&h, 1);
+    let main_click = pos2(x_of(h.state().engine.session(), timeline(&h), 20_000), row(&h, 0).top() + 12.0);
+    drag(&mut h, from, from + vec2(0.0, 40.0));
+    h.run_steps(3);
+
+    let s = h.state().engine.session();
+    let height = playlist_lane::height(&s.edit, id, 1);
+    assert!(height > LANE_H + 20.0);
+    assert_eq!(playlist_lane::height(&s.edit, id, 2), LANE_H);
+    assert_eq!(s.track(id).unwrap().height, original);
+    let shift = height - LANE_H;
+    assert!((h.get_by_role_and_label(Role::Slider, second).rect().top() - old_second.top() - shift).abs() < 1.0);
+    assert!((row(&h, 1).top() - next_track.top() - shift).abs() < 1.0);
+    click(&mut h, main_click);
+    assert_eq!(h.state().engine.session().edit.selected_clips, [cid]);
+    let (bytes, _) = soundcraft_engine::io::session_bundle(h.state().engine.session()).unwrap();
+    let engine = &mut h.state_mut().engine;
+    soundcraft_engine::io::open_session_bytes(engine, "Lane size.scraftz", &bytes).unwrap();
+    assert_eq!(playlist_lane::height(&engine.session().edit, id, 1), height);
+}
+
+#[test]
 fn alternate_playlist_lanes_draw_only_the_clips_on_screen() {
     let mut h = harness(1);
     let tl = timeline(&h);

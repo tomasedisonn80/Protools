@@ -32,6 +32,7 @@ pub(super) fn assign(engine: &mut Engine, params: &Value) -> Result<Value> {
         return Err(bad(CMD, "choose an inactive playlist on the source track"));
     }
 
+    let lane_height = soundcraft_model::playlist_lane::height(&s.edit, source_id, index);
     let s = engine.session_mut();
     let source = s.track_mut(source_id).ok_or_else(|| bad(CMD, "source track is unavailable"))?;
     let moved = source.playlists.remove(index);
@@ -46,6 +47,7 @@ pub(super) fn assign(engine: &mut Engine, params: &Value) -> Result<Value> {
     let destination = s.track_mut(destination_id).ok_or_else(|| bad(CMD, "receiving track is unavailable"))?;
     let new_index = destination.playlists.len();
     destination.playlists.push(moved);
+    soundcraft_model::playlist_lane::set_height(&mut s.edit, destination_id, new_index, lane_height);
     activate_playlist(s, destination_id, new_index);
     Ok(json!({"track": destination_id, "playlist": new_index}))
 }
@@ -101,6 +103,27 @@ pub(super) fn reorder(engine: &mut Engine, params: &Value) -> Result<Value> {
     Ok(json!({"track": id, "index": to, "moved": index != to}))
 }
 
+pub(super) fn resize(engine: &mut Engine, params: &Value) -> Result<Value> {
+    use soundcraft_model::playlist_lane;
+
+    const CMD: &str = "track.playlist_lane_height";
+    let (track, index) = selected(engine, params, CMD)?;
+    let id = track.id;
+    let value = match params.get("height") {
+        Some(Value::Null) => playlist_lane::DEFAULT_HEIGHT,
+        Some(height) => height
+            .as_f64()
+            .filter(|height| height.is_finite())
+            .map(|height| (height as f32).clamp(playlist_lane::MIN_HEIGHT, playlist_lane::MAX_HEIGHT))
+            .ok_or_else(|| bad(CMD, "give a finite lane height in points or null to reset"))?,
+        None => return Err(bad(CMD, "`height` required")),
+    };
+    if playlist_lane::height(&engine.session().edit, id, index) != value {
+        playlist_lane::set_height(&mut engine.session_mut().edit, id, index, value);
+    }
+    Ok(json!({"track": id, "index": index, "height": value}))
+}
+
 fn target_track<'a>(engine: &'a Engine, params: &Value, command: &str) -> Result<&'a Track> {
     let id = track_param(engine, command, params, "track")?.ok_or_else(|| bad(command, "`track` required"))?;
     engine.session().track(id).ok_or_else(|| bad(command, "track is unavailable"))
@@ -144,6 +167,7 @@ fn reindex_designations(session: &mut Session, track: TrackId, remap: impl Fn(us
             }
         }
     }
+    soundcraft_model::playlist_lane::reindex(&mut session.edit, track, remap);
 }
 
 #[cfg(test)]

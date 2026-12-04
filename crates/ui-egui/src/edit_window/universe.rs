@@ -1,4 +1,4 @@
-use super::layout::track_height;
+use super::layout::playlist_track_height;
 use super::overlay::playhead_colour;
 use super::{Color32, Rect, Samples, Sense, Session, SoundApp, Stroke, StrokeKind, Tokens, Ui, json, pos2, rgb, vec2};
 use soundcraft_model::TimelineAxis;
@@ -19,7 +19,7 @@ struct UniverseRuns {
 fn universe_runs(s: &Session, r: Rect) -> (f32, Vec<(Rect, Color32)>) {
     let axis = TimelineAxis::new(s);
     let total = axis.project((s.content_end() + s.sample_rate.samples(10.0)).max(1)) as f32;
-    let tracks: Vec<_> = s.tracks.iter().filter(|t| s.track_shown(t)).map(|t| (t, track_height(t) + 1.0)).collect();
+    let tracks: Vec<_> = s.tracks.iter().filter(|t| s.track_shown(t)).map(|t| (t, playlist_track_height(t, &s.edit, |_| true) + 1.0)).collect();
     let height = tracks.iter().map(|(_, h)| h).sum::<f32>();
     let scale = r.height() / height.max(1.0);
     let mut runs = Vec::new();

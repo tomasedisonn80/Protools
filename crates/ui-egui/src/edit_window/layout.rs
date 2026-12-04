@@ -1,5 +1,5 @@
 use super::{Rect, Samples, Session, Track, TrackId, pos2};
-use soundcraft_model::{TimelineAxis, TimelineScale};
+use soundcraft_model::{EditState, TimelineAxis, TimelineScale, playlist_lane};
 
 pub const HEADER_W: f32 = 136.0;
 
@@ -111,7 +111,7 @@ pub(super) fn pixel_span(s: &Session, start: Samples, end: Samples) -> f64 {
     (axis.project(end) - axis.project(start)) / s.edit.zoom.samples_per_px.max(0.01)
 }
 
-pub const LANE_H: f32 = 46.0;
+pub const LANE_H: f32 = playlist_lane::DEFAULT_HEIGHT;
 
 /// Full unfiltered height of a track and its alternate lanes.
 pub fn track_height(t: &Track) -> f32 {
@@ -119,11 +119,18 @@ pub fn track_height(t: &Track) -> f32 {
     t.height.points() + alt
 }
 
-pub(super) fn displayed_track_height(track: &Track, visibility: &super::PlaylistVisibility, selection: super::Range) -> f32 {
-    let alternates = if track.view == "playlists" {
-        (0..track.playlists.len()).filter(|&index| visibility.lane_is_shown(track, index, selection)).count()
+pub(super) fn playlist_track_height(track: &Track, edit: &EditState, shown: impl Fn(usize) -> bool) -> f32 {
+    let alt: f32 = if track.view == "playlists" {
+        (0..track.playlists.len())
+            .filter(|&index| index != track.active_playlist && shown(index))
+            .map(|index| playlist_lane::height(edit, track.id, index))
+            .sum()
     } else {
-        0
+        0.0
     };
-    track.height.points() + alternates as f32 * LANE_H
+    track.height.points() + alt
+}
+
+pub(super) fn displayed_track_height(track: &Track, visibility: &super::PlaylistVisibility, edit: &EditState) -> f32 {
+    playlist_track_height(track, edit, |index| visibility.lane_is_shown(track, index, edit.selection))
 }

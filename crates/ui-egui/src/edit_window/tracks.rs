@@ -3,13 +3,13 @@ use super::clips::{ClipLane, GridLines, clip_cuts, draw_clip, draw_live_take, dr
 use super::drag::drag_snap_excluding;
 use super::header::{header_column, track_header};
 use super::input::{composite_interaction, lane_interaction};
-use super::layout::{Column, HEADER_W, LANE_H, STRIP_W, lane_rect, sample_at, x_of};
+use super::layout::{Column, HEADER_W, STRIP_W, lane_rect, sample_at, x_of};
 use super::{
     Align2, AutoParam, ClipId, Range, Rect, Samples, Sense, Session, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind,
     Ui, json, ops, pos2, regular, rgb, vec2,
 };
 
-use soundcraft_model::{TrackPitch, VOLUME_COMPOSITE_VIEW, track_has_volume_trim};
+use soundcraft_model::{TrackPitch, VOLUME_COMPOSITE_VIEW, playlist_lane, track_has_volume_trim};
 
 pub(super) fn in_edit_window(s: &Session, t: &Track) -> bool {
     ops::shown(s, t)
@@ -210,8 +210,9 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
         if !app.playlist_visibility.lane_is_shown(track, i, s.edit.selection) {
             continue;
         }
-        let lane = Rect::from_min_max(pos2(tl.min.x, y), pos2(tl.max.x, y + LANE_H));
-        let head = Rect::from_min_max(pos2(row.min.x + 12.0, y), pos2(tl.min.x, y + LANE_H));
+        let height = playlist_lane::height(&s.edit, track.id, i);
+        let lane = Rect::from_min_max(pos2(tl.min.x, y), pos2(tl.max.x, y + height));
+        let head = Rect::from_min_max(pos2(row.min.x + 12.0, y), pos2(tl.min.x, y + height));
         ui.painter().rect_filled(lane, 0.0, t.playlist_lane);
         let header = ui.interact(head, ui.scope_id().with(("pl_lane_header", track.id, i)), Sense::hover());
         header.widget_info(|| {
@@ -271,7 +272,32 @@ fn playlist_lanes(app: &mut SoundApp, ui: &mut Ui, track: &Track, row: Rect, mai
             }
         }
         resp.on_hover_text(crate::localization::text("Click a take to promote it. Drag a clip within or between alternate lanes to move it."));
-        y += LANE_H;
+        resize_alternate_lane(app, ui, track, i, head, height);
+        y += height;
+    }
+}
+
+fn resize_alternate_lane(app: &mut SoundApp, ui: &mut Ui, track: &Track, index: usize, header: Rect, height: f32) {
+    let x = header.center().x;
+    let handle = Rect::from_min_max(pos2(x - 18.0, header.max.y - 7.0), pos2(x + 18.0, header.max.y));
+    let response = ui
+        .interact(handle, ui.scope_id().with(("alternate_height", track.id, index)), Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeVertical);
+    let label = crate::localized_format!("Lane height for {}", track.playlists[index].name);
+    response.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), f64::from(height), &label));
+    let color = if response.hovered() || response.dragged() || response.has_focus() { Tokens::current().accent } else { Tokens::current().text_dim };
+    ui.painter().hline(handle.center().x - 9.0..=handle.center().x + 9.0, handle.center().y, Stroke::new(1.0, color));
+    let delta = if response.has_focus() {
+        ui.input_mut(|input| {
+            let down = input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+            let up = input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+            4.0 * f32::from(i8::from(down) - i8::from(up))
+        })
+    } else {
+        0.0
+    } + response.drag_delta().y;
+    if delta != 0.0 {
+        let _ = app.run("track.playlist_lane_height", json!({"track": track.id, "index": index, "height": height + delta}));
     }
 }
 

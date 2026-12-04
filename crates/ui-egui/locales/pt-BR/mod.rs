@@ -1,6 +1,8 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Resize Alternate Playlist Lane" => "Redimensionar faixa da playlist alternativa",
+        "Lane height for {}" => "Altura da faixa para {}",
         "Activate Input Assignment" => "Ativar atribuição de entrada",
         "Deactivate Input Assignment" => "Desativar atribuição de entrada",
         "Clear History" => "Limpar histórico",

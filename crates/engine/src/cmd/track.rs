@@ -231,8 +231,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     && let Some(active) = tr.playlists.get(tr.active_playlist).cloned()
                 {
                     n += tr.playlists.len() - 1;
+                    let previous = tr.active_playlist;
                     tr.playlists = vec![active];
                     tr.active_playlist = 0;
+                    soundcraft_model::playlist_lane::reindex(&mut s.edit, t, |index| (index == previous).then_some(0));
                 }
             }
             Ok(json!({"deleted": n}))
@@ -1474,6 +1476,7 @@ fn shift_playlist_designations(s: &mut Session, track: TrackId) {
             *index += 1.0;
         }
     }
+    soundcraft_model::playlist_lane::reindex(&mut s.edit, track, |index| index.checked_add(1));
 }
 
 fn select_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
