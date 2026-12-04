@@ -128,6 +128,8 @@ Enable **Use source picture packets** (`source_picture:true`) to keep eligible c
 
 Enable **Burn timecode into picture** (`burn_timecode:true`) to draw the session timecode on each rendered video frame. **Include timecode track** independently adds the separate movie track. Clear **Use source picture packets** to enable burn-in.
 
+For rendered picture, **Picture codec** selects Motion JPEG or H.264 (`picture_codec:"mjpeg"` or `"h264"`). H.264 supports **Constant quality** and **Target bitrate**. Omit `picture_bitrate` for constant quality or pass a target from 64 to 100,000 kbit/s, for example `picture_bitrate:8000`.
+
 Offscreen (no window): `cargo run -p soundcraft-ui-egui --example ui_shot -- out.png script.jsonl`,
 where each script line is a request (`{"method": …, "params": …}`), `{"shot": "path.png"}` or
 `{"steps": n}`. Use `--system-theme light|dark|none` to supply the initial OS appearance, and

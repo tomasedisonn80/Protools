@@ -192,6 +192,8 @@ pub enum Dialog {
         picture: bool,
         source_picture: bool,
         burn_timecode: bool,
+        picture_codec: soundcraft_engine::io::MoviePictureCodec,
+        picture_bitrate: Option<u32>,
         timecode: bool,
         audio: soundcraft_engine::io::MovieAudioCodec,
         sources: Vec<Option<BusId>>,
@@ -903,6 +905,8 @@ impl Dialogs {
                 picture: true,
                 source_picture: false,
                 burn_timecode: false,
+                picture_codec: Default::default(),
+                picture_bitrate: None,
                 timecode: true,
                 audio: Default::default(),
                 sources: vec![None],
@@ -2988,7 +2992,10 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
 }
 
 fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
-    let Dialog::BounceMovie { path, picture, source_picture, burn_timecode, timecode, audio, sources } = dialog else { return None };
+    let Dialog::BounceMovie { path, picture, source_picture, burn_timecode, picture_codec, picture_bitrate, timecode, audio, sources } = dialog
+    else {
+        return None;
+    };
     use soundcraft_engine::io::MovieAudioCodec;
     let name = |codec| {
         crate::localization::text(match codec {
@@ -3004,16 +3011,57 @@ fn movie_bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog,
     ui.add_enabled(*picture && !*burn_timecode, egui::Checkbox::new(source_picture, crate::localization::text("Use source picture packets")));
     ui.add_enabled(*picture && !*source_picture, egui::Checkbox::new(burn_timecode, crate::localization::text("Burn timecode into picture")));
     ui.add_enabled(*picture, egui::Checkbox::new(timecode, crate::localization::text("Include timecode track")));
+    let render_picture = *picture && !*source_picture;
+    if render_picture {
+        movie_picture_codec_form(ui, picture_codec, picture_bitrate);
+    }
     movie_audio_sources(ui, app.engine.session(), sources);
     path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
         params["picture"] = json!(picture);
         params["source_picture"] = json!(*picture && *source_picture);
         params["burn_timecode"] = json!(*picture && *burn_timecode);
         params["sources"] = json!(sources);
+        if render_picture {
+            params["picture_codec"] = json!(picture_codec.id());
+            if *picture_codec == soundcraft_engine::io::MoviePictureCodec::H264 {
+                params["picture_bitrate"] = json!(picture_bitrate);
+            }
+        }
         params["timecode"] = json!(timecode);
         params["audio"] = json!(audio.id());
         (cmd, params)
     })
+}
+
+fn movie_picture_codec_form(ui: &mut egui::Ui, codec: &mut soundcraft_engine::io::MoviePictureCodec, bitrate: &mut Option<u32>) {
+    use soundcraft_engine::io::{MOVIE_BITRATE_RANGE, MoviePictureCodec};
+    let text = crate::localization::text;
+    let name = |codec| {
+        text(match codec {
+            MoviePictureCodec::Mjpeg => "Motion JPEG",
+            MoviePictureCodec::H264 => "H.264",
+        })
+    };
+    egui::ComboBox::from_label(text("Picture codec")).selected_text(name(*codec)).show_ui(ui, |ui| {
+        ui.selectable_value(codec, MoviePictureCodec::Mjpeg, name(MoviePictureCodec::Mjpeg));
+        ui.selectable_value(codec, MoviePictureCodec::H264, name(MoviePictureCodec::H264));
+    });
+    if *codec == MoviePictureCodec::H264 {
+        let mut target = bitrate.is_some();
+        egui::ComboBox::from_label(text("Picture bitrate mode"))
+            .selected_text(text(if target { "Target bitrate" } else { "Constant quality" }))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut target, false, text("Constant quality"));
+                ui.selectable_value(&mut target, true, text("Target bitrate"));
+            });
+        if target {
+            let rate = bitrate.get_or_insert(8_000);
+            let label = ui.label(text("Target (kbit/s)"));
+            ui.add(egui::DragValue::new(rate).range(MOVIE_BITRATE_RANGE)).labelled_by(label.id);
+        } else {
+            *bitrate = None;
+        }
+    }
 }
 
 fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<Value> {
@@ -4059,6 +4107,62 @@ mod tests {
         assert_eq!(session.tempo.tempos(), original_tempo.tempos());
         assert_eq!(session.tempo.meters(), original_tempo.meters());
         assert_eq!(session.key_signatures, [(0, "Cb major".into()), (15_000, "E major".into()), (30_000, "F# minor".into())]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bounce_movie_dialog_selects_h264_and_a_target_picture_bitrate() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_video::isobmff::CodecConfig;
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-codec-dialog").unwrap());
+        let input = dir.0.join("Source.mp4");
+        let output = dir.0.join("H264.mov");
+        std::fs::write(&input, soundcraft_video::synth::h264_mp4(8, 2).unwrap()).unwrap();
+        let picked = output.clone();
+        let mut engine = Engine::default();
+        engine.session_mut().frame_rate = soundcraft_time::FrameRate::Fps24;
+        engine.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+        let services = crate::Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.bounce_movie", "File > Bounce Movie...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(
+                |ui, app| {
+                    crate::bounce::step(app, ui.ctx());
+                    show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        for (label, choice) in [("Picture codec", "H.264"), ("Picture bitrate mode", "Target bitrate")] {
+            h.get_by_role_and_label(egui::Role::ComboBox, label).focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            h.get_by_label(choice).click();
+            h.run_steps(2);
+        }
+        h.get_by_role_and_label(egui::Role::SpinButton, "Target (kbit/s)").set_value_accesskit(96.0);
+        h.run_steps(2);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Bounce").click();
+        h.run_steps(60);
+        assert!(output.is_file(), "{}", h.state().ui.status);
+        let bytes = std::fs::read(output).unwrap();
+        let movie = soundcraft_video::isobmff::open(&bytes).unwrap();
+        assert!(movie.tracks.iter().any(|track| matches!(track.codec(), Some(CodecConfig::Avc(_))) && track.samples.len() == 8));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
