@@ -7,15 +7,22 @@ const COMMAND: &str = "mix.drum_pattern";
 
 pub(super) fn draw(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert) {
     egui::CollapsingHeader::new(text("Step Sequencer")).show(ui, |ui| {
-        let mut enabled = drum_pattern::enabled(insert);
-        if ui.checkbox(&mut enabled, text("Play Step Pattern")).changed() {
-            let _ = app.run(COMMAND, json!({"track": track, "action": "enable", "enabled": enabled}));
-        }
+        ui.horizontal(|ui| {
+            let mut enabled = drum_pattern::enabled(insert);
+            if ui.checkbox(&mut enabled, text("Play Step Pattern")).changed() {
+                let _ = app.run(COMMAND, json!({"track": track, "action": "enable", "enabled": enabled}));
+            }
+            let mut seed = drum_pattern::seed(insert);
+            let label = ui.label(text("Pattern Seed"));
+            if ui.add(egui::DragValue::new(&mut seed).range(0..=drum_pattern::MAX_SEED)).labelled_by(label.id).changed() {
+                let _ = app.run(COMMAND, json!({"track": track, "action": "set_seed", "seed": seed}));
+            }
+        });
         add_lane(app, ui, track, insert);
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
             for lane in drum_pattern::lanes(insert) {
                 ui.push_id(lane.note, |ui| {
-                    ui.group(|ui| draw_lane(app, ui, track, lane));
+                    ui.group(|ui| draw_lane(app, ui, track, insert, lane));
                 });
             }
         });
@@ -36,7 +43,7 @@ fn add_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Inse
     ui.data_mut(|data| data.insert_temp(state, note));
 }
 
-fn draw_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
+fn draw_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert, lane: drum_pattern::DrumPatternLane) {
     let drum_pattern::DrumPatternLane { note, steps, mut length, .. } = lane;
     ui.horizontal(|ui| {
         ui.label(format!("{} ({note})", soundcraft_midi::note_name(note)));
@@ -70,6 +77,7 @@ fn draw_lane(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_p
             }
         }
     });
+    draw_step_settings(app, ui, track, insert, note);
 }
 
 fn draw_timing(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane: drum_pattern::DrumPatternLane) {
@@ -138,4 +146,27 @@ fn direction_picker(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, lane:
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, true, crate::localized_format!("Direction for Pad {note} · {value}", note = note, value = current))
     });
+}
+
+fn draw_step_settings(app: &mut SoundApp, ui: &mut egui::Ui, track: TrackId, insert: &Insert, note: u8) {
+    let header = egui::CollapsingHeader::new(text("Step Settings")).show(ui, |ui| {
+        let state = ui.scope_id().with(("drum_setting_step", note));
+        let mut step = ui.data(|data| data.get_temp::<u8>(state)).unwrap_or(1);
+        ui.horizontal(|ui| {
+            let label = ui.label(text("Step Number"));
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, crate::localized_format!("Step Number for Pad {note}", note = note)));
+            ui.add(egui::DragValue::new(&mut step).range(1..=drum_pattern::STEPS)).labelled_by(label.id);
+            let label = ui.label(text("Probability (%)"));
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, crate::localized_format!("Probability (%) for Pad {note}", note = note)));
+            let mut probability = drum_pattern::step_probability(insert, note, step);
+            if ui.add(egui::DragValue::new(&mut probability).range(0..=100)).labelled_by(label.id).changed() {
+                let _ = app.run("mix.drum_pattern_step", json!({"track":track,"note":note,"step":step,"probability":probability}));
+            }
+        });
+        ui.data_mut(|data| data.insert_temp(state, step));
+    });
+    let open = header.body_returned.is_some();
+    header
+        .header_response
+        .widget_info(|| WidgetInfo::selected(Role::Button, true, open, crate::localized_format!("Step Settings for Pad {note}", note = note)));
 }

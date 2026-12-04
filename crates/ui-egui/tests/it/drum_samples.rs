@@ -556,3 +556,47 @@ fn drum_lane_direction_changes_sparse_step_order_without_repeating_endpoints() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn drum_step_probability_respects_zero_certainty_and_a_repeatable_pattern_seed() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-step-probability").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    harness.get_by_role_and_label(Role::SpinButton, "Cycle Length for Pad 36").set_value_accesskit(3.0);
+    harness.run_steps(2);
+    for step in 1..=3 {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad 36")).click();
+        harness.run_steps(2);
+    }
+    let cells = pattern_cells(harness.state().engine.session(), track);
+    harness.get_by_role_and_label(Role::SpinButton, "Pattern Seed").set_value_accesskit(71.0);
+    harness.run_steps(2);
+    harness.get_by_role_and_label(Role::Button, "Step Settings for Pad 36").click();
+    harness.run_steps(2);
+    for (step, probability) in [(1, 0), (3, 50)] {
+        harness.get_by_role_and_label(Role::SpinButton, "Step Number for Pad 36").set_value_accesskit(f64::from(step));
+        harness.run_steps(2);
+        harness.get_by_role_and_label(Role::SpinButton, "Probability (%) for Pad 36").set_value_accesskit(f64::from(probability));
+        harness.run_steps(2);
+    }
+    assert_eq!(pattern_cells(harness.state().engine.session(), track), cells);
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    let path = root.join("Seeded kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path": path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path": path})).unwrap();
+    let session = reopened.session();
+    assert_eq!(pattern_cells(session, track), cells);
+
+    // Seed 71 plays the 50% cell at absolute steps 2, 8, 20 and 23 in this span.
+    let expected = [1, 2, 4, 7, 8, 10, 13, 16, 19, 20, 22, 23].map(|step| step * 6_000).to_vec();
+    for block in [127, 1_021] {
+        let mut mix = MixEngine::new(48_000.0, block);
+        assert_eq!(pattern_onsets(&mut mix, session, 0, 144_000, block), [expected.clone(), Vec::<i64>::new()]);
+        mix.reset();
+        let begin = 46_700;
+        let located = expected.iter().copied().filter(|&sample| sample >= begin).collect::<Vec<_>>();
+        assert_eq!(pattern_onsets(&mut mix, session, begin, 144_000, block), [located, Vec::<i64>::new()]);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

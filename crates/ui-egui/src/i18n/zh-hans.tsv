@@ -2611,3 +2611,11 @@ automation	trim	微调
 	Renderer does not support the session sample rate of {rate} Hz	渲染器不支持此会话的 {rate} Hz 采样率
 	Renderer does not support the session timecode rate of {rate} fps	渲染器不支持此会话的 {rate} fps 时间码速率
 	Renderer accepts the session rates	渲染器支持会话速率
+	Pattern Seed	节奏随机种子
+	Step Settings	步进设置
+	Step Settings for Pad {note}	鼓垫 {note} 的步进设置
+	Step Number	步序号
+	Step Number for Pad {note}	鼓垫 {note} 的步序号
+	Probability (%)	概率 (%)
+	Probability (%) for Pad {note}	鼓垫 {note} 的概率 (%)
+	Edit Drum Step Settings	编辑鼓组步进设置
