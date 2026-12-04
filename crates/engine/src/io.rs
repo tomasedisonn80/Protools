@@ -840,6 +840,20 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
         },
         Err(verr) => return Err(EngineError::Io(format!("{path}: {verr}"))),
     };
+    if crate::cmd::matches_picture_import_rate(e.session()) {
+        let fps = info.frame_rate;
+        if !fps.is_finite() || fps <= 0.0 {
+            return Err(crate::cmd::bad("file.import_video", format!("{stem}: the movie does not report a usable picture rate")));
+        }
+        if let Some(expected) = crate::cmd::picture_import_rate(e.session())
+            && (expected - fps).abs() > expected.max(fps) * 1e-9
+        {
+            return Err(crate::cmd::bad(
+                "file.import_video",
+                format!("{stem}: the picture rate is {fps:.6} fps, but this project expects {expected:.6} fps"),
+            ));
+        }
+    }
     let len = movie_clip_length(info.duration, e.session().sample_rate);
     let range = Range::new(at, at.saturating_add(len));
     if (require_picture || movie_timecode) && range.end > crate::cmd::MAX_POSITION {
@@ -857,6 +871,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
     let audio = import_audio.then(|| import_movie_audio(e, at));
     let abs = std::fs::canonicalize(path).map_or_else(|_| path.to_string(), |p| p.to_string_lossy().into_owned());
     let s = e.session_mut();
+    crate::cmd::establish_picture_import_rate(s, info.frame_rate);
     let vid = SourceId(s.alloc());
     s.videos.push(soundcraft_model::VideoSource {
         id: vid,

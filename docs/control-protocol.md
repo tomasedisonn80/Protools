@@ -136,6 +136,12 @@ Choose a specific **Destination video track** and turn on **Replace active pictu
 soundcraft-cli app --port $P file.import_video '{"path":"/media/new-cut.mov","track":"Picture Alternate","replace_playlist":true}'
 ```
 
+Turn on **Match imported picture rate** in the Video window to use the first registered movie's nominal rate for later picture imports. If the project has no movies yet, the first successful picture import sets the rate. Timecode numbering stays independent.
+
+```sh
+soundcraft-cli app --port $P video.import_rate '{"match":true}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh

@@ -14,6 +14,39 @@ pub const OFFLINE_FLAG: &str = "video.offline";
 const MAIN_TRACK_PREFIX: &str = "video.main_track.";
 const EDIT_LOCK_PREFIX: &str = "video.track_edit_lock.";
 
+const MATCH_IMPORT_RATE: &str = "video.match_import_rate";
+const IMPORT_RATE: &str = "video.import_rate.fps";
+
+pub fn matches_picture_import_rate(session: &Session) -> bool {
+    session.edit.flag(MATCH_IMPORT_RATE)
+}
+
+pub fn picture_import_rate(session: &Session) -> Option<f64> {
+    session.edit.values.get(IMPORT_RATE).copied().filter(|&rate| rate.is_finite() && rate > 0.0)
+}
+
+pub(crate) fn establish_picture_import_rate(session: &mut Session, rate: f64) {
+    if matches_picture_import_rate(session) && picture_import_rate(session).is_none() && rate.is_finite() && rate > 0.0 {
+        session.edit.values.insert(IMPORT_RATE.to_owned(), rate);
+    }
+}
+
+fn configure_import_rate(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "video.import_rate";
+    if let Some(value) = p.get("match") {
+        let enabled = value.as_bool().ok_or_else(|| bad(ID, "`match` must be a boolean"))?;
+        if matches_picture_import_rate(e.session()) != enabled {
+            let s = e.session_mut();
+            s.edit.set_flag(MATCH_IMPORT_RATE, enabled);
+            s.edit.values.remove(IMPORT_RATE);
+            if enabled && let Some(rate) = s.videos.iter().map(|video| video.frame_rate).find(|&rate| rate.is_finite() && rate > 0.0) {
+                establish_picture_import_rate(s, rate);
+            }
+        }
+    }
+    Ok(json!({"match":matches_picture_import_rate(e.session()), "rate":picture_import_rate(e.session())}))
+}
+
 /// The explicitly selected picture track, if it still exists in this session.
 pub fn main_video_track(s: &Session) -> Option<TrackId> {
     s.edit
@@ -103,6 +136,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{source: registered movie ID, track?: Video track ID or name (defaults to a selected Video track), at?: timeline position (defaults to the Edit selection)}",
             always,
             place_picture_source
+        ),
+        cmd!(
+            "video.import_rate",
+            "Match Imported Picture Rate",
+            [],
+            None,
+            "{match?: bool} — match the first registered movie's nominal frame rate, or establish it on the next picture import",
+            always,
+            configure_import_rate
         ),
         cmd!(query "video.list", "Movies", [], None, "{} — lists session movies with media details, clip counts, `file_found`, and any recorded `offline` reason. \
              The top-level `online` flag reports the Video Track Online setting.", always, |e, _| {
@@ -271,6 +313,43 @@ mod tests {
         let c = s.new_clip_id();
         crate::edit::place_clip(s, t, Clip::video(c, "m", vid, 0, 1000, 96_000));
         (e, t)
+    }
+
+    #[test]
+    fn importing_with_a_picture_rate_match_rejects_mismatches_before_editing() {
+        struct Files(std::path::PathBuf);
+        impl Drop for Files {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        // Original generated films with independent 24 and 25 fps clocks.
+        let folder = Files(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-picture-rate-match").unwrap());
+        let reference = folder.0.join("24.mp4");
+        let other = folder.0.join("25.mov");
+        std::fs::write(&reference, soundcraft_video::synth::h264_mp4(10, 1).unwrap()).unwrap();
+        std::fs::write(&other, soundcraft_video::synth::prores_mov(8).unwrap()).unwrap();
+        let mut engine = Engine::default();
+        engine.session_mut().frame_rate = soundcraft_time::FrameRate::Fps29_97Drop;
+        assert!(engine.execute("video.import_rate", &json!({"match":true})).unwrap()["rate"].is_null());
+        engine.execute("file.import_video", &json!({"path":reference,"at":800,"import_audio":false})).unwrap();
+        assert_eq!(engine.execute("video.import_rate", &json!({})).unwrap()["rate"], 24.0);
+        let before = engine.session_arc();
+        let message = engine.execute("file.import_video", &json!({"path":other,"at":24000})).unwrap_err().to_string();
+        assert!(message.contains("25.000000 fps") && message.contains("24.000000 fps"), "{message}");
+        assert_eq!(engine.session().tracks, before.tracks);
+        assert_eq!(engine.session().videos, before.videos);
+        assert_eq!(engine.session().sources, before.sources);
+
+        let session = folder.0.join("matched.scraft");
+        engine.execute("session.save_as", &json!({"path":session})).unwrap();
+        let mut reopened = Engine::default();
+        crate::io::open_session(&mut reopened, &session).unwrap();
+        assert_eq!(reopened.execute("video.import_rate", &json!({})).unwrap(), json!({"match":true,"rate":24.0}));
+        reopened.execute("file.import_video", &json!({"path":reference,"at":48_000,"import_audio":false})).unwrap();
+        assert_eq!(reopened.session().frame_rate, soundcraft_time::FrameRate::Fps29_97Drop);
+        reopened.execute("video.import_rate", &json!({"match":false})).unwrap();
+        reopened.execute("file.import_video", &json!({"path":other,"at":96_000,"import_audio":false})).unwrap();
     }
 
     #[test]

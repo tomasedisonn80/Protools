@@ -85,6 +85,25 @@ fn draw_video_surface(app: &SoundApp, painter: &egui::Painter, img: Rect, pic: O
     }
 }
 
+fn picture_import_rate_control(app: &mut SoundApp, ui: &mut egui::Ui, s: &Session) {
+    let text = crate::localization::text;
+    let mut matches = soundcraft_engine::cmd::matches_picture_import_rate(s);
+    ui.horizontal_wrapped(|ui| {
+        if crate::widgets::checkbox(ui, &mut matches, text("Match imported picture rate")).changed() {
+            let _ = app.run("video.import_rate", serde_json::json!({"match": matches}));
+        }
+        if matches {
+            let status = soundcraft_engine::cmd::picture_import_rate(s).map_or_else(
+                || text("The first movie sets the picture rate.").to_owned(),
+                |rate| crate::localized_format!("Import rate: {rate} fps", rate = format!("{rate:.3}")),
+            );
+            let response = ui.label(&status);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &status));
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
+    });
+}
+
 fn video(app: &mut SoundApp, ctx: &egui::Context) {
     app.video.poll(ctx);
     let pos = app.position();
@@ -131,6 +150,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 app.video.break_presentation_span();
             }
             main_picture_selector(app, ui, &s);
+            picture_import_rate_control(app, ui, &s);
             ui.horizontal_wrapped(|ui| {
                 crate::widgets::checkbox(ui, &mut burn, crate::localization::text("Timecode burn-in"));
                 ui.checkbox(&mut always_on_top, crate::localization::text("Keep Video on top"));
@@ -587,6 +607,41 @@ mod tests {
         assert_eq!(visible(&h), Range::new(start, start + 3 * length));
         assert_eq!(h.state().engine.session().track(track).unwrap().clips(), clips);
         assert_eq!(h.state().ui.status, "Picture fitted to the Edit timeline");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_window_enables_picture_rate_matching_and_reports_the_reference() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = Fixture(std::env::temp_dir().join(format!("sc-video-import-fps-window-{}.mp4", std::process::id())));
+        // Original numbered-luma source at an exact 24 frames per second.
+        std::fs::write(&file.0, soundcraft_video::synth::h264_mp4(4, 1).unwrap()).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.session_mut().frame_rate = FrameRate::Fps25;
+        engine.execute("file.import_video", &json!({"path":file.0, "import_audio":false})).unwrap();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Match imported picture rate").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Status, "Import rate: 24.000 fps");
+        let s = h.state().engine.session();
+        assert!(soundcraft_engine::cmd::matches_picture_import_rate(s));
+        assert_eq!(s.frame_rate, FrameRate::Fps25);
     }
 
     #[test]
