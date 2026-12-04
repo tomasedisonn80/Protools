@@ -726,6 +726,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Chase Held MIDI Notes" => "Reproduzir notas MIDI já em curso",
         "Clip overview for {}" => "Visão geral dos clipes de {}",
         "Collapse members of {}" => "Recolher pistas de {}",
+        "Compact audio in the copy" => "Compactar o áudio na cópia",
         "Copy only active playlists" => "Copiar apenas as playlists ativas",
         "Copy only the selected timeline range" => "Copiar apenas o intervalo selecionado na linha do tempo",
         "Create Aux from Preset…" => "Criar auxiliar a partir de preset…",
@@ -738,6 +739,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pencil pattern" => "Padrão do lápis",
         "Preserve audio source folders" => "Preservar pastas das fontes de áudio",
         "Preserve original WAV or AIFF" => "Preservar WAV ou AIFF original",
+        "Saved a copy with {frames} audio frames removed" => "Cópia salva com {frames} quadros de áudio removidos",
+        "Trim handles (ms)" => "Margens para ajuste de clipes (ms)",
         "Select a timeline range to enable this option." => "Selecione um intervalo na linha do tempo para ativar esta opção.",
         "Session checkpoint failed: {error}" => "Falha no ponto de restauração da sessão: {error}",
         "Shift-drag to extend the edit selection from the insertion point" => {

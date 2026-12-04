@@ -35,9 +35,13 @@ fn prefix(source: SourceId) -> String {
 /// Metadata captured during import, independent of the source's current path or file name.
 pub fn field_recorder_metadata(session: &Session, source: SourceId) -> Option<FieldRecorderMetadata> {
     session.source(source)?;
-    let prefix = prefix(source);
-    let record = session.edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix)?;
+    let record = metadata_record(session, source)?;
     (record.len() <= MAX_SAVED_BYTES).then_some(record).and_then(|record| serde_json::from_str(record).ok())
+}
+
+pub(super) fn metadata_record(session: &Session, source: SourceId) -> Option<&str> {
+    let prefix = prefix(source);
+    session.edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix)
 }
 
 pub(crate) fn remove(session: &mut Session, source: SourceId) {

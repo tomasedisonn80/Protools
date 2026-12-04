@@ -1551,6 +1551,7 @@ automation	trim	微调
 	Chase Held MIDI Notes	追踪已按住的 MIDI 音符
 	Clip overview for {}	{} 的片段总览
 	Collapse members of {}	折叠 {} 的成员
+	Compact audio in the copy	精简副本中的音频
 	Copy only active playlists	仅复制当前播放列表
 	Copy only the selected timeline range	只复制时间线选区
 	Create Aux from Preset…	从预设创建辅助轨道…
@@ -1562,6 +1563,8 @@ automation	trim	微调
 	Pencil pattern	铅笔图案
 	Preserve audio source folders	保留音频源文件夹
 	Preserve original WAV or AIFF	保留原始 WAV 或 AIFF
+	Saved a copy with {frames} audio frames removed	已保存副本，移除了 {frames} 帧音频
+	Trim handles (ms)	裁剪预留（毫秒）
 	Select a timeline range to enable this option.	选择一个时间线范围可启用此选项。
 	Session checkpoint failed: {error}	会话检查点创建失败：{error}
 	Shift-drag to extend the edit selection from the insertion point	按住 Shift 拖动可从插入点扩展编辑选区

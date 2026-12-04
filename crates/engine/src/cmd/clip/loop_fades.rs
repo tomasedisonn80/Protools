@@ -94,9 +94,12 @@ fn key(source: SourceId) -> String {
     format!("clip.loop_crossfade.{}", source.0)
 }
 
+pub(crate) fn loop_fade_original(s: &Session, faded: SourceId) -> Option<SourceId> {
+    super::super::more_util::text(&s.edit, &key(faded)).and_then(|source| source.parse::<u64>().ok()).map(SourceId)
+}
+
 /// Needed for a truncated first repetition, where it no longer has the same source ID.
 pub(in crate::cmd) fn is_faded_copy(s: &Session, full: &Clip, short: &Clip) -> bool {
     let (Some(original), Some(faded)) = (full.source(), short.source()) else { return false };
-    full.source_offset() == short.source_offset()
-        && super::super::more_util::text(&s.edit, &key(faded)).and_then(|source| source.parse::<u64>().ok()) == Some(original.0)
+    full.source_offset() == short.source_offset() && loop_fade_original(s, faded) == Some(original)
 }

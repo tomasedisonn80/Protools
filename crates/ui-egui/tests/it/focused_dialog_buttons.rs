@@ -149,6 +149,47 @@ fn a_keyboard_selected_copy_option_saves_the_active_playlist() {
 }
 
 #[test]
+fn a_keyboard_selected_compact_copy_uses_the_entered_trim_handles() {
+    use egui::accesskit::Toggled;
+    use soundcraft_engine::io::{add_source, open_session};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+    let dir = std::env::temp_dir().join(format!("soundcraft-ui-copy-compact-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let path = dir.join("Compact.scraft");
+    let picked = path.clone();
+    let services = Services { pick_save: Some(Box::new(move |_, _| Some(picked.clone()))), ..Services::default() };
+    let mut engine = soundcraft_engine::Engine::default();
+    let session = engine.session_mut();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 16_000]] };
+    let source = add_source(session, "Dialogue", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Excerpt", source, 4_000, 0, 960);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let mut app = SoundApp::new(engine, None, services);
+    menus::invoke_menu(&mut app, "session.save_copy", "File > Save Session Copy In...");
+    let mut h = harness(app);
+    let checkbox = "Compact audio in the copy";
+    let handles = "Trim handles (ms)";
+    assert!(h.get_by_role_and_label(Role::SpinButton, handles).accesskit_node().is_disabled());
+    enter_on_widget(&mut h, Role::CheckBox, checkbox);
+    let option = h.get_by_role_and_label(Role::CheckBox, checkbox);
+    assert!(option.is_focused());
+    assert_eq!(option.accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_role_and_label(Role::SpinButton, handles).set_value_accesskit(3.0);
+    h.run_steps(2);
+    enter_on(&mut h, "Browse…");
+    enter_on(&mut h, "OK");
+    assert_eq!(h.state().dialogs.open_name(), None, "{}", h.state().ui.status);
+    let mut copy = soundcraft_engine::Engine::default();
+    assert!(open_session(&mut copy, &path).unwrap().is_empty());
+    let clip = &copy.session().track(track).unwrap().clips()[0];
+    assert_eq!((clip.source_offset(), copy.session().source(clip.source().unwrap()).unwrap().frames), (144, 1_248));
+    assert_eq!(h.state().engine.session().source(source).unwrap().frames, 16_000);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn enter_on_a_focused_radio_button_picks_it_and_keeps_the_dialog_open() {
     let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, Services::default());
     menus::invoke_menu(&mut app, "edit.fades_create", "Edit > Fades > Create...");

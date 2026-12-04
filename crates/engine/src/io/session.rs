@@ -60,11 +60,18 @@ pub(crate) struct PortableSessionOptions {
     pub preserve_folders: bool,
     pub range: Option<soundcraft_time::Range>,
     pub active_playlists_only: bool,
+    pub compact_handles: Option<soundcraft_time::Samples>,
+}
+
+pub(crate) struct PortableSessionSave {
+    pub audio_files_written: usize,
+    pub path: PathBuf,
+    pub compaction: Option<(usize, u64)>,
 }
 
 /// Write a template or session copy with self-contained audio and optional picture, without
 /// retargeting the open project. Media does not replace existing files under the destination.
-pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSessionOptions) -> Result<(usize, PathBuf)> {
+pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSessionOptions) -> Result<PortableSessionSave> {
     if cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Saving a portable copy requires the desktop filesystem".into()));
     }
@@ -74,17 +81,28 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSes
         return Err(EngineError::Io("Choose a different file for the portable copy".into()));
     }
     let source = e.session();
-    let filtered = super::range_copy::copy_filtered(source, options.range, options.active_playlists_only);
+    let mut filtered = super::range_copy::copy_filtered(source, options.range, options.active_playlists_only);
+    let (compaction, rebuilt_audio) = match options.compact_handles {
+        Some(handles) => {
+            let report = super::compact_copy::compact(filtered.get_or_insert_with(|| source.clone()), handles)?;
+            (Some((report.sources_compacted, report.source_frames_removed)), report.rebuilt_audio)
+        }
+        None => (None, Default::default()),
+    };
     let settings = SaveOptions {
-        pictures: options.pictures || options.range.is_some() || (options.active_playlists_only && source.edit.flag(picture_copy::PORTABLE_PICTURE)),
+        pictures: options.pictures
+            || options.range.is_some()
+            || ((options.active_playlists_only || options.compact_handles.is_some()) && source.edit.flag(picture_copy::PORTABLE_PICTURE)),
         preserve_compatible: options.audio.is_none(),
         audio: options.audio,
         complete_audio: true,
         exclusive_file: !options.replace,
         preserve_folders: options.preserve_folders,
+        rebuilt_audio,
         ..Default::default()
     };
-    write_session_files(filtered.as_ref().unwrap_or(source), path, settings).map(|(_, audio_count, path)| (audio_count, path))
+    let (_, audio_files_written, path) = write_session_files(filtered.as_ref().unwrap_or(source), path, settings)?;
+    Ok(PortableSessionSave { audio_files_written, path, compaction })
 }
 
 /// Read a reusable document without binding the new session to the template's file.
@@ -758,7 +776,6 @@ mod save_tests {
     #[test]
     fn an_active_playlists_copy_can_restore_a_pitch_corrected_take() {
         let scratch = Scratch::new("copy-active-pitch-original");
-        let path = scratch.0.join("Copy.scraft");
         let mut source = with_take(0.5);
         let track = &source.session().tracks[0];
         let track_id = track.id;
@@ -766,14 +783,91 @@ mod save_tests {
         source.execute("track.playlist_duplicate", &json!({"track": track_id})).unwrap();
         let active_clip = source.session().track(track_id).unwrap().clips()[0].id;
         source.execute("clip.pitch_shift", &json!({"clips": [active_clip], "semitones": 3})).unwrap();
-        source.execute("session.save_copy", &json!({"path": path, "active_playlists_only": true})).unwrap();
+        for (name, settings) in [("Copy", json!({})), ("Compact", json!({"compact_handles_ms": 4.0}))] {
+            let path = scratch.0.join(format!("{name}/{name}.scraft"));
+            let mut params = settings;
+            params["path"] = json!(path);
+            params["active_playlists_only"] = json!(true);
+            source.execute("session.save_copy", &params).unwrap();
 
-        let mut copy = reopen(path.to_str().unwrap());
-        let (_, clip) = copy.session().find_clip(active_clip).unwrap();
-        assert_ne!(clip.source(), Some(original_source));
-        copy.execute("clip.pitch_shift", &json!({"clips": [active_clip], "semitones": 0})).unwrap();
-        assert_eq!(copy.session().find_clip(active_clip).unwrap().1.source(), Some(original_source));
-        assert_eq!(copy.session().pool.get(original_source).unwrap().buffer.channels[0][0], 0.5);
+            let mut copy = reopen(path.to_str().unwrap());
+            let (_, clip) = copy.session().find_clip(active_clip).unwrap();
+            assert_ne!(clip.source(), Some(original_source));
+            copy.execute("clip.pitch_shift", &json!({"clips": [active_clip], "semitones": 0})).unwrap();
+            assert_eq!(copy.session().find_clip(active_clip).unwrap().1.source(), Some(original_source));
+            assert_eq!(copy.session().pool.get(original_source).unwrap().buffer.channels[0][0], 0.5);
+        }
+    }
+
+    #[test]
+    fn compact_session_copy_reopens_disjoint_audio_with_handles_and_the_same_mix() {
+        use soundcraft_model::source_timestamp::{clip_user_timestamp, set_source_user_timestamp};
+
+        let scratch = Scratch::new("compact-session-copy");
+        let original_dir = scratch.0.join("original");
+        let original = original_dir.join("Original.scraft");
+        let destination = scratch.0.join("compact/Compact.scraft");
+        let mut engine = Engine::default();
+        let session = engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Dialogue"));
+        let signal = |period| (0..48_000).map(|frame| ((frame % period) - period / 2) as f32 / 512.0).collect::<Vec<_>>();
+        let channels = vec![signal(215), signal(307)];
+        let buffer = AudioBuffer { sample_rate: 48_000, channels: channels.clone() };
+        let source = add_source(session, "Interview", buffer.clone(), None, FileFormat::Wav);
+        let unused = add_source(session, "Unused", buffer, None, FileFormat::Wav);
+        session.sources.iter_mut().find(|entry| entry.id == source).unwrap().time_reference = 2_000_000;
+        set_source_user_timestamp(session, source, Some(-5_000));
+        let mut first = Clip::audio(session.new_clip_id(), "First answer", source, 4_800, 2_000, 2_400);
+        first.fade_in.len = 100;
+        let second = Clip::audio(session.new_clip_id(), "Second answer", source, 24_000, 7_000, 1_200);
+        let alternate = Clip::audio(session.new_clip_id(), "Other cut", source, 6_000, 2_100, 1_800);
+        let dialogue = session.track_mut(track).unwrap();
+        dialogue.playlists[0].clips.extend([first.clone(), second.clone()]);
+        let mut alternate_playlist = soundcraft_model::Playlist::new("Alternate");
+        alternate_playlist.clips.push(alternate.clone());
+        dialogue.playlists.push(alternate_playlist);
+        session.edit.selected_sources = vec![source, unused];
+        engine.execute("session.save_as", &json!({"path": original})).unwrap();
+        let prior = engine.session_arc();
+        let render = |s: &Session| soundcraft_mix::render_clips(s, track, Range::new(0, 10_000));
+        let expected = render(&prior);
+        let full_media_bytes = std::fs::metadata(original_dir.join(&prior.source(source).unwrap().path)).unwrap().len();
+
+        let report = engine.execute("session.save_copy", &json!({"path": destination, "compact_handles_ms": 10.0})).unwrap();
+        assert_eq!(report["sources_compacted"], 1);
+        assert!(report["source_frames_removed"].as_u64().unwrap() > 48_000);
+        assert!(Arc::ptr_eq(&prior, &engine.session_arc()));
+        let original = reopen(original.to_str().unwrap());
+        assert_eq!(original.session().source(source).unwrap().frames, 48_000);
+        assert!(original.session().pool.contains(unused));
+        std::fs::rename(original_dir, scratch.0.join("offline-original")).unwrap();
+
+        let copy = reopen(destination.to_str().unwrap());
+        let session = copy.session();
+        let dialogue = session.track(track).unwrap();
+        let a = &dialogue.clips()[0];
+        let b = &dialogue.clips()[1];
+        let alt = &dialogue.playlists[1].clips[0];
+        assert_eq!((a.id, a.start, a.fade_in, b.id, b.start, alt.id), (first.id, first.start, first.fade_in, second.id, second.start, alternate.id));
+        assert_eq!(a.source(), alt.source());
+        assert_ne!(a.source(), b.source());
+        assert_eq!((a.source_offset(), b.source_offset(), alt.source_offset()), (480, 480, 1_680));
+        assert_eq!(clip_user_timestamp(session, a), clip_user_timestamp(&prior, &first));
+        assert_eq!(clip_user_timestamp(session, b), clip_user_timestamp(&prior, &second));
+        assert!(!session.pool.contains(unused));
+        assert_eq!(session.edit.selected_sources.len(), 2);
+        assert_eq!(render(session), expected);
+
+        let mut compacted_bytes = 0;
+        for (clip, kept) in [(a, 4_320..8_280), (b, 23_520..25_680)] {
+            let id = clip.source().unwrap();
+            let source = session.source(id).unwrap();
+            let audio = session.pool.get(id).unwrap();
+            assert_eq!(source.time_reference, 2_000_000 + kept.start as u64);
+            assert_eq!(audio.buffer.channels, channels.iter().map(|channel| channel[kept.clone()].to_vec()).collect::<Vec<_>>());
+            compacted_bytes += std::fs::metadata(destination.parent().unwrap().join(&source.path)).unwrap().len();
+        }
+        assert!(compacted_bytes < full_media_bytes);
     }
 
     #[test]

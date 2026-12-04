@@ -1,5 +1,5 @@
 use crate::edit::{TimeCtx, clip_intersection, rebase_midi_sequence};
-use soundcraft_model::{AutomationLane, AutomationPoint, ClipId, Session};
+use soundcraft_model::{AutomationLane, AutomationPoint, ClipId, Session, SourceId};
 use soundcraft_time::{MAX_POSITION, Range};
 use std::collections::HashSet;
 
@@ -107,7 +107,8 @@ fn keep_media(copy: &mut Session) {
         .all_clips()
         .flat_map(|clip| {
             let unwarped = crate::cmd::warp_original(copy, clip.id).map(|(source, _, _)| source);
-            [clip.source(), unwarped, crate::cmd::pitch_correction_original(copy, clip)].into_iter().flatten()
+            let loop_original = clip.source().and_then(|source| crate::cmd::loop_fade_original(copy, source));
+            [clip.source(), unwarped, crate::cmd::pitch_correction_original(copy, clip), loop_original].into_iter().flatten()
         })
         .chain(copy.tracks.iter().filter_map(|track| track.instrument.as_ref()?.sample))
         .chain(copy.tracks.iter().flat_map(|track| track.mixer.inserts.iter().flatten().filter_map(|insert| insert.sample)))
@@ -116,13 +117,17 @@ fn keep_media(copy: &mut Session) {
     let pictures: HashSet<_> = copy.all_clips().filter_map(|clip| clip.video_source()).collect();
     let removed: Vec<_> = copy.sources.iter().filter(|source| !audio.contains(&source.id)).map(|source| source.id).collect();
     for id in removed {
-        copy.pool.remove(id);
-        split_source::remove(copy, id);
-        native_source::remove(copy, id);
-        field_recorder::remove(copy, id);
-        soundcraft_model::source_timestamp::set_source_user_timestamp(copy, id, None);
+        forget_audio_source(copy, id);
     }
     copy.sources.retain(|source| audio.contains(&source.id));
     copy.videos.retain(|source| pictures.contains(&source.id));
     copy.edit.selected_sources.retain(|id| audio.contains(id));
+}
+
+pub(super) fn forget_audio_source(copy: &mut Session, id: SourceId) {
+    copy.pool.remove(id);
+    split_source::remove(copy, id);
+    native_source::remove(copy, id);
+    field_recorder::remove(copy, id);
+    soundcraft_model::source_timestamp::set_source_user_timestamp(copy, id, None);
 }

@@ -80,15 +80,15 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session(e, &path)?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), active_playlists_only?: false (omit inactive playlists and unused media), include_picture?: false, preserve_folders?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
+        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), active_playlists_only?: false (omit inactive playlists and unused media), compact_handles_ms?: number (copy used audio with this much trim padding on each side), include_picture?: false, preserve_folders?: false, format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
         cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_template", "`path` required"))?.to_string();
             let file = crate::io::session_file(&path);
             refuse_replacing(e, "session.save_template", &file, p)?;
             if bool_or(p, "include_media", false) {
                 let options = crate::io::PortableSessionOptions { replace: bool_or(p, "replace", false), pictures: true, ..Default::default() };
-                let (_, path) = crate::io::save_portable_session(e, &path, options)?;
-                return Ok(json!({"path": path}));
+                let saved = crate::io::save_portable_session(e, &path, options)?;
+                return Ok(json!({"path": saved.path}));
             }
             let mut s = e.session().clone();
             for t in &mut s.tracks { for pl in &mut t.playlists { pl.clips.clear() } }
@@ -422,7 +422,18 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
         .map(|value| value.as_bool().ok_or_else(|| bad(id, "`active_playlists_only` must be a boolean")))
         .transpose()?
         .unwrap_or(false);
-    let written = if pictures || audio.is_some() || folders || range.is_some() || active_playlists_only {
+    let compact_handles = p
+        .get("compact_handles_ms")
+        .map(|value| -> Result<_> {
+            let ms = value
+                .as_f64()
+                .filter(|ms| ms.is_finite() && *ms >= 0.0)
+                .ok_or_else(|| bad(id, "`compact_handles_ms` must be a nonnegative number"))?;
+            Ok(e.session().sample_rate.samples(ms / 1000.0))
+        })
+        .transpose()?;
+    let mut response = json!({"path": path});
+    let written = if pictures || audio.is_some() || folders || range.is_some() || active_playlists_only || compact_handles.is_some() {
         let options = crate::io::PortableSessionOptions {
             replace: bool_or(p, "replace", false),
             pictures,
@@ -430,12 +441,19 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
             preserve_folders: folders,
             range,
             active_playlists_only,
+            compact_handles,
         };
-        crate::io::save_portable_session(e, path, options)?.0
+        let saved = crate::io::save_portable_session(e, path, options)?;
+        if let Some((sources, frames)) = saved.compaction {
+            response["sources_compacted"] = json!(sources);
+            response["source_frames_removed"] = json!(frames);
+        }
+        saved.audio_files_written
     } else {
         crate::io::save_session_copy(e, path)?
     };
-    Ok(json!({"path": path, "audio_files_written": written}))
+    response["audio_files_written"] = json!(written);
+    Ok(response)
 }
 
 fn new_session(e: &mut Engine, p: &Value) -> Result<Value> {

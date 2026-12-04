@@ -124,6 +124,8 @@ pub enum Dialog {
         path: String,
         selected_range: bool,
         active_playlists_only: bool,
+        compact_audio: bool,
+        compact_handles_ms: f64,
         include_picture: bool,
         preserve_folders: bool,
         convert_audio: bool,
@@ -865,6 +867,8 @@ impl Dialogs {
                 include_picture: false,
                 selected_range: false,
                 active_playlists_only: false,
+                compact_audio: false,
+                compact_handles_ms: 100.0,
                 preserve_folders: false,
                 convert_audio: false,
                 audio_format: EncodeFormat::Wav,
@@ -2327,6 +2331,10 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
             Ok(v) if cmd == "file.substitute_missing_audio" => {
                 app.ui.status = crate::localized_format!("Substituted audio with {}", v["path"].as_str().unwrap_or_default());
             }
+            Ok(v) if cmd == "session.save_copy" && v["source_frames_removed"].is_u64() => {
+                let frames = v["source_frames_removed"].as_u64().unwrap_or_default();
+                app.ui.status = crate::localized_format!("Saved a copy with {frames} audio frames removed", frames = frames);
+            }
             Ok(v) if cmd == "event.tempo_stretch" => app.edit_layout.tempo_editor.follow_moved_events(&v),
             Ok(_) => {}
             Err(e) => {
@@ -2631,6 +2639,8 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         path,
         selected_range,
         active_playlists_only,
+        compact_audio,
+        compact_handles_ms,
         include_picture,
         preserve_folders,
         convert_audio,
@@ -2652,6 +2662,13 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
         .response
         .on_disabled_hover_text(crate::localization::text("Select a timeline range to enable this option."));
         crate::widgets::checkbox(ui, active_playlists_only, crate::localization::text("Copy only active playlists"));
+        crate::widgets::checkbox(ui, compact_audio, crate::localization::text("Compact audio in the copy"));
+        ui.add_enabled_ui(*compact_audio, |ui| {
+            ui.horizontal(|ui| {
+                let label = ui.label(crate::localization::text("Trim handles (ms)"));
+                ui.add(egui::DragValue::new(compact_handles_ms).range(0.0..=f64::MAX)).labelled_by(label.id);
+            });
+        });
         let mut pictures = *selected_range || *include_picture;
         ui.add_enabled_ui(!*selected_range, |ui| {
             if crate::widgets::checkbox(ui, &mut pictures, crate::localization::text("Include linked picture files")).changed() {
@@ -2684,6 +2701,9 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
     }
     path_prompt_form(app, ui, "session.save_copy", path, "path", enter).map(|(cmd, mut params)| {
         params["active_playlists_only"] = json!(active_playlists_only);
+        if *compact_audio {
+            params["compact_handles_ms"] = json!(compact_handles_ms);
+        }
         params["include_picture"] = json!(include_picture);
         params["preserve_folders"] = json!(preserve_folders);
         if *selected_range {

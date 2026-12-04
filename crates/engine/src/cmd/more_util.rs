@@ -48,7 +48,7 @@ pub fn set_text(edit: &mut EditState, key: &str, value: Option<&str>) {
 
 pub fn text(edit: &EditState, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
-    edit.flags.iter().find_map(|f| f.strip_prefix(&prefix).map(str::to_string))
+    edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix).map(str::to_owned)
 }
 
 /// All `values` whose key starts with `prefix`, as a JSON object (prefix stripped).
