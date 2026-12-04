@@ -18,7 +18,7 @@ mod transcript;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
 pub(crate) use transcript::TranscriptWindow;
-pub(crate) use workspace::{WorkspacePreview, WorkspaceSearch, reveal_source_folder};
+pub(crate) use workspace::{WorkspaceWindows, reveal_source_folder};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     audio_health(app, ctx);

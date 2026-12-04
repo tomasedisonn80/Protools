@@ -287,6 +287,77 @@ fn workspace_creates_and_opens_a_named_folder_and_preserves_a_conflicting_folder
     std::fs::remove_dir_all(disposable).unwrap();
 }
 
+#[test]
+fn two_workspace_windows_navigate_independently_and_preserve_the_first_selection() {
+    use egui::accesskit::Toggled;
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let disposable = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Windows").unwrap();
+    let left = disposable.join("Edit Library");
+    let right = disposable.join("Location Library");
+    let nested = right.join("Room Tone");
+    std::fs::create_dir(&left).unwrap();
+    std::fs::create_dir_all(&nested).unwrap();
+    write_workspace_audio(&left.join("Edit.wav"), vec![0.125; 96]);
+    write_workspace_audio(&right.join("Location.wav"), vec![0.25; 96]);
+    write_workspace_audio(&nested.join("Tone.wav"), vec![0.5; 96]);
+
+    let selected_folder = nested.clone();
+    let services = Services { pick_folder: Some(Box::new(move |_| Some(selected_folder.clone()))), ..Services::default() };
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+    app.ui.workspace_dir = left.to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+    let roots = AutomationRoots::new(&[&left, &right], &[]).unwrap().unwrap();
+    confine(Some(&roots), || {
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        let project = h.state().engine.session_arc();
+        h.get_by_label("🔊 Edit.wav").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "New Workspace Window").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+
+        let first = h.get_by_role_and_label(Role::Window, "Workspace");
+        let extra = h.get_by_role_and_label(Role::Window, "Workspace 2");
+        assert_eq!(first.get_by_label("🔊 Edit.wav").accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(extra.get_by_label("🔊 Edit.wav").accesskit_node().toggled(), Some(Toggled::False));
+        assert_eq!(h.query_all_by_label("🔊 Edit.wav").count(), 2);
+        assert_eq!(h.query_all_by_label("🔊 Edit.wav").filter(|row| row.accesskit_node().toggled() == Some(Toggled::True)).count(), 1);
+
+        let focused_picker = extra.get_by_role_and_label(Role::Button, "Choose Folder…");
+        assert!(focused_picker.accesskit_node().is_focused());
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().ui.workspace_dir, left.to_str().unwrap());
+        h.get_by_label(nested.to_str().unwrap());
+        assert_eq!(h.get_by_label("🔊 Edit.wav").accesskit_node().toggled(), Some(Toggled::True));
+        h.get_by_label("🔊 Tone.wav");
+
+        h.get_by_role_and_label(Role::Window, "Workspace 2").get_by_role_and_label(Role::Button, "Parent folder").click();
+        h.run_steps(4);
+        h.get_by_label(right.to_str().unwrap());
+        h.get_by_label("🔊 Location.wav");
+        assert!(h.query_by_label("🔊 Tone.wav").is_none());
+        h.get_by_label("📁 Room Tone").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        h.get_by_label(nested.to_str().unwrap());
+        h.get_by_label("🔊 Tone.wav");
+        assert_eq!(h.get_by_label("🔊 Edit.wav").accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(h.state().ui.workspace_dir, left.to_str().unwrap());
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+
+        h.state_mut().run("window.workspace_close", json!({})).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_role_and_label(Role::Window, "Workspace 2").is_none());
+        assert!(h.query_by_label("🔊 Edit.wav").is_none());
+    });
+    std::fs::remove_dir_all(disposable).unwrap();
+}
+
 fn drag_workspace_file(h: &mut Harness<'_, SoundApp>, source: &str, target: &str, mods: egui::Modifiers) {
     let start = h.get_by_label(source).rect().center();
     let button = egui::PointerButton::Primary;
@@ -1024,8 +1095,10 @@ fn the_workspace_plays_switches_and_stops_file_audio_without_editing_the_project
     let transport_position = h.state().engine.transport.position;
 
     for (name, expected) in [("First.wav", [0.5, 0.0]), ("Second.wav", [0.0, -0.375])] {
-        h.get_by_label(&format!("🔊 {name}")).click();
+        let row = format!("🔊 {name}");
+        h.get_by_label(&row).click();
         h.run_steps(2);
+        assert_eq!(h.get_by_label(&row).accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
         h.get_by_label("Play Preview").click();
         h.run_steps(2);
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);

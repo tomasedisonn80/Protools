@@ -3,25 +3,11 @@
 use crate::localization::text;
 use std::path::Path;
 
-fn notice_id() -> egui::Id {
-    egui::Id::unique("workspace_favorite_folder_notice")
-}
-
-pub(super) fn clear_notice(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.remove::<String>(notice_id()));
-}
-
-pub(super) fn show_notice(ui: &mut egui::Ui) {
-    if let Some(notice) = ui.ctx().data(|data| data.get_temp::<String>(notice_id())) {
-        ui.label(notice);
-    }
-}
-
 fn folder_is_available(path: &str) -> bool {
     soundcraft_engine::file_access::check_read(path).is_ok() && std::fs::metadata(path).is_ok_and(|folder| folder.is_dir())
 }
 
-pub(super) fn menu(ui: &mut egui::Ui, folders: &mut Vec<String>, dir: &str) -> Option<String> {
+pub(super) fn menu(ui: &mut egui::Ui, folders: &mut Vec<String>, dir: &str, notice: &mut Option<String>) -> Option<String> {
     let mut chosen = None;
     ui.menu_button(text("Favorite Folders"), |ui| {
         let current = std::path::absolute(Path::new(dir)).ok().and_then(|path| path.into_os_string().into_string().ok());
@@ -31,10 +17,10 @@ pub(super) fn menu(ui: &mut egui::Ui, folders: &mut Vec<String>, dir: &str) -> O
         {
             if folder_is_available(&path) {
                 folders.push(path);
-                clear_notice(ui.ctx());
+                *notice = None;
                 ui.close();
             } else {
-                unavailable(ui.ctx(), &path);
+                *notice = Some(unavailable(&path));
             }
         }
         if folders.is_empty() {
@@ -49,11 +35,11 @@ pub(super) fn menu(ui: &mut egui::Ui, folders: &mut Vec<String>, dir: &str) -> O
                     ui.horizontal(|ui| {
                         if ui.button(path).clicked() {
                             if folder_is_available(path) {
-                                clear_notice(ui.ctx());
+                                *notice = None;
                                 chosen = Some(path.clone());
                                 ui.close();
                             } else {
-                                unavailable(ui.ctx(), path);
+                                *notice = Some(unavailable(path));
                             }
                         }
                         let label = crate::localized_format!("Remove favorite {}", path);
@@ -66,13 +52,12 @@ pub(super) fn menu(ui: &mut egui::Ui, folders: &mut Vec<String>, dir: &str) -> O
         });
         if let Some(index) = remove {
             folders.remove(index);
-            clear_notice(ui.ctx());
+            *notice = None;
         }
     });
     chosen
 }
 
-fn unavailable(ctx: &egui::Context, path: &str) {
-    let notice = crate::localized_format!("Could not open favorite folder {}", path);
-    ctx.data_mut(|data| data.insert_temp(notice_id(), notice));
+fn unavailable(path: &str) -> String {
+    crate::localized_format!("Could not open favorite folder {}", path)
 }

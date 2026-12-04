@@ -51,6 +51,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.transcript", "Transcript", "Window > Transcript", None),
     ("window.midi_keyboard", "MIDI Keyboard", "Window > MIDI Keyboard", Some("Shift+K")),
     ("window.workspace", "Workspace", "Window > New Workspace > Default", Some("Alt+I")),
+    ("window.workspace_new", "New Workspace Window", "Window > New Workspace > Media Browser", None),
     ("window.workspace_presets", "Workspace", "Window > New Workspace > Track Presets", None),
     ("window.workspace_sounds", "Workspace", "Window > New Workspace > Soundbase", None),
     ("window.workspace_front", "Workspaces to Front", "Window > Workspaces > Bring to Front", Some("Alt+J")),
@@ -982,13 +983,26 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.midi_keyboard" => toggle(&mut app.ui.show_midi_keyboard),
         "window.workspace" | "window.workspace_presets" | "window.workspace_sounds" | "window.workspace_front" => {
             if id != "window.workspace_front" {
-                app.workspace_search.set_preset_mode(id == "window.workspace_presets");
+                app.workspace_windows.set_preset_mode(id == "window.workspace_presets");
+            } else {
+                app.workspace_windows.raise();
             }
             app.ui.show_workspace = true;
             json!({"value": true})
         }
+        "window.workspace_new" => {
+            if app.ui.show_workspace {
+                let id = app.workspace_windows.open_extra(app.ui.workspace_dir.clone());
+                json!({"window": id})
+            } else {
+                app.workspace_windows.set_preset_mode(false);
+                app.ui.show_workspace = true;
+                json!({"window": 1})
+            }
+        }
         "window.workspace_close" => {
             app.ui.show_workspace = false;
+            app.workspace_windows.close_all(app.player.as_ref());
             json!({"value": false})
         }
         "window.configurations" => toggle(&mut app.ui.show_configurations),

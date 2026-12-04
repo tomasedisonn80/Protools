@@ -1,5 +1,10 @@
-use crate::{SoundApp, localization::text};
+use crate::{
+    Services, SoundApp,
+    localization::{error_text, text},
+};
 use egui::vec2;
+use soundcraft_playback::Player;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 mod directory;
@@ -10,176 +15,323 @@ mod indexing;
 mod inspection;
 mod preview;
 mod search;
-pub(crate) use preview::WorkspacePreview;
-pub(crate) use search::WorkspaceSearch;
+use preview::WorkspacePreview;
+use search::WorkspaceSearch;
 
-#[derive(Clone)]
+const MAIN: u64 = 1;
+
 struct WorkspaceReveal {
     path: PathBuf,
     scroll: bool,
 }
 
+#[derive(Default)]
+struct Browser {
+    location: String,
+    search: WorkspaceSearch,
+    preview: WorkspacePreview,
+    reveal: Option<WorkspaceReveal>,
+    favorite_notice: Option<String>,
+    focus_location: bool,
+}
+
+impl Browser {
+    fn close(&mut self, player: Option<&Player>) {
+        self.search.clear();
+        self.preview.close(player);
+    }
+
+    fn navigate(&mut self, path: &Path) -> Result<(), String> {
+        soundcraft_engine::file_access::check_read(path)?;
+        let path = crate::dialogs::unicode(path).map_err(|error| error.to_string())?;
+        path.clone_into(&mut self.location);
+        self.favorite_notice = None;
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WorkspaceWindows {
+    main: Browser,
+    extra: BTreeMap<u64, Browser>,
+    next: u64,
+    bring_to_front: bool,
+}
+
+impl WorkspaceWindows {
+    pub(crate) fn set_preset_mode(&mut self, presets: bool) {
+        self.main.search.set_preset_mode(presets);
+    }
+
+    pub(crate) fn open_extra(&mut self, location: String) -> u64 {
+        let id = self.next.max(MAIN + 1);
+        self.next = id + 1;
+        self.extra.insert(id, Browser { location, focus_location: true, ..Browser::default() });
+        id
+    }
+
+    pub(crate) fn raise(&mut self) {
+        self.bring_to_front = true;
+    }
+
+    pub(crate) fn stop_previews(&mut self, player: Option<&Player>) {
+        self.main.preview.stop(player);
+        for browser in self.extra.values_mut() {
+            browser.preview.stop(player);
+        }
+    }
+
+    pub(crate) fn close_all(&mut self, player: Option<&Player>) {
+        self.main.close(player);
+        for browser in self.extra.values_mut() {
+            browser.close(player);
+        }
+        self.extra.clear();
+    }
+
+    fn start_preview(&mut self, id: u64, player: Option<&Player>) {
+        self.stop_previews(player);
+        if let Some(player) = player.filter(|player| !player.silent) {
+            let browser = if id == MAIN { Some(&mut self.main) } else { self.extra.get_mut(&id) };
+            if let Some(browser) = browser {
+                browser.preview.play(player);
+            }
+        }
+    }
+}
+
+struct Host<'a> {
+    services: &'a Services,
+    player: Option<&'a Player>,
+    favorites: &'a mut Vec<String>,
+    status: &'a mut String,
+}
+
+enum Open {
+    Media(PathBuf),
+    Preset(PathBuf),
+}
+
+#[derive(Default)]
+struct FrameAction {
+    create: bool,
+    preview: bool,
+    open: Option<Open>,
+}
+
 pub(crate) fn reveal_source_folder(app: &mut SoundApp, ctx: &egui::Context, source: soundcraft_model::SourceId) -> Result<(), String> {
     let path = soundcraft_engine::io::audio_source_file(&app.engine, source)?;
     let folder = path.parent().ok_or_else(|| "Audio source has no parent folder".to_string())?;
-    soundcraft_engine::file_access::check_read(folder)?;
-    app.ui.workspace_dir = crate::dialogs::unicode(folder).map_err(|error| error.to_string())?.to_owned();
-    app.workspace_search.set_preset_mode(false);
-    app.workspace_search.clear();
-    app.workspace_preview.folder_changed(&app.ui.workspace_dir, app.player.as_ref());
-    app.workspace_preview.select(&path);
+    let browser = &mut app.workspace_windows.main;
+    browser.navigate(folder)?;
+    app.ui.workspace_dir.clone_from(&browser.location);
+    browser.search.set_preset_mode(false);
+    browser.search.clear();
+    browser.preview.folder_changed(&browser.location, app.player.as_ref());
+    browser.preview.select(&path);
+    browser.reveal = Some(WorkspaceReveal { path, scroll: true });
     app.ui.show_workspace = true;
-    favorites::clear_notice(ctx);
-    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("workspace_reveal"), WorkspaceReveal { path, scroll: true }));
+    ctx.request_repaint();
     Ok(())
 }
 
+fn window_id(id: u64) -> egui::Id {
+    if id == MAIN { egui::Id::unique("Workspace") } else { egui::Id::unique(("Workspace", id)) }
+}
+
 pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
-    let mut open = app.ui.show_workspace;
-    if !open {
-        app.workspace_search.clear();
-        app.workspace_preview.close(app.player.as_ref());
-        return;
+    let mut host =
+        Host { services: &app.services, player: app.player.as_ref(), favorites: &mut app.ui.workspace_favorite_folders, status: &mut app.ui.status };
+    let windows = &mut app.workspace_windows;
+    let mut actions = Vec::new();
+    windows.main.location.clone_from(&app.ui.workspace_dir);
+    if app.ui.show_workspace
+        && let Some(action) = show_window(ctx, MAIN, &mut app.ui.show_workspace, &mut windows.main, &mut host)
+    {
+        actions.push((MAIN, action));
     }
-    let reveal_key = egui::Id::unique("workspace_reveal");
-    let reveal = ctx.data(|data| data.get_temp::<WorkspaceReveal>(reveal_key));
-    egui::Window::new(crate::localization::text("Workspace"))
-        .id(egui::Id::unique("Workspace"))
-        .open(&mut open)
-        .default_size(vec2(460.0, 460.0))
-        .show(ctx, |ui| {
-            let mut dir = choose_folder(app, ui);
-            if !cfg!(target_arch = "wasm32")
-                && !app.workspace_search.presets
-                && let Some(folder) = app.workspace_preview.files.folder_creation.show(ui, &dir)
-            {
-                app.ui.workspace_dir.clone_from(&folder);
-                dir = folder;
-                favorites::clear_notice(ui.ctx());
-                ui.ctx().request_repaint();
-            }
-            ui.separator();
-            let mut files_changed = false;
-            if !cfg!(target_arch = "wasm32") {
-                if app.workspace_search.presets {
-                    app.workspace_preview.close(app.player.as_ref());
-                    show_preset_search(app, ui, &dir);
-                    return;
-                }
-                app.workspace_preview.folder_changed(&dir, app.player.as_ref());
-                app.workspace_preview.inspection_panel(ui, app.services.workspace_waveform_cache.as_deref(), app.player.as_ref());
-                app.workspace_preview.controls(ui, app.player.as_ref());
-                files_changed = app.workspace_preview.files.controls(ui, Path::new(&dir), &app.services);
-                search_field(app, ui, &dir, files_changed);
-                if app.workspace_search.requested() {
-                    let preview = &app.workspace_preview;
-                    if let Some((path, open)) =
-                        search_results(ui, &app.workspace_search, |path| preview.files.selected(path, preview.selected.as_deref()))
-                    {
-                        app.workspace_preview.select_file(&path, ui.input(|input| input.modifiers.command) && !open);
-                        if open {
-                            open_entry(app, &path);
-                        }
-                    }
-                    return;
-                }
-            }
-            let reveal_path = reveal.as_ref().and_then(|target| (target.path.parent() == Some(Path::new(&dir))).then_some(target.path.as_path()));
-            let scroll_to_reveal = reveal_path.is_some() && reveal.as_ref().is_some_and(|target| target.scroll);
-            let preview = &app.workspace_preview;
-            let select = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(reveal_path));
-            match directory::show(ui, &dir, reveal_path, scroll_to_reveal, files_changed, select) {
-                Some(directory::Action::Transfer(file, folder)) => app.workspace_preview.files.transfer(ui, file, folder),
-                Some(directory::Action::Select(entry, open)) if !entry.is_dir() => {
-                    app.workspace_preview.select_file(&entry.path, ui.input(|input| input.modifiers.command) && !open);
-                    if open {
-                        open_entry(app, &entry.path);
-                    }
-                }
-                Some(directory::Action::Select(entry, true)) => {
-                    let folder = soundcraft_engine::file_access::check_read(&entry.path)
-                        .and_then(|()| crate::dialogs::unicode(&entry.path).map_err(|error| error.to_string()));
-                    match folder {
-                        Ok(path) => {
-                            app.ui.workspace_dir = path.to_owned();
-                            favorites::clear_notice(ctx);
-                        }
-                        Err(error) => app.ui.status = crate::localization::error_text(&error),
-                    }
-                }
-                _ => {}
-            }
-            if let Some(path) = reveal_path.filter(|_| scroll_to_reveal) {
-                ctx.data_mut(|data| data.insert_temp(reveal_key, WorkspaceReveal { path: path.to_owned(), scroll: false }));
-            } else if reveal_path.is_none() {
-                ctx.data_mut(|data| data.remove::<WorkspaceReveal>(reveal_key));
-            }
-            ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
-        });
-    if !open {
-        app.workspace_search.clear();
-        app.workspace_preview.close(app.player.as_ref());
+    if !app.ui.show_workspace {
+        windows.main.close(host.player);
     }
-    app.ui.show_workspace = open;
-}
-
-fn choose_folder(app: &mut SoundApp, ui: &mut egui::Ui) -> String {
-    let mut dir = if app.ui.workspace_dir.is_empty() { std::env::var("HOME").unwrap_or_else(|_| ".".into()) } else { app.ui.workspace_dir.clone() };
-    ui.horizontal(|ui| {
-        let parent = ui.button("⬆").accessible_name(text("Parent folder")).on_hover_text(text("Parent folder"));
-        let chosen = if parent.clicked() {
-            Path::new(&dir).parent().filter(|path| !path.as_os_str().is_empty()).map(Path::to_owned)
-        } else {
-            app.services.pick_folder.as_ref().and_then(|pick| ui.button(text("Choose Folder…")).clicked().then(|| pick(Path::new(&dir))).flatten())
-        };
-        if let Some(path) = chosen {
-            let chosen =
-                soundcraft_engine::file_access::check_read(&path).and_then(|()| crate::dialogs::unicode(&path).map_err(|error| error.to_string()));
-            match chosen {
-                Ok(chosen) => {
-                    dir = chosen.to_owned();
-                    app.ui.workspace_dir = dir.clone();
-                    favorites::clear_notice(ui.ctx());
-                }
-                Err(error) => app.ui.status = crate::localization::error_text(&error),
-            }
+    app.ui.workspace_dir.clone_from(&windows.main.location);
+    windows.extra.retain(|id, browser| {
+        let mut open = true;
+        if let Some(action) = show_window(ctx, *id, &mut open, browser, &mut host) {
+            actions.push((*id, action));
         }
-        if let Some(chosen) = favorites::menu(ui, &mut app.ui.workspace_favorite_folders, &dir) {
-            dir = chosen;
-            app.ui.workspace_dir.clone_from(&dir);
+        if !open {
+            browser.close(host.player);
         }
-        let location = ui.label(egui::RichText::new(&dir).small());
-        ui.ctx().accesskit_node_builder(location.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        open
     });
-    favorites::show_notice(ui);
-    dir
-}
-
-fn show_preset_search(app: &mut SoundApp, ui: &mut egui::Ui, dir: &str) {
-    search_field(app, ui, dir, false);
-    let search = &mut app.workspace_search;
-    if search.query.trim().is_empty() {
-        ui.label(text("Enter a tag to find saved track presets in this folder and its subfolders."));
-        return;
+    if std::mem::take(&mut windows.bring_to_front) {
+        for id in std::iter::once(MAIN).filter(|_| app.ui.show_workspace).chain(windows.extra.keys().copied()) {
+            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, window_id(id)));
+        }
     }
-    if let Some((path, open)) = search_results(ui, search, |path| search.selected_preset.as_deref() == Some(path)) {
-        search.selected_preset = Some(path.clone());
-        if open {
-            match crate::dialogs::unicode(&path) {
+    let mut openings = Vec::new();
+    for (id, action) in actions {
+        if action.create
+            && let Some(browser) = if id == MAIN { Some(&windows.main) } else { windows.extra.get(&id) }
+        {
+            windows.open_extra(browser.location.clone());
+            ctx.request_repaint();
+        }
+        if action.preview {
+            windows.start_preview(id, app.player.as_ref());
+            ctx.request_repaint();
+        }
+        openings.extend(action.open);
+    }
+    for open in openings {
+        match open {
+            Open::Media(path) => open_entry(app, &path),
+            Open::Preset(path) => match crate::dialogs::unicode(&path) {
                 Ok(path) => {
                     let _ = app.run("track.import_presets", serde_json::json!({"paths": [path]}));
                 }
-                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
-            }
+                Err(error) => app.ui.status = error_text(&error.to_string()),
+            },
         }
     }
 }
 
-fn search_field(app: &mut SoundApp, ui: &mut egui::Ui, root: &str, files_changed: bool) {
+fn show_window(ctx: &egui::Context, id: u64, open: &mut bool, browser: &mut Browser, host: &mut Host<'_>) -> Option<FrameAction> {
+    let title = if id == MAIN { text("Workspace").into() } else { crate::localized_format!("Workspace {number}", number = id) };
+    let mut window = egui::Window::new(title).id(window_id(id)).open(open).default_size(vec2(460.0, 460.0));
+    if id != MAIN {
+        let stagger = ((id - 2) % 5) as f32 * 24.0;
+        window = window.default_pos(ctx.content_rect().right_top() + vec2(-480.0 - stagger, 44.0 + stagger));
+    }
+    window.show(ctx, |ui| show_browser(ui, browser, host)).and_then(|window| window.inner)
+}
+
+fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -> FrameAction {
+    let mut action = FrameAction { create: choose_folder(browser, host, ui), ..FrameAction::default() };
+    if !cfg!(target_arch = "wasm32")
+        && !browser.search.presets
+        && let Some(folder) = browser.preview.files.folder_creation.show(ui, &browser.location)
+    {
+        browser.location = folder;
+        browser.favorite_notice = None;
+        ui.ctx().request_repaint();
+    }
+    ui.separator();
+    let mut files_changed = false;
+    if !cfg!(target_arch = "wasm32") {
+        if browser.search.presets {
+            browser.preview.close(host.player);
+            action.open = show_preset_search(browser, host, ui);
+            return action;
+        }
+        browser.preview.folder_changed(&browser.location, host.player);
+        let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
+        action.preview = browser.preview.controls(ui, host.player) || audition;
+        files_changed = browser.preview.files.controls(ui, Path::new(&browser.location), host.services);
+        search_field(&mut browser.search, host.services, ui, &browser.location, files_changed);
+        if browser.search.requested() {
+            let preview = &mut browser.preview;
+            if let Some((path, open)) = search_results(ui, &browser.search, |path| preview.files.selected(path, preview.selected.as_deref())) {
+                preview.select_file(&path, ui.input(|input| input.modifiers.command) && !open);
+                if open {
+                    action.open = Some(Open::Media(path));
+                }
+            }
+            return action;
+        }
+    }
+    action.open = show_directory(browser, host, ui, files_changed);
+    action
+}
+
+fn show_directory(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui, changed: bool) -> Option<Open> {
+    if browser.reveal.as_ref().is_some_and(|target| target.path.parent() != Some(Path::new(&browser.location))) {
+        browser.reveal = None;
+    }
+    let reveal = browser.reveal.as_mut();
+    let scroll_to_reveal = reveal.as_ref().is_some_and(|target| target.scroll);
+    let reveal_path = reveal.map(|target| {
+        target.scroll = false;
+        target.path.as_path()
+    });
+    let preview = &mut browser.preview;
+    let selected = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(reveal_path));
+    let choice = directory::show(ui, &browser.location, reveal_path, scroll_to_reveal, changed, selected);
+    ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
+    match choice {
+        Some(directory::Action::Transfer(file, folder)) => preview.files.transfer(ui, file, folder),
+        Some(directory::Action::Select(entry, open)) if !entry.is_dir() => {
+            preview.select_file(&entry.path, ui.input(|input| input.modifiers.command) && !open);
+            if open {
+                return Some(Open::Media(entry.path));
+            }
+        }
+        Some(directory::Action::Select(entry, true)) => {
+            if let Err(error) = browser.navigate(&entry.path) {
+                *host.status = error_text(&error);
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+fn choose_folder(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui) -> bool {
+    if browser.location.is_empty() {
+        browser.location = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+    }
+    let create = ui
+        .horizontal_wrapped(|ui| {
+            let dir = Path::new(&browser.location);
+            let focus_location = std::mem::take(&mut browser.focus_location);
+            let parent = ui.button("⬆").accessible_name(text("Parent folder")).on_hover_text(text("Parent folder"));
+            let picked = host.services.pick_folder.as_ref().and_then(|pick| {
+                let chooser = ui.button(text("Choose Folder…"));
+                if focus_location {
+                    chooser.request_focus();
+                }
+                chooser.clicked().then(|| pick(dir)).flatten()
+            });
+            if focus_location && host.services.pick_folder.is_none() {
+                parent.request_focus();
+            }
+            let chosen = if parent.clicked() { dir.parent().filter(|path| !path.as_os_str().is_empty()).map(Path::to_owned) } else { picked };
+            if let Some(path) = chosen
+                && let Err(error) = browser.navigate(&path)
+            {
+                *host.status = error_text(&error);
+            }
+            if let Some(chosen) = favorites::menu(ui, host.favorites, &browser.location, &mut browser.favorite_notice) {
+                browser.location = chosen;
+            }
+            !cfg!(target_arch = "wasm32") && ui.button(text("New Workspace Window")).clicked()
+        })
+        .inner;
+    let location = ui.label(egui::RichText::new(&browser.location).small());
+    ui.ctx().accesskit_node_builder(location.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    if let Some(notice) = &browser.favorite_notice {
+        let notice = ui.label(notice);
+        ui.ctx().accesskit_node_builder(notice.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
+    create
+}
+
+fn show_preset_search(browser: &mut Browser, host: &Host<'_>, ui: &mut egui::Ui) -> Option<Open> {
+    let search = &mut browser.search;
+    search_field(search, host.services, ui, &browser.location, false);
+    if search.query.trim().is_empty() {
+        ui.label(text("Enter a tag to find saved track presets in this folder and its subfolders."));
+        return None;
+    }
+    let (path, open) = search_results(ui, search, |path| search.selected_preset.as_deref() == Some(path))?;
+    search.selected_preset = Some(path.clone());
+    open.then_some(Open::Preset(path))
+}
+
+fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui::Ui, root: &str, files_changed: bool) {
     use soundcraft_engine::io::WorkspaceTextMatch;
 
-    let search = &mut app.workspace_search;
-    let cache = app.services.workspace_metadata_index.as_deref();
+    let cache = services.workspace_metadata_index.as_deref();
     let index_changed = !search.presets && cache.is_some_and(|cache| search.index.controls(ui, root, cache));
     let filter_changed = !search.presets
         && ui
@@ -271,6 +423,6 @@ fn row_opened(ui: &egui::Ui, row: &egui::Response) -> bool {
 fn open_entry(app: &mut SoundApp, path: &Path) {
     match soundcraft_engine::file_access::check_read(path) {
         Ok(()) => crate::dialogs::open_path(app, path),
-        Err(error) => app.ui.status = crate::localization::error_text(&error),
+        Err(error) => app.ui.status = error_text(&error),
     }
 }

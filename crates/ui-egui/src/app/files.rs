@@ -25,7 +25,7 @@ impl SoundApp {
         if let Some(inputs) = &self.midi_inputs {
             inputs.feed().timecode(None);
         }
-        self.workspace_preview.stop(self.player.as_ref());
+        self.workspace_windows.stop_previews(self.player.as_ref());
         crate::dialogs::stop_fade_audition(self);
         if let Some(player) = &self.player {
             player.stop_note_audition();

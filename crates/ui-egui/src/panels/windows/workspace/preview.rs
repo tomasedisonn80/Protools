@@ -83,7 +83,7 @@ impl WorkspacePreview {
         self.files.folder_creation.close();
     }
 
-    fn play(&mut self, player: &Player) {
+    pub(super) fn play(&mut self, player: &Player) {
         let Some(path) = self.selected.clone() else { return };
         self.stop(Some(player));
         self.pending =
@@ -94,45 +94,42 @@ impl WorkspacePreview {
         self.pending.is_some() || self.worker.as_ref().is_some_and(|worker| !worker.canceled.load(Ordering::Relaxed))
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, player: Option<&Player>) {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, player: Option<&Player>) -> bool {
         let player = player.filter(|player| !player.silent);
         let audio_selected = self.selected.as_deref().is_some_and(is_audio);
         self.poll(player, ui.ctx());
-        ui.horizontal_wrapped(|ui| {
-            let preview = ui
-                .add_enabled(player.is_some() && audio_selected, egui::Button::new(text("Play Preview")))
-                .on_hover_text(text("Play the selected audio file from the waveform start position."))
-                .on_disabled_hover_text(text("Select an audio file and enable an audio output device."));
-            if preview.clicked()
-                && let Some(player) = player
-            {
-                self.play(player);
-                self.poll(Some(player), ui.ctx());
-            }
-            if ui.add_enabled(self.loading() || self.playing.is_some(), egui::Button::new(text("Stop Preview"))).clicked() {
-                self.stop(player);
-            }
-            if self.loading() {
-                ui.label(text("Preparing preview…"));
-            } else if let Some(path) = &self.playing {
-                let name = path.file_name().unwrap_or_default().to_string_lossy();
-                ui.label(crate::localized_format!("Previewing {name}", name = name));
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-            }
-        });
+        let requested = ui
+            .horizontal_wrapped(|ui| {
+                let preview = ui
+                    .add_enabled(player.is_some() && audio_selected, egui::Button::new(text("Play Preview")))
+                    .on_hover_text(text("Play the selected audio file from the waveform start position."))
+                    .on_disabled_hover_text(text("Select an audio file and enable an audio output device."));
+                if ui.add_enabled(self.loading() || self.playing.is_some(), egui::Button::new(text("Stop Preview"))).clicked() {
+                    self.stop(player);
+                }
+                if self.loading() {
+                    ui.label(text("Preparing preview…"));
+                } else if let Some(path) = &self.playing {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    ui.label(crate::localized_format!("Previewing {name}", name = name));
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                }
+                preview.clicked()
+            })
+            .inner;
         if let Some(error) = &self.error {
             ui.label(crate::localization::error_text(error));
         }
+        requested
     }
 
-    pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui, cache: Option<&Path>, player: Option<&Player>) {
+    pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui, cache: Option<&Path>, player: Option<&Player>) -> bool {
         if let Some(path) = self.selected.as_deref().filter(|path| is_audio(path)) {
             let audition = egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path, cache)).inner;
-            if audition && let Some(player) = player.filter(|player| !player.silent) {
-                self.play(player);
-            }
+            audition && player.is_some_and(|player| !player.silent)
         } else {
             self.inspection.clear();
+            false
         }
     }
 
