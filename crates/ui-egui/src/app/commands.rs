@@ -45,19 +45,8 @@ impl SoundApp {
             }
             params.entry("min_duration_seconds").or_insert_with(|| Value::from(self.ui.edit_length_seconds));
         }
-        if id == "view.waveform_match"
-            && let Some(params) = params.as_object_mut()
-            && !params.contains_key("track")
-        {
-            let s = self.engine.session();
-            let [_, top, _, bottom] = self.edit_layout.timeline;
-            if let Some((track, _)) = self.edit_layout.rows.iter().find(|(id, [_, from, _, to])| {
-                *from < bottom
-                    && *to > top
-                    && s.track(soundcraft_model::TrackId(*id)).is_some_and(|t| t.kind == soundcraft_model::TrackKind::Audio && s.track_shown(t))
-            }) {
-                params.insert("track".into(), Value::from(*track));
-            }
+        if id == "view.waveform_match" {
+            self.apply_waveform_reference(&mut params);
         }
         if id.starts_with("session.save") {
             self.engine.session_backup_limit = self.ui.historical_checkpoints.keep_backups;
@@ -180,6 +169,20 @@ impl SoundApp {
         }
         if params["coalesce_trim_on_exit"] == true {
             self.finish_trim_before_mode_change(params);
+        }
+    }
+
+    fn apply_waveform_reference(&self, params: &mut Value) {
+        let Some(params) = params.as_object_mut().filter(|params| !params.contains_key("track")) else { return };
+        let session = self.engine.session();
+        let [_, top, _, bottom] = self.edit_layout.timeline;
+        let reference = self.edit_layout.rows.iter().find(|(id, [_, from, _, to])| {
+            *from < bottom
+                && *to > top
+                && session.track(TrackId(*id)).is_some_and(|track| track.kind == soundcraft_model::TrackKind::Audio && session.track_shown(track))
+        });
+        if let Some((track, _)) = reference {
+            params.insert("track".into(), Value::from(*track));
         }
     }
 

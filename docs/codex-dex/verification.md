@@ -1,16 +1,18 @@
 # Codex-Dex Linux verification
 
-Candidate `ce38d663` has Linux regression evidence for **405** of the [1,000 inventoried workflows](parity.md).
-**595** inventory entries remain open.
+Candidate `5578f68f` has Linux regression evidence for **437** of the [1,000 inventoried workflows](parity.md).
+**563** inventory entries remain open.
 
-The latest checkpoint adds 34 workflow entries with 42 distinct named acceptance cases. It uses
-native Linux test binaries from `0865dc41` and focused reruns from `ce38d663` for the input selector
-and surround routing fixes. Engine unit tests passed 676 checks, engine workflow integration tests
-passed 122, mixer unit tests passed 142, and playback unit tests passed 135 at `0865dc41`.
-The full desktop regression run continues. Strict Clippy passed for the changed crates and their test targets.
+This checkpoint adds 32 workflow entries with 46 distinct acceptance cases. The isolated native Linux
+build at `fc831146` compiled the desktop and CLI from source and passed the integrated workflow cases
+for track commit and freeze, Workspace search and indexing, MIDI capture, picture editing, and window
+configuration. Focused checks at `f1ee24d0` verified both locale catalogs and the recorded send trim
+curve at each mixer block boundary. Strict Clippy passed at `5578f68f` for the changed crates and test targets.
 
-The desktop playtest from `0865dc41` opened and edited the generated demo under Xvfb. The CLI reopened
-11 tracks and exported a two-second, 48 kHz WAV. FFmpeg independently verified a 48 kHz stereo MP3.
+The `fc831146` desktop playtest opened and edited the demo under Xvfb, tiled the two native windows in both
+directions while Transport stayed open, reopened 11 tracks, and rendered a two-second, 48 kHz WAV.
+FFmpeg independently verified a 48 kHz stereo MP3. The latest checkpoint continues the Linux verification
+required before the next native platform release.
 
 The tests use generated sessions, audio and MIDI. Some input and playback paths use a simulated source or renderer.
 DX-275 verifies the persisted monitoring option in the native menu. It shares the live routing behavior covered by DX-997.
@@ -45,6 +47,7 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-036 | Disable MIDI Thru while continuing to capture input | `disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_clip` |
 | DX-037 | Start a MIDI take on the first incoming note | `a_desktop_midi_take_waits_and_places_the_triggering_note_on_the_insertion` |
 | DX-038 | Add MIDI to existing material in Merge mode | `a_desktop_midi_take_overdubs_or_replaces_the_original_note_using_the_transport_mode` |
+| DX-039 | Keep separate MIDI takes from successive recording loop passes | `a_desktop_midi_loop_take_keeps_each_round_on_its_own_playlist` · `loop_rounds_are_selectable_takes_with_their_own_notes_and_timing` · `multiple_loop_wraps_in_one_callback_are_all_delivered_to_the_take` |
 | DX-044 | See when video playback misses a frame | `a_slow_video_presenter_counts_expired_frames_and_clears_with_the_keyboard_or_on_play` |
 | DX-045 | Read field-recorder metadata in a source listing | `polyphonic_wave_production_tags_survive_portable_session_reopen` · `invalid_ixml_does_not_block_decoding_the_wave` · `clip_list_shows_saved_field_recorder_tags_from_a_polyphonic_wave` |
 | DX-046 | Replace a guide clip with the matched source channel | `selects_the_matching_take_and_replaces_its_channel_at_the_original_edit_clock` · `omits_recordings_without_a_clock_or_without_the_full_synchronized_edit` · `guide_dialog_returns_the_explicit_recording_and_named_channel` |
@@ -58,6 +61,7 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-067 | Retain processed source handles for subsequent trim edits | `rendered_audiosuite_handles_can_be_exposed_by_both_trim_edges` · `reverse_swaps_asymmetric_handles_around_the_same_visible_clip` |
 | DX-068 | Render processed audio into the source list while keeping the timeline unchanged | `a_source_only_generator_leaves_audio_under_the_selection_intact` · `audio_render_can_add_a_reusable_file_without_replacing_the_selected_clip` |
 | DX-069 | Process a selected range as a continuous audio file | `continuous_audiosuite_delay_carries_the_first_clip_into_the_gap_and_keeps_exact_selection_bounds` · `continuous_output_refuses_to_replace_locked_audio_but_can_render_it_to_the_clip_list` |
+| DX-070 | Use a compatible third-party insert for an offline render | `audiosuite_renders_hosted_clap_gain_and_compensates_its_changed_latency` · `audiosuite_host_refusal_and_a_late_processing_error_leave_the_session_untouched` |
 | DX-071 | Delay a track by an exact number of samples with an insert | `time_shift_uses_the_configured_sample_delay_from_the_first_stereo_block` |
 | DX-072 | Load an impulse response into a convolution reverb | `convolution_reverb_routes_and_restores_a_stereo_impulse_response` · `realtime_prepares_a_new_convolution_only_when_the_response_changes` · `impulse_response_editor_announces_loaded_and_missing_media` |
 | DX-081 | Save a session copy containing only its active playlists | `active_playlists_copy_opens_without_the_source_project_or_alternate_audio` · `an_active_playlists_copy_can_restore_a_pitch_corrected_take` · `a_keyboard_selected_copy_option_saves_the_active_playlist` |
@@ -68,10 +72,11 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-086 | Audition an alternate playlist while preserving the active comp | `alternate_playlist_lane_audition_keeps_other_tracks_audible_and_stop_restores_the_comp` |
 | DX-087 | Edit a clip directly in an alternate playlist lane | `dragging_a_clip_within_its_alternate_lane_keeps_the_comp_and_survives_reopen` |
 | DX-088 | Filter alternate playlist lanes to takes that intersect the edit selection | `alternate_lanes_can_follow_the_current_edit_range_without_editing_contents` |
-| DX-1000 | Optionally mute severe overrange bursts during playback | `playback_mutes_only_overrange_frames_when_peak_protection_is_enabled` |
 | DX-101 | Recall favorite media folders | `workspace_favorite_folders_survive_restart_and_an_unavailable_favorite` |
 | DX-104 | Filter media by technical properties | `workspace_combines_audio_properties_and_reports_unknown_metadata_separately` · `the_workspace_combines_stereo_and_sample_rate_and_labels_unavailable_metadata` |
 | DX-107 | Inspect a waveform in the browser before opening the asset | `workspace_draws_different_waveforms_and_reloads_a_replaced_file` |
+| DX-109 | Search selected roots for missing session audio | `missing_audio_search_finds_nested_candidates_only_in_chosen_roots_and_reports_unresolved` |
+| DX-110 | Resolve an ambiguous relink with explicit candidate selection | `audio_relink_requires_a_selected_approval_and_reopens_with_the_verified_audio` |
 | DX-111 | Copy an external media source into the open session and switch its link | `collecting_a_shared_external_source_preserves_playback_after_save_and_reopen` |
 | DX-120 | Spot to a saved user timestamp instead of the source time | `spot_uses_a_reopened_user_time_stamp_without_changing_the_original_stamp` |
 | DX-125 | Display selected tracks together as aligned staves | `two_selected_score_parts_share_bar_positions_and_hide_without_muting` |
@@ -110,7 +115,9 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-170 | Mark favorite plugins for quick insertion | `plugin_favorites_survive_session_replacement_and_preference_reload` |
 | DX-171 | Choose a user preset as the default for new insert instances | `a_user_preset_is_the_starting_point_for_new_instances_until_restored_to_factory` |
 | DX-172 | Save and load portable session-local plugin presets | `session_presets_travel_with_a_project_copy_and_stay_out_of_other_projects` |
+| DX-192 | Save and recall complete bounce settings | `a_named_bounce_preset_recalls_the_delivery_settings_without_changing_the_filename` · `a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_project` |
 | DX-193 | Select a non-main source in the desktop bounce dialog | `choosing_a_bus_in_the_bounce_dialog_excludes_the_main_only_signal` |
+| DX-195 | Choose the output sample rate at bounce time | `bounce_dialog_writes_audio_at_the_selected_output_rate` · `bounce_changes_delivery_rate_without_changing_duration_pitch_or_timecode` |
 | DX-197 | Pad a selected bounce range to picture-frame boundaries | `bounce_frame_padding_preserves_an_exact_exclusive_end_at_fractional_rates` · `bounce_dialog_pads_to_picture_frames_without_changing_the_selection` |
 | DX-198 | Import a bounce back into the project after successful delivery | `a_successful_bounce_imports_the_delivery_at_its_original_start` · `a_failed_bounce_publication_does_not_import_a_clip` · `a_bounce_import_never_crosses_documents_while_queued_or_decoding` |
 | DX-208 | Bypass clip gain temporarily and restore the saved gain | `gain_bypass_keeps_saved_gain_and_fades_through_reopen_and_split` |
@@ -156,8 +163,17 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-293 | Recall a stored zoom layout without moving the edit range | `a_reopened_view_only_location_recalls_zoom_and_heights_without_moving_either_range` |
 | DX-294 | Choose musical or absolute reference independently for each marker | `only_musically_referenced_markers_follow_tempo_after_reopening` |
 | DX-295 | Attach a marker to an individual track | `same_time_track_markers_keep_their_names_owners_and_separate_visibility_after_reopening` |
+| DX-296 | Commit a track while preserving separable clip boundaries | `commit_as_separate_clips_keeps_the_original_gap_and_audible_delay_tails` |
+| DX-302 | Freeze a track to cache its processed audio and release insert work | `full_freeze_replaces_insert_work_and_reopens_with_the_same_signal` · `instrument_freeze_keeps_midi_and_insert_automation` |
+| DX-303 | Freeze through a selected insert and keep later effects live | `freeze_through_first_insert_keeps_later_insert_live_and_preserves_its_edits` · `a_filled_insert_menu_freezes_through_that_slot_and_keeps_the_next_insert_editable` |
+| DX-304 | Block edits that would invalidate a freeze until it is safely released | `frozen_cache_rejects_baked_edits_but_allows_live_faders_later_inserts_and_unrelated_clips` |
 | DX-309 | Discard historical undo and redo actions explicitly | `clearing_history_requires_confirmation_and_preserves_the_current_document` |
 | DX-310 | Jump to a chosen redoable state in the history panel | `choosing_a_later_redo_row_reapplies_edits_through_that_state` |
+| DX-314 | Compact project audio by keeping only used source ranges and handles | `compact_session_copy_reopens_disjoint_audio_with_handles_and_the_same_mix` · `a_keyboard_selected_compact_copy_uses_the_entered_trim_handles` |
+| DX-315 | Recall the display settings for one window without changing other layouts | `a_mix_only_configuration_recalls_its_controls_without_replacing_the_edit_layout` |
+| DX-316 | Undo and redo a layout recall independently of project edits | `undo_and_redo_of_layout_recall_never_consume_edit_history` |
+| DX-319 | Tile regular windows horizontally or vertically independently of tool windows | `regular_viewports_follow_the_tiling_axis_with_room_for_both_window_frames` · Native X11 bounds and Transport visibility |
+| DX-320 | Close only the foreground tool window | `closing_the_foreground_output_tool_preserves_its_sibling_and_settings` |
 | DX-321 | Show tracks that contain clips intersecting the timeline selection | `showing_tracks_in_selection_filters_active_clips_without_changing_playback` · `tracks_list_visibility_menu_uses_the_time_selection` |
 | DX-322 | Sort tracks by name or type from the track list | `sorting_tracks_moves_subtrees_and_preserves_routes_and_selection` · `tracks_list_options_sort_by_name_and_type` |
 | DX-323 | Choose whether hidden tracks consume displayed track numbers | `track_number_preference_counts_only_shown_tracks_when_cleared` |
@@ -167,8 +183,11 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-342 | Bring selected marker rulers across in session import | `session_data_imports_only_the_chosen_marker_ruler_at_the_requested_offset` |
 | DX-348 | Choose the main picture track without reordering tracks | `choosing_the_lower_main_picture_track_changes_the_preview_without_reordering_lanes` |
 | DX-349 | Import picture without automatically creating an audio track | `video_import_dialog_uses_the_chosen_track_and_audio_setting` |
+| DX-350 | Extract a movie clip's audio at its current edit position | `extracted_movie_audio_uses_the_current_picture_offset_range_and_requested_track` · `extracting_from_the_video_clip_menu_creates_audio_at_the_trimmed_edit` |
 | DX-351 | Choose a destination video track during import | `video_import_dialog_uses_the_chosen_track_and_audio_setting` |
 | DX-353 | Switch the video lane between frame thumbnails and a simplified block view | `switching_to_video_blocks_hides_cached_thumbnails_without_changing_the_picture_edit` |
+| DX-354 | Define a timeline range directly in the video overview | `dragging_across_two_video_scenes_sets_the_timeline_range_on_the_same_picture_track` |
+| DX-355 | Keep the picture viewer above other app panels while editing | `keeping_video_on_top_preserves_its_layer_when_the_big_counter_gains_focus` |
 | DX-395 | Balance early reflections independently of the reverb tail | `early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently` |
 | DX-399 | Read momentary, short-term and integrated loudness while mixing | `live_main_output_tracks_loudness_windows_across_a_level_change_and_reset` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
 | DX-400 | Inspect a rolling graph of loudness and true peak | `loudness_history_retains_only_its_latest_minute_in_sample_order` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
@@ -211,6 +230,7 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-524 | Copy main pan and mute envelopes to corresponding send lanes | `copy_to_send_replaces_pan_and_mute_curves_without_touching_level` |
 | DX-525 | Protect one plugin's written automation during a new pass | `automation_protect_keeps_the_curve_playing_while_another_insert_writes` |
 | DX-526 | Start a primed automation pass at a chosen punch point after preroll | `automation_latch_punch_preserves_preroll_and_writes_at_the_exact_boundary` |
+| DX-527 | Choose when a recorded trim pass merges into the main automation lane | `trim_coalesces_only_at_the_selected_trigger_with_equivalent_playback` |
 | DX-528 | Merge copied automation points with the destination curve | `merge_automation_keeps_interleaved_points_and_all_audio_and_midi_clips` |
 | DX-529 | Repeat automation to fill a range, including a partial final cycle | `repeat_automation_fills_complete_cycles_and_a_bounded_partial_cycle` |
 | DX-530 | Detect an ambiguous or incompatible automation-type paste | `automation_type_paste_matches_the_exact_control_family_matrix` · `automation_type_paste_rejects_any_later_ambiguous_or_incompatible_row_before_editing` |
@@ -240,7 +260,10 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-570 | Link compatible plugin controls across a mix group | `mix_groups_link_matching_plugin_controls_in_the_configured_slot` |
 | DX-571 | Link send level gestures by slot across a mix group | `mix_groups_link_send_level_changes_by_slot_and_preserve_offsets` |
 | DX-579 | Quantize MIDI input during an ordinary recording pass | `ordinary_midi_recording_quantizes_only_when_input_quantize_is_enabled` · `input_quantize_dialog_controls_the_ordinary_midi_recording_path` |
+| DX-580 | Set how MIDI controllers release during merge recording | `a_latched_desktop_controller_take_keeps_the_physical_pedal_up_and_stops_overwriting_at_stop` · `midi_controller_overdub_preserves_the_performed_release_and_schedules_the_selected_policy` |
 | DX-581 | Fit newly recorded MIDI clips to bar boundaries without shifting notes | `bar_fitted_midi_takes_preserve_the_performance_across_a_meter_change` · `fitting_does_not_overwrite_material_before_the_recording_pass` · `fit_midi_recordings_to_bars_is_a_checked_session_option` |
+| DX-584 | Identify played chords in a live MIDI input display | `edit_toolbar_tracks_routed_keys_and_updates_its_chord_as_notes_change` |
+| DX-585 | Play and record live notes from the computer keyboard | `computer_keys_monitor_and_record_until_key_up_or_window_blur` · `computer_keyboard_keeps_its_route_across_device_rescans` |
 | DX-590 | Set a default note-on velocity for manual note insertion | `each_pencil_note_uses_the_current_insertion_velocity` |
 | DX-592 | Use an independent musical grid in the MIDI editor | `the_roll_keeps_its_own_grid_when_reopened` |
 | DX-593 | Select notes by pitch using the piano-roll keyboard | `piano_keys_select_all_notes_of_a_pitch_and_extend_across_adjacent_pitches` |
@@ -295,7 +318,11 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-653 | Adjust a track's LFE send level from the surround controls | `surround_lfe_control_only_changes_its_channel_and_is_hidden_without_lfe` |
 | DX-668 | Recall a saved preset from the insert selector | `populated_slot_recalls_named_user_and_session_presets_without_opening_editor` |
 | DX-676 | Open an AAF sequence directly from Workspace | `workspace_opens_a_generated_aaf_in_session_data_and_cancel_keeps_the_project` |
+| DX-679 | Index media recursively and refresh changed metadata | `workspace_index_reuses_unchanged_headers_after_restart_and_rebuilds_every_file` |
+| DX-684 | Combine text terms with either-match and all-match semantics | `workspace_combines_filename_terms_using_any_or_all_within_the_selected_folder` |
+| DX-691 | Reuse browser waveform data for read-only files across restarts | `workspace_reuses_read_only_file_peaks_after_restart_and_invalidates_them_on_edit` |
 | DX-692 | Analyze a library audio file for native tempo before importing it | `workspace_estimates_loop_tempo_keeps_one_shots_in_seconds_and_clears_analysis` |
+| DX-693 | Start auditioning from a point within the browser waveform | `workspace_auditions_after_the_first_waveform_transient_without_moving_project_transport` |
 | DX-706 | Retrieve results beyond the Workspace display limit | `workspace_announces_the_full_count_and_pages_to_media_beyond_two_thousand_entries` |
 | DX-714 | Preserve playlist group relationships when importing donor tracks | `session_data_preserves_imported_playlist_groups_without_linking_unrelated_tracks` |
 | DX-715 | Match several donor tracks to existing destinations by name | `session_data_previews_name_matches_and_imports_only_the_approved_destinations` |
@@ -318,6 +345,11 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-770 | Create a pre-splice or post-splice crossfade from a range abutting the edit | `a_selection_abutting_the_splice_crossfades_only_on_its_side` · `the_fades_shortcut_previews_and_applies_a_crossfade_abutting_the_splice` |
 | DX-777 | Warn when the video rate and session timecode rate differ | `frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering` · `matching_the_timecode_rate_clears_the_warning_and_keeps_the_picture` |
 | DX-784 | Hide video entries from the clip list while keeping audio and MIDI visible | `hiding_video_clip_list_rows_keeps_audio_midi_and_timeline_content` |
+| DX-785 | Align picture range selections and pasted video edits to complete frames | `a_picture_lane_drag_and_the_regular_paste_menu_align_to_frames` · `picture_selection_and_paste_use_frames_while_audio_remains_sample_precise` |
+| DX-786 | Keep synchronized audio and video aligned when a paste snaps to a picture frame | `mixed_picture_and_audio_drag_selection_pastes_with_an_accessible_shift_notice` · `mixed_paste_reports_one_shift_for_picture_and_reference_audio_and_refuses_incomplete_edits` |
+| DX-788 | Choose stretch or letterbox behavior for mixed picture aspect ratios | `video_fit_preserves_differing_picture_aspects_and_stretch_fills_the_same_viewport` |
+| DX-846 | Extend or merge committed clips based on actual insert tails | `commit_merges_bridging_tails_and_captures_the_full_reported_insert_chain` |
+| DX-852 | Freeze an auxiliary track from its routed audio | `auxiliary_freeze_caches_routed_impulses_and_insert_tails_with_live_mix_alignment` |
 | DX-856 | Open Bounce Mix from a routing selector with its source already selected | `routing_selectors_bounce_their_assigned_buses` |
 | DX-857 | Deliver a single summed mono bounce from a multichannel source | `mono_bounce_sums_both_stereo_channels_into_one_file` |
 | DX-860 | Default a bounce location to a named folder relative to the saved session | `saved_default_bounce_folder_follows_the_project_after_a_move` · `bounce_dialog_recalls_a_default_subfolder_from_the_moved_session` |
@@ -410,6 +442,7 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-974 | See how strongly shared coloration is acting on tracks and across the mix | `saturation_activity_reflects_signal_strength_and_excludes_bypassed_tracks` · `meter_snapshot_tracks_saturation_for_the_latest_block` · `saturation_meters_expose_track_values_and_inactive_bypass_to_accessibility` |
 | DX-978 | Choose the automation mode that follows a completed Write pass | `automation_write_pass_switches_only_tracks_that_wrote` |
 | DX-979 | Set how quickly a released fader returns to its underlying automation | `automation_touch_release_matches_the_old_curve_over_the_configured_time` |
+| DX-980 | Exclude send levels from relative Trim recording while still trimming the main volume | `send_trim_preference_gates_only_the_send_ride` |
 | DX-981 | Automatically arm newly added plugin controls for automation | `automation_auto_arm_applies_only_to_eligible_controls_in_new_inserts` |
 | DX-983 | Identify which automation lanes already contain data from their selectors | `automation_selector_marks_only_lanes_with_breakpoints` |
 | DX-984 | Suspend all automation playback and writing without changing track modes | `automation_suspend_renders_the_static_mix_then_restores_its_curves` · `automation_suspend_blocks_pass_writes_and_resumes_without_bridging_the_gap` |
@@ -423,3 +456,4 @@ DX-982 has local inactive, read and writable controls for supported built-in plu
 | DX-993 | Automatically create a click track in a new session | `automatic_click_preference_applies_to_new_sessions_only` · `routed_click_obeys_its_output_bus_and_mute` |
 | DX-996 | Optionally clear the selection range when opening a MIDI or Score Editor | `opening_musical_editors_can_collapse_the_edit_range_without_changing_clips` |
 | DX-997 | Route live MIDI monitoring to the selected Instrument track without arming it | `stopped_midi_monitoring_can_follow_unarmed_instrument_selection` |
+| DX-1000 | Optionally mute severe overrange bursts during playback | `playback_mutes_only_overrange_frames_when_peak_protection_is_enabled` |
