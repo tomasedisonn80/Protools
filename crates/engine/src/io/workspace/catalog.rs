@@ -93,6 +93,10 @@ pub enum CatalogEdit {
         asset: u64,
         comment: String,
     },
+    Comments {
+        assets: Vec<u64>,
+        comment: String,
+    },
     Tags {
         asset: u64,
         tags: Vec<String>,
@@ -247,6 +251,7 @@ impl WorkspaceCatalog {
                 self.assets[index].comment = comment;
                 Ok(())
             }
+            CatalogEdit::Comments { assets, comment } => self.set_comments(assets, &comment),
             CatalogEdit::Tags { asset, tags } => {
                 let index = self.asset_index(asset)?;
                 self.assets[index].tags = normalize_tags(tags.iter().map(String::as_str))?;
@@ -254,6 +259,20 @@ impl WorkspaceCatalog {
             }
             CatalogEdit::Relink { asset, file } => self.relink(asset, &file),
         }
+    }
+
+    fn set_comments(&mut self, assets: Vec<u64>, comment: &str) -> Result<()> {
+        if assets.is_empty() || assets.len() > MAX_ASSETS {
+            return Err(catalog_error("Select catalog entries to update."));
+        }
+        if comment.len() > MAX_COMMENT {
+            return Err(catalog_error("Enter a catalog comment of up to 2,048 bytes."));
+        }
+        let positions = assets.into_iter().map(|id| self.asset_index(id)).collect::<Result<BTreeSet<_>>>()?;
+        for index in positions {
+            comment.clone_into(&mut self.assets[index].comment);
+        }
+        Ok(())
     }
 
     fn next_id(&mut self) -> Result<u64> {

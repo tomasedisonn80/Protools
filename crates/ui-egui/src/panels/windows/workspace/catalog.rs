@@ -21,10 +21,11 @@ pub(super) struct CatalogPane {
     document: Option<(PathBuf, WorkspaceCatalog)>,
     pub(super) showing: bool,
     selected: Option<Item>,
+    selected_assets: BTreeSet<u64>,
     folder: Option<u64>,
     new_folder: Option<String>,
     notice: Option<Result<&'static str, String>>,
-    comment: Option<(u64, String)>,
+    comment: Option<(BTreeSet<u64>, String)>,
     file_comment: file_comment::FileComment,
     tags: tags::TagPane,
     relink: Option<(u64, PathBuf)>,
@@ -176,6 +177,14 @@ impl CatalogPane {
                     && file_access::check_read(&entry.path).is_ok()
             })
             .collect();
+        if !self.selected_assets.is_empty() {
+            let visible: BTreeSet<_> = assets.iter().map(|entry| entry.id).collect();
+            self.selected_assets.retain(|id| visible.contains(id));
+            if matches!(self.selected, Some(Item::Asset(id)) if !self.selected_assets.contains(&id)) {
+                self.selected = self.selected_assets.last().copied().map(Item::Asset);
+                self.relink = None;
+            }
+        }
         if children.is_empty() && assets.is_empty() && query.is_ok() {
             ui.label(text(if filtering { "No catalog entries match these tags." } else { "This catalog folder is empty." }));
         }
@@ -198,6 +207,7 @@ impl CatalogPane {
                             self.relink = None;
                         }
                         self.selected = Some(selected);
+                        self.selected_assets.clear();
                     }
                 } else {
                     let asset = assets[index - children.len()];
@@ -208,7 +218,7 @@ impl CatalogPane {
                     let row = ui
                         .push_id(asset.id, |ui| {
                             let label = if available { name.into_owned() } else { crate::localized_format!("{} · Offline", name) };
-                            ui.selectable_label(self.selected == Some(item), ratings.row_label(label, path))
+                            ui.selectable_label(self.selected_assets.contains(&asset.id), ratings.row_label(label, path))
                         })
                         .inner
                         .on_hover_text(path.to_string_lossy());
@@ -217,11 +227,23 @@ impl CatalogPane {
                     }
                     let open = available && row_opened(ui, &row);
                     if open || row_selected(ui, &row, follow) {
-                        if self.selected != Some(item) {
+                        let toggle = !open && row.clicked() && ui.input(|input| input.modifiers.command);
+                        if !toggle {
+                            self.selected_assets.clear();
+                        }
+                        let selected = if toggle && self.selected_assets.remove(&asset.id) {
+                            self.selected_assets.last().copied().map(Item::Asset)
+                        } else {
+                            self.selected_assets.insert(asset.id);
+                            Some(item)
+                        };
+                        if self.selected != selected {
                             self.relink = None;
                         }
-                        self.selected = Some(item);
-                        result = Some(MediaSelection { path: path.to_owned(), open, available });
+                        self.selected = selected;
+                        if !toggle {
+                            result = Some(MediaSelection { path: path.to_owned(), open, available });
+                        }
                     }
                 }
             }
@@ -247,7 +269,7 @@ impl CatalogPane {
                 let add = ui.button(text("New Catalog Folder…"));
                 self.move_menu(ui);
                 let selected = match self.selected {
-                    Some(Item::Asset(id)) => Some(id),
+                    Some(Item::Asset(id)) if self.selected_assets.len() == 1 => Some(id),
                     _ => None,
                 };
                 if ui.add_enabled(selected.is_some(), egui::Button::new(text("Remove Catalog Entry"))).clicked()
@@ -255,6 +277,7 @@ impl CatalogPane {
                     && self.edit(json!({"operation": "remove", "asset": id}), "Reference removed from catalog.")
                 {
                     self.selected = None;
+                    self.selected_assets.clear();
                 }
                 add
             })
@@ -302,6 +325,10 @@ impl CatalogPane {
     }
 
     fn asset_controls(&mut self, ui: &mut egui::Ui, services: &Services) {
+        if self.selected_assets.len() > 1 {
+            self.comment_control(ui);
+            return;
+        }
         let Some(Item::Asset(id)) = self.selected else { return };
         let Some(asset) = self.document.as_ref().and_then(|(_, catalog)| catalog.assets.iter().find(|asset| asset.id == id)) else { return };
         if file_access::check_read(&asset.path).is_err() {
@@ -317,22 +344,7 @@ impl CatalogPane {
         }
         self.file_comment.show(ui, id, &asset.path, !offline);
         let tags = self.tags.edit(ui, id, &asset.tags);
-        if self.comment.as_ref().is_none_or(|(owner, _)| *owner != id) {
-            self.comment = Some((id, asset.comment.clone()));
-        }
-        let Some((_, comment)) = self.comment.as_mut() else { return };
-        let original = &asset.comment;
-        let save = ui
-            .horizontal_wrapped(|ui| {
-                let label = ui.label(text("Catalog Comment"));
-                ui.add(egui::TextEdit::singleline(comment).desired_width(130.0).char_limit(2_048)).labelled_by(label.id);
-                ui.add_enabled(comment != original, egui::Button::new(text("Save Comment"))).clicked()
-            })
-            .inner;
-        if save {
-            let edit = json!({"operation": "comment", "asset": id, "comment": comment});
-            self.edit(edit, "Catalog comment saved.");
-        }
+        self.comment_control(ui);
         if let Some(tags) = tags
             && self.edit(json!({"operation": "tags", "asset": id, "tags": tags}), "Catalog tags saved.")
         {
@@ -364,9 +376,38 @@ impl CatalogPane {
         }
     }
 
+    fn comment_control(&mut self, ui: &mut egui::Ui) {
+        let Some((_, catalog)) = &self.document else { return };
+        let entries = || catalog.assets.iter().filter(|entry| self.selected_assets.contains(&entry.id));
+        let Some(first) = entries().next() else { return };
+        if self.comment.as_ref().is_none_or(|(owners, _)| owners != &self.selected_assets) {
+            let shared = entries().all(|entry| entry.comment == first.comment);
+            self.comment = Some((self.selected_assets.clone(), if shared { first.comment.clone() } else { String::new() }));
+        }
+        let Some((assets, comment)) = self.comment.as_mut() else { return };
+        let many = assets.len() > 1;
+        let save = ui
+            .horizontal_wrapped(|ui| {
+                let label = ui.label(text(if many { "Catalog Comment for Selection" } else { "Catalog Comment" }));
+                ui.add(egui::TextEdit::singleline(comment).desired_width(130.0).char_limit(2_048)).labelled_by(label.id);
+                let changed = entries().any(|entry| entry.comment != *comment);
+                ui.add_enabled(changed, egui::Button::new(text(if many { "Save Comments for Selection" } else { "Save Comment" }))).clicked()
+            })
+            .inner;
+        if save {
+            let edit = if many {
+                json!({"operation": "comments", "assets": assets, "comment": comment})
+            } else {
+                json!({"operation": "comment", "asset": first.id, "comment": comment})
+            };
+            let notice = if many { "Selected catalog comments saved." } else { "Catalog comment saved." };
+            self.edit(edit, notice);
+        }
+    }
+
     fn move_menu(&mut self, ui: &mut egui::Ui) {
         let mut destination = None;
-        ui.add_enabled_ui(self.selected.is_some(), |ui| {
+        ui.add_enabled_ui(self.selected.is_some() && self.selected_assets.len() <= 1, |ui| {
             ui.menu_button(text("Move Catalog Item"), |ui| {
                 if self.folder.is_some() && ui.button(text("Catalog Root")).clicked() {
                     destination = Some(None);
@@ -397,6 +438,7 @@ impl CatalogPane {
             };
             if self.edit(edit, "Catalog item moved.") {
                 self.selected = None;
+                self.selected_assets.clear();
             }
         }
     }
@@ -404,6 +446,7 @@ impl CatalogPane {
     fn navigate(&mut self, folder: Option<u64>) {
         self.folder = folder;
         self.selected = None;
+        self.selected_assets.clear();
         self.new_folder = None;
         self.comment = None;
         self.file_comment.clear();
@@ -710,6 +753,70 @@ mod tests {
             assert_eq!(assets[0]["path"], json!(paths[0]));
             for (path, bytes) in paths.iter().zip(&originals) {
                 assert_eq!(&std::fs::read(path).unwrap(), bytes);
+            }
+        });
+        std::fs::remove_dir_all(fixture).unwrap();
+    }
+
+    #[test]
+    fn workspace_applies_one_catalog_comment_to_three_selected_assets_and_preserves_other_metadata() {
+        let fixture =
+            soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Catalog-Comments").unwrap().canonicalize().unwrap();
+        let library = fixture.join("Library");
+        let documents = fixture.join("Catalogs");
+        std::fs::create_dir(&library).unwrap();
+        std::fs::create_dir(&documents).unwrap();
+        let names = ["Take A.wav", "Take B.wav", "Take C.wav", "Take D.wav"];
+        let paths = names.map(|name| library.join(name));
+        let originals =
+            paths.each_ref().into_iter().zip([0.125, 0.25, -0.375, 0.5]).map(|(path, sample)| write_audio(path, sample)).collect::<Vec<_>>();
+        let catalog = documents.join("Dialogue Review.json");
+        let scope = AutomationRoots::new(&[&library, &documents], &[&documents]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let mut engine = Engine::default();
+            let created = engine.execute("workspace.catalog_create", &json!({"path": catalog, "name": "Dialogue Review", "files": paths})).unwrap();
+            for (index, entry) in created["assets"].as_array().unwrap().iter().enumerate() {
+                for edit in [
+                    json!({"operation": "comment", "asset": entry["id"], "comment": format!("Original note {index}")}),
+                    json!({"operation": "tags", "asset": entry["id"], "tags": [format!("take {}", index + 1)]}),
+                ] {
+                    engine.execute("workspace.catalog_edit", &json!({"path": catalog, "edit": edit})).unwrap();
+                }
+            }
+            let read_catalog = || serde_json::from_slice::<Value>(&std::fs::read(&catalog).unwrap()).unwrap();
+            let original = read_catalog();
+            let mut h = catalog_browser(&library, &catalog);
+            h.get_by_label(names[0]).click();
+            h.run_steps(3);
+            for name in &names[1..3] {
+                h.get_by_label(name).click_modifiers(egui::Modifiers::COMMAND);
+                h.run_steps(3);
+            }
+            let note = "Use for the dialogue edit";
+            h.get_by_role_and_label(Role::TextInput, "Catalog Comment for Selection").focus();
+            h.run_steps(2);
+            h.event(egui::Event::Text(note.into()));
+            h.run_steps(2);
+            h.get_by_label("Save Comments for Selection").click_accesskit();
+            wait_for(&mut h, "Selected catalog comments saved.");
+            assert!(h.state().engine.session().sources.is_empty());
+            drop(h);
+
+            let mut expected = original.clone();
+            for entry in expected["assets"].as_array_mut().unwrap() {
+                if paths[..3].iter().any(|path| entry["path"] == json!(path)) {
+                    entry["comment"] = json!(note);
+                }
+            }
+            let mut reopened = catalog_browser(&library, &catalog);
+            for name in names {
+                reopened.get_by_label(name);
+            }
+            reopened.get_by_label(names[0]).click();
+            wait_for(&mut reopened, "Catalog Comment");
+            assert_eq!(read_catalog(), expected);
+            for (path, bytes) in paths.iter().zip(originals) {
+                assert_eq!(std::fs::read(path).unwrap(), bytes);
             }
         });
         std::fs::remove_dir_all(fixture).unwrap();

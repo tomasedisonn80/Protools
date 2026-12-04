@@ -104,7 +104,7 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::io::edit_workspace_file_comment(std::path::Path::new(path), comment, expected.as_ref())?;
             Ok(json!({"comment": comment}))
         }),
-        cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder|comment|tags|relink, files?, asset?, name?, folder?, parent?, comment?, tags?, file?}}", always, |_, p| {
+        cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder|comment|comments|tags|relink, files?, asset?, assets?, name?, folder?, parent?, comment?, tags?, file?}}", always, |_, p| {
             let id = "workspace.catalog_edit";
             let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
             let edit = p.get("edit").ok_or_else(|| bad(id, "`edit` required"))?;
