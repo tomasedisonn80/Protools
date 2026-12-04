@@ -3,7 +3,7 @@ use crate::cmd::has_tracks;
 use soundcraft_model::{
     AUTOMATION_SUSPENDED, AutoParam,
     AutomationLaneAccess::Write,
-    Route, automation_lane_enabled, object_presentation,
+    automation_lane_enabled,
     renderer_inputs::{self, PositionUpdate},
     surround_automation::SurroundLane,
 };
