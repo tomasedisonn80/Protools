@@ -43,7 +43,8 @@ impl SoundApp {
 
     /// Build an app around an engine and optional player, initialising UI, recording, autosave, control and
     /// synthetic-input state.
-    pub fn new(engine: Engine, player: Option<Player>, services: Services) -> Self {
+    pub fn new(mut engine: Engine, player: Option<Player>, services: Services) -> Self {
+        engine.enable_progressive_waveforms();
         let catalog_audio = crate::catalog_audio::CatalogAudioResolver::for_session(engine.session());
         SoundApp {
             recent_seen: engine.path.clone(),
@@ -114,6 +115,7 @@ impl SoundApp {
             color_palette: panels::windows::ColorPaletteState::default(),
             workspace_windows: panels::windows::WorkspaceWindows::default(),
             media_tasks: crate::media_tasks::MediaTasks::default(),
+            waveform_worker: None,
             transcript_window: panels::windows::TranscriptWindow::default(),
             preferences: preferences::PreferencesState::default(),
             clip_list_selection: None,
@@ -291,6 +293,7 @@ impl SoundApp {
             bounce::step(self, ctx);
             import::step(self, ctx);
             crate::catalog_audio::step(self, ctx);
+            crate::waveform::step(self, ctx);
             updates_ui::tick(self, ctx);
         }
         if !self.pointer_down {

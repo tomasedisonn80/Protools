@@ -8,9 +8,10 @@ use craft_audio::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use soundcraft_model::SourceAudio;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 const FORMAT: u16 = 1;
 const OWNER: &[u8] = b"SoundCraft session waveform cache\n";
@@ -23,6 +24,7 @@ pub(super) struct SessionPeakCache {
     media: PathBuf,
     reused: usize,
     generated: usize,
+    queued: usize,
 }
 
 #[derive(Clone)]
@@ -52,7 +54,7 @@ impl SessionPeakCache {
         }
         let folder = document.parent()?;
         let root = canonical_path(if folder.as_os_str().is_empty() { Path::new(".") } else { folder }).ok()?;
-        Some(Self { folder: root.join(".soundcraft-waveform-peaks"), media: root.join("Audio Files"), reused: 0, generated: 0 })
+        Some(Self { folder: root.join(".soundcraft-waveform-peaks"), media: root.join("Audio Files"), reused: 0, generated: 0, queued: 0 })
     }
 
     /// Cache only items physically stored in this project's media folder.
@@ -74,20 +76,111 @@ impl SessionPeakCache {
         any.then(|| self.folder.join(format!("{slot:02x}.peaks")))
     }
 
-    pub(super) fn audio(&mut self, buffer: AudioBuffer, key: PeakCacheKey) -> Arc<SourceAudio> {
-        if let Some(peaks) = key.read(&buffer) {
-            self.reused += 1;
-            Arc::new(SourceAudio { buffer, peaks })
+    pub(super) fn trace(&self) -> Option<String> {
+        if self.queued > 0 {
+            Some(format!("Managed waveform peaks reused: {}, queued: {}.", self.reused, self.queued))
         } else {
-            self.generated += 1;
-            let audio = Arc::new(SourceAudio::new(buffer));
-            key.write(&audio.peaks);
-            audio
+            (self.reused + self.generated > 0).then(|| format!("Managed waveform peaks reused: {}, generated: {}.", self.reused, self.generated))
+        }
+    }
+}
+
+/// A document's outstanding display work and completed peak data.
+#[derive(Default)]
+pub(crate) struct SessionWaveforms {
+    jobs: VecDeque<SessionWaveformJob>,
+    active: Option<Weak<SourceAudio>>,
+    detail: HashMap<usize, SessionWaveformResult>,
+}
+
+impl SessionWaveforms {
+    pub(crate) fn next(&mut self) -> Option<SessionWaveformJob> {
+        self.active = None;
+        while let Some(job) = self.jobs.pop_front() {
+            if job.audio.strong_count() != 0 {
+                self.active = Some(job.audio.clone());
+                return Some(job);
+            }
+        }
+        None
+    }
+
+    pub(crate) fn install(&mut self, result: SessionWaveformResult) {
+        if self.active.take().is_some_and(|audio| Weak::ptr_eq(&audio, &result.audio)) && result.audio.strong_count() != 0 {
+            self.detail.insert(result.audio.as_ptr() as usize, result);
         }
     }
 
-    pub(super) fn trace(&self) -> Option<String> {
-        (self.reused + self.generated > 0).then(|| format!("Managed waveform peaks reused: {}, generated: {}.", self.reused, self.generated))
+    pub(crate) fn peaks<'a>(&'a self, audio: &'a SourceAudio) -> &'a [Peaks] {
+        if !audio.peaks.is_empty() {
+            return &audio.peaks;
+        }
+        self.detail.get(&(std::ptr::from_ref(audio) as usize)).map_or(&[], |result| &result.peaks)
+    }
+}
+
+/// Immutable source data for a single off-thread waveform build.
+#[derive(Clone)]
+pub struct SessionWaveformJob {
+    audio: Weak<SourceAudio>,
+    key: Option<PeakCacheKey>,
+    roots: Option<Arc<crate::file_access::AutomationRoots>>,
+}
+
+/// Display data produced by a waveform build.
+pub struct SessionWaveformResult {
+    audio: Weak<SourceAudio>,
+    peaks: Vec<Peaks>,
+}
+
+impl SessionWaveformJob {
+    /// Build the detailed waveform without updating the document or holding the edit thread.
+    pub fn build(self) -> Option<SessionWaveformResult> {
+        let audio = self.audio.upgrade()?;
+        let peaks = audio.buffer.channels.iter().map(|samples| Peaks::build(samples)).collect::<Vec<_>>();
+        if let Some(key) = &self.key {
+            crate::file_access::confine(self.roots.as_ref(), || key.write(&peaks));
+        }
+        Some(SessionWaveformResult { audio: self.audio, peaks })
+    }
+}
+
+/// Select eager or progressive summaries while loading a session's decoded PCM.
+pub(super) struct PeakLoad {
+    pub(super) cache: Option<SessionPeakCache>,
+    pub(super) waveforms: Option<SessionWaveforms>,
+}
+
+impl PeakLoad {
+    pub(super) fn new(cache: Option<SessionPeakCache>, progressive: bool) -> Self {
+        Self { cache, waveforms: progressive.then(SessionWaveforms::default) }
+    }
+
+    pub(super) fn audio(&mut self, buffer: AudioBuffer, key: Option<PeakCacheKey>) -> Arc<SourceAudio> {
+        if let Some(peaks) = key.as_ref().and_then(|key| key.read(&buffer)) {
+            if let Some(cache) = &mut self.cache {
+                cache.reused += 1;
+            }
+            return Arc::new(SourceAudio { buffer, peaks });
+        }
+        if let Some(waveforms) = &mut self.waveforms {
+            if let Some(cache) = &mut self.cache
+                && key.is_some()
+            {
+                cache.queued += 1;
+            }
+            let audio = Arc::new(SourceAudio { buffer, peaks: Vec::new() });
+            waveforms.jobs.push_back(SessionWaveformJob { audio: Arc::downgrade(&audio), key, roots: crate::file_access::current() });
+            return audio;
+        }
+        let audio = Arc::new(SourceAudio::new(buffer));
+        if let Some(key) = key {
+            if let Some(cache) = &mut self.cache {
+                cache.generated += 1;
+            }
+            key.write(&audio.peaks);
+        }
+        audio
     }
 }
 

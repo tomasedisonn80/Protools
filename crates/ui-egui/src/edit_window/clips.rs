@@ -243,7 +243,7 @@ pub(super) fn draw_clip(cl: &ClipLane<'_>, clip: &Clip, cut: ClipCut, dim: bool)
 
 /// The clip body: waveform, MIDI notes or the offline notice.
 fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
-    let ClipLane { painter, s, track, tl, .. } = *cl;
+    let ClipLane { app, painter, s, track, tl, .. } = *cl;
     let ClipGeom { body_r, vis, body, wave, waveform_zoom, selected, fade_in, fade_out, .. } = *g;
     match &clip.content {
         _ if track.view == "blocks" => {}
@@ -265,7 +265,7 @@ fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
                         track.channels(),
                         body_r,
                         wave,
-                        waveform_zoom,
+                        crate::waveform::Display { zoom: waveform_zoom, detail: app.engine.session_waveform(audio) },
                     );
                     let n = crate::waveform::channel_count(audio, track.channels());
                     for k in 1..n {
@@ -329,7 +329,7 @@ fn draw_clip_content(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
 
 /// The waveform of the clip this one crossfades with, drawn over the overlap.
 fn draw_crossfade_tail(cl: &ClipLane<'_>, g: &ClipGeom<'_>) {
-    let ClipLane { painter, s, track, tl, .. } = *cl;
+    let ClipLane { app, painter, s, track, tl, .. } = *cl;
     let ClipGeom { body_r, vis, x0, x1, waveform_zoom, dim, prev, .. } = *g;
     if s.edit.flag("waveform.overlapped_crossfades")
         && track.view != "blocks"
@@ -350,7 +350,7 @@ fn draw_crossfade_tail(cl: &ClipLane<'_>, g: &ClipGeom<'_>) {
             track.channels(),
             body_r,
             tail,
-            waveform_zoom,
+            crate::waveform::Display { zoom: waveform_zoom, detail: app.engine.session_waveform(audio) },
         );
     }
 }
@@ -474,7 +474,7 @@ fn draw_fades(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
 
 /// Optional clip overlays (View › Clip).
 fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
-    let ClipLane { painter, s, track, sorted, tl, lane, .. } = *cl;
+    let ClipLane { app, painter, s, track, sorted, tl, lane, .. } = *cl;
     let ClipGeom { r, cut, .. } = *g;
     // Optional clip overlays (View › Clip).
     let ov = Color32::from_rgb(16, 16, 16);
@@ -516,7 +516,7 @@ fn draw_clip_overlays(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     }
     // Video clips get their pills from `video_track::draw_lane`, after their thumbnails.
     if !clip.is_video() {
-        draw_clip_labels(painter, s, tl, lane, clip);
+        draw_clip_labels(painter, s, tl, lane, clip, Some(&app.engine));
         repeat_waveform_labels(cl, clip, r);
     }
     if cut.left {
@@ -600,7 +600,7 @@ pub(super) fn clip_rect(s: &Session, tl: Rect, lane: Rect, clip: &Clip) -> Rect 
 }
 
 /// The pills of `clip` (name, marks). Drawn right after the clip itself, so clips and overlays drawn later cover them.
-pub(crate) fn draw_clip_labels(painter: &egui::Painter, s: &Session, tl: Rect, lane: Rect, clip: &Clip) {
+pub(crate) fn draw_clip_labels(painter: &egui::Painter, s: &Session, tl: Rect, lane: Rect, clip: &Clip, engine: Option<&soundcraft_engine::Engine>) {
     let r = clip_rect(s, tl, lane, clip);
     if r.max.x < lane.min.x || r.min.x > lane.max.x {
         return;
@@ -608,7 +608,7 @@ pub(crate) fn draw_clip_labels(painter: &egui::Painter, s: &Session, tl: Rect, l
     let show_name = clip_name_shown(s, lane);
     let mut marks = clip_marks(clip, s.edit.flag("view.clip.rating"));
     if s.edit.flag("view.clip.processing_state")
-        && let Some(label) = elastic_processing_mark(s, clip)
+        && let Some(label) = elastic_processing_mark(s, clip, engine)
     {
         if !marks.is_empty() {
             marks.push(' ');
@@ -618,9 +618,12 @@ pub(crate) fn draw_clip_labels(painter: &egui::Painter, s: &Session, tl: Rect, l
     draw_clip_pills(painter, lane, r, show_name.then_some(clip.name.as_str()), &marks);
 }
 
-fn elastic_processing_mark(s: &Session, clip: &Clip) -> Option<&'static str> {
+fn elastic_processing_mark(s: &Session, clip: &Clip, engine: Option<&soundcraft_engine::Engine>) -> Option<&'static str> {
     let warped = soundcraft_engine::edit::clip_has_elastic_processing(s, clip);
-    let over = soundcraft_engine::edit::clip_has_elastic_render_over(s, clip);
+    let over = engine.map_or_else(
+        || soundcraft_engine::edit::clip_has_elastic_render_over(s, clip),
+        |engine| soundcraft_engine::edit::clip_has_elastic_render_over_with_peaks(s, clip, |audio| engine.session_waveform(audio)),
+    );
     match (warped, over) {
         (true, true) => Some("Warped · Over 0 dBFS"),
         (true, false) => Some("Warped"),

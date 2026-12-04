@@ -116,6 +116,7 @@ here. The subset uses default_fonts; the parent face uses monochrome_emoji_fonts
 | `assets/app-icon/soundcraft-nightly.ico` | SoundCraft contributors | original, rendered from `icon.svg` with the Nightly badge | MIT OR Apache-2.0 |
 | `docs/images/` | SoundCraft contributors | screenshots of SoundCraft rendered from the synthesised demo session | MIT OR Apache-2.0 |
 | `crates/engine/tests/it/session_waveform_cache.rs` | SoundCraft contributors | original waveform fixture synthesized from repeating sample levels | MIT OR Apache-2.0 |
+| `crates/ui-egui/tests/it/waveform.rs` | SoundCraft contributors | original progressive waveform fixture synthesized from repeating samples and transients | MIT OR Apache-2.0 |
 
 - `crates/ui-egui/tests/it/field_recorder_criteria.rs` — SoundCraft contributors, original generated overlapping BWF takes and production tags for guide matching, MIT/Apache-2.0.
 
