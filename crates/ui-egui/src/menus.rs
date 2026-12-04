@@ -617,6 +617,13 @@ fn preferences_menu_enabled(app: &SoundApp) -> bool {
 fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
     let e = &app.engine.session().edit;
     match id {
+        Some("options.solo_mode") => match path.rsplit(" > ").next().unwrap_or_default() {
+            name if name.starts_with("SIP") => e.solo_mode.split('+').next() == Some("sip"),
+            name if name.starts_with("AFL") => e.solo_mode.split('+').next() == Some("afl"),
+            name if name.starts_with("PFL") => e.solo_mode.split('+').next() == Some("pfl"),
+            name if name.starts_with("X-OR") => e.solo_mode.contains("xor"),
+            _ => false,
+        },
         Some("options.loop_playback") => e.loop_playback,
         Some("options.loop_record") => e.loop_record,
         Some("options.quickpunch") => e.quickpunch,

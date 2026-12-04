@@ -1145,7 +1145,8 @@ impl AudioState {
             } else {
                 1.0
             };
-            let monitor_output = self.monitor.bus.and_then(|bus| self.mix.bus_audio(bus)).unwrap_or(&self.pending);
+            let monitor_output =
+                self.mix.listen_audio().or_else(|| self.monitor.bus.and_then(|bus| self.mix.bus_audio(bus))).unwrap_or(&self.pending);
             let nch = monitor_output.len();
             let sample = |c: usize| {
                 let ch = monitor_output.get(c);

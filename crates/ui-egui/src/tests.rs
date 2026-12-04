@@ -3337,3 +3337,60 @@ fn transport_start_fade_ramps_the_monitor_and_leaves_the_offline_bounce_unchange
     assert_eq!(app.engine.session().track(track).unwrap().clips(), &[clip]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn afl_follows_the_soloed_fader_while_main_mix_and_sip_keep_their_own_routing() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    let mut session = Session::default();
+    let [voice, backing] = ["Voice", "Backing"].map(|name| session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name)));
+    for (track, levels) in [(voice, [0.4, 0.1]), (backing, [0.2, -0.2])] {
+        let source = soundcraft_engine::io::add_source(
+            &mut session,
+            "Original solo comparison",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: levels.map(|sample| vec![sample; 8192]).into() },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Solo comparison", source, 0, 0, 8192);
+        soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    }
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("edit.select", &json!({"tracks": [voice]})).unwrap();
+    let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+    let mut app = SoundApp::new(engine, Some(player), Services::default());
+    let mut monitor = |app: &SoundApp| {
+        app.refresh_playback_monitor();
+        let mut pcm = [0.0; 512];
+        callback(&mut pcm);
+        [pcm[64], pcm[65]]
+    };
+    let main = |app: &SoundApp| {
+        let audio = soundcraft_mix::render_range(app.engine.session(), Range::new(64, 128), 64);
+        [audio[0][0], audio[1][0]]
+    };
+    let assert_pcm = |actual: [f32; 2], expected: [f32; 2]| {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
+        }
+    };
+
+    crate::menus::invoke_menu(&mut app, "options.solo_mode", "Options > Solo Mode > AFL (After Fader Listen)");
+    app.run("mix.solo", json!({"track": voice, "value": true})).unwrap();
+    app.run("transport.play", json!({})).unwrap();
+    app.handle_transport(0.0);
+    assert_pcm(monitor(&app), [0.4, 0.1]);
+    assert_pcm(main(&app), [0.6, -0.1]);
+    assert!(!soundcraft_mix::solo_mutes(app.engine.session(), app.engine.session().track(backing).unwrap()));
+
+    app.run("mix.volume", json!({"track": voice, "db": -6.0206})).unwrap();
+    assert_pcm(monitor(&app), [0.2, 0.05]);
+    assert_pcm(main(&app), [0.4, -0.15]);
+    crate::menus::invoke_menu(&mut app, "options.solo_mode", "Options > Solo Mode > SIP (Solo In Place)");
+    assert_pcm(monitor(&app), [0.2, 0.05]);
+    assert_pcm(main(&app), [0.2, 0.05]);
+    assert!(soundcraft_mix::solo_mutes(app.engine.session(), app.engine.session().track(backing).unwrap()));
+    app.run("mix.solo", json!({"track": voice, "value": false})).unwrap();
+    assert_pcm(monitor(&app), [0.4, -0.15]);
+}
