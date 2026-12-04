@@ -148,6 +148,12 @@ Choose a **Picture raster** in the Video window to use a fixed square-pixel canv
 soundcraft-cli app --port $P video.picture_raster '{"size":[1280,720]}'
 ```
 
+Choose a **Picture pull** in the Video window to run picture monitoring at a standard pull rate while keeping audio and edit positions on the project clock. The pull applies to elapsed time from the clip's sync-adjusted start and preserves a trimmed clip's source offset. Movie exports use the edit's original timing.
+
+```sh
+soundcraft-cli app --port $P video.picture_pull '{"rate":"down_0_1"}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh

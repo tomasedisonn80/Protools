@@ -122,6 +122,28 @@ fn picture_raster_control(app: &mut SoundApp, ui: &mut egui::Ui, current: Option
     });
 }
 
+fn picture_pull_control(app: &mut SoundApp, ui: &mut egui::Ui, s: &Session) {
+    use soundcraft_engine::cmd::PicturePull;
+    let text = crate::localization::text;
+    let current = soundcraft_engine::cmd::picture_pull(s);
+    let label = |pull| {
+        text(match pull {
+            PicturePull::Nominal => "Nominal speed",
+            PicturePull::Up001 => "0.1% faster",
+            PicturePull::Down001 => "0.1% slower",
+            PicturePull::FilmTo25 => "24 to 25 fps",
+            PicturePull::From25ToFilm => "25 to 24 fps",
+        })
+    };
+    egui::ComboBox::from_label(text("Picture pull")).selected_text(label(current)).show_ui(ui, |ui| {
+        for pull in PicturePull::ALL {
+            if ui.selectable_label(current == pull, label(pull)).clicked() && current != pull {
+                let _ = app.run("video.picture_pull", serde_json::json!({"rate":pull}));
+            }
+        }
+    });
+}
+
 fn video(app: &mut SoundApp, ctx: &egui::Context) {
     app.video.poll(ctx);
     let pos = app.position();
@@ -205,6 +227,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.selectable_value(&mut stretch, true, text("Stretch"));
             });
             picture_raster_control(app, ui, raster);
+            picture_pull_control(app, ui, &s);
             let avail = ui.available_rect_before_wrap();
             let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(64.0, 36.0)), Sense::hover());
             let painter = ui.painter_at(r);
@@ -630,6 +653,75 @@ mod tests {
         assert_eq!(visible(&h), Range::new(start, start + 3 * length));
         assert_eq!(h.state().engine.session().track(track).unwrap().clips(), clips);
         assert_eq!(h.state().ui.status, "Picture fitted to the Edit timeline");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn picture_pull_shifts_the_decoded_frame_without_moving_the_audio_cue() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use soundcraft_video::Movie;
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let movie = Fixture(std::env::temp_dir().join(format!("sc-picture-pull-window-{}.mp4", std::process::id())));
+        let bytes = soundcraft_video::synth::h264_mp4_with(1210, 1, 2, 1, 24, &|i, _, _| soundcraft_video::synth::frame_color(i)).unwrap();
+        std::fs::write(&movie.0, &bytes).unwrap();
+        let mut decoder = Movie::open(bytes).unwrap();
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_video", &json!({"path":movie.0,"import_audio":false})).unwrap();
+        let cue = 2_400_000;
+        let s = engine.session_mut();
+        let audio = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Reference cue"));
+        let source = soundcraft_engine::io::add_source(
+            s,
+            "Cue",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.7, 0.0]] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        soundcraft_engine::edit::place_clip(s, audio, Clip::audio(id, "Cue", source, 0, cue, 2));
+        let tracks = s.tracks.clone();
+        engine.execute("edit.select", &json!({"start":cue})).unwrap();
+
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let frame_seconds = |app: &crate::SoundApp| {
+            let pos = app.position();
+            let s = app.engine.session();
+            let picture = super::picture_at(s, pos).unwrap();
+            let estimate = picture.target.secs_at(pos);
+            assert_eq!(crate::video_track::movie_secs(s, 0, 0, pos), estimate);
+            estimate
+        };
+        let nominal = decoder.frame_at(frame_seconds(h.state())).unwrap();
+        let choose = |h: &mut Harness<'_, crate::SoundApp>, name| {
+            h.get_by_role_and_label(egui::Role::ComboBox, "Picture pull").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            h.get_by_label(name).click();
+            h.run_steps(3);
+        };
+        choose(&mut h, "0.1% slower");
+        let slower = decoder.frame_at(frame_seconds(h.state())).unwrap();
+        assert_eq!((nominal.index, slower.index), (1200, 1198));
+        assert_ne!(nominal.rgba, slower.rgba);
+        assert_eq!(h.state().position(), cue);
+        assert_eq!(h.state().engine.session().tracks, tracks);
+        choose(&mut h, "Nominal speed");
+        assert_eq!(decoder.frame_at(frame_seconds(h.state())).unwrap().index, nominal.index);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

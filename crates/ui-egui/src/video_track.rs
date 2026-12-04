@@ -321,11 +321,12 @@ pub(crate) struct PresentationTarget {
     offset: Samples,
     sync: f64,
     sample_rate: f64,
+    pull: soundcraft_engine::cmd::PicturePull,
 }
 
 impl PresentationTarget {
     pub fn secs_at(&self, at: Samples) -> f64 {
-        (at.saturating_sub(self.start).saturating_add(self.offset) as f64 - self.sync) / self.sample_rate
+        self.pull.source_seconds(at.saturating_sub(self.start), self.offset, self.sync, self.sample_rate)
     }
 }
 
@@ -585,7 +586,12 @@ pub fn online(s: &Session) -> bool {
 /// Movie time (seconds) shown at timeline position `at` by a video clip, including the session's
 /// Video Sync Offset (positive delays the picture).
 pub fn movie_secs(s: &Session, clip_start: Samples, offset: Samples, at: Samples) -> f64 {
-    (at.saturating_sub(clip_start).saturating_add(offset) as f64 - video_sync_offset(s)) / s.sample_rate.as_f64().max(1.0)
+    soundcraft_engine::cmd::picture_pull(s).source_seconds(
+        at.saturating_sub(clip_start),
+        offset,
+        video_sync_offset(s),
+        s.sample_rate.as_f64().max(1.0),
+    )
 }
 
 fn video_sync_offset(s: &Session) -> f64 {
@@ -622,6 +628,7 @@ pub(crate) fn picture_at(s: &Session, at: Samples) -> Option<Picture<'_>> {
                     offset,
                     sync: video_sync_offset(s),
                     sample_rate: s.sample_rate.as_f64().max(1.0),
+                    pull: soundcraft_engine::cmd::picture_pull(s),
                 };
                 return Some(Picture { key, path, fps: v.frame_rate, target });
             }
