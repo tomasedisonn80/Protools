@@ -246,6 +246,10 @@ pub enum Dialog {
         id: TrackId,
         name: String,
     },
+    RenameBus {
+        id: BusId,
+        name: String,
+    },
     EditAlternatePlaylist {
         track: TrackId,
         index: usize,
@@ -673,6 +677,7 @@ impl Dialogs {
             Dialog::BounceMovie { .. } => "bounce_movie",
             Dialog::ExportClips { .. } => "export_clips",
             Dialog::RenameTrack { .. } => "rename_track",
+            Dialog::RenameBus { .. } => "rename_bus",
             Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "rename_alternate_playlist",
             Dialog::EditAlternatePlaylist { rename: None, .. } => "delete_alternate_playlist",
             Dialog::RenameClip { .. } => "rename_clip",
@@ -740,6 +745,10 @@ impl Dialogs {
 
     pub fn open_rename_track(&mut self, id: TrackId, name: &str) {
         self.set(Dialog::RenameTrack { id, name: name.to_string() });
+    }
+
+    pub(crate) fn open_rename_bus(&mut self, id: BusId, name: &str) {
+        self.set(Dialog::RenameBus { id, name: name.into() });
     }
 
     pub(crate) fn open_edit_alternate_playlist(&mut self, track: TrackId, index: usize, name: &str, rename: bool) {
@@ -1913,6 +1922,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::BounceMovie { .. } => "Bounce Movie",
         Dialog::ExportClips { .. } => "Export Clips as Files...",
         Dialog::RenameTrack { .. } => "Rename Track",
+        Dialog::RenameBus { .. } => "Rename bus…",
         Dialog::EditAlternatePlaylist { rename: Some(_), .. } => "Rename Alternate Playlist",
         Dialog::EditAlternatePlaylist { rename: None, .. } => "Delete Alternate Playlist",
         Dialog::RenameClip { .. } => "Rename Clip",
@@ -2069,6 +2079,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::RenameTrack { id, name } => {
                     name_field(ui, name);
                     action = buttons(ui, "OK", enter).then(|| ("track.rename".into(), json!({"track": id.0, "name": name})));
+                }
+                Dialog::RenameBus { id, name } => {
+                    name_field(ui, name);
+                    if buttons_enabled(ui, "OK", enter, !name.trim().is_empty()) {
+                        action = Some(("setup.io".into(), json!({"action": "rename_bus", "bus": id, "new_name": name})));
+                    }
                 }
                 Dialog::EditAlternatePlaylist { track, index, original, rename } => {
                     action = alternate_playlist_form(ui, *track, *index, original, rename.as_mut(), enter);

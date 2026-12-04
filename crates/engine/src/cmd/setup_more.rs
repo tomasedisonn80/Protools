@@ -145,7 +145,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "I/O...",
             ["Setup"],
             None,
-            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|rename_output|delete_output|set_output_color, name?, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
+            "{action?: list|create_bus|rename_bus|delete_bus|set_bus_color|create_output|rename_output|delete_output|set_output_color, name?, bus?: ID for rename_bus, new_name?, format?: stereo, first_channel?: 0, color?: [r,g,b]|null}",
             always,
             io_setup
         ),
@@ -923,7 +923,14 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     if action == "list" {
         return Ok(io_state(e.session()));
     }
-    let name = str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "`name` required"))?.to_string();
+    let name = if action == "rename_bus"
+        && let Some(bus) = p.get("bus")
+    {
+        let bus = bus.as_u64().map(BusId).ok_or_else(|| bad(id, "`bus` must be a bus ID"))?;
+        e.session().bus(bus).ok_or_else(|| bad(id, "the bus is no longer available"))?.name.clone()
+    } else {
+        str_param(p, "name").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad(id, "`name` required"))?.to_string()
+    };
     let new_name = str_param(p, "new_name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
     let format = match str_param(p, "format") {
         Some(f) => ChannelFormat::from_id(f).ok_or_else(|| bad(id, format!("unknown format `{f}`")))?,
@@ -939,11 +946,13 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         "rename_bus" => {
             let to = new_name.ok_or_else(|| bad(id, "`new_name` required"))?;
-            if s.bus_by_name(&to).is_some() {
-                return Err(bad(id, format!("a bus named `{to}` exists")));
+            let target = s.bus_by_name(&name).map(|bus| bus.id).ok_or_else(|| bad(id, format!("no bus `{name}`")))?;
+            if s.bus_by_name(&to).is_some_and(|bus| bus.id != target) {
+                return Err(bad(id, format!("a bus named `{to}` already exists")));
             }
-            let b = s.busses.iter_mut().find(|b| b.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no bus `{name}`")))?;
-            b.name = to;
+            if let Some(bus) = s.busses.iter_mut().find(|bus| bus.id == target) {
+                bus.name = to;
+            }
         }
         "delete_bus" => {
             let bid: BusId = s.bus_by_name(&name).map(|b| b.id).ok_or_else(|| bad(id, format!("no bus `{name}`")))?;
