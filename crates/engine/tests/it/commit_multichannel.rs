@@ -920,3 +920,74 @@ fn commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_in
         assert_eq!(e.session(), before.as_ref());
     }
 }
+
+#[test]
+fn freeze_by_type_processes_only_eligible_tracks_and_reverses_as_one_transaction() {
+    use soundcraft_midi::{Note, Sequence};
+
+    let (mut e, audio, _) = fixture(ChannelFormat::Stereo);
+    let s = e.session_mut();
+    let bus = s.add_bus("Offline echo input", ChannelFormat::Stereo);
+    s.track_mut(audio).unwrap().mixer.output = Route::Bus(bus);
+    let other_audio = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Inactive with content"));
+    let empty_audio = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("No media"));
+    let source = s.track(audio).unwrap().clips()[0].source().unwrap();
+    let clip = s.new_clip_id();
+    soundcraft_engine::edit::place_clip(s, other_audio, Clip::audio(clip, "Original source", source, 0, 0, SIGNAL_FRAMES as i64));
+    s.track_mut(other_audio).unwrap().inactive = true;
+    let aux = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Echo return"));
+    let t = s.track_mut(aux).unwrap();
+    t.mixer.input = Route::Bus(bus);
+    let mut delay = Insert::new("mod_delay");
+    delay.params.extend([("mix".into(), 50.0), ("feedback".into(), 0.0)]);
+    t.mixer.inserts[0] = Some(delay);
+    let synth = s.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Playable but excluded"));
+    let clip = s.new_clip_id();
+    let mut notes = Sequence::default();
+    notes.notes.push(Note { pitch: 64, velocity: 90, channel: 0, release_velocity: 64, start: 0, length: 240 });
+    let t = s.track_mut(synth).unwrap();
+    t.instrument = Some(Insert::new("subtractive_synth"));
+    t.mixer.output = Route::None;
+    t.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Generated MIDI", 0, 2_048, notes));
+    s.edit.selected_tracks = vec![synth];
+    let before = e.session_arc();
+    let range = Range::new(0, 4_096);
+    let live = soundcraft_mix::render_range(&before, range, 1024);
+    assert!(live.iter().flatten().any(|sample| sample.abs() > 0.001));
+
+    let args = json!({"types": ["audio", "aux"], "value": true});
+    let result = e.execute("track.freeze_all", &args).unwrap();
+    assert_eq!(result["tracks"], json!([audio, aux]));
+    assert_eq!(e.run("track.freeze_status").unwrap()["count"], 2);
+    for id in [audio, aux] {
+        assert!(e.session().track(id).unwrap().frozen);
+    }
+    for id in [other_audio, empty_audio, synth] {
+        assert_eq!(e.session().track(id), before.track(id));
+    }
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live);
+    assert_eq!(e.undo_history().len(), 1);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+    assert_eq!(e.run("track.freeze_status").unwrap()["count"], 0);
+    assert!(e.redo());
+    assert_eq!(e.run("track.freeze_status").unwrap()["count"], 2);
+
+    let result = e.execute("track.freeze_all", &json!({"types": ["audio", "aux"], "value": false})).unwrap();
+    assert_eq!(result["tracks"], json!([audio, aux]));
+    assert_eq!(e.run("track.freeze_status").unwrap()["count"], 0);
+    assert_audio_eq(&soundcraft_mix::render_range(e.session(), range, 1024), &live);
+    assert!(e.undo());
+    assert_eq!(e.run("track.freeze_status").unwrap()["count"], 2);
+    assert!(e.undo());
+    assert_eq!(e.session(), before.as_ref());
+
+    e.session_mut().track_mut(aux).unwrap().mixer.inserts[0] = Some(Insert::new("fixture_unavailable_insert"));
+    let broken = e.session_arc();
+    let history = e.undo_history().len();
+    let error = e.execute("track.freeze_all", &args).unwrap_err().to_string();
+    assert!(error.contains("Echo return"), "{error}");
+    assert!(Arc::ptr_eq(&e.session_arc(), &broken));
+    assert_eq!(e.undo_history().len(), history);
+    assert_eq!(e.run("track.freeze_status").unwrap()["count"], 0);
+}

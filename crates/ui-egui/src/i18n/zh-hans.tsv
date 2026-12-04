@@ -2197,3 +2197,10 @@ automation	trim	微调
 	Read Configurations	读取配置
 	The donor configuration has no name.	来源配置没有名称。
 	The session has no window configurations.	该工程没有窗口配置。
+	Freeze Tracks by Type	按类型冻结轨道
+	Audio Tracks	音频轨道
+	Auxiliary Tracks	辅助轨道
+	Instrument Tracks	乐器轨道
+	Freeze Selected Types	冻结所选类型
+	Unfreeze Selected Types	解冻所选类型
+	Frozen tracks ({count})	已冻结轨道（{count}）

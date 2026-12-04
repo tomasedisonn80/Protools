@@ -444,6 +444,9 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                                         }
                                     }
                                 }
+                                if root.path == "Track" {
+                                    freeze_tracks_menu(app, ui);
+                                }
                                 if root.path == "AudioSuite" {
                                     ui.separator();
                                     crate::dialogs::hosted_effect_menu(app, ui);
@@ -483,6 +486,10 @@ pub fn menu_bar(app: &mut SoundApp, ui: &mut egui::Ui) {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new(title).color(t.text_dim));
+                    let frozen = soundcraft_engine::cmd::frozen_track_ids(app.engine.session()).count();
+                    if frozen > 0 {
+                        ui.label(crate::localized_format!("Frozen tracks ({count})", count = frozen));
+                    }
                 });
             });
         },
@@ -716,6 +723,32 @@ pub fn live_label(app: &SoundApp, id: Option<&str>) -> Option<String> {
     }
 }
 
+fn options_submenu(ui: &mut egui::Ui, label: &str, contents: impl FnOnce(&mut egui::Ui)) {
+    use egui::containers::menu::{MenuConfig, SubMenuButton};
+    let config = MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    SubMenuButton::new(crate::localization::text(label)).config(config).ui(ui, contents);
+}
+
+fn freeze_tracks_menu(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use soundcraft_model::TrackKind;
+    let kinds = [(TrackKind::Audio, "Audio Tracks"), (TrackKind::Aux, "Auxiliary Tracks"), (TrackKind::Instrument, "Instrument Tracks")];
+    options_submenu(ui, "Freeze Tracks by Type", |ui| {
+        let key = ui.scope_id().with("freeze_types");
+        let mut chosen = ui.data(|data| data.get_temp::<[bool; 3]>(key)).unwrap_or([true; 3]);
+        for ((_, label), selected) in kinds.iter().zip(&mut chosen) {
+            ui.checkbox(selected, crate::localization::text(label));
+        }
+        ui.data_mut(|data| data.insert_temp(key, chosen));
+        let types: Vec<_> = kinds.iter().zip(chosen).filter_map(|((kind, _), selected)| selected.then_some(kind.id())).collect();
+        for (label, value) in [("Freeze Selected Types", true), ("Unfreeze Selected Types", false)] {
+            if ui.add_enabled(!types.is_empty(), egui::Button::new(crate::localization::text(label))).clicked() {
+                let _ = app.run("track.freeze_all", json!({"types": types, "value": value}));
+                ui.close();
+            }
+        }
+    });
+}
+
 pub(crate) fn commit_automation_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
     ui.menu_button(crate::localization::text("Commit Mix Automation"), |ui| {
         for (label, mode) in [("Keep Volume, Pan and Mute Editable", "editable"), ("Render Volume, Pan and Mute", "bake")] {
@@ -732,8 +765,8 @@ pub(crate) fn commit_automation_menu(app: &mut SoundApp, ui: &mut egui::Ui, trac
 }
 
 pub(crate) fn commit_routing_menu(app: &mut SoundApp, ui: &mut egui::Ui, tracks: Option<&[u64]>) {
-    ui.menu_button(crate::localization::text("Commit Routing"), |ui| {
-        let key = ui.id().with("commit_routing");
+    options_submenu(ui, "Commit Routing", |ui| {
+        let key = ui.scope_id().with("commit_routing");
         let (mut copy_sends, mut copy_groups) = ui.data(|data| data.get_temp::<(bool, bool)>(key)).unwrap_or((true, false));
         ui.checkbox(&mut copy_sends, crate::localization::text("Copy Sends"));
         ui.checkbox(&mut copy_groups, crate::localization::text("Copy Group Membership"));

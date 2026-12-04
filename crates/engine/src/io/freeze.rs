@@ -1,4 +1,5 @@
-use super::{AudioBuffer, Engine, EngineError, FileFormat, Result, Session, TrackId, TrackKind, add_source};
+use super::{AudioBuffer, Engine, EngineError, FileFormat, Result, Samples, Session, TrackId, TrackKind, add_source};
+use soundcraft_model::Track;
 use soundcraft_model::freeze::{self, FreezeCache};
 
 mod aux;
@@ -8,26 +9,7 @@ pub(crate) fn freeze_track(e: &mut Engine, id: TrackId, through: usize) -> Resul
     let s = e.session();
     let Some(track) = s.track(id) else { return Ok(()) };
     let invalid = |why: &str| EngineError::BadParams("track.freeze".into(), format!("{}: {why}", track.name));
-    if !matches!(track.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Aux) || track.inactive {
-        return Err(invalid("freeze requires an active audio, instrument, or auxiliary track"));
-    }
-    if track.channels() > soundcraft_mix::MAX_CHANNELS {
-        return Err(invalid("track format exceeds the renderable channel width"));
-    }
-    let aux = if track.kind == TrackKind::Aux {
-        Some(AuxInput::of(s, track, through).ok_or_else(|| invalid("auxiliary freeze requires a routed input bus"))?)
-    } else {
-        None
-    };
-    let end = aux.as_ref().map_or_else(|| track.playlist().map_or(0, |playlist| playlist.end()), |input| input.end(s));
-    if end <= 0 {
-        return Err(invalid(if aux.is_some() {
-            "the routed input has no audio or MIDI clips to render"
-        } else {
-            "freeze requires clips on the active playlist"
-        }));
-    }
-    let feeds = aux.as_ref().map_or_else(Vec::new, AuxInput::tracks);
+    let (end, feeds) = render_inputs(s, track, through).map_err(invalid)?;
     let projected = std::iter::once(id).chain(feeds.iter().copied()).filter_map(|id| s.track(id));
     if projected.clone().flat_map(|track| track.clips()).filter_map(|clip| clip.source()).any(|source| !s.pool.contains(source)) {
         return Err(invalid("one or more clip sources are missing"));
@@ -44,6 +26,34 @@ pub(crate) fn freeze_track(e: &mut Engine, id: TrackId, through: usize) -> Resul
     let source = add_source(s, &name, buffer, None, FileFormat::Wav);
     freeze::set_cache(s, id, Some(FreezeCache { source, through }));
     Ok(())
+}
+
+pub(crate) fn eligible_for_global_freeze(s: &Session, track: &Track) -> bool {
+    render_inputs(s, track, soundcraft_model::INSERT_SLOTS - 1).is_ok()
+}
+
+fn render_inputs(s: &Session, track: &Track, through: usize) -> std::result::Result<(Samples, Vec<TrackId>), &'static str> {
+    if !matches!(track.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Aux) || track.inactive {
+        return Err("freeze requires an active audio, instrument, or auxiliary track");
+    }
+    if track.channels() > soundcraft_mix::MAX_CHANNELS {
+        return Err("track format exceeds the renderable channel width");
+    }
+    let aux = if track.kind == TrackKind::Aux {
+        Some(AuxInput::of(s, track, through).ok_or("auxiliary freeze requires a routed input bus")?)
+    } else {
+        None
+    };
+    let end = aux.as_ref().map_or_else(|| track.playlist().map_or(0, |playlist| playlist.end()), |input| input.end(s));
+    if end <= 0 {
+        return Err(if aux.is_some() {
+            "the routed input has no audio or MIDI clips to render"
+        } else {
+            "freeze requires clips on the active playlist"
+        });
+    }
+    let feeds = aux.as_ref().map_or_else(Vec::new, AuxInput::tracks);
+    Ok((end, feeds))
 }
 
 pub(crate) fn unfreeze_track(s: &mut Session, id: TrackId) {

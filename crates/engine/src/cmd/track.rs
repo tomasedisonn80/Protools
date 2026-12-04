@@ -182,6 +182,11 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             freeze
         ),
+        cmd!("track.freeze_all", "Freeze Tracks by Type", [], None, "{types?: [audio|aux|instrument], value?: bool}", super::always, freeze_all),
+        cmd!(query "track.freeze_status", "Frozen Tracks", [], None, "{}", super::always, |e, _| {
+            let tracks: Vec<_> = frozen_track_ids(e.session()).collect();
+            Ok(json!({"count": tracks.len(), "tracks": tracks}))
+        }),
         cmd!(
             "track.commit",
             "Commit...",
@@ -1452,6 +1457,56 @@ fn freeze(e: &mut Engine, p: &Value) -> Result<Value> {
             if !same_cache {
                 crate::io::freeze::freeze_track(e, id, through)?;
             }
+        } else {
+            crate::io::freeze::unfreeze_track(e.session_mut(), id);
+        }
+    }
+    Ok(json!({"tracks": tracks, "value": value}))
+}
+
+const FREEZE_KINDS: [TrackKind; 3] = [TrackKind::Audio, TrackKind::Aux, TrackKind::Instrument];
+
+/// Tracks with available freeze audio, including tracks made inactive after freezing.
+pub fn frozen_track_ids(s: &soundcraft_model::Session) -> impl Iterator<Item = TrackId> + '_ {
+    soundcraft_model::freeze::caches(&s.edit)
+        .filter_map(|(id, cache)| (s.pool.contains(cache.source) && s.track(id).is_some_and(|track| track.frozen)).then_some(id))
+}
+
+fn freeze_all(e: &mut Engine, params: &Value) -> Result<Value> {
+    const CMD: &str = "track.freeze_all";
+    let kinds = match params.get("types") {
+        None => FREEZE_KINDS.to_vec(),
+        Some(value) => {
+            let kinds = value.as_array().filter(|values| !values.is_empty()).ok_or_else(|| bad(CMD, "Choose at least one track type"))?;
+            kinds
+                .iter()
+                .map(|kind| {
+                    kind.as_str()
+                        .and_then(TrackKind::from_id)
+                        .filter(|kind| FREEZE_KINDS.contains(kind))
+                        .ok_or_else(|| bad(CMD, "Choose `audio`, `aux`, or `instrument` track types"))
+                })
+                .collect::<Result<Vec<_>>>()?
+        }
+    };
+    let s = e.session();
+    let selected = s.tracks.iter().filter(|track| kinds.contains(&track.kind));
+    let freeze_next = |track: &&soundcraft_model::Track| {
+        !soundcraft_model::freeze::cache(s, track).is_some_and(|cache| s.pool.contains(cache.source))
+            && crate::io::freeze::eligible_for_global_freeze(s, track)
+    };
+    let value = match params.get("value") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))?,
+        None => selected.clone().any(|track| freeze_next(&track)),
+    };
+    let tracks: Vec<_> = if value {
+        selected.filter(freeze_next).map(|track| track.id).collect()
+    } else {
+        selected.filter(|track| track.frozen).map(|track| track.id).collect()
+    };
+    for &id in &tracks {
+        if value {
+            crate::io::freeze::freeze_track(e, id, soundcraft_model::INSERT_SLOTS - 1)?;
         } else {
             crate::io::freeze::unfreeze_track(e.session_mut(), id);
         }
