@@ -31,6 +31,7 @@ pub(crate) mod mxf_export;
 mod mxf_import;
 pub(crate) mod native_source;
 mod pcm_depth;
+pub(crate) mod recovery_names;
 mod sd2_import;
 pub(crate) use pcm_depth::CommitPrecision;
 mod picture_copy;
@@ -1398,6 +1399,7 @@ struct SaveOptions {
     preserve_compatible: bool,
     preserve_folders: bool,
     rebuilt_audio: std::collections::BTreeSet<SourceId>,
+    recovery_stems: std::collections::BTreeMap<SourceId, String>,
     keep_backups: Option<usize>,
     audio: Option<EncodeOptions>,
 }
@@ -1573,6 +1575,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     let retain_links = !convert && !options.complete_audio && !options.preserve_compatible;
     for (i, src) in s.sources.iter_mut().enumerate() {
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
+        let recovery_stem = options.recovery_stems.get(&src.id).map(String::as_str);
+        let stem = || recovery_stem.map_or_else(|| copy_stem(&src.name, options.preserve_folders), str::to_owned);
         let external = native.contains_key(&src.id) && native_source::is_external_link(session, src.id);
         if retain_links && external {
             stored_path(&src.path, &p).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
@@ -1589,7 +1593,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             }
             let extension =
                 native_source::extension(src.format).ok_or_else(|| EngineError::Io(format!("{}: unsupported native file format", src.name)))?;
-            let stem = copy_stem(&src.name, options.preserve_folders);
+            let stem = stem();
             src.path = source_folders::audio_path(folder, &format!("{stem}_9999.{extension}"));
             src.unsaved = false;
             pending_native.push((i, file, stem, extension, digest, folder.to_owned()));
@@ -1599,7 +1603,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
             let format = source_encode_format(src, encoding.format, convert);
             let reuse = same_dir && !options.complete_audio && !src.unsaved;
-            let destination = SplitDestination { audio_dir: &audio_dir, folder, reuse, format, portable: options.preserve_folders };
+            let destination = SplitDestination { audio_dir: &audio_dir, folder, reuse, format, stem: stem() };
             let (paths, planned) = plan_split_source(src, &from_doc, destination, s.pool.get(src.id).cloned(), paths)?;
             pending_split.extend(planned);
             split_links.push((src.id, paths));
@@ -1639,7 +1643,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             None
         };
         let precision = precision.get(&src.id).copied();
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, folder);
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, folder, recovery_stem);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -1654,7 +1658,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             item.sources.push(i);
             continue;
         }
-        let mut stem = copy_stem(&src.name, options.preserve_folders);
+        let mut stem = stem();
         if options.overwrite {
             // One file per source id so autosaves never collide or pile up.
             // (With only an automation write root, `file_found` cannot read an existing file, so each save
@@ -1833,7 +1837,7 @@ struct SplitDestination<'a> {
     folder: &'a Path,
     reuse: bool,
     format: craft_audio::EncodeFormat,
-    portable: bool,
+    stem: String,
 }
 
 struct SplitWrite {
@@ -1851,7 +1855,7 @@ fn plan_split_source(
     audio: Option<Arc<SourceAudio>>,
     paths: &[String],
 ) -> Result<(Vec<String>, Option<SplitWrite>)> {
-    let SplitDestination { audio_dir, folder, reuse, format, portable } = destination;
+    let SplitDestination { audio_dir, folder, reuse, format, stem } = destination;
     let files = split_source::resolve(paths, document)?;
     if reuse && let Some(retained) = files.iter().map(|file| managed_audio_path(file, audio_dir)).collect::<Option<Vec<_>>>() {
         source.path.clone_from(&retained[0]);
@@ -1867,7 +1871,7 @@ fn plan_split_source(
         return Err(EngineError::Io(format!("{}: split take channel count changed", source.name)));
     }
     let extension = format.extension();
-    let names = split_output_names(&copy_stem(&source.name, portable), extension, channels);
+    let names = split_output_names(&stem, extension, channels);
     let placeholders: Vec<_> = names.iter().map(|name| source_folders::audio_path(folder, &format!("{name}_9999.{extension}"))).collect();
     source.path.clone_from(&placeholders[0]);
     source.unsaved = false;

@@ -1921,6 +1921,14 @@ automation	trim	微调
 	Clip group {name}	剪辑组 {name}
 	Place on New Tracks	放到新轨道
 	Remove Reusable Clip Group	移除可重复使用的剪辑组
+	Open a safe-named media copy	打开使用安全媒体名称的副本
+	New recovery folder	新恢复文件夹
+	Choose recovery parent…	选择恢复位置…
+	Recovered Media Names	恢复的媒体名称
+	Original media	原始媒体
+	Recovered copy	恢复的副本
+	Name collision	名称冲突
+	Renamed	已重命名
 	Embedded audio sources: {count}	嵌入的音频源：{count}
 	Default score display grid	乐谱默认显示网格
 	Separate tags with commas	用逗号分隔标签

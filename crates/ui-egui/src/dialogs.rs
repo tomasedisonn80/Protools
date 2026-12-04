@@ -138,6 +138,11 @@ pub enum Dialog {
     },
     SessionText(session_text::SessionTextDialog),
     SessionCredits(CreditsDraft),
+    RecoveredMedia {
+        path: String,
+        rows: Vec<(String, String, bool)>,
+        missing_plugins: Vec<soundcraft_engine::io::MissingPlugin>,
+    },
     MissingPlugins {
         plugins: Vec<soundcraft_engine::io::MissingPlugin>,
         path: String,
@@ -534,6 +539,8 @@ pub enum PresetComponent {
 pub struct Dialogs {
     pub open: Option<Dialog>,
     preserve_native_audio: bool,
+    recover_media_names: bool,
+    recovery_folder: String,
     audio_resample_quality: soundcraft_engine::io::ResampleQuality,
     reference_clip_group_media: bool,
     clip_group_list_only: bool,
@@ -605,6 +612,7 @@ impl Dialogs {
             Dialog::SessionText(_) => "export_session_text",
             Dialog::SessionCredits(_) => "session_credits",
             Dialog::MissingPlugins { .. } => "missing_plugins",
+            Dialog::RecoveredMedia { .. } => "recovered_media",
             Dialog::RelinkAudio { .. } => "relink_audio",
             Dialog::MissingAudioFinder(_) => "missing_audio_finder",
             Dialog::DiskAllocation(_) => "disk_allocation",
@@ -840,6 +848,10 @@ impl Dialogs {
             return true;
         }
         self.after_save = None;
+        if id == "session.open" {
+            self.recover_media_names = false;
+            self.recovery_folder.clear();
+        }
         if id == "file.import_audio" {
             self.preserve_native_audio = false;
             self.audio_resample_quality = Default::default();
@@ -1738,6 +1750,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SessionText(_) => "Session Info as Text...",
         Dialog::SessionCredits(_) => "Edit Session Metadata",
         Dialog::MissingPlugins { .. } => "Missing Plug-ins",
+        Dialog::RecoveredMedia { .. } => "Recovered Media Names",
         Dialog::MissingAudioFinder(_) => "Find Missing Audio",
         Dialog::RelinkAudio { substitute: false, .. } => "Relink Audio by Identity",
         Dialog::RelinkAudio { substitute: true, .. } => "Substitute Missing Audio",
@@ -1838,6 +1851,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::SessionCredits(draft) => {
                     action = draft.form(ui).map(|params| ("session.set_metadata".into(), params));
+                }
+                Dialog::RecoveredMedia { path, rows, missing_plugins } => {
+                    show_recovered_media(ui, path, rows);
+                    if ui.button(crate::localization::text("OK")).clicked() || enter {
+                        keep = false;
+                        if !missing_plugins.is_empty() {
+                            app.dialogs.open_missing_plugins(&app.engine, std::mem::take(missing_plugins));
+                        }
+                    }
                 }
                 Dialog::MissingPlugins { plugins, path } => {
                     missing_plugin_rows(ui, plugins);
@@ -2604,6 +2626,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
     } else if cmd == "file.bounce_movie" {
         crate::bounce::start_movie(app, &params);
     } else {
+        let recovering = cmd == "session.open" && params.get("recover_to").is_some();
         match run_then(app, cmd, params) {
             Ok(v) if cmd == "file.export_clips" => {
                 app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
@@ -2633,24 +2656,25 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
             Ok(_) => {}
             Err(e) => {
                 app.ui.status = e;
-                return matches!(
-                    dialog,
-                    Dialog::NewSession { .. }
-                        | Dialog::SessionCredits(_)
-                        | Dialog::SaveSessionTemplate { .. }
-                        | Dialog::SaveSessionCopy { .. }
-                        | Dialog::ImportVideo { .. }
-                        | Dialog::SessionText(_)
-                        | Dialog::CreateSendReturn { .. }
-                        | Dialog::MissingPlugins { .. }
-                        | Dialog::MissingAudioFinder(_)
-                        | Dialog::RelinkAudio { .. }
-                        | Dialog::FieldRecorderMatch(_)
-                        | Dialog::FieldRecorderExpansion(_)
-                        | Dialog::ScoreSetup { .. }
-                        | Dialog::ElasticProperties(_)
-                        | Dialog::DisableElastic(_)
-                );
+                return recovering
+                    || matches!(
+                        dialog,
+                        Dialog::NewSession { .. }
+                            | Dialog::SessionCredits(_)
+                            | Dialog::SaveSessionTemplate { .. }
+                            | Dialog::SaveSessionCopy { .. }
+                            | Dialog::ImportVideo { .. }
+                            | Dialog::SessionText(_)
+                            | Dialog::CreateSendReturn { .. }
+                            | Dialog::MissingPlugins { .. }
+                            | Dialog::MissingAudioFinder(_)
+                            | Dialog::RelinkAudio { .. }
+                            | Dialog::FieldRecorderMatch(_)
+                            | Dialog::FieldRecorderExpansion(_)
+                            | Dialog::ScoreSetup { .. }
+                            | Dialog::ElasticProperties(_)
+                            | Dialog::DisableElastic(_)
+                    );
             }
         }
     }
@@ -2682,7 +2706,52 @@ fn session_depth_arg(depth: BitDepthSetting) -> &'static str {
     }
 }
 
+fn show_recovered_media(ui: &mut egui::Ui, path: &str, rows: &[(String, String, bool)]) {
+    ui.label(path);
+    egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+        egui::Grid::new("recovery_media_names").striped(true).show(ui, |ui| {
+            ui.strong(crate::localization::text("Original media"));
+            ui.strong(crate::localization::text("Recovered copy"));
+            ui.strong(crate::localization::text("Name collision"));
+            ui.end_row();
+            for (original, copy, collision) in rows {
+                ui.label(original);
+                ui.label(copy);
+                if *collision {
+                    ui.label(crate::localization::text("Renamed"));
+                } else {
+                    ui.label("");
+                }
+                ui.end_row();
+            }
+        });
+    });
+}
+
+fn recovery_folder_form(app: &mut SoundApp, ui: &mut egui::Ui) {
+    crate::widgets::checkbox(ui, &mut app.dialogs.recover_media_names, crate::localization::text("Open a safe-named media copy"));
+    if !app.dialogs.recover_media_names {
+        return;
+    }
+    let label = ui.label(crate::localization::text("New recovery folder"));
+    ui.add(egui::TextEdit::singleline(&mut app.dialogs.recovery_folder).desired_width(420.0)).labelled_by(label.id);
+    if let Some(pick) = &app.services.pick_folder
+        && ui.button(crate::localization::text("Choose recovery parent…")).clicked()
+        && let Some(parent) = pick(std::path::Path::new(app.dialogs.recovery_folder.as_str()))
+    {
+        let folder = parent.join("Recovered Session");
+        match unicode(&folder) {
+            Ok(path) => app.dialogs.recovery_folder = path.to_owned(),
+            Err(error) => app.ui.status = error.to_string(),
+        }
+    }
+}
+
 fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut String, key: &str, enter: bool) -> Option<(String, Value)> {
+    let opening = cmd == "session.open" && !cfg!(target_arch = "wasm32");
+    if opening {
+        recovery_folder_form(app, ui);
+    }
     let importing = cmd == "file.import_audio" && !cfg!(target_arch = "wasm32");
     if importing {
         crate::widgets::checkbox(ui, &mut app.dialogs.preserve_native_audio, crate::localization::text("Preserve original WAV or AIFF"));
@@ -2709,6 +2778,9 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         crate::widgets::checkbox(ui, &mut app.dialogs.reference_clip_group_media, crate::localization::text("Reference existing media"));
     }
     path_prompt_form(app, ui, cmd, path, key, enter).map(|(cmd, mut params)| {
+        if opening && app.dialogs.recover_media_names {
+            params["recover_to"] = json!(app.dialogs.recovery_folder.trim());
+        }
         if importing && app.dialogs.preserve_native_audio {
             params["preserve_native"] = json!(true);
         }

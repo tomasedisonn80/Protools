@@ -35,6 +35,8 @@ The AAF export dialog can align edits to picture frames. It rounds each exported
 
 Native `.scgrp` files can be imported into the Clip List as reusable groups. Open the group's context menu to place it at the Edit cursor on new tracks or starting with a selected track. The saved group retains its relative timing, trims and fades, and every placement creates its own group of timeline clips.
 
+The desktop Open Session dialog can open a safe-named copy in a new recovery folder. Recoverable audio files are copied into that project with portable names, and disambiguated names are listed alongside the original file paths. Recovery requires all referenced media to be readable.
+
 ## Audio
 
 | Format | Pro Tools | Read | Write | Tests / notes |
