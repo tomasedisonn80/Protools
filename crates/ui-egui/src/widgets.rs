@@ -794,18 +794,25 @@ pub struct PannerSpeaker {
     pub height: bool,
 }
 
+pub struct PannerAccess<'a> {
+    pub label: &'a str,
+    pub snap_to_speakers: bool,
+}
+
 /// What the user did on a [`surround_panner`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PannerEdit {
     /// The puck moved (x, y).
     Position(f32, f32),
+    /// Exact speaker coordinates. A floor snap preserves the current elevation.
+    Speaker { x: f32, y: f32, overhead: bool },
     /// Divergence changed (Alt-drag on the square, or the slider).
     Divergence(f32),
     /// Elevation changed (height formats).
     Height(f32),
 }
 
-/// Pro Tools-style X/Y surround panner: a square room with speaker dots and a draggable puck.
+/// Surround panner with a square room, speaker positions and a draggable puck.
 /// Drag moves the puck; double-click returns it to front centre; Alt-drag (or the slider below)
 /// sets divergence; height layouts get a second slider for elevation. Returns the edit, if any.
 pub fn surround_panner(
@@ -815,13 +822,13 @@ pub fn surround_panner(
     puck: (f32, f32),
     divergence: f32,
     z: Option<f32>,
-    label: &str,
+    access: PannerAccess<'_>,
 ) -> Option<PannerEdit> {
     let t = Tokens::current();
     let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
     let mut edit = surround_puck_keys(ui, &resp, puck);
     resp.widget_info(|| {
-        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label);
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), access.label);
         info.current_text_value =
             Some(crate::localized_format!("Horizontal {x}, depth {y}", x = (puck.0 * 100.0).round(), y = (puck.1 * 100.0).round()));
         info
@@ -865,8 +872,19 @@ pub fn surround_panner(
         let y = ((c.y - p.y) / half).clamp(-1.0, 1.0);
         edit = Some(PannerEdit::Position(x, y));
     }
+    if access.snap_to_speakers {
+        resp.context_menu(|ui| {
+            for speaker in speakers.iter().filter(|speaker| !speaker.height || z.is_some()) {
+                let label = crate::localized_format!("Snap to {speaker}", speaker = speaker.label);
+                if ui.button(label).clicked() {
+                    edit = Some(PannerEdit::Speaker { x: speaker.x, y: speaker.y, overhead: speaker.height });
+                    ui.close();
+                }
+            }
+        });
+    }
     let (px, py) = match edit {
-        Some(PannerEdit::Position(x, y)) => (x, y),
+        Some(PannerEdit::Position(x, y) | PannerEdit::Speaker { x, y, .. }) => (x, y),
         _ => puck,
     };
     let pp = to_screen(px, py);

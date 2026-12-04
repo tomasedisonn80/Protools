@@ -2951,3 +2951,4 @@ mix	{} +{}	{} +{}
 	Save Version Name	保存版本名称
 	Renamed version to {}	版本已重命名为 {}
 	Rename Shared Project Version	重命名共享项目版本
+	Snap to {speaker}	吸附到 {speaker}

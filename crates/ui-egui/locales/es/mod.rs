@@ -2399,6 +2399,7 @@ macro_rules! error_templates {
         "Copying replaces the destination curves." => "La copia sustituye las curvas de destino.",
         "Copy to Track" => "Copiar a la pista",
         "Copy to Plug-in" => "Copiar al complemento",
+        "Snap to {speaker}" => "Ajustar a {speaker}",
         _ => None,
             }
         }

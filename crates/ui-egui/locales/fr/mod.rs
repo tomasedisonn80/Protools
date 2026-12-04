@@ -1756,6 +1756,7 @@ macro_rules! error_templates {
         "Copying replaces the destination curves." => "La copie remplace les courbes de destination.",
         "Copy to Track" => "Copier vers la piste",
         "Copy to Plug-in" => "Copier vers le plug-in",
+        "Snap to {speaker}" => "Aligner sur {speaker}",
         _ => None,
             }
         }

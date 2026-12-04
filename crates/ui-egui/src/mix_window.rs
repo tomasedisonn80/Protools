@@ -4,8 +4,8 @@ use crate::SoundApp;
 use crate::preferences::DelayTimeMode;
 use crate::theme::{Tokens, bold, regular, rgb};
 use crate::widgets::{
-    PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text, raised_key,
-    rec_toggle, selector_box_named, shade, surround_panner, text_toggle, track_fader, vgradient,
+    PannerAccess, PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text,
+    raised_key, rec_toggle, selector_box_named, shade, surround_panner, text_toggle, track_fader, vgradient,
 };
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
@@ -264,14 +264,26 @@ fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: Ch
     let on_path = path.mode != Mode::Free && SurroundPath::supports(fmt);
     let x = if on_path { path.horizontal(pan.y) } else { pan.x };
     let speakers = panner_speakers(fmt);
-    if let Some(edit) = surround_panner(ui, size, &speakers, (x, pan.y), pan.divergence, z, &label) {
+    let access = PannerAccess { label: &label, snap_to_speakers: !on_path };
+    if let Some(edit) = surround_panner(ui, size, &speakers, (x, pan.y), pan.divergence, z, access) {
         let params = match edit {
             PannerEdit::Position(_, y) if on_path => json!({"track": id, "y": y}),
             PannerEdit::Position(x, y) => json!({"track": id, "x": x, "y": y}),
+            PannerEdit::Speaker { x, y, overhead } => {
+                if overhead {
+                    json!({"track": id, "x": x, "y": y, "z": 1.0})
+                } else {
+                    json!({"track": id, "x": x, "y": y})
+                }
+            }
             PannerEdit::Divergence(d) => json!({"track": id, "divergence": d}),
             PannerEdit::Height(h) => json!({"track": id, "z": h}),
         };
-        let _ = app.engine.execute_merged("mix.surround_pan", &params, &format!("span:{id}"));
+        if matches!(edit, PannerEdit::Speaker { .. }) {
+            let _ = app.run("mix.surround_pan", params);
+        } else {
+            let _ = app.engine.execute_merged("mix.surround_pan", &params, &format!("span:{id}"));
+        }
     }
     let mut center = pan.center;
     let mut lfe = pan.lfe_db;

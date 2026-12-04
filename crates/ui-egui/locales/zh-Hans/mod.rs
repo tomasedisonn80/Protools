@@ -2273,6 +2273,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Smart Tool (F6+F7 / F7+F8)" => "智能工具（F6+F7 / F7+F8）",
         "Snap to" => "吸附到",
         "Snap to Grid" => "吸附到网格",
+        "Snap to {speaker}" => "吸附到 {speaker}",
         "Snare" => "军鼓",
         "Solo" => "独奏",
         "Solo Mode" => "独奏模式",
