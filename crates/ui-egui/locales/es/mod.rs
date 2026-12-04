@@ -1,6 +1,17 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Online recording canceled" => "Se canceló la grabación en línea",
+        "Choose a MIDI Timecode source before starting online recording" => "Elige una fuente de código de tiempo MIDI antes de iniciar la grabación en línea",
+        "Record-enable a track before starting online recording" => "Habilita la grabación de una pista antes de iniciar la grabación en línea",
+        "Select a non-empty timeline range for online recording" => "Selecciona un intervalo de la línea de tiempo para la grabación en línea",
+        "Waiting for moving MIDI Timecode to start recording" => "Esperando código de tiempo MIDI en movimiento para grabar",
+        "Online recording canceled because its timecode settings changed" => "Se canceló la grabación en línea porque cambió el ajuste de código de tiempo",
+        "Locked to MIDI Timecode. Waiting for the selected record start." => "Código de tiempo MIDI bloqueado. Esperando el inicio seleccionado.",
+        "MIDI Timecode passed the selected record start" => "El código de tiempo MIDI pasó por el inicio seleccionado",
+        "Recording in sync with MIDI Timecode" => "Grabando en sincronía con código de tiempo MIDI",
+        "Delay limited to {duration} s" => "Retardo limitado a {duration} s",
+        "External timecode offset (samples)" => "Desfase de código de tiempo externo (muestras)",
         "Copied and opened the session at {path}." => "Se copió y abrió la sesión en {path}.",
         "Preparing picture playback" => "Preparando la reproducción de vídeo",
         "Picture preparation canceled" => "Se canceló la preparación de vídeo",

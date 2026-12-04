@@ -2818,3 +2818,13 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Wet Mid Gain	湿声中频增益
 	Wet Mid Frequency	湿声中频频率
 	Wet High Gain	湿声高频增益
+	Online recording canceled	已取消联机录音
+	Choose a MIDI Timecode source before starting online recording	开始联机录音前请选择 MIDI 时间码源
+	Record-enable a track before starting online recording	开始联机录音前请为轨道启用录音
+	Select a non-empty timeline range for online recording	请为联机录音选择非空时间线范围
+	Waiting for moving MIDI Timecode to start recording	正在等待运行中的 MIDI 时间码以开始录音
+	Online recording canceled because its timecode settings changed	因时间码设置更改已取消联机录音
+	Locked to MIDI Timecode. Waiting for the selected record start.	已锁定到 MIDI 时间码。正在等待选定的录音起点。
+	MIDI Timecode passed the selected record start	MIDI 时间码已越过所选录音起点
+	Recording in sync with MIDI Timecode	正在与 MIDI 时间码同步录音
+	External timecode offset (samples)	外部时间码偏移（采样）
