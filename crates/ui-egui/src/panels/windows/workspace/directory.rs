@@ -1,5 +1,6 @@
 use super::{
     MediaRows,
+    column_views::{Column, Layout},
     files::{FileDrag, drop_file, file_row},
 };
 use crate::{
@@ -34,9 +35,9 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    fn new(path: PathBuf, is_dir: bool, order: Order) -> Self {
+    fn new(path: PathBuf, is_dir: bool, order: Order, read_metadata: bool) -> Self {
         let sort_name = path.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
-        let (keys, audio) = order.entry(&path, is_dir, &sort_name);
+        let (keys, audio) = order.entry(&path, is_dir, &sort_name, read_metadata);
         Self { file: !is_dir, keys, sort_name, path, audio }
     }
 
@@ -62,9 +63,16 @@ struct Page {
 impl Page {
     fn read(site: &Site, anchor: &Anchor, favorites: Option<&WorkspaceAssetFavorites>, cancelled: &AtomicBool) -> Result<Self, String> {
         file_access::check_read(&site.dir)?;
+        let sort_metadata = site.order.needs_audio();
         let precise_anchor = match anchor {
-            Anchor::At(path) => Some(Entry::new(path.clone(), false, site.order)),
-            Anchor::After(entry) | Anchor::Before(entry) => Some(entry.clone()),
+            Anchor::At(path) => Some(Entry::new(path.clone(), false, site.order, sort_metadata)),
+            Anchor::After(entry) | Anchor::Before(entry) => {
+                let mut anchor = entry.clone();
+                if !sort_metadata {
+                    anchor.audio = None;
+                }
+                Some(anchor)
+            }
             Anchor::First => None,
         };
         let mut page = Self::default();
@@ -85,7 +93,7 @@ impl Page {
             }
 
             page.total += 1;
-            let entry = Entry::new(path, is_dir, site.order);
+            let entry = Entry::new(path, is_dir, site.order, sort_metadata);
             let earlier = precise_anchor.as_ref().is_some_and(|key| if matches!(anchor, Anchor::After(_)) { entry <= *key } else { entry < *key });
             before += usize::from(earlier);
             if earlier == matches!(anchor, Anchor::Before(_)) {
@@ -101,6 +109,14 @@ impl Page {
         }
         page.offset = if matches!(anchor, Anchor::Before(_)) { before - entries.len() } else { before };
         page.entries = entries.into_iter().collect();
+        if site.read_metadata && !sort_metadata {
+            for entry in page.entries.iter_mut().filter(|entry| entry.file) {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(Self::default());
+                }
+                entry.audio = AudioColumns::read(&entry.path);
+            }
+        }
         Ok(page)
     }
 }
@@ -112,12 +128,21 @@ struct Location<'a> {
     roots: Option<Arc<AutomationRoots>>,
     modified: Option<SystemTime>,
     order: Order,
+    read_metadata: bool,
 }
 
 impl<'a> Location<'a> {
-    fn new(dir: &'a str, reveal: Option<&'a Path>, favorites: Option<&WorkspaceAssetFavorites>, order: Order) -> Self {
+    fn new(dir: &'a str, reveal: Option<&'a Path>, favorites: Option<&WorkspaceAssetFavorites>, order: Order, read_metadata: bool) -> Self {
         let modified = file_access::check_read(dir).ok().and_then(|()| std::fs::metadata(dir).ok()).and_then(|info| info.modified().ok());
-        Self { dir, reveal, favorite_revision: favorites.map(WorkspaceAssetFavorites::revision), roots: file_access::current(), modified, order }
+        Self {
+            dir,
+            reveal,
+            favorite_revision: favorites.map(WorkspaceAssetFavorites::revision),
+            roots: file_access::current(),
+            modified,
+            order,
+            read_metadata,
+        }
     }
 
     fn owned(&self) -> Site {
@@ -128,6 +153,7 @@ impl<'a> Location<'a> {
             roots: self.roots.clone(),
             modified: self.modified,
             order: self.order,
+            read_metadata: self.read_metadata,
         }
     }
 }
@@ -140,6 +166,7 @@ struct Site {
     roots: Option<Arc<AutomationRoots>>,
     modified: Option<SystemTime>,
     order: Order,
+    read_metadata: bool,
 }
 
 impl Site {
@@ -155,6 +182,7 @@ impl Site {
             && self.reveal.as_deref() == location.reveal
             && self.modified == location.modified
             && self.order == location.order
+            && self.read_metadata == location.read_metadata
     }
 
     fn read(&self, anchor: &Anchor, favorites: Option<&WorkspaceAssetFavorites>, cancelled: &AtomicBool) -> Result<Page, String> {
@@ -214,7 +242,7 @@ impl Directory {
     fn load(&mut self, ui: &egui::Ui, location: &Location<'_>, anchor: Anchor, favorites: Option<&WorkspaceAssetFavorites>) {
         let site = location.owned();
         self.page = None;
-        if !site.order.needs_audio() {
+        if !site.read_metadata {
             let page = site.read(&anchor, favorites, &AtomicBool::new(false));
             self.page = Some((site, page));
             self.reset_scroll = true;
@@ -246,6 +274,11 @@ pub(super) enum Action {
     Transfer(FileDrag, PathBuf),
 }
 
+pub(super) struct View<'a, Select> {
+    pub(super) selection: MediaRows<'a, Select>,
+    pub(super) layout: Option<Layout>,
+}
+
 impl Directory {
     /// Only the current page is retained. Sorting by audio properties reads the headers on a worker.
     pub(super) fn show(
@@ -255,13 +288,15 @@ impl Directory {
         reveal: Option<(&Path, bool)>,
         reload: bool,
         favorites: Option<&WorkspaceAssetFavorites>,
-        selection: MediaRows<'_, impl Fn(&Path) -> bool>,
+        view: View<'_, impl Fn(&Path) -> bool>,
     ) -> Option<Action> {
+        let View { selection, layout } = view;
         let (reveal, scroll_to_reveal) = reveal.map_or((None, false), |(path, scroll)| (Some(path), scroll));
         if self.order_open {
             self.order.controls(ui);
         }
-        let location = Location::new(dir, reveal, favorites, self.order);
+        let read_metadata = self.order.needs_audio() || layout.is_some_and(Layout::needs_audio);
+        let location = Location::new(dir, reveal, favorites, self.order, read_metadata);
         self.poll(&location);
         if (scroll_to_reveal || reload)
             && let Some(pending) = &self.pending
@@ -287,7 +322,7 @@ impl Directory {
             }
         };
         match page {
-            Ok(page) => show_rows(ui, page, reveal, std::mem::take(&mut self.reset_scroll), self.order.needs_audio(), selection),
+            Ok(page) => show_rows(ui, page, reveal, std::mem::take(&mut self.reset_scroll), self.order.needs_audio(), selection, layout),
             Err(error) => {
                 ui.label(error_text(error));
                 None
@@ -322,6 +357,7 @@ fn show_rows(
     reset_scroll: bool,
     show_audio: bool,
     selection: MediaRows<'_, impl Fn(&Path) -> bool>,
+    layout: Option<Layout>,
 ) -> Option<Action> {
     let MediaRows { follow, selected, ratings } = selection;
     let count = if page.total == 0 {
@@ -337,12 +373,24 @@ fn show_rows(
     let count = ui.label(count);
     ui.ctx().accesskit_node_builder(count.id, |node| node.set_live(egui::accesskit::Live::Polite));
 
-    let mut scroll = egui::ScrollArea::vertical().id_salt("workspace-directory-rows");
+    let mut scroll = if layout.is_some() { egui::ScrollArea::both() } else { egui::ScrollArea::vertical() };
+    scroll = scroll.id_salt("workspace-directory-rows");
     if reset_scroll {
         scroll = scroll.vertical_scroll_offset(0.0);
     }
     let mut action = None;
     scroll.show(ui, |ui| {
+        if let Some(layout) = layout {
+            layout.row::<()>(ui, |ui, column| {
+                let name = column.label();
+                let label = ui.strong(name);
+                ui.ctx().accesskit_node_builder(label.id, |node| {
+                    node.set_role(egui::Role::ColumnHeader);
+                    node.set_label(name);
+                });
+                None
+            });
+        }
         let mut shown = Vec::new();
         let mut next = None;
         for (index, entry) in page.entries.iter().enumerate() {
@@ -355,23 +403,44 @@ fn show_rows(
             } else {
                 "🔊"
             };
-            let row = ui
+            let Some(row) = ui
                 .push_id(path, |ui| {
                     let label = format!("{icon} {name}");
-                    if entry.is_dir() {
-                        ui.selectable_label(selected(path), label)
-                    } else if show_audio {
-                        ui.horizontal(|ui| {
-                            let row = file_row(ui, selected(path), ratings.row_label(label, path), path);
-                            AudioColumns::show(entry.audio.as_ref(), ui);
-                            row
+                    let name_cell = |ui: &mut egui::Ui| {
+                        if entry.is_dir() {
+                            ui.selectable_label(selected(path), &label)
+                        } else {
+                            file_row(ui, selected(path), ratings.row_label(label.clone(), path), path)
+                        }
+                    };
+                    if let Some(layout) = layout {
+                        layout.row(ui, |ui, column| {
+                            if column == Column::Name {
+                                Some(name_cell(ui))
+                            } else {
+                                if !entry.is_dir() {
+                                    ui.label(AudioColumns::value_for(entry.audio.as_ref(), column));
+                                }
+                                None
+                            }
                         })
-                        .inner
+                    } else if !entry.is_dir() && show_audio {
+                        Some(
+                            ui.horizontal(|ui| {
+                                let row = name_cell(ui);
+                                AudioColumns::show(entry.audio.as_ref(), ui);
+                                row
+                            })
+                            .inner,
+                        )
                     } else {
-                        file_row(ui, selected(path), ratings.row_label(label, path), path)
+                        Some(name_cell(ui))
                     }
                 })
-                .inner;
+                .inner
+            else {
+                continue;
+            };
             if entry.is_dir()
                 && let Some(file) = drop_file(ui, &row)
             {
@@ -408,4 +477,50 @@ fn show_rows(
         }
     });
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Anchor, Order, PAGE_SIZE, Page, Site};
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn visible_metadata_keeps_directory_pagination_anchors_exact() {
+        let folder =
+            soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Column-Pages").unwrap().canonicalize().unwrap();
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 96]] };
+        let pcm = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        let path = |index| folder.join(format!("Take {index:03}.wav"));
+        for index in 0..=PAGE_SIZE {
+            std::fs::write(path(index), &pcm).unwrap();
+        }
+        let scope = AutomationRoots::new(&[&folder], &[]).unwrap().unwrap();
+        confine(Some(&scope), || {
+            let site = Site {
+                dir: folder.to_str().unwrap().to_owned(),
+                reveal: None,
+                favorite_revision: None,
+                roots: Some(scope.clone()),
+                modified: None,
+                order: Order::default(),
+                read_metadata: true,
+            };
+            let cancelled = AtomicBool::new(false);
+            let first = Page::read(&site, &Anchor::First, None, &cancelled).unwrap();
+            let last = first.entries.last().unwrap();
+            assert_eq!(last.path, path(PAGE_SIZE - 1));
+            assert!(last.audio.is_some());
+            let next = Page::read(&site, &Anchor::After(last.clone()), None, &cancelled).unwrap();
+            assert_eq!(next.offset, PAGE_SIZE);
+            let only = &next.entries[0];
+            assert_eq!(next.entries.len(), 1);
+            assert_eq!(only.path, path(PAGE_SIZE));
+            assert!(only.audio.is_some());
+            let previous = Page::read(&site, &Anchor::Before(only.clone()), None, &cancelled).unwrap();
+            assert_eq!(previous.offset, 0);
+            assert!(previous.entries == first.entries);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

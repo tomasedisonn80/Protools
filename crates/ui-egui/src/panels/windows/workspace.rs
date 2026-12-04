@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 mod catalog;
+mod column_views;
+pub use column_views::WorkspaceColumnViews;
 mod directory;
 mod favorites;
 mod file_comment;
@@ -38,6 +40,7 @@ struct Browser {
     preview: WorkspacePreview,
     catalog: catalog::CatalogPane,
     directory: directory::Directory,
+    columns: column_views::Editor,
     reveal: Option<WorkspaceReveal>,
     favorite_notice: Option<String>,
     focus_location: bool,
@@ -117,6 +120,7 @@ struct Host<'a> {
     asset_ratings: &'a mut WorkspaceAssetRatings,
     library_roots: &'a mut BTreeSet<PathBuf>,
     transfer_only_roots: &'a mut BTreeSet<PathBuf>,
+    column_views: &'a mut WorkspaceColumnViews,
     index_priority: &'a crate::media_tasks::IndexPriority,
     status: &'a mut String,
 }
@@ -208,6 +212,7 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
         asset_ratings: &mut app.ui.workspace_asset_ratings,
         library_roots: &mut app.ui.workspace_library_roots,
         transfer_only_roots: &mut app.ui.workspace_transfer_only_roots,
+        column_views: &mut app.ui.workspace_column_views,
         index_priority: app.media_tasks.index_priority(),
         status: &mut app.ui.status,
     };
@@ -378,7 +383,11 @@ fn show_directory(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui,
     let selected = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(revealed_path));
     let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
     let rows = MediaRows { follow: preview.follows_selection(), selected, ratings: host.asset_ratings };
-    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, rows);
+    if !cfg!(target_arch = "wasm32") {
+        browser.columns.show(ui, host.column_views);
+    }
+    let view = directory::View { selection: rows, layout: browser.columns.layout };
+    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, view);
     ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
     match choice {
         Some(directory::Action::Transfer(file, folder)) => preview.files.transfer(ui, file, folder),

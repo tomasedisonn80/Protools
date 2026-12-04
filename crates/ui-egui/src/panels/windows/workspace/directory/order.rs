@@ -1,3 +1,4 @@
+use super::super::column_views::Column;
 use crate::localization::text;
 use soundcraft_engine::io::probe_audio_file_properties;
 use std::cmp::Ordering;
@@ -11,39 +12,14 @@ pub(super) struct Order {
 
 impl Default for Order {
     fn default() -> Self {
-        Self { primary: Rule { column: Column::Name, descending: false }, secondary: Rule { column: Column::None, descending: false } }
+        Self { primary: Rule { column: Some(Column::Name), descending: false }, secondary: Rule { column: None, descending: false } }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Rule {
-    column: Column,
+    column: Option<Column>,
     descending: bool,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Column {
-    None,
-    Name,
-    Duration,
-    SampleRate,
-    Channels,
-}
-
-impl Column {
-    fn label(self) -> &'static str {
-        text(match self {
-            Self::None => "None",
-            Self::Name => "Name",
-            Self::Duration => "Duration",
-            Self::SampleRate => "Sample Rate",
-            Self::Channels => "Channels",
-        })
-    }
-
-    fn needs_audio(self) -> bool {
-        matches!(self, Self::Duration | Self::SampleRate | Self::Channels)
-    }
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,7 +30,7 @@ pub(super) struct AudioColumns {
 }
 
 impl AudioColumns {
-    fn read(path: &Path) -> Option<Self> {
+    pub(super) fn read(path: &Path) -> Option<Self> {
         let info = probe_audio_file_properties(path).ok()?;
         let sample_rate = info.sample_rate;
         let duration_ns = info.frames.filter(|_| sample_rate != 0).map(|frames| u128::from(frames) * 1_000_000_000 / u128::from(sample_rate));
@@ -72,6 +48,19 @@ impl AudioColumns {
         }
         ui.label(crate::localized_format!("{} Hz", audio.sample_rate));
         ui.label(crate::localized_format!("{} ch", audio.channels));
+    }
+
+    pub(super) fn value_for(audio: Option<&Self>, column: Column) -> String {
+        let value = audio.and_then(|audio| match column {
+            Column::Name => None,
+            Column::Duration => audio.duration_ns.map(|ns| {
+                let seconds = ns as f64 / 1_000_000_000.0;
+                crate::localized_format!("{seconds:.3} s", seconds = seconds)
+            }),
+            Column::SampleRate => Some(crate::localized_format!("{} Hz", audio.sample_rate)),
+            Column::Channels => Some(crate::localized_format!("{} ch", audio.channels)),
+        });
+        value.unwrap_or_else(|| "—".into())
     }
 }
 
@@ -108,11 +97,11 @@ impl Ord for Key {
 
 impl Order {
     pub(super) fn needs_audio(self) -> bool {
-        self.primary.column.needs_audio() || self.secondary.column.needs_audio()
+        [self.primary, self.secondary].into_iter().any(|rule| rule.column.is_some_and(|column| column != Column::Name))
     }
 
-    pub(super) fn entry(self, path: &Path, is_dir: bool, name: &str) -> ([Key; 2], Option<AudioColumns>) {
-        let audio = (!is_dir && self.needs_audio()).then(|| AudioColumns::read(path)).flatten();
+    pub(super) fn entry(self, path: &Path, is_dir: bool, name: &str, read_metadata: bool) -> ([Key; 2], Option<AudioColumns>) {
+        let audio = (!is_dir && read_metadata).then(|| AudioColumns::read(path)).flatten();
         let keys = [self.primary, self.secondary].map(|rule| rule.key(is_dir, name, audio.as_ref()));
         (keys, audio)
     }
@@ -129,11 +118,11 @@ impl Rule {
             None
         } else {
             match self.column {
-                Column::None => None,
-                Column::Name => Some(Value::Name(name.into())),
-                Column::Duration => audio.and_then(|info| info.duration_ns).map(Value::Number),
-                Column::SampleRate => audio.map(|info| Value::Number(info.sample_rate.into())),
-                Column::Channels => audio.map(|info| Value::Number(info.channels.into())),
+                None => None,
+                Some(Column::Name) => Some(Value::Name(name.into())),
+                Some(Column::Duration) => audio.and_then(|info| info.duration_ns).map(Value::Number),
+                Some(Column::SampleRate) => audio.map(|info| Value::Number(info.sample_rate.into())),
+                Some(Column::Channels) => audio.map(|info| Value::Number(info.channels.into())),
             }
         };
         Key { descending: self.descending, value }
@@ -141,23 +130,23 @@ impl Rule {
 
     fn control(&mut self, ui: &mut egui::Ui, primary: bool) {
         ui.horizontal_wrapped(|ui| {
-            let current = self.column.label();
+            let current = self.column.map_or_else(|| text("None"), Column::label);
             let label = text(if primary { "Primary Sort" } else { "Secondary Sort" });
             ui.label(label);
             egui::ComboBox::from_id_salt(primary)
                 .selected_text(current)
                 .show_ui(ui, |ui| {
                     if !primary {
-                        ui.selectable_value(&mut self.column, Column::None, Column::None.label());
+                        ui.selectable_value(&mut self.column, None, text("None"));
                     }
-                    for column in [Column::Name, Column::Duration, Column::SampleRate, Column::Channels] {
-                        ui.selectable_value(&mut self.column, column, column.label());
+                    for column in Column::ALL {
+                        ui.selectable_value(&mut self.column, Some(column), column.label());
                     }
                 })
                 .response
                 .accessible_name(crate::localized_format!("{current}, {label}", current = current, label = label));
             let direction = text(if primary { "Primary Descending" } else { "Secondary Descending" });
-            ui.add_enabled(self.column != Column::None, egui::Checkbox::new(&mut self.descending, direction));
+            ui.add_enabled(self.column.is_some(), egui::Checkbox::new(&mut self.descending, direction));
         });
     }
 }

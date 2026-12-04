@@ -23,6 +23,7 @@ mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
 pub(crate) use layout_transfer::portable_configurations;
 pub(crate) use transcript::TranscriptWindow;
+pub use workspace::WorkspaceColumnViews;
 pub(crate) use workspace::{WorkspaceWindows, reveal_source_folder};
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
@@ -831,6 +832,7 @@ fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> 
     snap.workspace_asset_ratings = Default::default();
     snap.workspace_library_roots.clear();
     snap.workspace_transfer_only_roots.clear();
+    snap.workspace_column_views = Default::default();
     snap.defer_media_during_playback = false;
     snap.insert_default_presets.clear();
     snap.plugin_menu_organization = Default::default();
@@ -1048,6 +1050,7 @@ fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sy
     st.workspace_asset_ratings.clone_from(&app.ui.workspace_asset_ratings);
     st.workspace_library_roots.clone_from(&app.ui.workspace_library_roots);
     st.workspace_transfer_only_roots.clone_from(&app.ui.workspace_transfer_only_roots);
+    st.workspace_column_views.clone_from(&app.ui.workspace_column_views);
     st.defer_media_during_playback = app.ui.defer_media_during_playback;
     st.insert_default_presets = app.ui.insert_default_presets.clone();
     st.plugin_menu_organization = app.ui.plugin_menu_organization;

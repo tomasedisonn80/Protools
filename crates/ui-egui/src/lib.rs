@@ -37,6 +37,7 @@ pub mod os_window;
 pub mod palette;
 
 pub mod panels;
+pub use panels::windows::WorkspaceColumnViews;
 pub mod preferences;
 mod regular_windows;
 #[cfg(not(target_arch = "wasm32"))]
@@ -308,6 +309,8 @@ pub struct UiState {
     pub workspace_library_roots: BTreeSet<std::path::PathBuf>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub workspace_transfer_only_roots: BTreeSet<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "WorkspaceColumnViews::is_empty")]
+    pub workspace_column_views: WorkspaceColumnViews,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -449,6 +452,7 @@ impl Default for UiState {
             workspace_asset_ratings: WorkspaceAssetRatings::default(),
             workspace_library_roots: BTreeSet::new(),
             workspace_transfer_only_roots: BTreeSet::new(),
+            workspace_column_views: WorkspaceColumnViews::default(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,
