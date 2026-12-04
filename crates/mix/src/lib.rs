@@ -921,6 +921,7 @@ impl MixEngine {
             let Some(t) = s.tracks.get(*i) else { continue };
             let ch = st.buf.len();
             let align_monitor = !self.bypasses_monitor_alignment(t);
+            st.set_monitor_alignment_bypassed(!align_monitor);
             let align = if pdc && align_monitor { st.alignment_delay(lmax_t) } else { 0 };
             st.align.set(align, ch);
             st.align.process(&mut st.buf, frames);
@@ -961,6 +962,7 @@ impl MixEngine {
             }
             let compensated = lmax_a.saturating_sub(self.input_master_delay(t));
             let align_monitor = !self.bypasses_monitor_alignment(t);
+            st.set_monitor_alignment_bypassed(!align_monitor);
             let live_in = self.live_input(midi_thru);
             st.key_program_budget = pdc.then(|| if align_monitor { st.alignment_delay(compensated) } else { 0 });
             st.frozen_input_delay = self.track_latency;

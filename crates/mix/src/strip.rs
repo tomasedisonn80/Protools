@@ -102,6 +102,7 @@ pub(crate) struct Strip {
     pub(crate) clips_played: bool,
     pub(crate) muted: bool,
     pub(crate) input_inactive: bool,
+    monitor_alignment_bypassed: bool,
     pub(crate) gr: f32,
     /// Per-clip effect chains (Clip Effects) and a scratch buffer to render clips into.
     pub(crate) clip_fx: HashMap<u64, ClipFx>,
@@ -222,6 +223,16 @@ impl Strip {
         floor.saturating_sub(self.compensation_latency()).saturating_add_signed(self.manual_delay as isize).min(MAX_LATENCY)
     }
 
+    pub(crate) fn set_monitor_alignment_bypassed(&mut self, bypassed: bool) {
+        if bypassed && !self.monitor_alignment_bypassed {
+            // Zero-length delay lines do not advance. Drop old queued audio before suspending them.
+            self.align.clear();
+            self.align_pre.clear();
+            self.out_extra.clear();
+        }
+        self.monitor_alignment_bypassed = bypassed;
+    }
+
     pub(crate) fn clear_key_alignment(&mut self) {
         for slot in self.plugins.iter_mut().flatten() {
             slot.key_alignment.clear();
@@ -278,6 +289,7 @@ impl Strip {
             clips_played: false,
             muted: false,
             input_inactive: false,
+            monitor_alignment_bypassed: false,
             gr: 0.0,
             clip_fx: HashMap::new(),
             clipbuf: Vec::new(),

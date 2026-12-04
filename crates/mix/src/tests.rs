@@ -1769,6 +1769,21 @@ fn armed_monitor_alignment_can_be_forced_without_shifting_playback() {
     assert_eq!(delay, aligned_delay);
     assert_eq!(played[0][400], 0.125, "an armed strip playing its clips stays on the compensated timeline");
     assert_eq!(played[1], low[1]);
+
+    s.track_mut(live).unwrap().mixer.input_monitor = true;
+    let mut rolling = MixEngine::new(48_000.0, 1_024);
+    rolling.input = vec![vec![0.0; 1_024]];
+    // These two inputs enter the output and strip delay lines, respectively, in the first block.
+    rolling.input[0][750] = 0.375;
+    rolling.input[0][960] = 0.375;
+    let mut out = vec![vec![0.0; 1_024]; 2];
+    for (pos, forced) in [(0, true), (1_024, false), (2_048, true)] {
+        s.edit.set_flag(&flag, forced);
+        rolling.render(&s, pos, 1_024, &mut out);
+        assert!(impulse_at(&out[0]).is_empty(), "compensation replayed an old input at {pos}");
+        assert!(impulse_at(&rolling.bus_audio(cue).unwrap()[0]).iter().all(|&at| pos == 0 && at == 990));
+        rolling.input[0].fill(0.0);
+    }
 }
 
 #[test]
