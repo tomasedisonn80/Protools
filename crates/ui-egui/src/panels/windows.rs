@@ -680,6 +680,7 @@ fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.add(field).labelled_by(label.id);
             }
         });
+        ui.checkbox(&mut app.midi_step.enabled, crate::localization::text("Step Input from MIDI"));
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().max(400.0), 80.0), Sense::click());
         let resp = resp.accessible_name(crate::localization::text("Step input keys"));
         let whites = 28;
@@ -711,24 +712,17 @@ fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
             }
         }
         if let Some(pitch) = clicked
-            && let Some(clip) = crate::midi_editor::target_clip(app)
-            && let Some((track, _)) = app.engine.session().find_clip(clip)
-            && let Ok(result) = app.run(
-                "event.step_input",
-                json!({
-                    "track": track.0,
-                    "pitch": pitch,
-                    "duration": app.ops.step_duration_ticks,
-                    "tuplet": {"notes": app.ops.step_tuplet_notes, "in_time_of": app.ops.step_tuplet_in_time_of},
-                    "gate_percent": app.ops.step_gate_percent,
-                }),
-            )
+            && let Some(track) = app.step_input_track()
         {
-            let _ = app.run("transport.locate", json!({"at": result["next"]}));
+            app.enter_step(track, [(pitch, 100)]);
         }
         ui.label(
-            egui::RichText::new(crate::localization::text("Click keys to step-enter notes into the selected MIDI clip at the insertion point."))
-                .small(),
+            egui::RichText::new(crate::localization::text(if app.midi_step.enabled {
+                "Play a note or chord and release the keys to enter one step."
+            } else {
+                "Click keys to step-enter notes into the selected MIDI clip at the insertion point."
+            }))
+            .small(),
         );
     });
     app.ui.show_midi_keyboard = open;

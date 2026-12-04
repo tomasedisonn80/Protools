@@ -1111,6 +1111,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Play the white keys with A S D F G H J K L ; and the black keys with W E T Y U O P." => {
             "Toque as teclas brancas com A S D F G H J K L ; e as pretas com W E T Y U O P."
         }
+        "Step Input from MIDI" => "Entrada por etapas via MIDI",
+        "Play a note or chord and release the keys to enter one step." => "Toque uma nota ou um acorde e solte as teclas para inserir uma etapa.",
         "Step input keys" => "Teclas de entrada por passos",
         "Total mix delay" => "Atraso total da mixagem",
         "Unavailable" => "Indisponível",

@@ -178,6 +178,33 @@ pub use surface::SurfaceAction;
 pub use timecode::MidiTimecode;
 
 const MAX_MACHINE_COMMANDS: usize = 64;
+const MAX_STEP_INPUT_EVENTS: usize = 256;
+
+struct StepInputQueue {
+    notes: std::collections::VecDeque<LiveMidi>,
+    lost: bool,
+}
+
+impl StepInputQueue {
+    fn add(&mut self, note: LiveMidi) -> bool {
+        match note.status & 0xF0 {
+            0x80 | 0x90 => {}
+            0xB0 if matches!(note.data1, 120 | 123..=127) => {}
+            _ => return false,
+        }
+        if self.notes.len() == MAX_STEP_INPUT_EVENTS {
+            self.clear();
+        }
+        let wake = self.notes.is_empty();
+        self.notes.push_back(note);
+        wake
+    }
+
+    fn clear(&mut self) {
+        self.notes.clear();
+        self.lost = true;
+    }
+}
 
 pub(crate) struct MidiWriters {
     /// Ports whose input queue overflow has yet to be written into the queue.
@@ -185,6 +212,7 @@ pub(crate) struct MidiWriters {
     /// Physically held notes, one pitch bitset per device and channel.
     held: [[u128; 16]; 64],
     machine: std::collections::VecDeque<MachineControl>,
+    step_input: Option<StepInputQueue>,
     timecode: timecode::Input,
     surface: surface::Input,
     wake_transport: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -202,6 +230,9 @@ impl MidiWriters {
     }
 
     fn clear_held(&mut self, port: u8) {
+        if let Some(queue) = &mut self.step_input {
+            queue.clear();
+        }
         if lost_bit(port) == 63 {
             self.held.fill([0; 16]);
         } else {
@@ -268,6 +299,7 @@ impl Default for MidiFeed {
                 owed: 0,
                 held: [[0; 16]; 64],
                 machine: std::collections::VecDeque::with_capacity(MAX_MACHINE_COMMANDS),
+                step_input: None,
                 timecode: Default::default(),
                 surface: Default::default(),
                 wake_transport: None,
@@ -368,7 +400,7 @@ impl MidiFeed {
         let data = |i: usize| bytes.get(i).copied().unwrap_or(0) & 0x7F;
         let event = LiveMidi { offset: 0, port, status, data1: data(1), data2: data(2) };
         let e = pack(&event);
-        {
+        let wake = {
             let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
             // Shut off under the same lock that `close_port` holds: a message is either in the
             // queue before the port's loss is marked, or it is discarded here.
@@ -408,6 +440,11 @@ impl MidiFeed {
                 self.port_lost_at(port, now);
                 writers.owed |= midi_port_bit(port);
             }
+            let wake = writers.step_input.as_mut().is_some_and(|queue| queue.add(event));
+            wake.then(|| writers.wake_transport.clone()).flatten()
+        };
+        if let Some(wake) = wake {
+            wake();
         }
         let count = (self.activity.load(Ordering::Relaxed) >> 32).wrapping_add(1) & 0xFFFF_FFFF;
         self.activity.store(count << 32 | u64::from(e), Ordering::Relaxed);
@@ -569,6 +606,19 @@ impl MidiFeed {
     /// Events dropped on the way to the audio thread so far (a full queue).
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Enable the UI's temporary, bounded tap for step entry without consuming playback input.
+    pub fn set_step_input(&self, enabled: bool) {
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        writers.step_input = enabled.then(|| StepInputQueue { notes: std::collections::VecDeque::with_capacity(MAX_STEP_INPUT_EVENTS), lost: false });
+    }
+
+    /// Drain the step-entry tap. A lost interval invalidates any chord still being assembled.
+    pub fn take_step_input(&self) -> (Vec<LiveMidi>, bool) {
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(queue) = &mut writers.step_input else { return (Vec::new(), false) };
+        (queue.notes.drain(..).collect(), std::mem::take(&mut queue.lost))
     }
 
     /// How many events arrived so far, and the last one.

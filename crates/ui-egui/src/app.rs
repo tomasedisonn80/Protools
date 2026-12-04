@@ -24,6 +24,9 @@ pub(crate) use playback::automation_step_due;
 #[cfg(test)]
 pub(crate) use plugins::{editor_changes, editor_states_due, failed_plugin_status};
 
+mod midi_step;
+pub(crate) use midi_step::LiveStepInput;
+
 impl SoundApp {
     /// Whether fonts installed from the system are used besides the bundled ones (on by default).
     /// Takes effect only before the first frame installs the fonts.
@@ -52,6 +55,7 @@ impl SoundApp {
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
             midi_chase_started: false,
+            midi_step: Default::default(),
             midi_take: Vec::new(),
             midi_take_lost: 0,
             midi_take_inputs: Vec::new(),
@@ -296,6 +300,7 @@ impl SoundApp {
         if self.recorder.is_none() && !self.recorder_failed && audio::wants_audio_input(self.engine.session()) {
             self.ensure_input();
         }
+        self.service_live_step_input();
         // Autosave and the macOS menu bar only run on frames, and plugin editors are native windows egui never hears from.
         // egui 0.37 schedules the delay as given (it no longer subtracts the predicted frame time),
         // so ask for the real interval instead of adding that time back.

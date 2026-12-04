@@ -96,7 +96,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Step Input...",
             ["Event", "MIDI Operations"],
             None,
-            "{track?, pitch?: 60 | pitches?: [..], duration?: '1/8'|ticks, tuplet?: {notes, in_time_of}, gate_percent?: 1..100, velocity?: 100, rest?: bool, advance?: true}",
+            "{track?, pitch?: 60 | pitches?: [..] | notes?: [{pitch, velocity}], duration?: '1/8'|ticks, tuplet?: {notes, in_time_of}, gate_percent?: 1..100, velocity?: 100, rest?: bool, advance?: true}",
             has_tracks,
             step_input
         ),
@@ -481,16 +481,36 @@ fn step_lengths(p: &Value) -> Result<(i64, i64)> {
     Ok((step, ((step * gate + 50) / 100).max(1)))
 }
 
+#[derive(serde::Deserialize)]
+struct StepNote {
+    pitch: u8,
+    velocity: u8,
+}
+
+fn step_notes(p: &Value) -> Result<Vec<StepNote>> {
+    if let Some(value) = p.get("notes") {
+        let id = "event.step_input";
+        let notes: Vec<StepNote> = serde_json::from_value(value.clone()).map_err(|_| bad(id, "notes must contain pitch and velocity"))?;
+        if notes.is_empty() || notes.len() > 16 || notes.iter().any(|note| note.pitch > 127 || !(1..=127).contains(&note.velocity)) {
+            return Err(bad(id, "supply 1–16 notes with pitches from 0 to 127 and velocities from 1 to 127"));
+        }
+        return Ok(notes);
+    }
+    let velocity = i64_or(p, "velocity", 100).clamp(1, 127) as u8;
+    Ok(match p.get("pitches").and_then(Value::as_array) {
+        Some(pitches) => {
+            pitches.iter().filter_map(Value::as_i64).map(|pitch| StepNote { pitch: pitch.clamp(0, 127) as u8, velocity }).take(16).collect()
+        }
+        None => vec![StepNote { pitch: i64_or(p, "pitch", 60).clamp(0, 127) as u8, velocity }],
+    })
+}
+
 fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "event.step_input";
     let t = midi_target(e, p, id)?;
     let (step, note_length) = step_lengths(p)?;
-    let vel = i64_or(p, "velocity", 100).clamp(1, 127) as u8;
     let rest = bool_or(p, "rest", false);
-    let pitches: Vec<u8> = match p.get("pitches").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(Value::as_i64).map(|x| x.clamp(0, 127) as u8).take(16).collect(),
-        None => vec![i64_or(p, "pitch", 60).clamp(0, 127) as u8],
-    };
+    let notes = step_notes(p)?;
     let s = e.session_mut();
     let sr = s.sample_rate;
     let at = s.edit.selection.start.max(0);
@@ -519,10 +539,10 @@ fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
         let base = tempo.samples_to_ticks(c.start, sr);
         if let ClipContent::Midi { sequence } = &mut c.content {
             if !rest {
-                for pitch in &pitches {
+                for note in &notes {
                     sequence.notes.push(Note {
-                        pitch: *pitch,
-                        velocity: vel,
+                        pitch: note.pitch,
+                        velocity: note.velocity,
                         release_velocity: 64,
                         channel: 0,
                         start: tick - base,

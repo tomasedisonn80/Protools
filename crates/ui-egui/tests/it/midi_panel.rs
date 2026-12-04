@@ -1144,6 +1144,91 @@ fn duration_can_convert_sustain_holds_and_optionally_remove_processed_events() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn stopped_hardware_step_input_commits_a_chord_once_then_advances_for_the_next_note() {
+    use soundcraft_playback::{Player, midi::MidiInputs};
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("track.new", json!({"name": "Step target", "kind": "midi"})).unwrap();
+    app.run("track.input", json!({"track": "Step target", "input": "MIDI:2:Fixture keys"})).unwrap();
+    let clip = app.run("midi.new_clip", json!({"track": "Step target", "start": 0, "end": 48_000})).unwrap()["clip"].clone();
+    app.run("edit.select", json!({"clips": [clip], "start": 0})).unwrap();
+    soundcraft_ui_egui::menus::invoke_menu(&mut app, "event.step_input", "Event > MIDI Operations > Step Input...");
+    let (player, mut callback) = Player::callback_fixture(app.engine.session_arc());
+    let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into(), "Other port".into()]);
+    let feed = std::sync::Arc::clone(inputs.feed());
+    let keys = feed.ports().assign("Fixture keys");
+    let other = feed.ports().assign("Other port");
+    player.set_midi(std::sync::Arc::clone(&feed));
+    app.player = Some(player);
+    app.midi_inputs = Some(inputs);
+    let mut h = Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1024.0, 768.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    for (label, value) in [("Step length (ticks)", 960.0), ("Tuplet notes", 3.0), ("In time of", 2.0), ("Gate (%)", 80.0)] {
+        h.get_by_role_and_label(Role::SpinButton, label).set_value_accesskit(value);
+        h.run_steps(2);
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Step Input from MIDI").click();
+    h.run_steps(2);
+    let mut output = vec![0.0; 1024];
+    let read = |h: &mut Harness<'_, SoundApp>| h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();
+    let cursor = |h: &Harness<'_, SoundApp>| {
+        let session = h.state().engine.session();
+        session.tempo.samples_to_ticks(session.edit.selection.start, session.sample_rate)
+    };
+    feed.receive(other, &[0x91, 65, 100]);
+    feed.receive(keys, &[0x90, 66, 100]);
+    feed.receive(keys, &[0x91, 60, 91]);
+    feed.receive(keys, &[0x91, 64, 115]);
+    feed.receive(keys, &[0x81, 60, 64]);
+    callback(&mut output);
+    h.run_steps(2);
+    assert_eq!(cursor(&h), 0, "the chord advances only once, after the final key is released");
+    assert!(read(&mut h)["notes"].as_array().unwrap().is_empty());
+
+    feed.receive(keys, &[0x91, 64, 0]);
+    callback(&mut output);
+    h.run_steps(2);
+    assert_eq!(cursor(&h), 640);
+    feed.receive(keys, &[0x91, 67, 73]);
+    feed.receive(keys, &[0x81, 67, 64]);
+    callback(&mut output);
+    h.run_steps(2);
+    let notes = read(&mut h);
+    let produced: Vec<_> = notes["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|note| {
+            (note["pitch"].as_u64().unwrap(), note["start"].as_i64().unwrap(), note["length"].as_i64().unwrap(), note["velocity"].as_u64().unwrap())
+        })
+        .collect();
+    assert_eq!(produced, [(60, 0, 512, 91), (64, 0, 512, 115), (67, 640, 512, 73)]);
+    assert_eq!(cursor(&h), 1280);
+
+    // A vanished input cannot leave the next step waiting on a release that will never arrive.
+    feed.receive(keys, &[0x91, 71, 90]);
+    h.run_steps(2);
+    feed.port_lost(keys);
+    feed.receive(keys, &[0x91, 72, 82]);
+    feed.receive(keys, &[0x81, 72, 64]);
+    callback(&mut output);
+    h.run_steps(2);
+    let after_loss = read(&mut h);
+    let notes = after_loss["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 4);
+    assert_eq!((notes[3]["pitch"].as_u64(), notes[3]["start"].as_i64()), (Some(72), Some(1280)));
+    assert_eq!(cursor(&h), 1920);
+    assert!(!h.state().engine.transport.recording && !h.state().is_playing());
+}
+
 #[test]
 fn midi_step_input_writes_three_eighty_percent_notes_in_two_quarter_steps() {
     let (mut h, clip) = roll_harness(&[]);
