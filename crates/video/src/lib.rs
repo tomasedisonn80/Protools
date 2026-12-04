@@ -10,13 +10,13 @@
 //!   [`VideoError::Unsupported`]. Malformed files return errors; nothing here panics.
 //!
 //! Picture codecs: H.264 / AVC (Baseline, Main, High; progressive 8-bit 4:2:0; CAVLC and CABAC),
-//! Apple ProRes (422 Proxy/LT/Standard/HQ, 4444/XQ) and Motion JPEG (`jpeg`/`mjpa`).
+//! HEVC (Main, Main 10 and Main Still Picture with 4:2:0 chroma), Apple ProRes (422
+//! Proxy/LT/Standard/HQ, 4444/XQ) and Motion JPEG (`jpeg`/`mjpa`).
 //!
 //! ## Origin
 //!
-//! [`bitstream`] and [`isobmff`] are re-exports of `craft_media` from craft-libs. H.264 and ProRes
-//! are re-exports of the shared `craft_video` decoders. [`Movie`], Motion JPEG decoding, pixel
-//! conversion and frame caches are SoundCraft's own.
+//! [`bitstream`] and [`isobmff`] come from `craft_media`. Video decoding uses `craft_video`.
+//! [`Movie`], the timeline pixel conversion and frame caches belong to SoundCraft.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 // Codec code indexes fixed-size blocks; index loops read more clearly than iterator chains there.
 #![allow(clippy::needless_range_loop, clippy::too_many_arguments)]

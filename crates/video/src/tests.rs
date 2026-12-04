@@ -249,6 +249,116 @@ fn unsupported_codec_opens_but_does_not_decode() {
     assert!(matches!(m.thumbnail_at(0.0, 20), Err(VideoError::Unsupported(_))));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn ffmpeg_hevc_main_and_main10_play_and_scrub_in_presentation_order() {
+    let Some(dir) = ffmpeg_dir() else { return };
+    let ffmpeg = || std::process::Command::new("ffmpeg");
+    if !ffmpeg().args(["-hide_banner", "-encoders"]).output().is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("libx265"))
+        || !std::process::Command::new("ffprobe").arg("-version").output().is_ok_and(|output| output.status.success())
+    {
+        eprintln!("skipping: libx265 and FFprobe are needed for the fixture");
+        return;
+    }
+    let raw = dir.join("numbered-hevc-input.yuv");
+    const SIDE: usize = 64;
+    const FRAME: usize = SIDE * SIDE;
+    const COUNT: usize = 12;
+    // Original planar fixture with monotonic luma and four blocks encoding the frame number.
+    let mut pixels = Vec::new();
+    for index in 0..COUNT {
+        pixels.extend((0..FRAME).map(|pixel| {
+            let (x, y) = (pixel % SIDE, pixel / SIDE);
+            if y < 8 && x < 32 { if index & (1 << (x / 8)) != 0 { 235 } else { 16 } } else { (24 + 16 * index) as u8 }
+        }));
+        pixels.extend(std::iter::repeat_n(128, FRAME / 2));
+    }
+    std::fs::write(&raw, pixels).unwrap();
+    for (profile, pixel_format, accepted) in [("main", "yuv420p", true), ("main10", "yuv420p10le", true), ("main444-8", "yuv444p", false)] {
+        let path = dir.join(format!("numbered-{profile}.mp4"));
+        let open_gop = u8::from(profile == "main");
+        let settings = format!("pools=none:frame-threads=1:wpp=0:keyint=5:min-keyint=5:scenecut=0:bframes=2:open-gop={open_gop}:log-level=error");
+        let encoded = ffmpeg()
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "rawvideo",
+                "-pixel_format",
+                "yuv420p",
+                "-video_size",
+                "64x64",
+                "-framerate",
+                "25",
+                "-i",
+            ])
+            .arg(&raw)
+            .args(["-c:v", "libx265", "-profile:v", profile, "-pix_fmt", pixel_format, "-tag:v", "hvc1", "-x265-params", &settings])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(encoded.status.success(), "{}", String::from_utf8_lossy(&encoded.stderr));
+        let metadata = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,pix_fmt", "-of", "default=nw=1"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(metadata.status.success());
+        let metadata = String::from_utf8(metadata.stdout).unwrap();
+        assert!(metadata.contains("codec_name=hevc") && metadata.contains(&format!("pix_fmt={pixel_format}")), "{metadata}");
+        let mut movie = Movie::open_source(std::sync::Arc::new(std::fs::File::open(&path).unwrap())).unwrap();
+        assert_eq!(movie.info().codec, "hevc");
+        assert_eq!(movie.info().decodable, accepted);
+        if !accepted {
+            assert!(matches!(movie.frame(0), Err(VideoError::Unsupported(reason)) if reason.contains("HEVC profile") && reason.contains("4:2:0")));
+            continue;
+        }
+        let decoded = ffmpeg()
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
+            .arg(&path)
+            .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        assert_eq!(decoded.stdout.len(), COUNT * FRAME);
+        let timestamps = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"])
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(timestamps.status.success());
+        let timestamps = String::from_utf8(timestamps.stdout).unwrap();
+        let times =
+            timestamps.lines().filter(|line| !line.is_empty()).map(|line| line.trim_end_matches(',').parse::<f64>().unwrap()).collect::<Vec<_>>();
+        assert_eq!(times.len(), COUNT);
+        assert_eq!(movie.nominal_frame_rate().map(|(n, d)| n / d), Some(25));
+        let check_frame = |movie: &mut Movie, index: usize| {
+            let seconds = times[index];
+            let frame = movie.frame_at(seconds + 0.017).unwrap();
+            assert_eq!(frame.index, index);
+            assert!((frame.time - seconds).abs() < 1e-8);
+            let center = 32 * SIDE + 32;
+            let expected = decoded.stdout[FRAME * index + center];
+            assert!(frame.rgba[4 * center].abs_diff(expected) <= 3, "{profile} frame {index}");
+            for bit in 0..4 {
+                let pixel = 4 * (4 * SIDE + bit * 8 + 4);
+                assert_eq!(frame.rgba[pixel] > 128, index & (1 << bit) != 0);
+            }
+        };
+        for index in 0..COUNT {
+            check_frame(&mut movie, index);
+        }
+        let mut scrub = Movie::open_source(std::sync::Arc::new(std::fs::File::open(&path).unwrap())).unwrap();
+        for index in [11, 0, 7, 3, 9, 1] {
+            check_frame(&mut scrub, index);
+        }
+        let thumb = movie.thumbnail_at(0.3, 16).unwrap();
+        assert_eq!((thumb.width, thumb.height), (16, 16));
+    }
+}
+
 #[test]
 fn garbage_and_audio_only_are_errors() {
     assert!(matches!(Movie::open(Vec::new()), Err(VideoError::Container(_))));
