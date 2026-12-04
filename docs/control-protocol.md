@@ -160,6 +160,12 @@ Set **Viewing color space** in the Video window to encode its decoded SDR previe
 soundcraft-cli app --port $P video.viewer_color_space '{"space":"display_p3"}'
 ```
 
+In the **Big Counter**, choose a **Secondary timecode rate** to show the session timecode and a second rate together. Both readouts use the same project sample and timecode origin.
+
+```sh
+soundcraft-cli app --port $P view.secondary_timecode '{"rate":"29.97 Drop","at":{"seconds":61.5}}'
+```
+
 To reuse an imported movie, drag its **(picture)** file row from the Clip List to a Video track. With a Video track selected, the row also offers **Place Picture at Edit Selection**. Either action creates a clip that refers to the original picture source.
 
 ```sh

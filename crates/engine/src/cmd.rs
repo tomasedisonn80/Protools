@@ -100,6 +100,7 @@ pub use video::{
     PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_pull, picture_raster, picture_viewing_space,
     video_edit_locked,
 };
+pub use view::{secondary_timecode_rate, timecode_at_rate};
 pub use view_more::{marker_ruler_name, track_marker_visibility};
 
 #[cfg(test)]

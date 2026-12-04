@@ -134,12 +134,38 @@ pub(super) fn big_counter(app: &mut SoundApp, ctx: &egui::Context) {
         .open(&mut open)
         .default_size(vec2(520.0, 110.0))
         .show(ctx, |ui| {
-            let s = app.engine.session();
-            let txt = s.format_timeline_position(app.position(), s.edit.main_counter);
-            let r = ui.available_rect_before_wrap();
+            let s = app.engine.session_arc();
+            let at = app.position();
+            let secondary = soundcraft_engine::cmd::secondary_timecode_rate(&s);
+            let text = crate::localization::text;
+            egui::ComboBox::from_label(text("Secondary timecode rate"))
+                .selected_text(secondary.map_or_else(|| text("Off"), soundcraft_time::FrameRate::label))
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(secondary.is_none(), text("Off")).clicked() {
+                        let _ = app.run("view.secondary_timecode", json!({"rate":null}));
+                    }
+                    for rate in soundcraft_time::FrameRate::ALL {
+                        if ui.selectable_label(secondary == Some(rate), rate.label()).clicked() {
+                            let _ = app.run("view.secondary_timecode", json!({"rate":rate.label()}));
+                        }
+                    }
+                });
             let t = Tokens::current();
+            let r = ui.available_rect_before_wrap();
             ui.painter().rect_filled(r, 4.0, t.big_counter_bg);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, txt, mono((r.height() * 0.6).clamp(20.0, 120.0)), t.counter_text);
+            if let Some(secondary) = secondary {
+                let size = (r.height() * 0.33).clamp(18.0, 48.0);
+                ui.vertical_centered(|ui| {
+                    for rate in [s.frame_rate, secondary] {
+                        let count = soundcraft_engine::cmd::timecode_at_rate(&s, at, rate);
+                        let readout = crate::localized_format!("{count} · {rate} fps", count = count, rate = rate.label());
+                        ui.label(egui::RichText::new(readout).font(mono(size)).color(t.counter_text));
+                    }
+                });
+            } else {
+                let txt = s.format_timeline_position(at, s.edit.main_counter);
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, txt, mono((r.height() * 0.6).clamp(20.0, 120.0)), t.counter_text);
+            }
         });
     app.ui.show_big_counter = open;
 }
@@ -156,4 +182,36 @@ fn dynamic_playback_start(app: &mut SoundApp, ui: &mut egui::Ui) {
             let _ = app.run("transport.dynamic_start", json!({"at": null}));
         }
     });
+}
+
+#[cfg(test)]
+mod counter_tests {
+    #[test]
+    fn big_counter_shows_aligned_24_and_drop_frame_timecodes_together() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+        use soundcraft_time::FrameRate;
+
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.session_mut().frame_rate = FrameRate::Fps24;
+        let cue = engine.session().sample_rate.samples(61.5);
+        engine.execute("edit.select", &json!({"start":cue})).unwrap();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_big_counter = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1120.0, 700.0))
+            .build_ui_state(|ui, app| super::big_counter(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Secondary timecode rate").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(2);
+        h.get_by_label("29.97 Drop").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Label, "00:01:01:12 · 24 fps");
+        h.get_by_role_and_label(egui::Role::Label, "00:01:01;15 · 29.97 Drop fps");
+        assert_eq!(h.state().position(), cue);
+        assert_eq!(h.state().engine.session().frame_rate, FrameRate::Fps24);
+    }
 }
