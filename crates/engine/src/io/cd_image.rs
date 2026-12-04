@@ -74,7 +74,7 @@ fn wave_data(image: &mut (impl Read + Seek)) -> io::Result<(u64, u64)> {
     image.rewind()?;
     let mut header = [0; 12];
     image.read_exact(&mut header)?;
-    let end = 8 + u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
+    let end = 8 + u64::from(u32::from_le_bytes([header[4], header[5], header[6], header[7]]));
     if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" || end > file_end {
         return Err(invalid());
     }
@@ -87,7 +87,7 @@ fn wave_data(image: &mut (impl Read + Seek)) -> io::Result<(u64, u64)> {
         image.seek(SeekFrom::Start(offset))?;
         let mut chunk = [0; 8];
         image.read_exact(&mut chunk)?;
-        let size = u64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
+        let size = u64::from(u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]));
         let body = offset + 8;
         if body + size > end {
             return Err(invalid());
@@ -96,8 +96,8 @@ fn wave_data(image: &mut (impl Read + Seek)) -> io::Result<(u64, u64)> {
             b"fmt " if size >= 16 => {
                 let mut pcm = [0; 16];
                 image.read_exact(&mut pcm)?;
-                let word = |at| u16::from_le_bytes(pcm[at..at + 2].try_into().unwrap());
-                let rate = u32::from_le_bytes(pcm[4..8].try_into().unwrap());
+                let word = |at| u16::from_le_bytes([pcm[at], pcm[at + 1]]);
+                let rate = u32::from_le_bytes([pcm[4], pcm[5], pcm[6], pcm[7]]);
                 fmt = word(0) == 1 && word(2) == 2 && rate == RATE && word(12) == 4 && word(14) == 16;
                 if !fmt {
                     return Err(invalid());
