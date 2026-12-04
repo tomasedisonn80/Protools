@@ -1354,9 +1354,15 @@ mod physical_cue_tests {
         };
         let app = h.state_mut();
         let main = soundcraft_mix::render_range(app.engine.session(), Range::new(0, 128), 128);
-        assert_eq!(measure(&app.engine, 4), [0.25, -0.125, 0.25, -0.125]);
+        let (player, mut pump) = soundcraft_playback::Player::callback_fixture_with_channels(app.engine.session_arc(), 4);
+        let mut live = [0.0; 512];
+        player.play(0, None, None);
+        pump(&mut live);
+        assert_eq!(live[256..260], [0.25, -0.125, 0.25, -0.125]);
         app.run("mix.send_level", json!({"track": track, "slot": 0, "db": -6.0206})).unwrap();
-        assert_eq!(measure(&app.engine, 4), [0.25, -0.125, 0.125, -0.0625]);
+        player.update_session(app.engine.session_arc());
+        pump(&mut live);
+        assert_eq!(live[256..260], [0.25, -0.125, 0.125, -0.0625]);
         assert_eq!(measure(&app.engine, 3), [0.25, -0.125, 0.0], "the full pair must be available");
         assert_eq!(soundcraft_mix::render_range(app.engine.session(), Range::new(0, 128), 128), main);
         let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-physical-send").unwrap();

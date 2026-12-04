@@ -2061,7 +2061,7 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             });
         }
         let width = soundcraft_playback::required_output_channels(app.engine.session());
-        let key = ui.id().with("new_stereo_output");
+        let key = ui.scope_id().with("new_stereo_output");
         let (mut name, mut first): (String, u16) =
             ui.ctx().memory(|memory| memory.data.get_temp(key)).unwrap_or_else(|| (String::new(), width.saturating_add(1).clamp(1, 1024)));
         ui.horizontal(|ui| {
