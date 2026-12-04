@@ -9,6 +9,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+mod file_comment;
+
 #[derive(Default)]
 pub(super) struct CatalogPane {
     document: Option<(PathBuf, WorkspaceCatalog)>,
@@ -18,6 +20,7 @@ pub(super) struct CatalogPane {
     new_folder: Option<String>,
     notice: Option<Result<&'static str, String>>,
     comment: Option<(u64, String)>,
+    file_comment: file_comment::FileComment,
     relink: Option<(u64, PathBuf)>,
     job: Option<CatalogJob>,
     place: Option<(PathBuf, u64)>,
@@ -244,6 +247,9 @@ impl CatalogPane {
     fn asset_controls(&mut self, ui: &mut egui::Ui, services: &Services) {
         let Some(Item::Asset(id)) = self.selected else { return };
         let Some(asset) = self.document.as_ref().and_then(|(_, catalog)| catalog.assets.iter().find(|asset| asset.id == id)) else { return };
+        if file_access::check_read(&asset.path).is_err() {
+            return;
+        }
         let offline = !asset.path.metadata().is_ok_and(|info| info.is_file());
         if offline
             && asset.audio.is_some()
@@ -252,6 +258,7 @@ impl CatalogPane {
         {
             self.place = Some((path.clone(), id));
         }
+        self.file_comment.show(ui, id, &asset.path, !offline);
         if self.comment.as_ref().is_none_or(|(owner, _)| *owner != id) {
             self.comment = Some((id, asset.comment.clone()));
         }
@@ -336,6 +343,7 @@ impl CatalogPane {
         self.selected = None;
         self.new_folder = None;
         self.comment = None;
+        self.file_comment.clear();
         self.relink = None;
     }
 

@@ -26,6 +26,8 @@ The same module synthesizes a sine tone, transients and a repeating click loop i
 Workspace waveform and source tempo tests. The generated files are written only to test folders.
 For cue audition, the same module generates two pulses with opposite polarity to verify which
 part of the source reached the output.
+Split-stereo preview fixtures encode original constant PCM channels with different levels and sample rates.
+Preview gain tests use original stereo PCM cues and a separate generated project signal.
 Filename search cases generate small constant-amplitude WAV files with different names and
 locations using the same Rust test module and license.
 The metadata index test uses the same original PCM generation to verify refreshes and
@@ -33,6 +35,8 @@ uses an intentionally truncated fixture for a file whose header cannot be read.
 Workspace file operation tests also generate their disposable WAV fixtures from constant samples.
 Metadata search fixtures use the same generated samples and encode original author and description
 values in Broadcast Wave headers.
+The multi-key sorting fixture varies source sample rate and length, with one truncated header.
+The two-catalog comment fixture generates one Broadcast Wave recording and changes its description between reads.
 The catalog reference, virtual folder, relink, offline placement, and asset favorite fixtures use generated WAV files in disposable library folders.
 
 `crates/ui-egui/tests/it/missing_audio.rs` generates PCM takes from constant samples with

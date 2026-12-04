@@ -668,3 +668,187 @@ fn retain_tails_checkbox_prints_a_delay_into_selected_blank_time() {
     let printed = &s.pool.get(wet.source().unwrap()).unwrap().buffer.channels[0];
     assert!(printed[length..].iter().any(|sample| sample.abs() > 0.15));
 }
+
+#[test]
+fn keep_clip_gain_checkbox_prints_the_effect_with_gain_controls_left_editable() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Gain"));
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.5; 4096]] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated constant", pcm, None, FileFormat::Wav);
+    let mut clip = Clip::audio(session.new_clip_id(), "Selected", source, 0, 0, 4096);
+    clip.gain_db = -7.0;
+    clip.gain_env = vec![(0, 3.0), (2048, -9.0)];
+    let id = clip.id;
+    soundcraft_engine::edit::place_clip(&mut session, track, clip.clone());
+    session.edit.selected_clips = vec![id];
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    soundcraft_ui_egui::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Other > Gain");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Keep clip gain editable").click();
+    h.run_steps(2);
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+    let s = h.state().engine.session();
+    let wet = s.find_clip(id).unwrap().1;
+    assert_ne!(wet.source().unwrap(), source);
+    assert_eq!(wet.gain_db, clip.gain_db);
+    assert_eq!(wet.gain_env, clip.gain_env);
+    let pcm = soundcraft_mix::render_clips(s, track, clip.range());
+    assert!((pcm[0][0] - pcm[0][2048]).abs() > 0.05);
+}
+
+#[test]
+fn stereo_pair_control_assigns_matching_mono_clips_and_prints_a_right_side_echo() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+    use soundcraft_time::Range;
+    use std::collections::BTreeMap;
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let delay = rate as usize / 20;
+    let range = Range::new(4_000, 4_000 + (delay * 4) as i64);
+    let left = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Upper"));
+    let right = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Lower"));
+    let mut samples = vec![0.0; range.len() as usize];
+    let impulse = delay / 4;
+    samples[impulse] = 0.8;
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated impulse", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Left input", source, 0, range.start, range.len());
+    soundcraft_engine::edit::place_clip(&mut session, left, clip);
+    session.edit.selected_tracks = vec![right, left];
+    session.edit.selection = range;
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    soundcraft_ui_egui::menus::invoke_menu(&mut app, "audiosuite.process", "AudioSuite > Delay > Mod Delay III");
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    let params = egui::Id::unique(("as_params", "mod_delay".to_owned()));
+    let configured: BTreeMap<String, f32> =
+        [("time", 50.0), ("feedback", 50.0), ("mix", 100.0), ("crossfeed", 100.0)].into_iter().map(|(id, value)| (id.to_owned(), value)).collect();
+    h.ctx.data_mut(|data| data.insert_temp(params, configured));
+    h.run_steps(4);
+    h.get_by_label("Process mono tracks as a stereo pair").click();
+    h.run_steps(2);
+    h.get_by_label("Left channel Upper");
+    h.get_by_label("Right channel Lower");
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+
+    let s = h.state().engine.session();
+    for (track, arrival) in [(left, impulse + delay), (right, impulse + 2 * delay)] {
+        let [printed] = s.track(track).unwrap().clips() else { panic!("expected one aligned clip on each track") };
+        assert_eq!(printed.range(), range);
+        let pcm = &s.pool.get(printed.source().unwrap()).unwrap().buffer.channels;
+        assert_eq!(pcm.len(), 1);
+        assert!(pcm[0][arrival] > 0.2);
+        assert!(pcm[0][..arrival].iter().all(|x| x.abs() < 1e-6));
+    }
+}
+
+#[test]
+fn clip_list_choice_renders_every_matching_occurrence_without_editing_a_different_offset() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Playlist, Session, TrackKind};
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Copies"));
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.5; 4096]] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated constant", pcm, None, FileFormat::Wav);
+    let active = Clip::audio(session.new_clip_id(), "Chosen passage", source, 512, 3000, 300);
+    let alternate = Clip::audio(session.new_clip_id(), "Alternate use", source, 512, 7000, 300);
+    let unrelated = Clip::audio(session.new_clip_id(), "Different offset", source, 1024, 8000, 300);
+    soundcraft_engine::edit::place_clip(&mut session, track, active.clone());
+    soundcraft_engine::edit::place_clip(&mut session, track, unrelated.clone());
+    session.track_mut(track).unwrap().playlists.push(Playlist { name: "Alternate".into(), clips: vec![alternate] });
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.ui.edit_selection_follows_clip_list = false;
+    app.ui.show_clip_list = true;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    h.get_by_label("Clip Chosen passage").click();
+    h.run_steps(2);
+    assert!(h.state().engine.session().edit.selected_clips.is_empty());
+    soundcraft_ui_egui::menus::invoke_menu(h.state_mut(), "audiosuite.process", "AudioSuite > Other > Invert");
+    h.run_steps(4);
+    h.get_by_label("All matching occurrences").click();
+    h.run_steps(2);
+    h.get_by_label("Render").click();
+    h.run_steps(4);
+
+    let s = h.state().engine.session();
+    let shared = s.find_clip(active.id).unwrap().1.source().unwrap();
+    assert_ne!(shared, source);
+    assert_eq!(s.track(track).unwrap().playlists[1].clips[0].source(), Some(shared));
+    assert_eq!(s.find_clip(unrelated.id).unwrap().1, &unrelated);
+    assert_eq!(s.pool.get(shared).unwrap().buffer.channels[0], vec![-0.5; 300]);
+}
+
+#[test]
+fn clip_effect_order_control_changes_the_measured_signal() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let length = rate as usize;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("EQ and dynamics"));
+    let samples = (0..length).map(|frame| 0.065 * (std::f32::consts::TAU * 200.0 * frame as f32 / rate as f32).sin()).collect();
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated bass tone", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Bass tone", source, 0, 0, length as i64);
+    let id = clip.id;
+    let range = clip.range();
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    session.edit.selected_clips = vec![id];
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run(
+        "clip.effects_set",
+        json!({"clip": id, "params": {
+            "eq.low_shelf_freq": 800.0, "eq.low_shelf_gain": 18.0, "comp.threshold": -18.0, "comp.ratio": 8.0, "comp.attack": 0.5
+        }}),
+    )
+    .unwrap();
+    app.ui.show_clip_effects = true;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    let measure =
+        |s: &Session| soundcraft_mix::render_clips(s, track, range)[0][length / 2..].iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    let eq_first = measure(h.state().engine.session());
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Effect order").click();
+    h.run_steps(3);
+    h.get_by_label("Dynamics → EQ → Output Gain").click();
+    h.run_steps(4);
+    let s = h.state().engine.session();
+    assert_eq!(soundcraft_mix::ClipEffectOrder::of(s, id), soundcraft_mix::ClipEffectOrder::from_ids(["dynamics", "eq", "output_gain"]).unwrap());
+    assert!(measure(s) > eq_first * 1.5);
+}

@@ -32,6 +32,34 @@ impl ExportFormat {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct ExportOptions {
+    pub format: ExportFormat,
+    pub render_fades: bool,
+    pub embedded: bool,
+    pub align_to_frames: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ExportSpan {
+    range: Range,
+    grid_start: Option<i64>,
+}
+
+impl ExportSpan {
+    fn align(self, session: &Session, position: i64) -> Result<i64> {
+        let Some(origin) = self.grid_start else { return Ok(position) };
+        let rate = session.frame_rate;
+        let sample_rate = session.sample_rate;
+        let absolute = origin.checked_add(position).ok_or_else(|| bad("AAF frame alignment overflows"))?;
+        let frame = rate.frames_at(absolute, sample_rate);
+        let earlier = rate.samples_at_frame(frame, sample_rate);
+        let later = rate.samples_at_frame(frame.saturating_add(1), sample_rate);
+        let nearest = if absolute.abs_diff(earlier) < absolute.abs_diff(later) { earlier } else { later };
+        nearest.checked_sub(origin).ok_or_else(|| bad("AAF frame alignment overflows"))
+    }
+}
+
 #[derive(Default)]
 struct LinkedSources {
     slots: HashMap<SourceId, usize>,
@@ -91,13 +119,15 @@ impl LinkedSources {
         Ok(index)
     }
 
-    fn track(&mut self, session: &Session, track: &Track, prefix: &str, rate: FrameRate, range: Range, number: u32) -> Result<Option<CTrack>> {
+    fn track(&mut self, session: &Session, track: &Track, prefix: &str, rate: FrameRate, span: ExportSpan, number: u32) -> Result<Option<CTrack>> {
         let channels = track.channels() as u32;
         if !matches!(channels, 1 | 2) {
             return Err(bad(format!("AAF export supports mono and stereo tracks: {}", track.name)));
         }
         let tick = |samples| Tick::from_units(samples, i64::from(session.sample_rate.hz()));
         let mut cursor = 0;
+        let mut original_end = 0;
+        let range = span.range;
         let mut items = Vec::new();
         for clip in track.clips() {
             let start = if range.is_empty() { clip.start } else { clip.start.max(range.start) };
@@ -110,7 +140,7 @@ impl LinkedSources {
                 continue;
             }
             self.clips += 1;
-            if self.clips > MAX_EXPORT_CLIPS || start < cursor {
+            if self.clips > MAX_EXPORT_CLIPS || start < original_end {
                 return Err(bad(format!("AAF export requires nonoverlapping edits and at most {MAX_EXPORT_CLIPS} clips: {}", track.name)));
             }
             let bypassed = soundcraft_model::clip_gain::bypassed(&session.edit, clip.id);
@@ -119,11 +149,20 @@ impl LinkedSources {
             }
             let id = clip.source().ok_or_else(|| bad(format!("Clip has no audio source: {}", clip.name)))?;
             let source = self.register(session, id, prefix, channels, rate)?;
-            let length = end - start;
             let offset = clip.source_offset().saturating_add(start - clip.start);
             let frames = session.source(id).map_or(0, |source| source.frames);
-            if offset < 0 || offset.saturating_add(length) as u64 > frames {
+            if offset < 0 || offset.saturating_add(end - start) as u64 > frames {
                 return Err(bad(format!("AAF clip extends outside its source: {}", clip.name)));
+            }
+            original_end = end;
+            let start = span.align(session, start)?;
+            let end = span.align(session, end)?;
+            let length = end - start;
+            if length <= 0 {
+                return Err(bad(format!("AAF frame alignment would remove the entire clip: {}", clip.name)));
+            }
+            if offset.saturating_add(length) as u64 > frames {
+                return Err(bad(format!("AAF frame alignment needs more source audio after the clip's in-point: {}", clip.name)));
             }
             if start > cursor {
                 items.push(CItem::Filler(tick(start - cursor)));
@@ -158,15 +197,8 @@ fn embed_sources(sources: &mut LinkedSources) {
 }
 
 /// Export active, selected audio playlists with their whole source files and original timeline positions.
-pub(crate) fn write_export(
-    session: &Session,
-    path: &Path,
-    selected: &[TrackId],
-    range: Range,
-    format: ExportFormat,
-    render_fades: bool,
-    embedded: bool,
-) -> Result<Value> {
+pub(crate) fn write_export(session: &Session, path: &Path, selected: &[TrackId], range: Range, options: ExportOptions) -> Result<Value> {
+    let ExportOptions { format, render_fades, embedded, align_to_frames } = options;
     if cfg!(target_arch = "wasm32") {
         return Err(bad("AAF export is available in the desktop build"));
     }
@@ -184,6 +216,9 @@ pub(crate) fn write_export(
     let (num, den) = session.frame_rate.rational();
     let rate = FrameRate { num, den };
     let sample_rate = session.sample_rate.hz();
+    let start_tc = session.frame_rate.frames_at(session.timecode_start, session.sample_rate);
+    let grid_start = session.frame_rate.samples_at_frame(start_tc, session.sample_rate);
+    let span = ExportSpan { range, grid_start: align_to_frames.then_some(grid_start) };
     let mut sources = LinkedSources::default();
     let mut tracks = Vec::new();
     for track in session.tracks.iter().filter(|track| selected.contains(&track.id)) {
@@ -191,7 +226,7 @@ pub(crate) fn write_export(
             sources.report.warn("The selection includes non-audio tracks, which are omitted from AAF");
             continue;
         }
-        if let Some(exported) = sources.track(session, track, &prefix, rate, range, tracks.len() as u32 + 1)? {
+        if let Some(exported) = sources.track(session, track, &prefix, rate, span, tracks.len() as u32 + 1)? {
             tracks.push(exported);
         }
     }
@@ -200,11 +235,10 @@ pub(crate) fn write_export(
     }
     let track_count = tracks.len();
     let name = session.name.clone();
-    let start_tc = session.frame_rate.frames_at(session.timecode_start, session.sample_rate);
     if matches!(format, ExportFormat::Omf) && (i32::try_from(sources.last_end).is_err() || i32::try_from(start_tc).is_err()) {
         return Err(bad("OMF timeline or timecode exceeds its 32-bit position range"));
     }
-    if session.frame_rate.samples_at_frame(start_tc, session.sample_rate) != session.timecode_start {
+    if grid_start != session.timecode_start {
         sources.report.warn("AAF stores the session start on a whole timecode frame");
     }
     let composition = Composition {

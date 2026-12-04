@@ -16,13 +16,14 @@ fn channel_phase(phase: f32, c: usize, spread: f32) -> f32 {
 const MAX_DELAY_MS: f32 = 2000.0;
 const MOD_DELAY_DEPTH_MS: f32 = 5.0;
 
-static DELAY_PARAMS: [ParamInfo; 6] = [
+static DELAY_PARAMS: [ParamInfo; 7] = [
     log("time", "Time", 1.0, MAX_DELAY_MS, 250.0, Unit::Ms),
     lin("feedback", "Feedback", -99.0, 99.0, 30.0, Unit::Percent),
     lin("mix", "Mix", 0.0, 100.0, 30.0, Unit::Percent),
     log("mod_rate", "Mod Rate", 0.01, 10.0, 0.5, Unit::Hz),
     lin("mod_depth", "Mod Depth", 0.0, 100.0, 0.0, Unit::Percent),
     log("lpf", "LPF", 500.0, 20000.0, 12000.0, Unit::Hz),
+    lin("crossfeed", "Stereo Crossfeed", 0.0, 100.0, 0.0, Unit::Percent),
 ];
 
 pub static DELAY_INFO: PluginInfo = PluginInfo {
@@ -46,6 +47,7 @@ pub struct ModDelay {
     fb: Smoother,
     mix: Smoother,
     depth: Smoother,
+    crossfeed: Smoother,
     lp_coef: f32,
 }
 
@@ -67,6 +69,7 @@ impl ModDelay {
             fb: Smoother::new(0.0),
             mix: Smoother::new(0.0),
             depth: Smoother::new(0.0),
+            crossfeed: Smoother::new(0.0),
             lp_coef: 0.0,
         };
         d.update();
@@ -78,6 +81,7 @@ impl ModDelay {
         self.fb.set(self.p.v(1) / 100.0);
         self.mix.set(self.p.v(2) / 100.0);
         self.depth.set(self.p.v(4) / 100.0 * MOD_DELAY_DEPTH_MS);
+        self.crossfeed.set(self.p.v(6) / 100.0);
         self.lp_coef = (-std::f32::consts::TAU * self.p.v(5) / self.sr).exp();
     }
 }
@@ -97,7 +101,7 @@ impl Plugin for ModDelay {
             .collect();
         self.lp = vec![0.0; self.lines.len()];
         self.time.set_time(120.0, self.sr);
-        for s in [&mut self.fb, &mut self.mix, &mut self.depth] {
+        for s in [&mut self.fb, &mut self.mix, &mut self.depth, &mut self.crossfeed] {
             s.set_time(20.0, self.sr);
         }
         self.update();
@@ -108,7 +112,7 @@ impl Plugin for ModDelay {
         self.lines.iter_mut().for_each(DelayLine::clear);
         self.lp.iter_mut().for_each(|v| *v = 0.0);
         self.lfo.reset();
-        for s in [&mut self.time, &mut self.fb, &mut self.mix, &mut self.depth] {
+        for s in [&mut self.time, &mut self.fb, &mut self.mix, &mut self.depth, &mut self.crossfeed] {
             s.snap();
         }
     }
@@ -124,16 +128,26 @@ impl Plugin for ModDelay {
             let fb = self.fb.next();
             let m = self.mix.next();
             let depth = self.depth.next();
-            for c in 0..ch {
-                let (Some(buf), Some(line), Some(lp)) = (io.get_mut(c), self.lines.get_mut(c), self.lp.get_mut(c)) else { continue };
-                let Some(x) = buf.get_mut(n) else { continue };
-                let dry = if x.is_finite() { *x } else { 0.0 };
+            let crossfeed = self.crossfeed.next();
+            for (c, (line, lp)) in self.lines.iter().zip(&mut self.lp).take(ch).enumerate() {
                 let modv = depth * 0.5 * (1.0 + Lfo::sin_at(channel_phase(phase, c, 0.25)));
                 let d = ms_to_samples(t + modv, self.sr);
                 let y = line.read_cubic(d);
                 *lp = flush(y + (*lp - y) * a);
-                line.push(flush(dry + fb * *lp));
-                *x = dry * (1.0 - m) + *lp * m;
+            }
+            // Read both delay lines before feeding either: at full stereo crossfeed the
+            // first echo stays on its source side, then successive repeats alternate.
+            for (c, ((buf, line), &wet)) in io.iter_mut().zip(&mut self.lines).zip(&self.lp).take(ch).enumerate() {
+                let Some(x) = buf.get_mut(n) else { continue };
+                let dry = if x.is_finite() { *x } else { 0.0 };
+                let feedback = if ch == 2 && crossfeed > 0.0 {
+                    let opposite = self.lp.get(1 - c).copied().unwrap_or(wet);
+                    wet + (opposite - wet) * crossfeed
+                } else {
+                    wet
+                };
+                line.push(flush(dry + fb * feedback));
+                *x = dry * (1.0 - m) + wet * m;
             }
         }
     }

@@ -5,7 +5,8 @@ use super::{CommandSpec, always, bad, f64_or, position_param};
 use crate::{Engine, Result, TransportRequest, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{Session, TransportStep};
-use soundcraft_time::{BarBeat, MAX_POSITION, Range, Samples, TICKS_PER_QUARTER};
+use soundcraft_time::{BarBeat, MAX_POSITION, Range, Samples, TICKS_PER_QUARTER, Timecode};
+use std::path::Path;
 
 const PLAYBACK_START: &str = "transport.dynamic_start";
 
@@ -69,6 +70,10 @@ pub fn specs() -> Vec<CommandSpec> {
             let at = position_param(e, "transport.locate", p, "at")?.ok_or_else(|| bad("transport.locate", "`at` required"))?;
             locate(e, at.max(0))
         }),
+        cmd!(noundo "transport.deck_locate", "Cue External Deck", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion", always, deck_locate),
+        cmd!(noundo "transport.deck_preroll", "Cue Deck Before Edit", [], None, "{device: absolute serial device path, at?: position} — defaults to the edit insertion and applies local and deck preroll", always, deck_preroll),
+        cmd!(noundo "transport.deck_status", "External Deck Status", [], None, "{}", always, |e, _| Ok(json!(e.deck_status()))),
+        cmd!(noundo "setup.deck_servo_preroll", "Deck Servo Preroll", [], None, "{device: absolute serial device path, frames?: nonnegative integer} — get or set the deck's extra preroll", always, deck_servo_preroll),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
     ]
 }
@@ -156,6 +161,62 @@ fn locate(e: &mut Engine, at: i64) -> Result<Value> {
     e.transport_requests.push(TransportRequest::Locate(at));
     Ok(json!({"at": at}))
 }
+
+fn deck_locate(e: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "transport.deck_locate";
+    let device = deck_device(ID, params)?;
+    let s = e.session();
+    let at = position_param(e, ID, params, "at")?.unwrap_or(s.edit.selection.start);
+    let frame = s.frame_rate.frames_at(at.saturating_add(s.timecode_start), s.sample_rate);
+    let requested = queue_deck_cue(e, ID, device, frame)?;
+    Ok(json!({"state":"pending", "requested":requested}))
+}
+
+fn deck_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "transport.deck_preroll";
+    let device = deck_device(ID, params)?;
+    let s = e.session();
+    let edit_at = position_param(e, ID, params, "at")?.unwrap_or(s.edit.selection.start);
+    let local = if s.edit.pre_post_roll { s.edit.pre_roll.max(0) } else { 0 };
+    let servo = e.deck_servo_preroll(device);
+    let before_edit = edit_at.saturating_add(s.timecode_start).saturating_sub(local);
+    let frame = s.frame_rate.frames_at(before_edit, s.sample_rate).saturating_sub(i64::from(servo));
+    let requested = queue_deck_cue(e, ID, device, frame)?;
+    Ok(json!({"state":"pending", "requested":requested, "edit_at":edit_at, "local_preroll_samples":local, "deck_preroll_frames":servo}))
+}
+
+fn deck_servo_preroll(e: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "setup.deck_servo_preroll";
+    let device = deck_device(ID, params)?;
+    if let Some(frames) = params.get("frames") {
+        let frames = frames.as_u64().and_then(|value| u32::try_from(value).ok()).ok_or_else(|| bad(ID, "frames must be a nonnegative integer"))?;
+        e.deck.set_servo_preroll(device, frames);
+    }
+    Ok(json!({"frames":e.deck_servo_preroll(device)}))
+}
+
+fn deck_device<'a>(id: &str, params: &'a Value) -> Result<&'a Path> {
+    params
+        .get("device")
+        .and_then(Value::as_str)
+        .map(Path::new)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| bad(id, "choose an absolute serial device path"))
+}
+
+fn queue_deck_cue(e: &mut Engine, id: &str, device: &Path, frame: i64) -> Result<String> {
+    let rate = e.session().frame_rate;
+    let label = Timecode::from_frames(frame, rate);
+    if label.negative || label.hours >= 24 {
+        return Err(bad(id, "cue timecode must lie within one day"));
+    }
+    let requested = label.format(rate);
+    e.deck.cue(device.to_owned(), requested.clone(), rate)?;
+    Ok(requested)
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests_deck;
 
 #[cfg(test)]
 mod tests {

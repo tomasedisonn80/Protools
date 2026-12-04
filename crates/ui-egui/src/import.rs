@@ -79,7 +79,13 @@ impl Imports {
 
 /// Imports the audio file `params["path"]` names (the `file.import_audio` params) in the
 /// background; several `paths` queue one import each. Anything else (no path, the browser) runs the command now.
-pub fn start(app: &mut SoundApp, params: Value) {
+pub fn start(app: &mut SoundApp, mut params: Value) {
+    if app.ui.convert_imported_wav_to_bwf
+        && params.get("preserve_native").and_then(Value::as_bool) != Some(true)
+        && let Some(fields) = params.as_object_mut()
+    {
+        fields.entry("convert_to_bwf").or_insert(json!(true));
+    }
     // Several picked files: one queue entry each, so they decode one at a time and the app stays responsive.
     if !cfg!(target_arch = "wasm32")
         && params.get("path").is_none()

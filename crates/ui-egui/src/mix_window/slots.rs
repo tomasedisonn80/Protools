@@ -146,7 +146,7 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     match &ins {
         None => empty_slot(ui.painter(), r, resp.hovered(), Mark::Dot),
         Some(i) => {
-            let faces = if i.bypass || cached_slot { t.slot_bypassed } else { t.slot_face };
+            let faces = if i.bypass || !i.active || cached_slot { t.slot_bypassed } else { t.slot_face };
             let color = if info.is_some() { t.text } else { t.text_dim };
             used_slot(ui.painter(), r, faces, Mark::Dot, name, color, None);
         }

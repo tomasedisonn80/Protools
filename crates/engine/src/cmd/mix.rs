@@ -14,6 +14,7 @@ use soundcraft_model::{
 mod convolution;
 mod insert_transfer;
 mod insert_settings;
+mod multi_mono;
 mod session_presets;
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -250,6 +251,17 @@ pub fn specs() -> Vec<CommandSpec> {
             "{track?, slot, bus?: bus id | null (internal); omit bus to read}",
             has_selection,
             insert_key
+        ),
+        cmd!("mix.insert_active", "Set Insert Active", [], None, "{track?, slot, value?: bool}", has_selection, insert_active),
+        cmd!("mix.multi_mono", "Set Multi-Mono Insert", [], None, "{track?, slot, value?: bool}", has_selection, multi_mono::set_mode),
+        cmd!(
+            "mix.multi_mono_parameter",
+            "Set Mono Channel Parameter",
+            [],
+            None,
+            "{track?, slot, channel: one-based, param, value?: number|null}",
+            has_selection,
+            multi_mono::set_parameter
         ),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
@@ -1027,6 +1039,7 @@ fn insert(e: &mut Engine, p: &Value) -> Result<Value> {
         *sl = Some(ins);
     }
     sidechain::set_insert_key(&mut s.edit, t, slot, None);
+    soundcraft_model::multi_mono::set_settings(&mut s.edit, t, slot, Default::default());
     let arm_prefix = plugin_automation_arm_prefix(t, slot);
     s.edit.flags.retain(|key| !key.starts_with(&arm_prefix));
     if auto_arm {
@@ -1089,6 +1102,7 @@ fn insert_remove(e: &mut Engine, p: &Value) -> Result<Value> {
     {
         *insert = None;
         sidechain::set_insert_key(&mut s.edit, t, slot, None);
+        soundcraft_model::multi_mono::set_settings(&mut s.edit, t, slot, Default::default());
         let prefix = plugin_automation_arm_prefix(t, slot);
         s.edit.flags.retain(|key| !key.starts_with(&prefix));
     }
@@ -1121,6 +1135,24 @@ fn insert_key(e: &mut Engine, p: &Value) -> Result<Value> {
         sidechain::set_insert_key(&mut e.session_mut().edit, track, slot, bus);
     }
     Ok(json!({"track": track, "slot": slot, "bus": bus}))
+}
+
+fn insert_active(e: &mut Engine, p: &Value) -> Result<Value> {
+    let id = "mix.insert_active";
+    let (track, slot) = track_slot(e, p, id, INSERT_SLOTS)?;
+    let insert = e
+        .session()
+        .track(track)
+        .and_then(|track| track.mixer.inserts.get(slot))
+        .and_then(Option::as_ref)
+        .ok_or_else(|| bad(id, "empty insert slot"))?;
+    let active = p.get("value").map(|v| v.as_bool().ok_or_else(|| bad(id, "`value` must be a boolean"))).transpose()?.unwrap_or(!insert.active);
+    if active != insert.active
+        && let Some(insert) = e.session_mut().track_mut(track).and_then(|track| track.mixer.inserts.get_mut(slot)).and_then(Option::as_mut)
+    {
+        insert.active = active;
+    }
+    Ok(json!({"track": track, "slot": slot, "active": active}))
 }
 
 fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {

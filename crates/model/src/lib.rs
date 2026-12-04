@@ -24,6 +24,7 @@ pub mod clip_gain;
 mod conductor;
 pub mod console;
 pub mod freeze;
+pub mod multi_mono;
 
 /// Automation categories the operator can disarm independently during a live write pass.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

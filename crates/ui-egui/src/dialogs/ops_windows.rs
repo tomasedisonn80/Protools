@@ -8,6 +8,12 @@ use serde_json::{Value, json};
 use soundcraft_engine::cmd::{GrooveSettings, MAX_GROOVE_COMMENT, MidiChordTrigger, groove_infos};
 use soundcraft_engine::io::TransientBand;
 
+mod beat_collections;
+mod beat_preview;
+
+pub(crate) use beat_preview::timeline_triggers;
+use beat_preview::{BeatPreview, TriggerDetail};
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct OpsState {
@@ -19,8 +25,18 @@ pub struct OpsState {
     pub beat_source_bars: u32,
     pub beat_midi_chord_trigger: MidiChordTrigger,
     pub beat_separate: bool,
+    pub beat_pre_hit_ms: f64,
     pub beat_set_tempo: bool,
     pub beat_result: String,
+    beat_trigger_detail: TriggerDetail,
+    #[serde(skip)]
+    beat_preview: Option<BeatPreview>,
+    #[serde(skip)]
+    beat_edit_assignments: bool,
+    #[serde(skip)]
+    beat_map_status: String,
+    #[serde(skip)]
+    beat_collections: beat_collections::CollectionForm,
     pub tempo_curve: String,
     pub tempo_start: f64,
     pub tempo_end: f64,
@@ -44,6 +60,7 @@ pub struct OpsState {
     groove_velocity_strength: f64,
     #[serde(skip)]
     groove_recall: bool,
+    groove_audio_attacks: bool,
     #[serde(skip)]
     groove_recalled: Option<(String, GrooveSettings)>,
     pub quant_origin_ticks: i64,
@@ -99,8 +116,14 @@ impl Default for OpsState {
             beat_source_bars: 1,
             beat_midi_chord_trigger: MidiChordTrigger::default(),
             beat_separate: true,
+            beat_pre_hit_ms: 0.0,
             beat_set_tempo: false,
             beat_result: String::new(),
+            beat_trigger_detail: TriggerDetail::default(),
+            beat_preview: None,
+            beat_edit_assignments: false,
+            beat_map_status: String::new(),
+            beat_collections: beat_collections::CollectionForm::default(),
             tempo_curve: "linear".into(),
             tempo_start: 100.0,
             tempo_end: 120.0,
@@ -117,6 +140,7 @@ impl Default for OpsState {
             groove_duration_strength: 0.0,
             groove_velocity_strength: 0.0,
             groove_recall: false,
+            groove_audio_attacks: false,
             groove_recalled: None,
             quant_origin_ticks: 0,
             quantize_releases: false,
@@ -208,6 +232,13 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
                 });
             beat_source_controls(ui, &mut app.ops);
             crate::widgets::checkbox(ui, &mut app.ops.beat_separate, crate::localization::text("Separate clips at detected beats"));
+            if app.ops.beat_separate {
+                ui.horizontal(|ui| {
+                    let label = crate::localization::text("Pre-hit Padding (ms)");
+                    ui.label(label);
+                    ui.add(egui::DragValue::new(&mut app.ops.beat_pre_hit_ms).range(0.0..=1000.0).max_decimals(2)).accessible_name(label);
+                });
+            }
             crate::widgets::checkbox(ui, &mut app.ops.beat_set_tempo, crate::localization::text("Set the session tempo from the beats"));
             ui.horizontal(|ui| {
                 if ui.button(crate::localization::text("Analyze")).clicked() {
@@ -217,6 +248,8 @@ fn beat_detective(app: &mut SoundApp, ctx: &egui::Context) {
                     analyze_beats(app, app.ops.beat_separate, app.ops.beat_set_tempo);
                 }
             });
+            beat_preview::show(app, ui);
+            beat_collections::show(app, ui);
             ui.separator();
             ui.horizontal(|ui| {
                 ui.label(crate::localization::text("Identify Beat: selection is"));
@@ -284,9 +317,12 @@ fn analyze_beats(app: &mut SoundApp, separate: bool, set_tempo: bool) {
             "source_meter": source_meter,
             "midi_chord_trigger": app.ops.beat_midi_chord_trigger,
             "separate": separate,
+            "pre_hit_ms": app.ops.beat_pre_hit_ms,
             "set_tempo": set_tempo,
         }),
     );
+    app.ops.beat_map_status.clear();
+    app.ops.beat_preview = result.as_ref().ok().and_then(|report| BeatPreview::new(app.doc_epoch, app.engine.session(), report));
     app.ops.beat_result = result.map_or_else(|error| error, |value| value.to_string());
 }
 
@@ -590,6 +626,7 @@ fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
         });
     });
     ui.checkbox(&mut app.ops.groove_recall, crate::localization::text("Recall saved groove settings"));
+    ui.checkbox(&mut app.ops.groove_audio_attacks, crate::localization::text("Apply to audio clip attacks"));
     let selected = grooves.get(&app.ops.groove_selected);
     if let Some(info) = selected.filter(|info| !info.comment.is_empty()) {
         ui.label(&info.comment);
@@ -614,7 +651,9 @@ fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
         "strength": app.ops.quant_strength, "duration_strength": app.ops.groove_duration_strength, "velocity_strength": app.ops.groove_velocity_strength,
     });
     let selected_notes = app.ui.show_midi_editor && !app.midi.selected.is_empty();
-    let target = if selected_notes {
+    let target = if app.ops.groove_audio_attacks {
+        "Applies to audio clip sync points or starts."
+    } else if selected_notes {
         "Applies to the selected piano roll notes."
     } else {
         "Applies to the selected MIDI clips (or those under the selection)."
@@ -623,7 +662,9 @@ fn groove_quantize(app: &mut SoundApp, ui: &mut egui::Ui) {
     if ui.add_enabled(selected.is_some(), egui::Button::new(crate::localization::text("Apply Groove"))).clicked() {
         let mut args = params.clone();
         args["name"] = json!(app.ops.groove_selected);
-        let result = if selected_notes {
+        let result = if app.ops.groove_audio_attacks {
+            app.run("clip.quantize_to_groove", args)
+        } else if selected_notes {
             crate::midi_editor::apply_selected_note_edit(app, "event.groove_quantize", args)
         } else {
             app.run("event.groove_quantize", args)

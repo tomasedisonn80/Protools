@@ -17,7 +17,7 @@ mod midi;
 pub(crate) use midi::MidiActivity;
 mod playback;
 mod plugins;
-pub(crate) use plugins::PresetComparison;
+pub(crate) use plugins::{PresetComparison, PresetCycle};
 
 #[cfg(test)]
 pub(crate) use playback::automation_step_due;
@@ -130,6 +130,7 @@ impl SoundApp {
             pending_open: None,
             plugin_window_ids: std::collections::BTreeMap::new(),
             preset_comparisons: std::collections::BTreeMap::new(),
+            preset_cycle: None,
             last_rev: 0,
             fonts_ready: false,
             fonts_installed: false,
@@ -253,6 +254,7 @@ impl SoundApp {
         // Frame pacing and the transport simulation use a monotonic host clock instead.
         let dt = self.tick_dt();
         self.last_frame = Some(self.uptime);
+        self.tick_preset_cycle(ctx);
         crate::control::expire_gestures(self, ctx);
         crate::control::drain(self, ctx);
         self.note_recent_session();

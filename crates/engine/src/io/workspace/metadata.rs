@@ -52,6 +52,11 @@ pub(super) fn probe(path: &Path) -> Result<Header> {
     Ok(Header { properties, text })
 }
 
+/// Read the embedded Broadcast Wave description from the current file header.
+pub(crate) fn read_workspace_file_comment(path: &Path) -> Result<Option<String>> {
+    Ok(probe(path)?.text.map(|text| text.comment).filter(|comment| !comment.trim().is_empty()))
+}
+
 pub(super) fn compile(input: &[WorkspaceMetadataCriterion]) -> Result<Vec<WorkspaceMetadataCriterion>> {
     if input.len() > MAX_CRITERIA || input.iter().any(|criterion| criterion.value.trim().is_empty() || criterion.value.len() > MAX_VALUE_BYTES) {
         return Err(crate::EngineError::BadParams(

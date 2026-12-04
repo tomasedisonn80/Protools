@@ -53,6 +53,7 @@ pub fn instance_specs(s: &Session) -> Vec<InstanceSpec> {
         let frozen = frozen_input(s, t, ch);
         for (i, ins) in t.mixer.inserts.iter().enumerate() {
             if let Some(ins) = ins
+                && ins.active
                 && !frozen.is_some_and(|(cache, _)| cache.covers(i))
                 && prepare_off_thread(&ins.plugin)
             {

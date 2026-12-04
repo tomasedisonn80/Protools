@@ -33,6 +33,7 @@ struct Browser {
     search: WorkspaceSearch,
     preview: WorkspacePreview,
     catalog: catalog::CatalogPane,
+    directory: directory::Directory,
     reveal: Option<WorkspaceReveal>,
     favorite_notice: Option<String>,
     focus_location: bool,
@@ -42,6 +43,7 @@ impl Browser {
     fn close(&mut self, player: Option<&Player>) {
         self.search.clear();
         self.preview.close(player);
+        self.directory.close();
     }
 
     fn navigate(&mut self, path: &Path) -> Result<(), String> {
@@ -299,16 +301,12 @@ fn show_directory(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui,
     if browser.reveal.as_ref().is_some_and(|target| target.path.parent() != Some(Path::new(&browser.location))) {
         browser.reveal = None;
     }
-    let reveal = browser.reveal.as_mut();
-    let scroll_to_reveal = reveal.as_ref().is_some_and(|target| target.scroll);
-    let reveal_path = reveal.map(|target| {
-        target.scroll = false;
-        target.path.as_path()
-    });
+    let reveal = browser.reveal.as_mut().map(|target| (target.path.as_path(), std::mem::take(&mut target.scroll)));
+    let revealed_path = reveal.map(|(path, _)| path);
     let preview = &mut browser.preview;
-    let selected = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(reveal_path));
+    let selected = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(revealed_path));
     let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
-    let choice = directory::show(ui, &browser.location, reveal_path, scroll_to_reveal, changed, favorites, selected);
+    let choice = browser.directory.show(ui, &browser.location, reveal, changed, favorites, selected);
     ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
     match choice {
         Some(directory::Action::Transfer(file, folder)) => preview.files.transfer(ui, file, folder),

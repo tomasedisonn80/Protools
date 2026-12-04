@@ -342,6 +342,7 @@ struct PreferencesDraft {
     auto_click_track: bool,
     clear_range_on_musical_editor_open: bool,
     keep_hidden_track_numbers: bool,
+    convert_imported_wav_to_bwf: bool,
     english_automatic_names: bool,
     edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
@@ -386,6 +387,7 @@ struct PreferencesDraft {
     auto_click_track_edited: bool,
     clear_range_on_musical_editor_open_edited: bool,
     keep_hidden_track_numbers_edited: bool,
+    convert_imported_wav_to_bwf_edited: bool,
     english_automatic_names_edited: bool,
     edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
@@ -441,6 +443,7 @@ impl PreferencesDraft {
             auto_click_track: app.ui.auto_click_track,
             clear_range_on_musical_editor_open: app.ui.clear_range_on_musical_editor_open,
             keep_hidden_track_numbers: app.ui.keep_hidden_track_numbers,
+            convert_imported_wav_to_bwf: app.ui.convert_imported_wav_to_bwf,
             english_automatic_names: app.ui.english_automatic_names,
             edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
@@ -485,6 +488,7 @@ impl PreferencesDraft {
             auto_click_track_edited: false,
             clear_range_on_musical_editor_open_edited: false,
             keep_hidden_track_numbers_edited: false,
+            convert_imported_wav_to_bwf_edited: false,
             english_automatic_names_edited: false,
             edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
@@ -579,6 +583,9 @@ impl PreferencesDraft {
         }
         if !self.english_automatic_names_edited {
             self.english_automatic_names = app.ui.english_automatic_names;
+        }
+        if !self.convert_imported_wav_to_bwf_edited {
+            self.convert_imported_wav_to_bwf = app.ui.convert_imported_wav_to_bwf;
         }
         if !self.keep_hidden_track_numbers_edited {
             self.keep_hidden_track_numbers = app.ui.keep_hidden_track_numbers;
@@ -695,6 +702,7 @@ impl PreferencesDraft {
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
         self.clear_range_on_musical_editor_open_edited |= self.clear_range_on_musical_editor_open != before.clear_range_on_musical_editor_open;
         self.english_automatic_names_edited |= self.english_automatic_names != before.english_automatic_names;
+        self.convert_imported_wav_to_bwf_edited |= self.convert_imported_wav_to_bwf != before.convert_imported_wav_to_bwf;
         self.keep_hidden_track_numbers_edited |= self.keep_hidden_track_numbers != before.keep_hidden_track_numbers;
         self.edit_selection_follows_clip_list_edited |= self.edit_selection_follows_clip_list != before.edit_selection_follows_clip_list;
         self.absolute_group_pan_edited |= self.absolute_group_pan != before.absolute_group_pan;
@@ -777,6 +785,7 @@ enum Control {
     AutoClickTrack,
     ClearRangeOnMusicalEditorOpen,
     HiddenTrackNumbers,
+    ConvertImportedWavToBwf,
     EditFollowsClipList,
     SendsDefault,
     AbsoluteGroupPan,
@@ -841,6 +850,7 @@ impl Control {
             Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
             Self::AutoClickTrack => "Create a click track in new sessions",
             Self::ClearRangeOnMusicalEditorOpen => "Remove Range Selection after Opening a MIDI or Score Editor",
+            Self::ConvertImportedWavToBwf => "Convert Imported WAV Files to Broadcast Wave",
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
             Self::EditFollowsClipList => EDIT_FOLLOWS_CLIP_LIST_LABEL,
             Self::SendsDefault => "Sends Default to",
@@ -1269,7 +1279,7 @@ const PROCESSING: &[Section] = &[
     Section {
         title: "Import",
         controls: &[
-            Control::Check("Convert Imported WAV Files to Broadcast Wave"),
+            Control::ConvertImportedWavToBwf,
             Control::Check("Automatically Copy Files on Import"),
             Control::Check("Convert Copied Files to Session Format"),
             Control::Check("Do Not Convert Sample Rate on Import"),
@@ -1548,6 +1558,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         "edit_selection_follows_clip_list": draft.edit_selection_follows_clip_list,
                     }),
                 );
+            }
+            if app.ui.convert_imported_wav_to_bwf != draft.convert_imported_wav_to_bwf {
+                app.ui.convert_imported_wav_to_bwf = draft.convert_imported_wav_to_bwf;
+                app.recent_changed = true;
             }
             let _ = app.run("ui.sends_default", json!({"level": draft.sends_default.id()}));
             let _ = app.run("ui.zoom_toggle_settings", json!(draft.zoom_toggle));
@@ -1993,6 +2007,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 ui.add(value).labelled_by(caption.id);
                 ui.label(crate::localization::text(unit));
             });
+        }
+        Control::ConvertImportedWavToBwf => {
+            ui.checkbox(&mut draft.convert_imported_wav_to_bwf, label(control.label()));
         }
         Control::HiddenTrackNumbers => {
             ui.checkbox(&mut draft.keep_hidden_track_numbers, label(HIDDEN_TRACK_NUMBERS_LABEL));

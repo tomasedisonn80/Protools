@@ -61,6 +61,73 @@ fn retain_tails_checkbox(ui: &mut egui::Ui, key: egui::Id, process: &str, compat
     compatible && retain
 }
 
+fn editable_gain_checkbox(ui: &mut egui::Ui, process: &str, compatible: bool) -> bool {
+    if !soundcraft_engine::cmd::audio_process_supports_handles(process) {
+        return false;
+    }
+    let key = egui::Id::unique("audiosuite_keep_clip_gain");
+    let mut preserve = ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    ui.add_enabled(compatible, egui::Checkbox::new(&mut preserve, crate::localization::text("Keep clip gain editable")));
+    ui.data_mut(|data| data.insert_temp(key, preserve));
+    compatible && preserve
+}
+
+fn stereo_pair_tracks(app: &SoundApp, ui: &mut egui::Ui, process: &str, compatible: bool) -> Option<[soundcraft_model::TrackId; 2]> {
+    use soundcraft_model::{ChannelFormat, TrackKind};
+
+    if !soundcraft_engine::cmd::audio_process_supports_handles(process) {
+        return None;
+    }
+    let s = app.engine.session();
+    let selected: Vec<_> = s.tracks.iter().filter(|track| s.edit.selected_tracks.contains(&track.id)).collect();
+    let mono_audio = |track: &&soundcraft_model::Track| track.kind == TrackKind::Audio && track.format == ChannelFormat::Mono;
+    let enabled = compatible && !s.edit.selection.is_empty() && selected.len() == 2 && selected.iter().all(mono_audio);
+    let key = egui::Id::unique("audiosuite_stereo_pair");
+    let mut stereo = enabled && ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    let control = egui::Checkbox::new(&mut stereo, crate::localization::text("Process mono tracks as a stereo pair"));
+    if ui
+        .add_enabled(enabled, control)
+        .on_disabled_hover_text(crate::localization::text("Select a range on exactly two mono audio tracks."))
+        .changed()
+    {
+        ui.data_mut(|data| data.insert_temp(key, stereo));
+    }
+    let &[left, right] = selected.as_slice() else { return None };
+    if !stereo {
+        return None;
+    }
+    ui.label(crate::localized_format!("Left channel {}", left.name));
+    ui.label(crate::localized_format!("Right channel {}", right.name));
+    Some([left.id, right.id])
+}
+
+fn all_occurrences_checkbox(ui: &mut egui::Ui, process: &str, compatible: bool) -> bool {
+    if !soundcraft_engine::cmd::audio_process_supports_handles(process) {
+        return false;
+    }
+    let key = egui::Id::unique("audiosuite_all_occurrences");
+    let mut all = compatible && ui.data(|data| data.get_temp::<bool>(key)).unwrap_or(false);
+    let checkbox = egui::Checkbox::new(&mut all, crate::localization::text("All matching occurrences"));
+    if ui.add_enabled(compatible, checkbox).changed() {
+        ui.data_mut(|data| data.insert_temp(key, all));
+    }
+    all
+}
+
+fn occurrence_targets(app: &SoundApp, options: &mut Value) {
+    options["all_occurrences"] = json!(true);
+    if let Some(list) = &app.clip_list_selection {
+        let (clips, source) = list.offline_targets();
+        options["clips"] = json!(clips);
+        options["sources"] = json!(source.into_iter().collect::<Vec<_>>());
+    } else {
+        let selected = &app.engine.session().edit.selected_sources;
+        if !selected.is_empty() {
+            options["sources"] = json!(selected);
+        }
+    }
+}
+
 /// Process-parameter window for the chosen AudioSuite process, with its controls and Render action.
 pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
     let Some(process) = app.ui.audiosuite.clone() else { return };
@@ -124,10 +191,17 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
         let (continuous, whole_source, handle_seconds) = processing_scope(ui, &process);
         let reverse_effect = reverse_effect_checkbox(ui, key, &process);
         let retain_tails = retain_tails_checkbox(ui, key, &process, !continuous && !whole_source && handle_seconds == 0.0 && !reverse_effect);
+        let stereo_pair = stereo_pair_tracks(app, ui, &process, !continuous && !whole_source && handle_seconds == 0.0 && !retain_tails);
         let playlist_key = egui::Id::unique("audiosuite_use_in_playlist");
         let mut use_in_playlist = ui.ctx().data(|data| data.get_temp::<bool>(playlist_key)).unwrap_or(true);
         ui.checkbox(&mut use_in_playlist, crate::localization::text("Use in playlist"));
         ui.ctx().data_mut(|data| data.insert_temp(playlist_key, use_in_playlist));
+        let all_occurrences = all_occurrences_checkbox(
+            ui,
+            &process,
+            use_in_playlist && !continuous && !whole_source && handle_seconds == 0.0 && !retain_tails && stereo_pair.is_none(),
+        );
+        let preserve_clip_gain = editable_gain_checkbox(ui, &process, !continuous && stereo_pair.is_none() && !all_occurrences && use_in_playlist);
         let hint = if continuous && !use_in_playlist {
             crate::localization::text("Adds one file per selected audio track to the Clip List.")
         } else if continuous {
@@ -140,12 +214,27 @@ pub(super) fn audiosuite_window(app: &mut SoundApp, ctx: &egui::Context) {
             crate::localization::text("Processes the selected clips and replaces them with rendered audio.")
         };
         ui.label(egui::RichText::new(hint).small());
+        let mut targets = json!({});
+        if all_occurrences {
+            occurrence_targets(app, &mut targets);
+        }
         let options = || {
             let p: serde_json::Map<String, Value> = params.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-            json!({
-                "process": process, "params": p, "handle_seconds": handle_seconds, "reverse_effect": reverse_effect,
-                "use_in_playlist": use_in_playlist, "continuous": continuous, "whole_source": whole_source, "retain_tails": retain_tails,
-            })
+            let mut options = targets.clone();
+            options["process"] = json!(process);
+            options["params"] = Value::Object(p);
+            options["handle_seconds"] = json!(handle_seconds);
+            options["reverse_effect"] = json!(reverse_effect);
+            options["use_in_playlist"] = json!(use_in_playlist);
+            options["continuous"] = json!(continuous);
+            options["whole_source"] = json!(whole_source);
+            options["retain_tails"] = json!(retain_tails);
+            options["preserve_clip_gain"] = json!(preserve_clip_gain);
+            if let Some(tracks) = stereo_pair {
+                options["stereo_pair"] = json!(true);
+                options["tracks"] = json!(tracks);
+            }
+            options
         };
         let available = app.player.as_ref().is_some_and(|player| !player.silent);
         let bypass_key = key.with("preview_bypass");

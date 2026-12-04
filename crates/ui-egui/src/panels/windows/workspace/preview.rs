@@ -1,7 +1,7 @@
 use super::{files::WorkspaceFiles, inspection::Inspector};
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
-use soundcraft_engine::io::decode_workspace_preview;
+use soundcraft_engine::io::{can_preview_split_stereo, decode_workspace_preview, decode_workspace_split_preview};
 use soundcraft_playback::Player;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,6 +21,9 @@ pub(crate) struct WorkspacePreview {
     playing: Option<PathBuf>,
     error: Option<String>,
     inspection: Inspector,
+    selected_channel_only: bool,
+    gain_db: f32,
+    peaks: [f32; 2],
 }
 
 struct Request {
@@ -28,6 +31,7 @@ struct Request {
     start_seconds: f64,
     device_rate: u32,
     roots: Option<Arc<AutomationRoots>>,
+    split_stereo: bool,
 }
 
 struct Worker {
@@ -49,6 +53,7 @@ impl WorkspacePreview {
             self.stop(player);
             folder.clone_into(&mut self.folder);
             self.selected = None;
+            self.selected_channel_only = false;
             self.files.clear_selection();
         }
     }
@@ -58,12 +63,17 @@ impl WorkspacePreview {
     }
 
     pub(super) fn select_file(&mut self, path: &Path, toggle: bool) {
-        self.selected = self.files.select(path, toggle).map(Path::to_owned);
+        let picked = self.files.select(path, toggle);
+        if picked != self.selected.as_deref() {
+            self.selected_channel_only = false;
+        }
+        self.selected = picked.map(Path::to_owned);
         self.error = None;
     }
 
     pub(crate) fn stop(&mut self, player: Option<&Player>) {
         self.pending = None;
+        self.peaks = [0.0; 2];
         if let Some(worker) = &self.worker {
             worker.canceled.store(true, Ordering::Relaxed);
         }
@@ -86,8 +96,14 @@ impl WorkspacePreview {
     pub(super) fn play(&mut self, player: &Player) {
         let Some(path) = self.selected.clone() else { return };
         self.stop(Some(player));
-        self.pending =
-            Some(Request { path, start_seconds: self.inspection.start_seconds(), device_rate: player.device_rate, roots: file_access::current() });
+        let split_stereo = !self.selected_channel_only && can_preview_split_stereo(&path);
+        self.pending = Some(Request {
+            path,
+            start_seconds: self.inspection.start_seconds(),
+            device_rate: player.device_rate,
+            roots: file_access::current(),
+            split_stereo,
+        });
     }
 
     fn loading(&self) -> bool {
@@ -107,6 +123,9 @@ impl WorkspacePreview {
                 if ui.add_enabled(self.loading() || self.playing.is_some(), egui::Button::new(text("Stop Preview"))).clicked() {
                     self.stop(player);
                 }
+                if audio_selected {
+                    self.options(ui, player);
+                }
                 if self.loading() {
                     ui.label(text("Preparing preview…"));
                 } else if let Some(path) = &self.playing {
@@ -123,6 +142,23 @@ impl WorkspacePreview {
         requested
     }
 
+    fn options(&mut self, ui: &mut egui::Ui, player: Option<&Player>) {
+        ui.menu_button(text("Preview Options"), |ui| {
+            if self.selected.as_deref().is_some_and(can_preview_split_stereo) {
+                ui.checkbox(&mut self.selected_channel_only, text("Preview Selected Channel Only"));
+            }
+            let slider = egui::Slider::new(&mut self.gain_db, -60.0..=12.0).step_by(1.0).suffix(" dB").text(text("Preview Gain"));
+            if ui.add(slider).changed()
+                && self.playing.is_some()
+                && let Some(player) = player
+            {
+                player.set_file_preview_gain_db(self.gain_db);
+            }
+            preview_meter(ui, text("Preview Left"), self.peaks[0]);
+            preview_meter(ui, text("Preview Right"), self.peaks[1]);
+        });
+    }
+
     pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui, cache: Option<&Path>, player: Option<&Player>) -> bool {
         if let Some(path) = self.selected.as_deref().filter(|path| is_audio(path)) {
             let audition = egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path, cache)).inner;
@@ -135,8 +171,13 @@ impl WorkspacePreview {
 
     fn poll(&mut self, player: Option<&Player>, ctx: &egui::Context) {
         self.finish(player);
-        if self.playing.is_some() && player.is_none_or(|player| !player.file_preview_active()) {
-            self.playing = None;
+        if self.playing.is_some() {
+            if let Some(peaks) = player.and_then(Player::take_file_preview_peaks) {
+                self.peaks = peaks;
+            }
+            if player.is_none_or(|player| !player.file_preview_active()) {
+                self.playing = None;
+            }
         }
         if self.worker.is_none()
             && let Some(request) = self.pending.take()
@@ -161,9 +202,11 @@ impl WorkspacePreview {
         }
         match result {
             Ok(Some(frames)) => {
-                if let Some(player) = player.filter(|player| player.device_rate == worker.device_rate)
-                    && player.play_file_preview(frames)
-                {
+                let played = player.filter(|player| player.device_rate == worker.device_rate).is_some_and(|player| {
+                    player.set_file_preview_gain_db(self.gain_db);
+                    player.play_file_preview(frames)
+                });
+                if played {
                     self.playing = Some(worker.path.clone());
                 } else {
                     self.error = Some(text("The audio output changed. Start the preview again.").into());
@@ -175,6 +218,18 @@ impl WorkspacePreview {
     }
 }
 
+fn preview_meter(ui: &mut egui::Ui, label: &str, peak: f32) {
+    let db = crate::widgets::db_text(soundcraft_dsp::gain_to_db(peak));
+    let value = crate::localized_format!("{} dBFS", db);
+    let caption = crate::localized_format!("{label} {value}", label = label, value = value);
+    let response = ui.add(egui::ProgressBar::new(crate::widgets::level_pos(peak)).text(caption));
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Meter, true, label);
+        info.current_text_value = Some(value.clone());
+        info
+    });
+}
+
 fn is_audio(path: &Path) -> bool {
     path.extension()
         .and_then(std::ffi::OsStr::to_str)
@@ -182,13 +237,17 @@ fn is_audio(path: &Path) -> bool {
 }
 
 fn spawn(request: Request, ctx: egui::Context) -> std::io::Result<Worker> {
-    let Request { path, start_seconds, device_rate, roots } = request;
+    let Request { path, start_seconds, device_rate, roots, split_stereo } = request;
     let file = path.clone();
     let canceled = Arc::new(AtomicBool::new(false));
     let stop = Arc::clone(&canceled);
     let (send, result) = channel();
     std::thread::Builder::new().name("workspace-preview".into()).spawn(move || {
-        let decode = || decode_workspace_preview(&file, || stop.load(Ordering::Relaxed)).map_err(|error| error.to_string());
+        let decode = || {
+            let canceled = || stop.load(Ordering::Relaxed);
+            if split_stereo { decode_workspace_split_preview(&file, canceled) } else { decode_workspace_preview(&file, canceled) }
+                .map_err(|error| error.to_string())
+        };
         let decoded = match roots.as_ref() {
             Some(roots) => file_access::confine(Some(roots), decode),
             None => file_access::unconfined(decode),

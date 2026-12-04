@@ -60,6 +60,7 @@ mod audition;
 mod callback;
 mod loudness;
 pub use loudness::{LoudnessHistory, LoudnessPoint, LoudnessReading};
+mod file_preview;
 mod scrub;
 mod stream;
 
@@ -186,13 +187,13 @@ struct Shared {
     /// Speed × 1000.
     speed: AtomicU32,
     meters: Mutex<MeterSnapshot>,
-    file_preview: scrub::ScrubOutput,
     offline_preview: scrub::OfflineAudition,
     loudness: Mutex<loudness::Published>,
     loudness_reset: std::sync::atomic::AtomicU64,
     beat_clock: Arc<midi_output::Output>,
     timecode_output: Arc<midi_output::Output>,
     clip_midi_blocks: AtomicU32,
+    file_preview: file_preview::FilePreview,
 }
 
 impl Default for Shared {
@@ -205,13 +206,13 @@ impl Default for Shared {
             noise_burst_protection: AtomicBool::new(false),
             speed: AtomicU32::new(1000),
             meters: Mutex::new(MeterSnapshot::default()),
-            file_preview: scrub::ScrubOutput::default(),
             offline_preview: scrub::OfflineAudition::default(),
             loudness: Mutex::default(),
             loudness_reset: std::sync::atomic::AtomicU64::new(0),
             beat_clock: Default::default(),
             timecode_output: Default::default(),
             clip_midi_blocks: AtomicU32::new(0),
+            file_preview: file_preview::FilePreview::default(),
         }
     }
 }
@@ -689,6 +690,16 @@ impl Player {
 
     pub fn offline_preview_active(&self) -> bool {
         self.shared.offline_preview.active()
+    }
+
+    /// Set the independent Workspace level in dB. The device callback applies it to queued audio.
+    pub fn set_file_preview_gain_db(&self, db: f32) {
+        self.shared.file_preview.set_gain_db(db);
+    }
+
+    /// Take left and right post-gain peaks since the last Workspace poll, excluding project audio.
+    pub fn take_file_preview_peaks(&self) -> Option<[f32; 2]> {
+        self.shared.file_preview.take_peaks()
     }
 
     /// Feed live input (from a `record::Recorder`) into the mix for input monitoring.

@@ -142,6 +142,7 @@ struct ImportInfo {
     native_rate: u32,
     time_reference: Option<u64>,
     copy_to_wav: bool,
+    plain_pcm_wave: bool,
 }
 
 impl From<&craft_audio::AudioInfo> for ImportInfo {
@@ -151,13 +152,14 @@ impl From<&craft_audio::AudioInfo> for ImportInfo {
             native_rate: info.sample_rate,
             time_reference: info.bwf.as_ref().map(|bwf| bwf.time_reference),
             copy_to_wav: false,
+            plain_pcm_wave: info.container == craft_audio::Container::Wav && info.codec == craft_audio::CodecId::Pcm && info.bwf.is_none(),
         }
     }
 }
 
 impl ImportInfo {
     fn managed_wav(native_rate: u32) -> Self {
-        Self { format: FileFormat::Wav, native_rate, time_reference: None, copy_to_wav: true }
+        Self { format: FileFormat::Wav, native_rate, time_reference: None, copy_to_wav: true, plain_pcm_wave: false }
     }
 }
 
@@ -304,7 +306,7 @@ fn import_audio_at_rate(name: &str, buf: AudioBuffer, rate: u32, quality: Resamp
 /// Decode and place an audio file. With no target track, a new track of matching width is made.
 pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option<&str>, target: Option<TrackId>, at: Samples) -> Result<Value> {
     let rate = e.session().sample_rate.hz();
-    let placement = AudioImportPlacement { target, at, source_offset: 0, conform_loop_tempo: false, align_end: false };
+    let placement = AudioImportPlacement { target, at, source_offset: 0, conform_loop_tempo: false, align_end: false, convert_to_bwf: false };
     if super::mxf_import::has_extension(Path::new(name))
         || (craft_audio::detect_container(bytes, None).is_none() && craft_media::mxf::sniff(&bytes[..bytes.len().min(65_536 + 16)]))
     {
@@ -327,6 +329,7 @@ pub(crate) struct AudioImportPlacement {
     pub source_offset: Samples,
     pub conform_loop_tempo: bool,
     pub align_end: bool,
+    pub convert_to_bwf: bool,
 }
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
@@ -396,6 +399,9 @@ fn place_import(
     }
     let s = e.session_mut();
     let src = add_source_audio(s, name, audio, details.path, info.format);
+    if placement.convert_to_bwf && info.plain_pcm_wave {
+        super::import_bwf::mark(s, src);
+    }
     if let Some(digest) = details.native_digest {
         super::native_source::set_digest(s, src, digest);
         super::pcm_depth::set(s, src, details.depth);

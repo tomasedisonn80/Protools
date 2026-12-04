@@ -31,6 +31,7 @@ impl Address {
 #[derive(Default)]
 struct Contents {
     insert: Option<Insert>,
+    mono_settings: soundcraft_model::multi_mono::Settings,
     lanes: Vec<AutomationLane>,
     flags: Vec<(usize, String)>,
     key: Option<BusId>,
@@ -46,7 +47,7 @@ impl Contents {
             flags.extend(session.edit.flags.iter().filter_map(|flag| flag.strip_prefix(prefix).map(|tail| (index, tail.to_owned()))));
         }
         let key = sidechain::insert_key(&session.edit, address.track, address.slot);
-        Some(Self { insert, lanes, flags, key })
+        Some(Self { insert, lanes, flags, key, mono_settings: soundcraft_model::multi_mono::settings(&session.edit, address.track, address.slot) })
     }
 
     fn write(self, session: &mut Session, address: Address) {
@@ -65,6 +66,7 @@ impl Contents {
             session.edit.flags.retain(|flag| !prefixes.iter().any(|prefix| flag.starts_with(prefix)));
             session.edit.flags.extend(self.flags.into_iter().map(|(index, tail)| format!("{}{tail}", prefixes[index])));
             sidechain::set_insert_key(&mut session.edit, address.track, address.slot, self.key);
+            soundcraft_model::multi_mono::set_settings(&mut session.edit, address.track, address.slot, self.mono_settings);
         }
     }
 }

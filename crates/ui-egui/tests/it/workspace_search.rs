@@ -600,6 +600,128 @@ fn workspace_restores_a_saved_offline_catalog_clip_in_place_and_plays_it_when_th
 }
 
 #[test]
+fn workspace_sorts_folder_audio_by_duration_then_rate_without_replacing_the_selected_file() {
+    use egui::accesskit::Toggled;
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Metadata-Order").unwrap();
+    for (file, hz, length) in
+        [("A Fast.wav", 48_000, 6_000), ("B Brief.wav", 48_000, 3_000), ("C Long.wav", 96_000, 24_000), ("Z Slow.wav", 24_000, 3_000)]
+    {
+        let audio = craft_audio::AudioBuffer { sample_rate: hz, channels: vec![vec![0.25; length]] };
+        let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(library.join(file), bytes).unwrap();
+    }
+    std::fs::write(library.join("Unreadable.wav"), b"truncated WAV").unwrap();
+    let scope = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = browse_workspace(&library);
+        let project = h.state().engine.session_arc();
+        let chosen = "🔊 A Fast.wav";
+        h.get_by_label(chosen).click();
+        h.run_steps(3);
+        h.get_by_label("Sort Files").click();
+        h.run_steps(3);
+        h.get_by_label("Name, Primary Sort").click();
+        h.run_steps(3);
+        h.get_by_label("Duration").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Primary Descending").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        h.get_by_label("None, Secondary Sort").click();
+        h.run_steps(3);
+        h.get_by_label("Sample Rate").click();
+        let ascending = ["🔊 C Long.wav", "🔊 Z Slow.wav", chosen, "🔊 B Brief.wav", "🔊 Unreadable.wav"];
+        let is_ordered = |h: &Harness<'_, SoundApp>, labels: &[&str]| {
+            let rows: Option<Vec<_>> = labels.iter().map(|label| h.query_by_label(label).map(|row| row.rect().top())).collect();
+            rows.is_some_and(|rows| rows.windows(2).all(|pair| pair[0] < pair[1]))
+        };
+        wait_for_workspace(&mut h, |h| is_ordered(h, &ascending));
+        assert_eq!(h.get_by_label(chosen).accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(h.get_by_label("🔊 Z Slow.wav").accesskit_node().toggled(), Some(Toggled::False));
+        h.get_by_label("24000 Hz");
+
+        h.get_by_role_and_label(Role::CheckBox, "Secondary Descending").click();
+        let descending = ["🔊 C Long.wav", chosen, "🔊 Z Slow.wav", "🔊 B Brief.wav", "🔊 Unreadable.wav"];
+        wait_for_workspace(&mut h, |h| is_ordered(h, &descending));
+        assert_eq!(h.get_by_label(chosen).accesskit_node().toggled(), Some(Toggled::True));
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    std::fs::remove_dir_all(library).unwrap();
+}
+
+#[test]
+fn workspace_refreshes_the_embedded_comment_in_two_catalogs_and_keeps_each_annotation() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Catalog-Comments").unwrap();
+    let library = fixture.join("Library");
+    let catalogs = fixture.join("Catalogs");
+    std::fs::create_dir(&library).unwrap();
+    std::fs::create_dir(&catalogs).unwrap();
+    let media = library.join("Rain.wav");
+    let first = catalogs.join("Location.json");
+    let second = catalogs.join("Edit.json");
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 256]] };
+    let make_file = |description| {
+        let metadata = craft_audio::BwfInfo::default().with_originator("Field team").with_description(description);
+        craft_audio::encode(&audio, &craft_audio::EncodeOptions::default().with_bwf(metadata)).unwrap()
+    };
+    let before = make_file("Light rain by the window");
+    std::fs::write(&media, &before).unwrap();
+    let scope = AutomationRoots::new(&[&library, &catalogs], &[&catalogs]).unwrap().unwrap();
+    let mut engine = soundcraft_engine::Engine::default();
+    let open = |catalog: &Path, name, comment: &str| {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("workspace.catalog_create", &json!({"path": catalog, "name": name})).unwrap();
+        engine.execute("workspace.catalog_edit", &json!({"path": catalog, "edit": {"operation": "add", "files": [media]}})).unwrap();
+        let picked = catalog.to_owned();
+        let services = Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Services::default() };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Catalog").click();
+        h.run_steps(2);
+        h.get_by_label("Open Catalog…").click();
+        h.run_steps(3);
+        h.get_by_label("Rain.wav").click();
+        wait_for_workspace(&mut h, |h| h.query_by_label("Embedded file comment: Light rain by the window").is_some());
+        h.get_by_role_and_label(Role::TextInput, "Catalog Comment").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text(comment.into()));
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Button, "Save Comment").click();
+        h.run_steps(3);
+        h.get_by_label("Catalog comment saved.");
+        h
+    };
+    let (mut location, mut edit) =
+        confine(Some(&scope), || (open(&first, "Location", "South window"), open(&second, "Edit", "Keep for the closing sequence")));
+    assert_eq!(std::fs::read(&media).unwrap(), before);
+
+    let after = make_file("Rain with a distant rumble");
+    std::fs::write(&media, &after).unwrap();
+    confine(Some(&scope), || {
+        for (h, path, annotation) in [(&mut location, &first, "South window"), (&mut edit, &second, "Keep for the closing sequence")] {
+            h.get_by_label("Embedded file comment: Light rain by the window");
+            h.get_by_role_and_label(Role::Button, "Refresh File Comment").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            wait_for_workspace(h, |h| h.query_by_label("Embedded file comment: Rain with a distant rumble").is_some());
+            let catalog = engine.execute("workspace.catalog_open", &json!({"path": path})).unwrap();
+            assert_eq!(catalog["assets"][0]["comment"], annotation);
+            assert_eq!(catalog["assets"][0]["path"], json!(media));
+        }
+    });
+    assert_eq!(std::fs::read(&media).unwrap(), after);
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_relinks_a_moved_catalog_asset_in_place_and_previews_its_new_path() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
     use soundcraft_playback::Player;
@@ -1289,6 +1411,161 @@ fn waveform_activity(h: &Harness<'_, SoundApp>) -> Option<Vec<f32>> {
         _ => None,
     });
     Some(columns.collect())
+}
+
+#[test]
+fn workspace_preview_gain_and_channel_meters_leave_the_playing_project_mix_unchanged() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_playback::{MeterSnapshot, Player};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Preview-Gain").unwrap();
+    let library = fixture.join("Library");
+    std::fs::create_dir(&library).unwrap();
+    let audition = library.join("Stereo Cue.wav");
+    let bed = fixture.join("Project Bed.wav");
+    let encode = |left, right| {
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![left; 48_000], vec![right; 48_000]] };
+        craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap()
+    };
+    let audition_bytes = encode(0.375, -0.125);
+    let bed_bytes = encode(0.125, 0.0625);
+    std::fs::write(&audition, &audition_bytes).unwrap();
+    std::fs::write(&bed, &bed_bytes).unwrap();
+    let roots = AutomationRoots::new(&[&fixture], &[]).unwrap().unwrap();
+    confine(Some(&roots), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("file.import_audio", &json!({"path": bed})).unwrap();
+        let track = engine.session().tracks[0].id;
+        engine.execute("mix.volume", &json!({"track": track, "db": -3.0})).unwrap();
+        let project = engine.session_arc();
+        let (player, mut render) = Player::callback_fixture(project.clone());
+        let mut app = SoundApp::new(engine, Some(player), Services::default());
+        app.ui.workspace_dir = library.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.state_mut().run("transport.play", json!({"from": 0})).unwrap();
+        h.run_steps(3);
+        let mut measure = |h: &Harness<'_, SoundApp>| {
+            let mut pcm = [0.0; 512];
+            render(&mut pcm);
+            let mut meters = MeterSnapshot::default();
+            assert!(h.state().player.as_ref().unwrap().take_meters(&mut meters));
+            ([pcm[256], pcm[257]], meters.main.peak)
+        };
+        let (bed, project_peaks) = measure(&h);
+        assert!(bed[0] > bed[1] && bed[1] > 0.0);
+        h.get_by_label("🔊 Stereo Cue.wav").click_accesskit();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Play Preview").click_accesskit();
+        wait_for_workspace(&mut h, |h| h.query_by_label("Previewing Stereo Cue.wav").is_some());
+        let (unity, peaks_at_unity) = measure(&h);
+        assert!((unity[0] - bed[0] - 0.375).abs() < 0.002);
+        assert!((unity[1] - bed[1] + 0.125).abs() < 0.002);
+        assert_eq!(peaks_at_unity, project_peaks);
+
+        h.get_by_label("Preview Options").click();
+        h.run_steps(3);
+        let level = |h: &Harness<'_, SoundApp>, label: &str| {
+            let value = h.get_by_role_and_label(Role::Meter, label).value().unwrap();
+            value.split_whitespace().next().unwrap().parse::<f32>().unwrap()
+        };
+        let loud = [level(&h, "Preview Left"), level(&h, "Preview Right")];
+        assert!(loud[0] > loud[1]);
+        h.get_by_role_and_label(Role::Slider, "Preview Gain").focus();
+        h.run_steps(2);
+        for _ in 0..6 {
+            h.key_press(egui::Key::ArrowLeft);
+            h.step();
+        }
+        let db = h.get_by_role_and_label(Role::Slider, "Preview Gain").accesskit_node().numeric_value().unwrap() as f32;
+        assert!(db < -3.0);
+        let gain = soundcraft_dsp::db_to_gain(db);
+        measure(&h);
+        h.run_steps(2);
+        let (attenuated, peaks_at_lower_gain) = measure(&h);
+        for channel in 0..2 {
+            assert!((attenuated[channel] - bed[channel] - (unity[channel] - bed[channel]) * gain).abs() < 0.002);
+        }
+        h.run_steps(2);
+        let quiet = [level(&h, "Preview Left"), level(&h, "Preview Right")];
+        assert!((quiet[0] - loud[0] - db).abs() < 0.2 && (quiet[1] - loud[1] - db).abs() < 0.2);
+        assert_eq!(peaks_at_lower_gain, project_peaks);
+
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Stop Preview").click_accesskit();
+        h.run_steps(3);
+        assert_eq!(measure(&h), (bed, project_peaks));
+        assert_eq!(h.state().engine.session().track(track).unwrap().mixer.volume_db, -3.0);
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        assert!(h.state().engine.transport.playing);
+    });
+    assert_eq!(std::fs::read(audition).unwrap(), audition_bytes);
+    assert_eq!(std::fs::read(bed).unwrap(), bed_bytes);
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn workspace_previews_split_stereo_in_channel_order_and_can_audition_just_the_selection() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_playback::Player;
+
+    let library = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Split-Preview").unwrap();
+    let fixture = [("Ambience.L.wav", 48_000, 0.375), ("Ambience.R.wav", 48_000, -0.25), ("Room.L.wav", 44_100, 0.5), ("Room.R.wav", 48_000, -0.125)]
+        .map(|(name, sample_rate, level)| {
+            let audio = craft_audio::AudioBuffer { sample_rate, channels: vec![vec![level; 9_600]] };
+            let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+            let path = library.join(name);
+            std::fs::write(&path, &bytes).unwrap();
+            (path, bytes)
+        });
+    let scope = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut h = browse_workspace(&library);
+        let doc = h.state().engine.session_arc();
+        let (player, mut render) = Player::callback_fixture(doc.clone());
+        h.state_mut().player = Some(player);
+        let select = |h: &mut Harness<'_, SoundApp>, name: &str| {
+            h.get_by_label(&format!("🔊 {name}")).click_accesskit();
+            h.run_steps(3);
+        };
+        let mut audition = |h: &mut Harness<'_, SoundApp>, name: &str| {
+            h.get_by_role_and_label(Role::Button, "Play Preview").click_accesskit();
+            h.run_steps(3);
+            wait_for_workspace(h, |h| h.query_by_label(&format!("Previewing {name}")).is_some());
+            let mut samples = [0.0; 512];
+            render(&mut samples);
+            [samples[256], samples[257]]
+        };
+        select(&mut h, "Ambience.R.wav");
+        let [left, right] = audition(&mut h, "Ambience.R.wav");
+        assert!((left - 0.375).abs() < 0.001 && (right + 0.25).abs() < 0.001);
+
+        h.get_by_label("Preview Options").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Preview Selected Channel Only").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        let [left, right] = audition(&mut h, "Ambience.R.wav");
+        assert!(left < -0.15 && (left - right).abs() < 0.001);
+
+        select(&mut h, "Room.R.wav");
+        let [left, right] = audition(&mut h, "Room.R.wav");
+        assert!(left < -0.08 && (left - right).abs() < 0.001, "a different sample rate should leave the selection in mono");
+        select(&mut h, "Ambience.L.wav");
+        let [left, right] = audition(&mut h, "Ambience.L.wav");
+        assert!((left - 0.375).abs() < 0.001 && (right + 0.25).abs() < 0.001);
+        assert!(std::sync::Arc::ptr_eq(&doc, &h.state().engine.session_arc()));
+        assert_eq!(h.state().engine.transport.position, 0);
+    });
+    for (path, expected) in fixture {
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+    }
+    std::fs::remove_dir_all(library).unwrap();
 }
 
 #[test]

@@ -263,6 +263,7 @@ pub enum Dialog {
         path: String,
         render_fades: bool,
         embedded: bool,
+        align_to_frames: bool,
     },
     Number {
         cmd: String,
@@ -1940,8 +1941,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         (cmd, params)
                     });
                 }
-                Dialog::ExportAaf { path, render_fades, embedded, .. } => {
-                    action = aaf_export_form(app, ui, path, render_fades, embedded, enter);
+                Dialog::ExportAaf { path, render_fades, embedded, align_to_frames, .. } => {
+                    action = aaf_export_form(app, ui, path, render_fades, embedded, align_to_frames, enter);
                 }
                 Dialog::TrackPreset { track, path, tags, include_members, recall } => {
                     ui.horizontal(|ui| {
@@ -2941,6 +2942,7 @@ fn aaf_export_form(
     path: &mut String,
     render_fades: &mut bool,
     embedded: &mut bool,
+    align_to_frames: &mut bool,
     enter: bool,
 ) -> Option<(String, Value)> {
     crate::widgets::checkbox(ui, embedded, crate::localization::text("Embed audio in the AAF"));
@@ -2950,8 +2952,10 @@ fn aaf_export_form(
         crate::localization::text("Render fades to linked audio")
     };
     crate::widgets::checkbox(ui, render_fades, fades);
+    crate::widgets::checkbox(ui, align_to_frames, crate::localization::text("Align edits to picture frames"));
     path_prompt_form(app, ui, "file.export_aaf", path, "path", enter).map(|(cmd, mut params)| {
         params["render_fades"] = json!(render_fades);
+        params["align_to_frames"] = json!(align_to_frames);
         if *embedded {
             params["media"] = json!("embedded");
         }

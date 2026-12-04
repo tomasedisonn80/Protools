@@ -31,6 +31,8 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 
 AAF composition event slots can supply point and range markers independently of audio tracks. In the AAF import dialog, select **Import Timeline Markers** to bring marker names, comments, and positions into the destination ruler using the chosen timecode mapping. The supported marker slots use a zero event origin.
 
+The AAF export dialog can align edits to picture frames. It rounds each exported boundary to the nearest frame at the session timecode rate, choosing the later frame at a tie. Adjacent edits share a boundary and retain their source in-points. Frame alignment requires enough audio after each in-point and leaves the source session's sample positions intact.
+
 ## Audio
 
 | Format | Pro Tools | Read | Write | Tests / notes |
@@ -51,6 +53,8 @@ AAF composition event slots can supply point and range markers independently of 
 | MXF audio (OP-Atom, OP1a) | import | ✅ | — | File > Import > Audio reads a single 16-, 24-, or 32-bit PCM sound track into managed session audio. The generated test fixture uses 48 kHz mono OP-Atom with a nonzero first sample. |
 | iXML / polyphonic field-recorder metadata | read | ❌ | ❌ | G-17 |
 | Peak overviews | `.wfm` cache | ✅ (own, in memory) | — | `craft_audio::peaks`; not cached on disk |
+
+**Convert Imported WAV Files to Broadcast Wave** in Processing preferences writes managed copies of ordinary PCM WAV imports with a version 1 `bext` chunk at save. The copy uses the session's normal managed WAV precision and sample rate. For an input without a broadcast time reference, the converted file records zero.
 
 ## MIDI and notation
 

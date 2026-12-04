@@ -37,6 +37,15 @@ pub fn specs() -> Vec<CommandSpec> {
             effects_set
         ),
         cmd!(
+            "clip.effects_order",
+            "Set Clip Effect Order",
+            [],
+            None,
+            "{clips?, order: [eq, dynamics, output_gain] in the desired order}",
+            has_selection,
+            effects_order
+        ),
+        cmd!(
             "clip.effects_polarity",
             "Invert Clip Effects Input Polarity",
             [],
@@ -211,7 +220,7 @@ fn unloop(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
-    use soundcraft_mix::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipInputCut};
+    use soundcraft_mix::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_TRIM, CLIP_FX_STAGE_ORDER, ClipDynamics, ClipInputCut};
 
     let command = "clip.effects_set";
     let ids = clip_ids_param(e, p);
@@ -229,7 +238,7 @@ fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
     let vals: Vec<(String, f64)> = params
         .into_iter()
         .flatten()
-        .filter(|(key, _)| key.as_str() != CLIP_DYNAMICS_MODE)
+        .filter(|(key, _)| ![CLIP_DYNAMICS_MODE, CLIP_FX_STAGE_ORDER].contains(&key.as_str()))
         .filter_map(|(k, v)| v.as_f64().filter(|x| x.is_finite()).map(|x| (k.chars().take(64).collect::<String>(), x)))
         .map(|(k, v)| {
             let v = match k.as_str() {
@@ -252,6 +261,31 @@ fn effects_set(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"clips": ids.len(), "params": vals.len()}))
+}
+
+fn effects_order(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_mix::{CLIP_FX_STAGE_ORDER, ClipEffectOrder, ClipEffectStage};
+
+    let cmd = "clip.effects_order";
+    let invalid = || bad(cmd, "order must include eq, dynamics and output_gain exactly once");
+    let values = p.get("order").and_then(Value::as_array).ok_or_else(invalid)?;
+    let [first, second, third] = values.as_slice() else { return Err(invalid()) };
+    let order =
+        ClipEffectOrder::from_ids([first.as_str().unwrap_or(""), second.as_str().unwrap_or(""), third.as_str().unwrap_or("")]).ok_or_else(invalid)?;
+    let ids = clip_ids_param(e, p);
+    if ids.is_empty() || ids.iter().any(|&id| e.session().find_clip(id).is_none_or(|(_, clip)| !clip.is_audio())) {
+        return Err(bad(cmd, "select audio clips to set their effect order"));
+    }
+    let s = e.session_mut();
+    for clip in &ids {
+        let key = format!("clip_fx.{}.{CLIP_FX_STAGE_ORDER}", clip.0);
+        if order == ClipEffectOrder::default() {
+            s.edit.values.remove(&key);
+        } else {
+            s.edit.values.insert(key, order.stored());
+        }
+    }
+    Ok(json!({"clips": ids.len(), "order": order.stages().map(ClipEffectStage::id)}))
 }
 
 fn effects_polarity(e: &mut Engine, p: &Value) -> Result<Value> {

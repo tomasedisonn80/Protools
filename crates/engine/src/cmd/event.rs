@@ -10,7 +10,7 @@ use soundcraft_midi::ops::{DEFAULT_SEED, DiatonicKey, DurationCurve, DurationOp,
 use soundcraft_model::{
     BeatUnit, ClipContent, ClipId, MarkerId, MarkerKind, MeterClick, Session, SessionPosition, TempoNotation, TrackId, TrackPitch, ZoomToggle,
 };
-use soundcraft_time::{GridValue, MeterEvent, NoteValue, TICKS_PER_QUARTER, TempoEvent, TempoMap};
+use soundcraft_time::{GridValue, MeterEvent, NoteValue, Samples, TICKS_PER_QUARTER, TempoEvent, TempoMap};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn marker_zoom_key(id: MarkerId) -> String {
@@ -1074,37 +1074,65 @@ fn quantize(e: &mut Engine, p: &Value) -> Result<Value> {
     midi_op(e, p, move |n| soundcraft_midi::ops::quantize_with_seed(n, &opts, seed))
 }
 
+fn audio_grid_position(session: &Session, start: Samples, options: &QuantizeOptions) -> Option<Samples> {
+    let tempo = &session.tempo;
+    let rate = session.sample_rate;
+    let at_tick = tempo.samples_to_ticks_f(start, rate);
+    let rounded = at_tick.round() as i64;
+    let grid = options.grid_ticks;
+    // Recheck the neighboring lines with the fractional audio position. Rounding to a
+    // MIDI tick first can switch the nearer line or move a clip across a timing threshold.
+    let line = [-grid, 0, grid]
+        .into_iter()
+        .filter_map(|offset| options.nearest_grid_line(rounded.saturating_add(offset)))
+        .min_by(|&a, &b| (a as f64 - at_tick).abs().total_cmp(&(b as f64 - at_tick).abs()))?;
+    let distance = (line as f64 - at_tick).abs();
+    let half = grid as f64 / 2.0;
+    if options.include_within < 1.0 && distance > f64::from(options.include_within) * half || distance < f64::from(options.exclude_within) * half {
+        return None;
+    }
+    let target = tempo.tick_to_samples(line, rate);
+    let delta = target.saturating_sub(start);
+    Some(start.saturating_add((delta as f64 * f64::from(options.strength)).round() as i64))
+}
+
 fn mixed_audio_starts(session: &Session, ids: &[ClipId], options: &QuantizeOptions, seed: u64) -> Vec<(TrackId, ClipId, i64)> {
-    let clips: Vec<_> =
-        ids.iter().filter_map(|id| session.find_clip(*id)).filter(|(_, clip)| clip.is_audio() && !crate::edit::locked(clip)).collect();
-    // Feed clip starts through the same strength, phase, swing, and timing windows as notes.
-    let mut starts: Vec<_> = clips
+    let tempo = &session.tempo;
+    let rate = session.sample_rate;
+    let mut placements: Vec<_> = ids
         .iter()
-        .map(|(_, clip)| soundcraft_midi::Note {
-            start: session.tempo.samples_to_ticks(clip.start, session.sample_rate),
-            length: 1,
-            pitch: 0,
-            velocity: 1,
-            release_velocity: 0,
-            channel: 0,
+        .filter_map(|id| {
+            let (track, clip) = session.find_clip(*id)?;
+            if !clip.is_audio() || crate::edit::locked(clip) {
+                return None;
+            }
+            Some((track, clip, audio_grid_position(session, clip.start, options)?))
         })
         .collect();
-    soundcraft_midi::ops::quantize_with_seed(&mut starts, options, seed);
-    clips
+    if options.random > 0.0 {
+        // Reuse the deterministic MIDI jitter, then add only its displacement in samples.
+        let mut jitter: Vec<_> = placements
+            .iter()
+            .map(|(_, _, at)| soundcraft_midi::Note {
+                start: tempo.samples_to_ticks(*at, rate),
+                length: 1,
+                pitch: 0,
+                velocity: 1,
+                release_velocity: 0,
+                channel: 0,
+            })
+            .collect();
+        let random_only = QuantizeOptions { strength: 0.0, include_within: 1.0, exclude_within: 0.0, ..*options };
+        soundcraft_midi::ops::quantize_with_seed(&mut jitter, &random_only, seed);
+        for ((_, _, at), note) in placements.iter_mut().zip(jitter) {
+            let base = tempo.samples_to_ticks(*at, rate);
+            let shift = tempo.tick_to_samples(note.start, rate).saturating_sub(tempo.tick_to_samples(base, rate));
+            *at = at.saturating_add(shift);
+        }
+    }
+    placements
         .into_iter()
-        .zip(starts)
-        .filter_map(|((track, clip), start)| {
-            let original_tick = session.tempo.samples_to_ticks(clip.start, session.sample_rate);
-            let grid_sample = session.tempo.tick_to_samples(start.start, session.sample_rate);
-            let at = if start.start != original_tick {
-                grid_sample
-            } else if options.exclude_within == 0.0 && options.is_grid_line(original_tick) {
-                // Audio can lie between MIDI ticks even when its rounded tick is on the grid.
-                let delta = grid_sample.saturating_sub(clip.start);
-                clip.start.saturating_add((delta as f64 * f64::from(options.strength)).round() as i64)
-            } else {
-                return None;
-            };
+        .filter_map(|(track, clip, at)| {
             (at != clip.start && (0..=soundcraft_time::MAX_POSITION.saturating_sub(clip.length)).contains(&at)).then_some((track, clip.id, at))
         })
         .collect()

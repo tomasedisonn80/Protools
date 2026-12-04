@@ -22,6 +22,7 @@ mod compact_copy;
 pub(crate) mod field_recorder;
 pub(crate) mod freeze;
 mod import;
+pub(crate) mod import_bwf;
 mod midi;
 mod midi_take;
 mod missing_plugins;
@@ -91,13 +92,14 @@ pub(crate) use strip::transients_in_band;
 pub use strip::{
     StripMode, StripNames, StripScan, TransientBand, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in,
 };
+pub(crate) use workspace::read_workspace_file_comment;
 pub use workspace::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceCatalog,
     WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator,
-    WorkspaceSearchFilters, WorkspaceTextMatch, create_workspace_catalog, decode_workspace_preview, edit_workspace_catalog,
-    inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, open_workspace_catalog, place_catalog_placeholder,
-    refresh_workspace_index, search_track_presets, search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered,
-    search_workspace_indexed, search_workspace_media,
+    WorkspaceSearchFilters, WorkspaceTextMatch, can_preview_split_stereo, create_workspace_catalog, decode_workspace_preview,
+    decode_workspace_split_preview, edit_workspace_catalog, inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media,
+    open_workspace_catalog, place_catalog_placeholder, refresh_workspace_index, search_track_presets, search_workspace, search_workspace_audio,
+    search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
 };
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 
@@ -214,6 +216,35 @@ const O_NONBLOCK: i32 = if cfg!(all(
 } else {
     0
 };
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+pub(crate) type SerialDevice = File;
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+pub(crate) fn open_deck_serial(path: &Path) -> io::Result<SerialDevice> {
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::FileTypeExt;
+    let check = |path: &Path| {
+        crate::file_access::check_read(path)
+            .and_then(|()| crate::file_access::check_write(path))
+            .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
+    };
+    let not_device = || io::Error::new(io::ErrorKind::InvalidData, "not a serial device");
+    check(path)?;
+    let canonical = std::fs::canonicalize(path)?;
+    check(&canonical)?;
+    let before = std::fs::metadata(&canonical)?;
+    if !before.file_type().is_char_device() {
+        return Err(not_device());
+    }
+    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let file = File::from(rustix::fs::open(&canonical, flags, Mode::empty())?);
+    let opened = file.metadata()?;
+    if !opened.file_type().is_char_device() || file_identity(&opened) != file_identity(&before) {
+        return Err(not_device());
+    }
+    Ok(file)
+}
 
 /// Open a regular file inside the read scope and verify its identity where the host allows it.
 fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
@@ -1376,6 +1407,7 @@ struct PendingAudio {
     audio: Arc<SourceAudio>,
     format: craft_audio::EncodeFormat,
     compatible_source: Option<PathBuf>,
+    bwf_time: Option<u64>,
     precision: Option<CommitPrecision>,
     folder: PathBuf,
     sources: Vec<usize>,
@@ -1594,7 +1626,9 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let encode_format = source_encode_format(src, encoding.format, convert);
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
+        let bwf_time = (encode_format == EncodeFormat::Wav && import_bwf::marked(session, src.id)).then_some(src.time_reference);
         let compatible_source = if options.preserve_compatible
+            && bwf_time.is_none()
             && !convert
             && native_source::extension(src.format).is_some()
             && !options.rebuilt_audio.contains(&src.id)
@@ -1605,7 +1639,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             None
         };
         let precision = precision.get(&src.id).copied();
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), precision, folder);
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), bwf_time, precision, folder);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -1644,6 +1678,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             audio: Arc::clone(audio),
             format: encode_format,
             compatible_source,
+            bwf_time,
             precision,
             folder: folder.to_owned(),
             sources: vec![i],
@@ -1740,7 +1775,10 @@ fn write_interleaved_audio(
             bytes
         } else {
             let depth = item.precision.map_or(encoding.bit_depth, CommitPrecision::bit_depth);
-            let opts = encoding.clone().with_format(item.format).with_bit_depth(depth);
+            let mut opts = encoding.clone().with_format(item.format).with_bit_depth(depth);
+            if let Some(time_reference) = item.bwf_time {
+                opts.bwf.get_or_insert_with(|| import_bwf::metadata(time_reference));
+            }
             craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
         };
         let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;

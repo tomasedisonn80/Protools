@@ -33,20 +33,21 @@ impl ScrubOutput {
         }
     }
 
-    pub(crate) fn active(&self) -> bool {
-        !self.0.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
-    }
-
     pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
         let Ok(mut queue) = self.0.try_lock() else { return };
-        for frame in out.chunks_exact_mut(channels.max(1)) {
-            let Some([left, right]) = queue.pop_front() else { break };
-            if let [mono] = frame {
-                *mono = super::callback::out_sample(*mono + 0.5 * left + 0.5 * right);
-            } else if let [l, r, ..] = frame {
-                *l = super::callback::out_sample(*l + left);
-                *r = super::callback::out_sample(*r + right);
-            }
+        mix_frames(&mut queue, out, channels, |sample| sample);
+    }
+}
+
+pub(crate) fn mix_frames(queue: &mut VecDeque<[f32; 2]>, out: &mut [f32], channels: usize, mut sample: impl FnMut([f32; 2]) -> [f32; 2]) {
+    for frame in out.chunks_exact_mut(channels.max(1)) {
+        let Some(input) = queue.pop_front() else { break };
+        let [left, right] = sample(input);
+        if let [mono] = frame {
+            *mono = super::callback::out_sample(*mono + 0.5 * left + 0.5 * right);
+        } else if let [l, r, ..] = frame {
+            *l = super::callback::out_sample(*l + left);
+            *r = super::callback::out_sample(*r + right);
         }
     }
 }

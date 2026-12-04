@@ -23,9 +23,14 @@ fn presets(session: &Session, key: &str) -> Presets {
 }
 
 impl Engine {
+    /// Parameter presets saved for this plugin in the current session.
+    pub fn session_insert_presets(&self, plugin: &str) -> BTreeMap<String, BTreeMap<String, f32>> {
+        presets(self.session(), &prefix(plugin))
+    }
+
     /// Names of the parameter presets saved for this plugin in the current session.
     pub fn session_insert_preset_names(&self, plugin: &str) -> Vec<String> {
-        presets(self.session(), &prefix(plugin)).into_keys().collect()
+        self.session_insert_presets(plugin).into_keys().collect()
     }
 }
 

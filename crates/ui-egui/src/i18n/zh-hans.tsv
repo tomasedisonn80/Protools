@@ -82,6 +82,9 @@
 	Bounce...	导出...
 	Bounce	导出
 	Bring to Front	移到前面
+	Set Insert Active	设置插入插件启用状态
+	Make Insert Inactive	停用插入插件
+	Make Insert Active	启用插入插件
 	Bypass	旁通
 	Bypass Inserts	旁通插入
 	Calibration Mode	校准模式
@@ -288,6 +291,9 @@
 	groove quantize	律动量化
 	New groove name	新律动名称
 	New groove comment	新律动备注
+	Apply Groove to Audio Clips	将律动应用于音频片段
+	Apply to audio clip attacks	应用于音频片段起音
+	Applies to audio clip sync points or starts.	应用于音频片段的同步点或起点。
 	Recall saved groove settings	恢复已保存的律动设置
 	Groove duration %	律动音符时长 %
 	Groove velocity %	律动音符力度 %
@@ -1142,6 +1148,11 @@ automation	trim	微调
 	Editor Target	编辑器目标
 	Editor Target for {}, slot {}	{} 的编辑器目标，插槽 {}
 	Compare Preset	比较预置
+	Multi-Mono	多单声道
+	Independent Mono Channels	各声道单独处理
+	Use Shared Value	使用共享值
+	Set Multi-Mono Insert	设置多单声道插入
+	Set Mono Channel Parameter	设置单声道参数
 	Move Notes	移动音符
 	Move Track	移动轨道
 	Movies	影片
@@ -1905,6 +1916,7 @@ automation	trim	微调
 	User Presets	用户预设
 	Import Timeline Markers	导入时间线标记
 	AAF timeline markers imported.	已导入 AAF 时间线标记。
+	Convert Imported WAV Files to Broadcast Wave	将导入的 WAV 文件转换为广播波形
 	Embedded audio sources: {count}	嵌入的音频源：{count}
 	Default score display grid	乐谱默认显示网格
 	Separate tags with commas	用逗号分隔标签
@@ -1996,6 +2008,7 @@ automation	trim	微调
 	Source tempo could not be determined.	无法估算源速度。
 	Analyzing source audio…	正在分析源音频…
 	Save Translation Report…	保存转换报告…
+	Align edits to picture frames	将剪辑编辑对齐到画面帧
 	Render fades to linked audio	将淡化渲染为链接音频
 	Embed audio in the AAF	将音频嵌入 AAF
 	Render fades to embedded audio	将淡化渲染为嵌入音频
@@ -2289,6 +2302,20 @@ automation	trim	微调
 	Source meter denominator	源拍号分母
 	Source Bars	源小节数
 	{} bars of {}/{} · {} BPM	{} 个小节（{}/{}） · {} BPM
+	Timeline Trigger Detail	时间线触发点精度
+	Beats Only	仅显示拍点
+	Beats and Subdivisions	显示拍点及细分
+	Timeline triggers: {}	时间线触发点：{}
+	Generate Tempo Map from Triggers	根据触发点生成速度图
+	Edit Trigger Assignments	编辑触发点的拍号位置
+	Generate Tempo Map	生成速度图
+	Approve trigger {}	批准触发点 {}
+	Trigger {} bar	触发点 {} 的小节
+	Trigger {} beat	触发点 {} 的拍
+	Tempo map generated from {} triggers	已根据 {} 个触发点生成速度图
+	Bar	小节
+	Beat	拍
+	Pre-hit Padding (ms)	触发点前预留（毫秒）
 	Alt-drag to an audio track to render a copy	按住 Alt 拖到音频轨道以渲染副本
 	Waiting for a stopped external timecode position	正在等待已停止的外部时间码位置
 	{rate} fps	{rate} 帧/秒
@@ -2301,3 +2328,38 @@ automation	trim	微调
 	Retain tails in selection	保留选区内的效果尾音
 	Show timecode subframes	显示时间码子帧
 	External timecode span	外部时间码范围
+	MIDI Transposer	MIDI 移调器
+	Add MIDI Transposer	添加 MIDI 移调器
+	Bypass MIDI Transposer	旁路 MIDI 移调器
+	Remove MIDI Transposer	移除 MIDI 移调器
+	Audition Presets	试听预置
+	Use Auditioned Preset	应用正在试听的预置
+	Cancel Preset Audition	取消预置试听
+	Auditioning {}	正在试听 {}
+	No preset audition is running	未在试听预置
+	Select a plug-in insert	选择一个插件插入槽
+	Save two compatible presets to audition them in sequence	保存两个兼容的预置以依次试听
+	Beat Trigger Collection	节拍触发点集合
+	Trigger Collections	触发点集合
+	Trigger collection name	触发点集合名称
+	Collect Approved Triggers	收集已批准的触发点
+	Saved {} triggers · {} duplicates combined	已保存 {} 个触发点 · 合并了 {} 个重复项
+	Load Trigger Collection	载入触发点集合
+	Loaded {} saved triggers	已载入 {} 个保存的触发点
+	Saved Trigger Collections	已保存的触发点集合
+	Choose Collection	选择集合
+	Keep clip gain editable	保留可编辑的片段增益
+	Process mono tracks as a stereo pair	将单声道轨道作为立体声对处理
+	Select a range on exactly two mono audio tracks.	请在两条单声道音频轨道上选择一个范围。
+	All matching occurrences	所有匹配实例
+	Left channel {}	左声道 {}
+	Right channel {}	右声道 {}
+	External deck	外部走带机
+	Effect order	效果顺序
+	Waiting for deck cue to {requested}	正在等待走带机定位到 {requested}
+	Deck acknowledged {requested} · position {position}	走带机已确认 {requested} · 位置 {position}
+	{} Hz	{} 赫兹
+	{} ch	{} 声道
+	{current}, {label}	{current}，{label}
+	Embedded file comment: {}	文件内嵌备注：{}
+	{label} {value}	{label} {value}

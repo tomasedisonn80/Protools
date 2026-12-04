@@ -67,6 +67,8 @@ mod key_alignment;
 mod live_midi;
 mod meter;
 mod midi;
+mod midi_transposer;
+mod mono_effects;
 mod mpe;
 mod offline;
 mod pan;
@@ -79,8 +81,8 @@ pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at};
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
-    CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, ClipDynamics, ClipEffectsStatus, clip_effects_status, render_clip_scrub_span,
-    render_clip_source_channel, render_scrub_span,
+    CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, CLIP_FX_STAGE_ORDER, ClipDynamics, ClipEffectOrder, ClipEffectStage,
+    ClipEffectsStatus, clip_effects_status, render_clip_scrub_span, render_clip_source_channel, render_scrub_span,
 };
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
 use live_midi::MidiThru;
@@ -92,6 +94,7 @@ pub use midi::{
     MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, global_midi_playback_offset, midi_clip_rtp, midi_note_chase_enabled,
     midi_rtp_delay_ms, midi_rtp_quantize,
 };
+pub use midi_transposer::{MIDI_TRANSPOSER_BYPASS_PREFIX, MIDI_TRANSPOSER_PREFIX, MidiTransposer, midi_transposer};
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
 pub use offline::{
     MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_commit_controls,
@@ -281,7 +284,9 @@ impl MixEngine {
     pub fn drain_plugins(&mut self) -> Vec<Box<dyn Plugin>> {
         let mut out = std::mem::take(&mut self.retired);
         for st in self.strips.values_mut() {
-            out.extend(st.plugins.iter_mut().filter_map(Option::take).map(|s| s.plugin));
+            for plugin in st.plugins.iter_mut().filter_map(Option::take) {
+                plugin.retire_into(&mut out);
+            }
             out.extend(st.instrument.take().map(|s| s.plugin));
         }
         out.extend(self.adopt.drain().map(|(_, p)| p.plugin));
@@ -308,7 +313,7 @@ impl MixEngine {
         self.audition = [None; 2];
         for s in self.strips.values_mut() {
             for p in s.plugins.iter_mut().flatten() {
-                p.plugin.reset();
+                p.reset_audio();
                 p.key_alignment.clear();
                 if p.failed && !p.retried {
                     p.failed = false;
@@ -431,18 +436,29 @@ impl MixEngine {
             strip.plugins.resize_with(t.mixer.inserts.len(), || None);
             for (idx, (slot, ins)) in strip.plugins.iter_mut().zip(t.mixer.inserts.iter()).enumerate() {
                 let media_key = ins.as_ref().and_then(|i| instances::insert_media(s, i)).map(|audio| Arc::as_ptr(audio) as usize);
-                let want = ins.as_ref().filter(|_| !frozen.is_some_and(|(cache, _)| cache.covers(idx)));
+                let want = ins.as_ref().filter(|insert| insert.active && !frozen.is_some_and(|(cache, _)| cache.covers(idx)));
+                let mono = ch > 1
+                    && want.is_some_and(|insert| soundcraft_model::multi_mono::supported(&insert.plugin))
+                    && soundcraft_model::multi_mono::enabled(&s.edit, t.id, idx);
                 match want {
-                    Some(i) if slot.as_ref().is_none_or(|p| p.id != i.plugin || p.ch != ch || p.media_key != media_key) || cx.waiting(t.id, idx) => {
+                    Some(i)
+                        if slot.as_ref().is_none_or(|p| p.id != i.plugin || p.ch != ch || p.media_key != media_key || p.mono.is_some() != mono)
+                            || cx.waiting(t.id, idx) =>
+                    {
                         let old = slot.take();
                         cx.retire(old);
-                        *slot = cx.make(t.id, idx, i, ch, s);
+                        *slot = cx.make(t.id, idx, i, ch, s, mono);
                     }
                     None => {
                         let old = slot.take();
                         cx.retire(old);
                     }
                     _ => {}
+                }
+                if let (Some(i), Some(slot)) = (want, slot)
+                    && slot.mono.is_some()
+                {
+                    slot.sync_mono_settings(i, soundcraft_model::multi_mono::settings(&s.edit, t.id, idx));
                 }
             }
             let want = t.instrument.as_ref().filter(|_| frozen.is_none());
@@ -455,7 +471,7 @@ impl MixEngine {
                     strip.live.release_audition(instrument.plugin.as_mut());
                 }
                 cx.retire(old);
-                strip.instrument = want.and_then(|i| cx.make(t.id, INSTRUMENT_SLOT, i, ich, s));
+                strip.instrument = want.and_then(|i| cx.make(t.id, INSTRUMENT_SLOT, i, ich, s, false));
                 strip.sample = None;
             }
             if t.inactive
@@ -852,8 +868,8 @@ impl MixEngine {
                         && !slot.failed
                     {
                         apply_params(slot, ins, t, i, pos, &s.edit);
-                        slot.plugin.set_transport(&transport);
-                        slot.plugin.process(&mut strip.buf, frames);
+                        slot.set_audio_transport(&transport);
+                        slot.process_audio(&mut strip.buf, frames);
                         if contain_failure(slot, &mut strip.buf, frames) {
                             strip.failures.record(i);
                         } else {

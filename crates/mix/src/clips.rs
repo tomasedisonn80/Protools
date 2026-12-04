@@ -7,6 +7,78 @@ pub const CLIP_DYNAMICS_MODE: &str = "dynamics.mode";
 pub const CLIP_FX_INPUT_TRIM: &str = "input_trim";
 pub const CLIP_FX_INPUT_INVERT: &str = "input_invert";
 
+pub const CLIP_FX_STAGE_ORDER: &str = "stage_order";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipEffectStage {
+    Eq,
+    Dynamics,
+    OutputGain,
+}
+
+impl ClipEffectStage {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Eq => "eq",
+            Self::Dynamics => "dynamics",
+            Self::OutputGain => "output_gain",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Eq => "EQ",
+            Self::Dynamics => "Dynamics",
+            Self::OutputGain => "Output Gain",
+        }
+    }
+}
+
+/// The order of the three modules after the input trim and filters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipEffectOrder([ClipEffectStage; 3]);
+
+impl Default for ClipEffectOrder {
+    fn default() -> Self {
+        Self::ALL[0]
+    }
+}
+
+impl ClipEffectOrder {
+    pub const ALL: [Self; 6] = {
+        use ClipEffectStage::{Dynamics, Eq, OutputGain};
+        [
+            Self([Eq, Dynamics, OutputGain]),
+            Self([Eq, OutputGain, Dynamics]),
+            Self([Dynamics, Eq, OutputGain]),
+            Self([Dynamics, OutputGain, Eq]),
+            Self([OutputGain, Eq, Dynamics]),
+            Self([OutputGain, Dynamics, Eq]),
+        ]
+    };
+
+    pub fn from_ids(ids: [&str; 3]) -> Option<Self> {
+        Self::ALL.into_iter().find(|order| order.stages().map(ClipEffectStage::id) == ids)
+    }
+
+    pub fn stages(self) -> [ClipEffectStage; 3] {
+        self.0
+    }
+
+    pub fn stored(self) -> f64 {
+        Self::ALL.iter().position(|order| *order == self).unwrap_or_default() as f64
+    }
+
+    pub fn of(session: &Session, clip: ClipId) -> Self {
+        configured_clip_fx_params(session, clip.0).map_or_else(Self::default, Self::from_params)
+    }
+
+    fn from_params<'a>(mut params: impl Iterator<Item = (&'a str, f32)>) -> Self {
+        let index = params.find(|(id, _)| *id == CLIP_FX_STAGE_ORDER).map(|(_, value)| value);
+        Self::ALL.into_iter().enumerate().find_map(|(i, order)| (index == Some(i as f32)).then_some(order)).unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ClipDynamics {
     #[default]
@@ -108,6 +180,7 @@ pub(crate) struct ClipFx {
     input_trim_db: f32,
     input_inverted: bool,
     gain_db: f32,
+    stage_order: ClipEffectOrder,
     sr: f32,
     ch: usize,
 }
@@ -177,6 +250,7 @@ impl ClipFx {
             input_trim_db: 0.0,
             input_inverted: false,
             gain_db: 0.0,
+            stage_order: ClipEffectOrder::default(),
             sr,
             ch,
         }
@@ -201,6 +275,11 @@ impl ClipFx {
     }
     /// Legacy modules exist only when a parameter is set. A selected dynamics mode is explicit.
     pub(crate) fn configure<'a>(&mut self, params: impl Iterator<Item = (&'a str, f32)> + Clone) {
+        let stage_order = ClipEffectOrder::from_params(params.clone());
+        if self.stage_order != stage_order {
+            self.stage_order = stage_order;
+            self.reset();
+        }
         self.input_trim_db = 0.0;
         self.input_inverted = false;
         self.gain_db = 0.0;
@@ -271,15 +350,22 @@ impl ClipFx {
         apply_clip_fx_gain(io, frames, self.input_trim_db, self.input_inverted);
         self.low_cut.process(io, frames);
         self.high_cut.process(io, frames);
-        if let Some(eq) = &mut self.eq
-            && !self.eq_bypassed
-        {
-            eq.process(io, frames);
+        for stage in self.stage_order.stages() {
+            match stage {
+                ClipEffectStage::Eq if !self.eq_bypassed => {
+                    if let Some(eq) = &mut self.eq {
+                        eq.process(io, frames);
+                    }
+                }
+                ClipEffectStage::Dynamics => {
+                    if let Some((_, dynamics)) = &mut self.dynamics {
+                        dynamics.process(io, frames);
+                    }
+                }
+                ClipEffectStage::OutputGain => apply_clip_fx_gain(io, frames, self.gain_db, false),
+                ClipEffectStage::Eq => {}
+            }
         }
-        if let Some((_, dynamics)) = &mut self.dynamics {
-            dynamics.process(io, frames);
-        }
-        apply_clip_fx_gain(io, frames, self.gain_db, false);
     }
 }
 

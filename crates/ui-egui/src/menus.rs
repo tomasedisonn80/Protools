@@ -13,6 +13,9 @@ mod floating;
 /// UI-layer commands: (id, label, catalog path or "", shortcut).
 pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("app.checkForUpdates", "Check for Updates…", "", None),
+    ("ui.preset_cycle_start", "Audition Presets", "", None),
+    ("ui.preset_cycle_use", "Use Auditioned Preset", "", None),
+    ("ui.preset_cycle_cancel", "Cancel Preset Audition", "", None),
     ("ui.dock", "Arrange Panel", "", None),
     ("ui.dock.reset", "Reset Panel Layout", "Window > Reset Panel Layout", None),
     ("window.mix", "Mix", "Window > Mix", Some("Cmd+=")),
@@ -892,6 +895,9 @@ fn set_session_checkpoints(app: &mut SoundApp, p: &Value) -> Result<Value, Strin
 
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if matches!(id, "ui.preset_cycle_start" | "ui.preset_cycle_use" | "ui.preset_cycle_cancel") {
+        return Some(crate::panels::preset_cycle_command(app, id, p));
+    }
     if id == "ui.save_session_template" {
         return Some(crate::dialogs::session_templates::save_in_category(app, p));
     }

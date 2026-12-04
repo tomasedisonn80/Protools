@@ -23,6 +23,7 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
     let mut scroll_to: Option<Samples> = None;
     let s = app.engine.session();
     let painter = ui.painter().with_clip_rect(area);
+    paint_beat_triggers(app, &painter, tl, area, &t);
     if s.edit.flag("view.marker.ruler_lines") {
         for m in &s.markers {
             let x = x_of(s, tl, m.start);
@@ -140,5 +141,16 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
     } else if matches!(app.gesture, Some(Gesture::FadeCurve { .. })) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
+}
+
+fn paint_beat_triggers(app: &SoundApp, painter: &egui::Painter, timeline: Rect, area: Rect, tokens: &Tokens) {
+    let session = app.engine.session();
+    for (sample, on_beat) in crate::ops_windows::timeline_triggers(app) {
+        let x = x_of(session, timeline, sample);
+        if (timeline.min.x..=timeline.max.x).contains(&x) {
+            let stroke = if on_beat { Stroke::new(1.25, tokens.accent) } else { Stroke::new(0.75, tokens.accent.gamma_multiply(0.6)) };
+            painter.line_segment([pos2(x, area.min.y), pos2(x, timeline.max.y)], stroke);
+        }
     }
 }
