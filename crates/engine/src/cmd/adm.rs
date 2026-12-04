@@ -1,4 +1,4 @@
-use super::{CommandSpec, always, bad, position_param, str_param};
+use super::{CommandSpec, always, bad, has_selection, position_param, range_param, str_param, tracks_required};
 use crate::{Engine, Result, cmd};
 use serde_json::Value;
 use std::path::Path;
@@ -6,8 +6,9 @@ use std::path::Path;
 const IMPORT: &str = "file.import_adm";
 const PREVIEW: &str = "file.preview_adm";
 const MOTION: &str = "file.apply_adm_motion";
+const EXPORT: &str = "file.export_adm";
 
-pub(super) fn specs() -> [CommandSpec; 3] {
+pub(super) fn specs() -> [CommandSpec; 4] {
     [
         cmd!(query "file.preview_adm", "Inspect ADM Master", [], None,
         "{path} — list ADM timing, beds, objects and physical channel assignments", always, |_, params| {
@@ -32,6 +33,8 @@ pub(super) fn specs() -> [CommandSpec; 3] {
             stopped,
             apply_motion
         ),
+        cmd!(noundo "file.export_adm", "Selected Tracks as ADM Master…", ["File", "Export"], None,
+            "{path, tracks?, start?, end?} — BW64 PCM and editable position metadata", has_selection, export),
     ]
 }
 
@@ -74,4 +77,13 @@ fn args<'a>(engine: &Engine, params: &'a Value, id: &str) -> Result<(&'a str, so
     }
     let at = position_param(engine, id, params, "at")?.unwrap_or(engine.session().edit.selection.start).max(0);
     Ok((path, at, use_timestamp))
+}
+
+fn export(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let path = str_param(params, "path").ok_or_else(|| bad(EXPORT, "`path` required"))?;
+    let tracks = tracks_required(engine, EXPORT, params)?;
+    let range = range_param(engine, EXPORT, params)?;
+    let path = Path::new(path);
+    let file = if path.extension().is_none() { path.with_extension("wav") } else { path.to_path_buf() };
+    crate::adm::export_master(engine.session(), &file, &tracks, range)
 }

@@ -219,3 +219,9 @@ shared file reference. The logical channels stay aligned after saving and
 reopening. If the master moves or changes, the project reports the original
 path for each unavailable source. A portable **Save Session Copy** collects
 the logical channels into managed files while the master is available.
+
+**File › Export › Selected Tracks as ADM Master** prints the selection as
+24-bit PCM in BW64. Surround object tracks retain position automation as ADM
+metadata. Other selected tracks retain their defined speaker layouts as beds.
+The broadcast timestamp uses the selection start and the session timecode
+origin. The export opens in a new file and includes the session timecode rate.

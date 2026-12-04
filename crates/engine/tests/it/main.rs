@@ -1,5 +1,6 @@
 //! Integration tests, built as one test binary: each file is a module.
 
+mod adm_export;
 mod adm_import;
 mod audio_midi;
 mod audiosuite_preview;

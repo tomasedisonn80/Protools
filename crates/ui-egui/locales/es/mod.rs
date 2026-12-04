@@ -1,6 +1,8 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Export ADM Master" => "Exportar máster ADM",
+        "Selected Tracks as ADM Master…" => "Pistas seleccionadas como máster ADM…",
         "Analyze Elastic Events" => "Analizar eventos elásticos",
         "Remove Analysis Event" => "Eliminar evento de análisis",
         "Add Analysis Event" => "Añadir evento de análisis",

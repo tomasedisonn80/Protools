@@ -1,0 +1,278 @@
+//! Print pre-panner audio and editable spatial metadata in an ADM Broadcast Wave master.
+
+use crate::{EngineError, Result, io};
+use craft_audio::{AudioBuffer, BitDepth, EncodeFormat, EncodeOptions};
+use craft_xml::Writer;
+use serde_json::{Value, json};
+use soundcraft_model::{Session, Speaker, Track, TrackId, TrackKind, object_presentation, surround_automation::SurroundLane};
+use soundcraft_time::{Range, Samples};
+use std::{collections::BTreeSet, path::Path};
+
+const MAX_CHANNELS: usize = 128;
+const MAX_OBJECT_POINTS: usize = 50_000;
+
+struct Component<'a> {
+    track: &'a Track,
+    id: String,
+    pack: String,
+    object: bool,
+    channels: Vec<Channel>,
+}
+
+struct Channel {
+    index: u16,
+    uid: String,
+    format: String,
+}
+
+pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Range) -> Result<Value> {
+    if range.is_empty() || range.start < 0 {
+        return Err(EngineError::Io("Choose a nonempty range at or after the session start".into()));
+    }
+    let mut components = Vec::new();
+    let mut physical = 0;
+    for (number, id) in ids.iter().enumerate() {
+        let track = session
+            .track(*id)
+            .filter(|track| matches!(track.kind, TrackKind::Audio | TrackKind::Instrument | TrackKind::Aux))
+            .ok_or_else(|| EngineError::Io(format!("ADM export requires an audio, instrument or aux track ({id})")))?;
+        let object = object_presentation::is_object(&session.edit, track.id);
+        if (object && track.channels() > 2) || (!object && track.format.speakers().is_empty()) {
+            return Err(EngineError::Io(format!("{} has no supported ADM bed or object layout", track.name)));
+        }
+        let channel_count = track.channels();
+        if physical + channel_count > MAX_CHANNELS {
+            return Err(EngineError::Io(format!("ADM export supports up to {MAX_CHANNELS} channels")));
+        }
+        let kind = if object { 3 } else { 1 };
+        let component_id = 0x1001 + number;
+        let channels = (physical + 1..=physical + channel_count)
+            .map(|index| Channel { index: index as u16, uid: format!("ATU_{index:08X}"), format: format!("AC_{kind:04X}{:04X}", 0x1000 + index) })
+            .collect();
+        physical += channel_count;
+        components.push(Component {
+            track,
+            id: format!("AO_{component_id:04X}"),
+            pack: format!("AP_{kind:04X}{component_id:04X}"),
+            object,
+            channels,
+        });
+    }
+    if components.is_empty() {
+        return Err(EngineError::Io("Select at least one ADM bed or object track".into()));
+    }
+    let (xml, chna) = metadata(session, &components, physical as u16, range)?;
+    let rate = session.sample_rate.hz();
+    let stamp = session.timecode_start.saturating_add(range.start).max(0) as u64;
+    let stems: Vec<_> = components.iter().map(|component| (component.track.id, None, component.channels.len())).collect();
+    let channels = soundcraft_mix::render_aligned_commit_stems(session, &stems, range)
+        .ok_or_else(|| {
+            EngineError::Io("ADM audio could not be rendered within the offline limit; check that the selected tracks and inserts are online".into())
+        })?
+        .into_iter()
+        .flatten()
+        .collect();
+    let audio = AudioBuffer { sample_rate: rate, channels };
+    let bwf = craft_audio::BwfInfo { description: session.name.clone(), ..Default::default() }.with_time_reference(stamp);
+    let options = EncodeOptions::new(EncodeFormat::Wav).with_bit_depth(BitDepth::Int24).with_bwf(bwf).with_force_rf64(true);
+    let mut wave = craft_audio::encode(&audio, &options).map_err(|error| EngineError::Io(error.to_string()))?;
+    if wave.get(..4) != Some(b"RF64") || wave.get(12..16) != Some(b"ds64") || wave.len() < 48 {
+        return Err(EngineError::Io("the audio encoder did not produce an RF64 header".into()));
+    }
+    let (num, den) = session.frame_rate.rational();
+    let ixml = format!(
+        "<BWFXML><SPEED><TIMECODE_RATE>{num}/{den}</TIMECODE_RATE><TIMECODE_FLAG>{}</TIMECODE_FLAG></SPEED></BWFXML>",
+        if session.frame_rate.is_drop() { "DF" } else { "NDF" }
+    );
+    append_chunk(&mut wave, b"axml", xml.as_bytes());
+    append_chunk(&mut wave, b"chna", &chna);
+    append_chunk(&mut wave, b"iXML", ixml.as_bytes());
+    wave[..4].copy_from_slice(b"BW64");
+    let riff_size = (wave.len() - 8) as u64;
+    wave[20..28].copy_from_slice(&riff_size.to_le_bytes());
+    io::write_new_session_file(path, &wave)?;
+    Ok(json!({"path":path,"channels":physical,"frames":audio.frames(),"sample_rate":rate,"time_reference":stamp,
+        "objects":components.iter().filter(|part|part.object).count(),"beds":components.iter().filter(|part|!part.object).count()}))
+}
+
+fn metadata(session: &Session, components: &[Component<'_>], channels: u16, range: Range) -> Result<(String, Vec<u8>)> {
+    let rate = session.sample_rate.hz();
+    let mut document = Writer::document();
+    document.tag("ebuCoreMain").attr("xmlns", "urn:ebu:metadata-schema:ebuCore_2019").open();
+    document.tag("coreMetadata").open();
+    document.tag("format").open();
+    document.tag("audioFormatExtended").attr("version", "ITU-R_BS.2076-2").open();
+    document
+        .tag("audioProgramme")
+        .attr("audioProgrammeID", "APR_1001")
+        .attr("audioProgrammeName", &session.name)
+        .attr("start", "00:00:00.00000")
+        .attr("end", sample_time(range.len(), rate))
+        .open();
+    document.tag("audioContentIDRef").text("ACO_1001");
+    document.close();
+    document.tag("audioContent").attr("audioContentID", "ACO_1001").attr("audioContentName", "SoundCraft mix").open();
+    for component in components {
+        document.tag("audioObjectIDRef").text(&component.id);
+    }
+    document.close();
+    let mut chna = Vec::with_capacity(4 + usize::from(channels) * 40);
+    chna.extend_from_slice(&channels.to_le_bytes());
+    chna.extend_from_slice(&channels.to_le_bytes());
+    let mut position_count = 0;
+    for component in components {
+        document
+            .tag("audioObject")
+            .attr("audioObjectID", &component.id)
+            .attr("audioObjectName", &component.track.name)
+            .attr("start", "00:00:00.00000")
+            .attr("duration", sample_time(range.len(), rate))
+            .open();
+        document.tag("audioPackFormatIDRef").text(&component.pack);
+        for channel in &component.channels {
+            document.tag("audioTrackUIDRef").text(&channel.uid);
+            chna.extend_from_slice(&channel.index.to_le_bytes());
+            chna.extend_from_slice(channel.uid.as_bytes());
+            chna.extend_from_slice(channel.format.as_bytes());
+            chna.extend_from_slice(&[0; 3]);
+            chna.extend_from_slice(component.pack.as_bytes());
+            chna.push(0);
+        }
+        document.close();
+        let (kind, code) = if component.object { ("Objects", "0003") } else { ("DirectSpeakers", "0001") };
+        document
+            .tag("audioPackFormat")
+            .attr("audioPackFormatID", &component.pack)
+            .attr("audioPackFormatName", &component.track.name)
+            .attr("typeDefinition", kind)
+            .attr("typeLabel", code)
+            .open();
+        for channel in &component.channels {
+            document.tag("audioChannelFormatIDRef").text(&channel.format);
+        }
+        document.close();
+        let motion = if component.object {
+            let values = points(session, component.track, range)?;
+            position_count += values.len() * component.channels.len();
+            if position_count > MAX_OBJECT_POINTS {
+                return Err(EngineError::Io("The selected objects have too many ADM positions to export together".into()));
+            }
+            Some(values)
+        } else {
+            None
+        };
+        for (ordinal, channel) in component.channels.iter().enumerate() {
+            document
+                .tag("audioChannelFormat")
+                .attr("audioChannelFormatID", &channel.format)
+                .attr("audioChannelFormatName", format!("{} {}", component.track.name, ordinal + 1))
+                .attr("typeDefinition", kind)
+                .attr("typeLabel", code)
+                .open();
+            if let Some(motion) = &motion {
+                object_blocks(&mut document, channel, motion, rate);
+            } else {
+                bed_block(&mut document, channel, component.track.format.speakers()[ordinal]);
+            }
+            document.close();
+        }
+        for channel in &component.channels {
+            document.tag("audioTrackUID").attr("UID", &channel.uid).attr("sampleRate", rate).attr("bitDepth", 24).open();
+            document.tag("audioChannelFormatIDRef").text(&channel.format);
+            document.tag("audioPackFormatIDRef").text(&component.pack);
+            document.close();
+        }
+    }
+    let xml = document.finish();
+    if xml.len() > 16 * 1024 * 1024 {
+        return Err(EngineError::Io("ADM object metadata exceeds the export limit".into()));
+    }
+    Ok((xml, chna))
+}
+
+fn points(session: &Session, track: &Track, range: Range) -> Result<Vec<(Samples, [f32; 3])>> {
+    let mut times = BTreeSet::from([range.start, range.end - 1]);
+    for lane in track.automation.iter().filter(|lane| SurroundLane::from_param(&lane.param).is_some()) {
+        for point in lane.points.iter().filter(|point| range.contains(point.at)) {
+            times.insert(point.at);
+            if times.len() > MAX_OBJECT_POINTS {
+                return Err(EngineError::Io(format!("{} has too many ADM object positions in the selected range", track.name)));
+            }
+        }
+    }
+    Ok(times
+        .into_iter()
+        .map(|time| {
+            let pan = SurroundLane::read_position(track, &session.edit, time);
+            (time - range.start, [pan.x, pan.y, pan.z])
+        })
+        .collect())
+}
+
+fn object_blocks(xml: &mut Writer, channel: &Channel, points: &[(Samples, [f32; 3])], rate: u32) {
+    let mut start = 0;
+    for (number, &(end, position)) in points.iter().enumerate() {
+        block(xml, channel, number + 1).attr("rtime", sample_time(start, rate)).attr("duration", sample_time(end - start + 1, rate)).open();
+        xml.tag("cartesian").text("1");
+        for (axis, value) in ["X", "Y", "Z"].into_iter().zip(position) {
+            xml.tag("position").attr("coordinate", axis).text(&value.to_string());
+        }
+        if number > 0 {
+            xml.tag("jumpPosition").attr("interpolationLength", format!("{:.10}", (end - start) as f64 / f64::from(rate))).text("1");
+        }
+        xml.close();
+        start = end + 1;
+    }
+}
+
+fn block<'a>(xml: &'a mut Writer, channel: &Channel, number: usize) -> craft_xml::Tag<'a> {
+    let id = &channel.format[3..];
+    xml.tag("audioBlockFormat").attr("audioBlockFormatID", format!("AB_{id}_{number:08X}"))
+}
+
+fn bed_block(xml: &mut Writer, channel: &Channel, speaker: Speaker) {
+    block(xml, channel, 1).open();
+    let label = match speaker {
+        Speaker::L => "M+030",
+        Speaker::R => "M-030",
+        Speaker::C => "M+000",
+        Speaker::Lfe => "LFE",
+        Speaker::Ls => "M+110",
+        Speaker::Rs => "M-110",
+        Speaker::Lc => "M+022",
+        Speaker::Rc => "M-022",
+        Speaker::Cs => "M+180",
+        Speaker::Lss => "M+090",
+        Speaker::Rss => "M-090",
+        Speaker::Lrs => "M+150",
+        Speaker::Rrs => "M-150",
+        Speaker::Lw => "M+060",
+        Speaker::Rw => "M-060",
+        Speaker::Ltf => "U+045",
+        Speaker::Rtf => "U-045",
+        Speaker::Ltm => "U+090",
+        Speaker::Rtm => "U-090",
+        Speaker::Ltr => "U+135",
+        Speaker::Rtr => "U-135",
+    };
+    xml.tag("speakerLabel").text(&format!("urn:itu:bs:2051:0:speaker:{label}"));
+    xml.tag("position").attr("coordinate", "azimuth").text(&(-speaker.azimuth()).to_string());
+    xml.tag("position").attr("coordinate", "elevation").text(&speaker.elevation().to_string());
+    xml.tag("position").attr("coordinate", "distance").text("1");
+    xml.close();
+}
+
+fn sample_time(samples: Samples, rate: u32) -> String {
+    let count = samples / i64::from(rate);
+    let remainder = samples % i64::from(rate);
+    format!("{:02}:{:02}:{:02}.{remainder}S{rate}", count / 3600, (count / 60) % 60, count % 60)
+}
+
+fn append_chunk(wave: &mut Vec<u8>, id: &[u8; 4], chunk: &[u8]) {
+    wave.extend_from_slice(id);
+    wave.extend_from_slice(&(chunk.len() as u32).to_le_bytes());
+    wave.extend_from_slice(chunk);
+    if !chunk.len().is_multiple_of(2) {
+        wave.push(0);
+    }
+}

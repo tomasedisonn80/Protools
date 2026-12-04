@@ -16,6 +16,8 @@ use std::{
 };
 
 mod document;
+mod export;
+pub(crate) use export::write as export_master;
 mod wave;
 
 #[derive(Debug, thiserror::Error)]

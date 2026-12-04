@@ -1001,6 +1001,11 @@ impl Dialogs {
                 sources: vec![None],
             },
             "file.import_adm" => Dialog::AdmImport(adm_import::AdmImport::default()),
+            "file.export_adm" => {
+                let name = soundcraft_engine::io::sanitize_name(&e.session().name);
+                let path = std::path::Path::new(&bounce_dialog_path(e, "wav")).with_file_name(format!("{name} ADM.wav"));
+                Dialog::PathPrompt { cmd: id.into(), title: "Export ADM Master".into(), path: path.to_string_lossy().into_owned(), key: "path".into() }
+            }
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
                 mode: SessionImportMode::NewTracks,
@@ -1410,6 +1415,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "file.export_midi"
             | "file.export_clip_groups"
             | "file.export_omf"
+            | "file.export_adm"
             | "file.export_session_text"
             | "file.bounce_movie"
     );
@@ -1468,7 +1474,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         None => {}
     }
     let file = match cmd {
-        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" => std::path::PathBuf::from(path.as_str()),
+        "file.export_session_text" | "file.bounce_movie" | "setup.midi_studio_export" | "file.export_adm" => std::path::PathBuf::from(path.as_str()),
         "track.bounce" => {
             let path = std::path::PathBuf::from(path.as_str());
             if path.extension().is_none() { path.with_extension("wav") } else { path }
