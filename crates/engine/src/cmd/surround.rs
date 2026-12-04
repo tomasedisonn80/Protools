@@ -9,6 +9,7 @@ use soundcraft_model::{side_contribution, surround_height::HeightMode};
 
 mod divergence;
 mod glide;
+mod height_commit;
 mod object_presentation;
 mod trajectory;
 mod spatial_cluster;
@@ -20,6 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
         trajectory::spec(),
         divergence::spec(),
         glide::spec(),
+        height_commit::spec(),
         cmd!(
             "mix.surround_pan",
             "Set Surround Pan",

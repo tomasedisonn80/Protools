@@ -458,6 +458,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Comments for {}" => "{} 的备注",
         "Commit" => "提交轨道",
         "Commit File Precision" => "提交文件精度",
+        "Commit Height Automation" => "提交高度自动化",
         "Commit Mix Automation" => "提交混音自动化",
         "Commit Preview" => "应用预览",
         "Commit Routing" => "提交路由设置",

@@ -328,3 +328,24 @@ fn output_window_writes_a_timed_glide_with_the_transport_running() {
     assert_eq!(x.last().unwrap().value, 0.75);
     assert_eq!(y.last().unwrap().value, -1.0);
 }
+
+#[test]
+fn output_window_commits_automatic_height_to_the_editable_height_lane() {
+    use soundcraft_model::{AutoParam, surround_automation::SurroundLane, surround_height::HeightMode};
+
+    let mut harness = open_room();
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    let track = harness.state().engine.session().track_by_name("Low fixture").unwrap().id;
+    for (at, value) in [(0, -1.0), (768, 1.0)] {
+        harness.state_mut().run("automation.set_point", json!({"track":track,"param":SurroundLane::FrontBack.id(),"at":at,"value":value})).unwrap();
+    }
+    harness.state_mut().run("mix.surround_pan", json!({"track":track,"height_mode":"front_rises"})).unwrap();
+    harness.state_mut().ui.output_windows.push(track);
+    harness.run_steps(4);
+    harness.get_by_label("Commit Height Automation").click();
+    harness.run_steps(3);
+    let session = harness.state().engine.session();
+    assert_eq!(HeightMode::read(&session.edit,track), HeightMode::Manual);
+    let lane = session.track(track).unwrap().lane(&AutoParam::parse(SurroundLane::Height.id()).unwrap()).unwrap();
+    assert_eq!(lane.points.iter().map(|point| (point.at, point.value)).collect::<Vec<_>>(), [(0,0.0),(768,1.0)]);
+}

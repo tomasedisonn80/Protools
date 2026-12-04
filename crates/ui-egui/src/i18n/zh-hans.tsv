@@ -2578,3 +2578,4 @@ automation	trim	微调
 	Interpret at session sample rate	按会话采样率解释
 	Keep every decoded frame. Playback speed and pitch follow the session rate.	保留每个解码帧。播放速度和音高随会话采样率变化。
 	Open Task Manager	打开任务管理器
+	Commit Height Automation	提交高度自动化
