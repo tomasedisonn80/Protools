@@ -37,6 +37,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
                     edit_modes(app, ui);
                     live_midi_status(app, ui);
                 });
+                midi_activity(app, ui);
                 zoom_group(app, ui);
                 tools(app, ui);
                 counters(app, ui);
@@ -57,6 +58,29 @@ fn live_midi_status(app: &SoundApp, ui: &mut Ui) {
     let response = ui.place(row, label);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &text));
     ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+}
+
+pub(crate) fn midi_activity(app: &SoundApp, ui: &mut Ui) {
+    let Some([input, playback]) = app.midi_activity_indicators() else { return };
+    let translate = crate::localization::text;
+    let pairs = [
+        (input, translate("MIDI input active"), translate("MIDI input idle")),
+        (playback, translate("MIDI playback active"), translate("MIDI playback idle")),
+    ];
+    let tokens = Tokens::current();
+    ui.vertical(|ui| {
+        for (active, on, off) in pairs {
+            let text = if active { on } else { off };
+            let font = regular(11.0);
+            let width = ui.fonts_mut(|fonts| {
+                [on, off].into_iter().map(|text| fonts.layout_no_wrap(text.into(), font.clone(), tokens.text).size().x).fold(0.0, f32::max)
+            });
+            let color = if active { tokens.text } else { tokens.text_dim };
+            let response = ui.add_sized([width, 15.0], egui::Label::new(egui::RichText::new(text).font(font).color(color)));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, text));
+            ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
+    });
 }
 
 struct ModeCellState {

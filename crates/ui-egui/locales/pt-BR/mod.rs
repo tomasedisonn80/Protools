@@ -1450,6 +1450,10 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "MIDI Operations Window" => "Janela de operações MIDI",
         "MIDI Studio..." => "Estúdio MIDI...",
         "MIDI Thru" => "MIDI Thru",
+        "MIDI input active" => "Entrada MIDI ativa",
+        "MIDI input idle" => "Entrada MIDI ociosa",
+        "MIDI playback active" => "Reprodução MIDI ativa",
+        "MIDI playback idle" => "Reprodução MIDI ociosa",
         "MIDI Input" => "Entrada MIDI",
         "Record on First MIDI Note" => "Gravar na primeira nota MIDI",
         "Record on First MIDI Note requires only MIDI or instrument tracks to be record-enabled." => {

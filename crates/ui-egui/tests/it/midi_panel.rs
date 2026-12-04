@@ -357,6 +357,74 @@ fn each_pencil_note_uses_the_current_insertion_velocity() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn edit_toolbar_distinguishes_live_input_from_native_midi_clip_playback() {
+    use soundcraft_playback::{Player, midi::MidiInputs};
+    use std::time::Duration;
+
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.advance_test_clock(Duration::ZERO);
+    app.run("track.new", json!({"name": "Fixture instrument", "kind": "instrument"})).unwrap();
+    app.run("mix.record_arm", json!({"tracks": ["Fixture instrument"], "value": true})).unwrap();
+    app.run("track.input", json!({"tracks": ["Fixture instrument"], "input": "MIDI:1:Fixture keys"})).unwrap();
+    let clip = app.run("midi.new_clip", json!({"track": "Fixture instrument", "start": 0, "end": 48_000})).unwrap()["clip"].clone();
+    app.run("midi.note_add", json!({"clip": clip, "pitch": 67, "start_ticks": 8, "length_ticks": 8})).unwrap();
+    let (player, mut callback) = Player::callback_fixture(app.engine.session_arc());
+    let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+    let feed = std::sync::Arc::clone(inputs.feed());
+    let keyboard = feed.ports().assign("Fixture keys");
+    player.set_midi(std::sync::Arc::clone(&feed));
+    app.player = Some(player);
+    app.midi_inputs = Some(inputs);
+    let mut h = Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1024.0, 768.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    let mut output = vec![0.0; 1024];
+    h.run_steps(4);
+    assert!(h.query_by_label("MIDI input idle").is_none());
+    h.state_mut().run("view.midi_input_display", json!({"value": true})).unwrap();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "MIDI input idle");
+    h.get_by_role_and_label(Role::Status, "MIDI playback idle");
+
+    feed.receive(keyboard, &[0x90, 61, 90]);
+    feed.receive(keyboard, &[0x80, 61, 64]);
+    callback(&mut output);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "MIDI input active");
+    h.get_by_role_and_label(Role::Status, "MIDI playback idle");
+
+    h.state_mut().advance_test_clock(Duration::from_millis(300));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "MIDI input idle");
+    h.state_mut().run("transport.play", json!({})).unwrap();
+    h.run_steps(2);
+    callback(&mut output);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "MIDI input idle");
+    let playback = h.get_by_role_and_label(Role::Status, "MIDI playback active").rect();
+    assert!(playback.bottom() < 160.0 && playback.right() < 400.0);
+    assert!(h.output().shapes.iter().any(|paint| {
+        matches!(&paint.shape, egui::Shape::Text(text) if text.galley.text() == "MIDI playback active"
+            && paint.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
+    }));
+
+    h.state_mut().advance_test_clock(Duration::from_millis(300));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "MIDI playback idle");
+    h.get_by_role_and_label(Role::Status, "MIDI input idle");
+
+    h.state_mut().run("window.transport", json!({"value": true})).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.get_all_by_role_and_label(Role::Status, "MIDI input idle").count(), 2);
+    assert_eq!(h.get_all_by_role_and_label(Role::Status, "MIDI playback idle").count(), 2);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn edit_toolbar_tracks_routed_keys_and_updates_its_chord_as_notes_change() {
     use soundcraft_playback::{Player, midi::MidiInputs};
 

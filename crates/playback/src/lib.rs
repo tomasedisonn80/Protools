@@ -191,6 +191,7 @@ struct Shared {
     loudness_reset: std::sync::atomic::AtomicU64,
     beat_clock: Arc<midi_output::Output>,
     timecode_output: Arc<midi_output::Output>,
+    clip_midi_blocks: AtomicU32,
 }
 
 impl Default for Shared {
@@ -209,6 +210,7 @@ impl Default for Shared {
             loudness_reset: std::sync::atomic::AtomicU64::new(0),
             beat_clock: Default::default(),
             timecode_output: Default::default(),
+            clip_midi_blocks: AtomicU32::new(0),
         }
     }
 }
@@ -787,6 +789,11 @@ impl Player {
     /// Playback rate last requested, 1.0 at full speed.
     pub fn speed(&self) -> f32 {
         self.shared.speed.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+
+    /// The change counter for rendered blocks with MIDI clip activity.
+    pub fn clip_midi_blocks(&self) -> u32 {
+        self.shared.clip_midi_blocks.load(Ordering::Relaxed)
     }
 
     pub fn position(&self) -> Samples {

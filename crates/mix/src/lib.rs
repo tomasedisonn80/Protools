@@ -191,6 +191,7 @@ pub struct MixEngine {
     pub mute_armed_while_stopped: bool,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
+    clip_midi_activity: bool,
     /// Mix the metronome (Options > Click) into the output. Playback turns this on; offline renders
     /// (bounces, stems, exports) leave it off so the click is never printed into a file.
     pub metronome: bool,
@@ -236,6 +237,7 @@ impl MixEngine {
             monitor_only: false,
             mute_armed_while_stopped: false,
             recording: false,
+            clip_midi_activity: false,
             metronome: false,
             external: false,
             offline: false,
@@ -620,6 +622,11 @@ impl MixEngine {
         self.write_output(frames, out);
     }
 
+    /// Whether the last rendered block sent MIDI events from a session clip.
+    pub fn clip_midi_activity(&self) -> bool {
+        self.clip_midi_activity
+    }
+
     /// The live audio and MIDI input of the block.
     fn live_input(&self, midi_thru: MidiThru) -> LiveInput<'_> {
         LiveInput {
@@ -773,7 +780,9 @@ impl MixEngine {
                 self.route_strip(t, st, blk, law, &s.edit);
             }
         }
+        self.clip_midi_activity = false;
         for (i, st) in work.drain(..) {
+            self.clip_midi_activity |= st.clip_midi_activity;
             if let Some(t) = s.tracks.get(i) {
                 self.strips.insert(t.id, st);
             }

@@ -848,6 +848,9 @@ impl AudioState {
         self.mix.audition = self.note_audition.block(n, self.session.sample_rate.hz());
         self.mix.recording = self.recording;
         self.mix.render(&self.session, self.pos, n, &mut self.pending);
+        if self.mix.clip_midi_activity() {
+            self.shared.clip_midi_blocks.fetch_add(1, Ordering::Relaxed);
+        }
         self.loudness.process(&self.pending, n);
         self.send_garbage();
         self.pending_len = n;

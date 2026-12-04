@@ -6,7 +6,51 @@ use soundcraft_engine::io::{MidiPass, MidiTakeEvent};
 use soundcraft_model::MidiInput;
 use soundcraft_playback::midi::MidiInputs;
 
+const ACTIVITY_PULSE_SECONDS: f64 = 0.25;
+
+#[derive(Default)]
+pub(crate) struct MidiActivity {
+    input: ActivityPulse,
+    playback: ActivityPulse,
+}
+
+#[derive(Default)]
+struct ActivityPulse {
+    count: u32,
+    until: f64,
+}
+
+impl ActivityPulse {
+    fn update(&mut self, count: u32, now: f64, enabled: bool) {
+        if !enabled || (count == 0 && count != self.count) {
+            self.until = 0.0;
+        } else if count != self.count {
+            self.until = now + ACTIVITY_PULSE_SECONDS;
+        }
+        self.count = count;
+    }
+}
+
 impl SoundApp {
+    pub(crate) fn midi_activity_indicators(&self) -> Option<[bool; 2]> {
+        self.engine
+            .session()
+            .edit
+            .flag("view.midi_input_display")
+            .then(|| [self.midi_activity.input.until > self.uptime, self.midi_activity.playback.until > self.uptime])
+    }
+
+    pub(crate) fn service_midi_activity(&mut self, ctx: &egui::Context) {
+        let enabled = self.engine.session().edit.flag("view.midi_input_display");
+        let input = self.midi_inputs.as_ref().map_or(0, |inputs| inputs.feed().activity().0);
+        let playback = self.player.as_ref().map_or(0, soundcraft_playback::Player::clip_midi_blocks);
+        self.midi_activity.input.update(input, self.uptime, enabled);
+        self.midi_activity.playback.update(playback, self.uptime, enabled);
+        if enabled && (self.midi_inputs.is_some() || self.player.is_some()) {
+            ctx.request_repaint_after_secs(0.06);
+        }
+    }
+
     /// Keys routed to an armed or monitored MIDI track, even if MIDI Thru is off.
     pub(crate) fn toolbar_midi_pitches(&self) -> Option<u128> {
         let feed = self.midi_inputs.as_ref()?.feed();

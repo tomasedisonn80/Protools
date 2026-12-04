@@ -2120,6 +2120,10 @@ automation	trim	微调
 	{time:.2} s · {value:.1} {unit}	{time:.2} 秒 · {value:.1} {unit}
 	Hosted Effects	第三方效果器
 	No hosted effects found.	未找到第三方效果器。
+	MIDI input active	MIDI 输入活动
+	MIDI input idle	MIDI 输入空闲
+	MIDI playback active	MIDI 回放活动
+	MIDI playback idle	MIDI 回放空闲
 	MIDI Input	MIDI 输入
 	Commit as Separate Clips	提交为独立片段
 	Configuration Scope	配置范围

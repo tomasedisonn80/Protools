@@ -87,6 +87,7 @@ pub(crate) struct Strip {
     pub(crate) restore_controllers: bool,
     /// A clip property changed while notes were held. Release their old pitches before chasing.
     pub(crate) restart_clip_notes: bool,
+    pub(crate) clip_midi_activity: bool,
     /// The last block played the clips: stopped monitoring has their sustain pedal to let go of.
     pub(crate) clips_played: bool,
     pub(crate) muted: bool,
@@ -254,6 +255,7 @@ impl Strip {
             note_onsets_from: None,
             restore_controllers: false,
             restart_clip_notes: false,
+            clip_midi_activity: false,
             clips_played: false,
             muted: false,
             input_inactive: false,
@@ -527,7 +529,7 @@ fn render_expression(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
     }
     if !live.monitor_only {
         let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: Some(&mut strip.mpe) };
-        schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
+        strip.clip_midi_activity = schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
         strip.clips_played = true;
     }
     strip.live.begin_block();
@@ -578,7 +580,7 @@ fn render_standard_midi(s: &Session, t: &Track, strip: &mut Strip, live: &LiveIn
     }
     if !live.monitor_only {
         let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: None };
-        schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
+        strip.clip_midi_activity = schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
         strip.clips_played = true;
     } else {
         // Stopped: the clips are silent, only live MIDI input plays. Playback that ran to its
@@ -723,6 +725,7 @@ fn monitors_instrument(track: &Track, strip: &Strip, live: &LiveInput<'_>) -> bo
 pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &HashMap<BusId, BusBuf>, live: &LiveInput<'_>, blk: Block) {
     let Block { pos, frames, any_solo, click_track, .. } = blk;
     strip.console_activity = None;
+    strip.clip_midi_activity = false;
     zero_buf(&mut strip.buf, frames);
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);

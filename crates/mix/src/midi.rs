@@ -274,7 +274,8 @@ pub(crate) fn schedule_notes(
     held: &mut Vec<u8>,
     live: &mut LiveNotes,
     mut playback: NotePlayback<'_>,
-) {
+) -> bool {
+    let mut activity = false;
     let sr = s.sample_rate;
     // MIDI Track Offsets: the track's notes sound `offset` samples later (earlier if negative), so
     // the block looks that far back into the clips.
@@ -316,6 +317,7 @@ pub(crate) fn schedule_notes(
                 } else {
                     inst.plugin.note_on(at, n.pitch, n.velocity);
                 }
+                activity = true;
                 if !held.contains(&n.pitch) && held.len() < 128 {
                     held.push(n.pitch);
                 }
@@ -324,10 +326,12 @@ pub(crate) fn schedule_notes(
                 let at = usize::try_from(off - pos).unwrap_or(0);
                 if let Some(notes) = playback.expression.as_deref_mut() {
                     notes.clip_off(inst.plugin.as_mut(), at, n);
+                    activity = true;
                 } else if live.holds(n.pitch) {
                     live.clip_off_held_back(n.pitch, at);
                 } else {
                     inst.plugin.note_off(at, n.pitch);
+                    activity = true;
                 }
                 if playback.expression.as_deref().is_none_or(|notes| !notes.clip_holds(n.pitch)) {
                     held.retain(|p| *p != n.pitch);
@@ -353,9 +357,11 @@ pub(crate) fn schedule_notes(
                 } else {
                     inst.plugin.midi(at, message);
                 }
+                activity = true;
             }
         }
     }
+    activity
 }
 
 /// A controller event as a MIDI 1.0 message on channel 1 (where the notes go), with `transpose`
