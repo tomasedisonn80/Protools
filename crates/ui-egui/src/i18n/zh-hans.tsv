@@ -2454,3 +2454,8 @@ automation	trim	微调
 	Stationary	静止
 	One Turn per Quarter Note	每四分音符转一圈
 	One Turn per Bar	每小节转一圈
+	Height Mode	高度模式
+	Manual Height	手动高度
+	Front Rises	前方升高
+	Edges Rise	边缘升高
+	Automatic Height {percent}%	自动高度 {percent}%

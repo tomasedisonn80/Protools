@@ -1,4 +1,5 @@
 use super::{BusId, Route, Session, Track, TrackId, TrackKind};
+use soundcraft_model::surround_height::{self, HeightMode};
 use soundcraft_model::{
     INSERT_SLOTS, plugin_aux, sidechain,
     spatial_cluster::{self, SpatialCluster},
@@ -13,6 +14,7 @@ pub(crate) struct RouteSettings {
     outputs: HashSet<TrackId>,
     surround_lfe_only: HashSet<TrackId>,
     spatial_clusters: HashMap<TrackId, SpatialCluster>,
+    height_modes: HashMap<TrackId, HeightMode>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
     plugin_aux: HashMap<TrackId, Vec<BusId>>,
 }
@@ -39,6 +41,8 @@ impl RouteSettings {
                 self.plugin_aux.entry(route.track).or_default().push(route.bus);
             }
         }
+        self.height_modes.clear();
+        self.height_modes.extend(surround_height::active_modes(&s.edit));
         self.spatial_clusters.clear();
         for id in spatial_cluster::enabled_tracks(&s.edit) {
             if let Some(track) = s.track(id).filter(|track| SpatialCluster::supports(track.format)) {
@@ -77,6 +81,10 @@ impl RouteSettings {
 
     pub(crate) fn input(&self, track: TrackId) -> bool {
         self.inputs.contains(&track)
+    }
+
+    pub(crate) fn height_mode(&self, track: TrackId) -> HeightMode {
+        self.height_modes.get(&track).copied().unwrap_or_default()
     }
 
     pub(crate) fn spatial_cluster(&self, track: TrackId) -> Option<&SpatialCluster> {

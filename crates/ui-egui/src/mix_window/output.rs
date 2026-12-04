@@ -10,6 +10,7 @@ use super::{
 use crate::widgets::{SelectorLabels, selector_box_named};
 
 mod cluster;
+mod height;
 
 /// Open this track's Output controls, or close them when they are already open.
 pub(crate) fn toggle_output_window(app: &mut SoundApp, track: TrackId) {
@@ -75,6 +76,9 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                 if surround_panned(app, &track) {
                     let format = output_format(app, &track);
                     surround_pan_controls(app, ui, &track, format, 100.0, crate::localization::text("Output window"));
+                    if format.has_height() {
+                        height::show(app, ui, &track);
+                    }
                 } else if !track.mixer.pan.is_empty() && track.kind != TrackKind::Vca {
                     ui.horizontal(|ui| {
                         let n = track.mixer.pan.len().min(2);

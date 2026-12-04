@@ -255,7 +255,8 @@ fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: Ch
     let id = track.id;
     let name = &track.name;
     let label = crate::localized_format!("Surround position for {name}, {location}", name = name, location = location);
-    let z = fmt.has_height().then_some(pan.z);
+    let mode = soundcraft_model::surround_height::HeightMode::read(&app.engine.session().edit, id);
+    let z = (fmt.has_height() && mode == soundcraft_model::surround_height::HeightMode::Manual).then_some(pan.z);
     let speakers = panner_speakers(fmt);
     if let Some(edit) = surround_panner(ui, size, &speakers, (pan.x, pan.y), pan.divergence, z, &label) {
         let params = match edit {

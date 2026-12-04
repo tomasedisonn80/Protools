@@ -5,7 +5,7 @@ use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Sense, vec2};
 use serde_json::{Value, json};
-use soundcraft_model::TrackKind;
+use soundcraft_model::{TrackKind, surround_height::HeightMode};
 
 mod renderer_scene;
 
@@ -116,7 +116,8 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .filter(|tr| tr.kind != TrackKind::Master && app.engine.session().edit.flag(&format!("object.{}", tr.id.0)))
         .map(|tr| {
             let sp = tr.mixer.surround.unwrap_or_default();
-            (tr.name.clone(), sp.x, sp.y, sp.z)
+            let mode = HeightMode::read(&app.engine.session().edit, tr.id);
+            (tr.name.clone(), sp.x, sp.y, mode.elevation(sp))
         })
         .collect();
     egui::Window::new(egui::RichText::new(crate::localization::text("Renderer")).font(bold(13.0)))

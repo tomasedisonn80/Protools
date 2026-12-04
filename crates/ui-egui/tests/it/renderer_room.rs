@@ -155,3 +155,24 @@ fn output_window_edits_anchor_rotation_scale_and_independent_channel_coordinates
     assert!(!stored.channels[0].linked);
     assert!((stored.position(0).unwrap()[0] + 0.4).abs() < 1.0e-5);
 }
+
+#[test]
+fn output_window_switches_between_manual_and_position_derived_height() {
+    use egui::accesskit::Role;
+    let mut harness = open_room();
+    harness.state_mut().run("window.renderer", json!({"value":false})).unwrap();
+    let track = harness.state().engine.session().track_by_name("Low fixture").unwrap().id;
+    harness.state_mut().ui.output_windows.push(track);
+    harness.run_steps(4);
+    harness.get_by_role_and_label(Role::ComboBox, "Height Mode").click();
+    harness.run_steps(2);
+    harness.get_by_label("Front Rises").click();
+    harness.run_steps(3);
+    harness.get_by_label("Automatic Height 70%");
+    harness.get_by_role_and_label(Role::ComboBox, "Height Mode").click();
+    harness.run_steps(2);
+    harness.get_by_label("Manual Height").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Automatic Height 70%").is_none());
+    assert_eq!(harness.state().engine.session().track(track).unwrap().mixer.surround.unwrap().z, 0.2);
+}

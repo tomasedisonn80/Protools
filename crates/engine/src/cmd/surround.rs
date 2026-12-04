@@ -5,6 +5,8 @@ use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, Mixer, OutputPath, Route, SEND_SLOTS, Session, SurroundPan, TrackKind};
 
+use soundcraft_model::surround_height::HeightMode;
+
 mod spatial_cluster;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -15,7 +17,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Surround Pan",
             [],
             None,
-            "{tracks?, x?: -1..1 (left..right), y?: -1..1 (back..front), z?: 0..1 (height), divergence?: 0..1, center?: 0..100, lfe_db?: -144..12, clear?: bool}",
+            "{tracks?, x?: -1..1 (left..right), y?: -1..1 (back..front), z?: 0..1 (height), height_mode?: manual|front_rises|edges_rise, divergence?: 0..1, center?: 0..100, lfe_db?: -144..12, clear?: bool}",
             has_selection,
             surround_pan
         ),
@@ -62,8 +64,12 @@ fn surround_pan(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "mix.surround_pan";
     let tracks = tracks_required(e, id, p)?;
     let clear = bool_or(p, "clear", false);
+    let height_mode = p
+        .get("height_mode")
+        .map(|value| value.as_str().and_then(HeightMode::parse).ok_or_else(|| bad(id, "choose manual, front_rises, or edges_rise height")))
+        .transpose()?;
     let finite = |key| p.get(key).and_then(Value::as_f64).is_some_and(f64::is_finite);
-    let changes_space = ["x", "y", "z", "divergence", "center"].into_iter().any(finite);
+    let changes_space = height_mode.is_some() || ["x", "y", "z", "divergence", "center"].into_iter().any(finite);
     let s = e.session_mut();
     let mut out = Vec::new();
     for t in tracks {
@@ -81,6 +87,9 @@ fn surround_pan(e: &mut Engine, p: &Value) -> Result<Value> {
         tr.mixer.surround = (!clear).then(|| apply_fields(base, p));
         out.push(json!({"track": t, "surround": tr.mixer.surround}));
         s.edit.set_flag(&flag, lfe_only);
+        if let Some(mode) = if clear { Some(HeightMode::Manual) } else { height_mode } {
+            mode.store(&mut s.edit, t);
+        }
     }
     Ok(json!({"tracks": out}))
 }
@@ -246,5 +255,49 @@ mod tests {
         let (_, buf) = craft_audio::decode(&std::fs::read(&f).unwrap(), Some("wav")).unwrap();
         assert_eq!(buf.channels.len(), 8);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn automatic_height_follows_a_horizontal_path_and_retains_manual_elevation() {
+        let mut engine = Engine::default();
+        engine.execute("setup.main_format", &json!({"format":"7.1.4"})).unwrap();
+        engine.execute("track.new", &json!({"name":"Orbit","format":"mono"})).unwrap();
+        let track = engine.session().track_by_name("Orbit").unwrap().id;
+        let session = engine.session_mut();
+        let buffer = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 1024]] };
+        let source = crate::io::add_source(session, "Original mono signal", buffer, None, soundcraft_model::FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Original mono signal", source, 0, 0, 1024);
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        let levels = |engine: &Engine| {
+            let s = engine.session();
+            let audio = soundcraft_mix::render_range(s, soundcraft_time::Range::new(0, 1024), 128);
+            audio
+                .iter()
+                .zip(s.main_format().speakers())
+                .filter(|(_, speaker)| speaker.is_height())
+                .map(|(channel, _)| channel[200].powi(2))
+                .sum::<f32>()
+        };
+        engine.execute("mix.surround_pan", &json!({"track":track,"x":0.2,"y":-1.0,"z":0.25})).unwrap();
+        let manual = levels(&engine);
+        assert!(manual > 0.001);
+        for y in [0.0, 1.0] {
+            engine.execute("mix.surround_pan", &json!({"track":track,"y":y})).unwrap();
+            assert!((levels(&engine) - manual).abs() < 0.000_001);
+        }
+        engine.execute("mix.surround_pan", &json!({"track":track,"height_mode":"front_rises","y":-1.0})).unwrap();
+        assert_eq!(levels(&engine), 0.0);
+        engine.execute("mix.surround_pan", &json!({"track":track,"y":0.0})).unwrap();
+        let middle = levels(&engine);
+        assert!(middle > manual + 0.01);
+        engine.execute("mix.surround_pan", &json!({"track":track,"y":1.0})).unwrap();
+        assert!(levels(&engine) > middle + 0.01);
+        assert_eq!(engine.session().track(track).unwrap().mixer.surround.unwrap().z, 0.25);
+        let (bytes, _) = crate::io::session_bundle(engine.session()).unwrap();
+        let mut reopened = Engine::default();
+        crate::io::open_session_bytes(&mut reopened, "Elevation.scraftz", &bytes).unwrap();
+        assert_eq!(levels(&reopened), levels(&engine));
+        reopened.execute("mix.surround_pan", &json!({"track":track,"height_mode":"manual"})).unwrap();
+        assert!((levels(&reopened) - manual).abs() < 0.000_001);
     }
 }
