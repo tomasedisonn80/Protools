@@ -43,6 +43,7 @@ values in Broadcast Wave headers.
 The multi-key sorting fixture varies source sample rate and length, with one truncated header.
 The two-catalog comment fixture generates one Broadcast Wave recording and changes its description between reads.
 The catalog tagging, bulk comment, and portable collection fixtures generate original PCM takes from constant samples.
+The Workspace transfer-only folder fixture in `crates/ui-egui/src/panels/windows/workspace/transfer_folders.rs` generates two original PCM takes (SoundCraft contributors, MIT OR Apache-2.0).
 The saved search catalog fixture in `crates/ui-egui/src/panels/windows/workspace/catalog.rs` generates original PCM takes in two directory levels (SoundCraft contributors, MIT OR Apache-2.0).
 The embedded comment editor fixture generates Broadcast Wave PCM, originator data, and an unrelated private RIFF chunk.
 The catalog reference, virtual folder, relink, offline placement, and asset favorite fixtures use generated WAV files in disposable library folders.

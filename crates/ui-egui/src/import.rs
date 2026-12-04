@@ -12,7 +12,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 #[derive(Clone)]
-pub(crate) struct BounceImport {
+pub(crate) struct ImportLaunch {
     pub document: u64,
     pub roots: Option<Arc<AutomationRoots>>,
 }
@@ -27,12 +27,13 @@ pub(crate) fn with_launch_access<T>(roots: Option<&Arc<AutomationRoots>>, run: i
 
 struct Request {
     params: Value,
-    bounce: Option<BounceImport>,
+    launch: Option<ImportLaunch>,
+    bounced: bool,
 }
 
 impl Request {
     fn belongs_to(&self, app: &SoundApp) -> bool {
-        self.bounce.as_ref().is_none_or(|bounce| bounce.document == app.doc_epoch)
+        self.launch.as_ref().is_none_or(|launch| launch.document == app.doc_epoch)
     }
 }
 
@@ -104,18 +105,45 @@ pub fn start(app: &mut SoundApp, mut params: Value) {
             })
             .collect();
         if !singles.is_empty() {
-            app.imports.queue.extend(singles.into_iter().map(|params| Request { params, bounce: None }));
+            for params in singles {
+                if let Some(request) = import_request(app, params) {
+                    app.imports.queue.push_back(request);
+                }
+            }
             return;
         }
     }
-    if cfg!(target_arch = "wasm32") || params.get("path").and_then(Value::as_str).is_none() {
-        run_now(app, Request { params, bounce: None });
-        return;
+    let Some(request) = import_request(app, params) else { return };
+    if cfg!(target_arch = "wasm32") || request.params.get("path").and_then(Value::as_str).is_none() {
+        run_now(app, request);
+    } else {
+        app.imports.queue.push_back(request);
     }
-    app.imports.queue.push_back(Request { params, bounce: None });
 }
 
-pub(crate) fn start_bounced(app: &mut SoundApp, path: &Path, start: i64, bounce: BounceImport) {
+fn import_request(app: &mut SoundApp, mut params: Value) -> Option<Request> {
+    let roots = &app.ui.workspace_transfer_only_roots;
+    let within_transfer_root = |path: &Path| {
+        if roots.is_empty() {
+            return false;
+        }
+        let canonical = std::fs::canonicalize(path).ok();
+        roots.iter().any(|root| path.starts_with(root) || canonical.as_ref().is_some_and(|path| path.starts_with(root)))
+    };
+    let marked = params.get("path").and_then(Value::as_str).map(Path::new).is_some_and(within_transfer_root);
+    let transfer = marked || params.get("transfer_only").and_then(Value::as_bool) == Some(true);
+    if transfer && app.engine.path.as_deref().map(Path::new).is_some_and(within_transfer_root) {
+        app.ui.status = crate::localization::text("Choose playback storage outside the transfer-only folder.").into();
+        return None;
+    }
+    if marked {
+        params["transfer_only"] = json!(true);
+    }
+    let launch = transfer.then(|| ImportLaunch { document: app.doc_epoch, roots: file_access::current() });
+    Some(Request { params, launch, bounced: false })
+}
+
+pub(crate) fn start_bounced(app: &mut SoundApp, path: &Path, start: i64, bounce: ImportLaunch) {
     if bounce.document != app.doc_epoch || cfg!(target_arch = "wasm32") {
         return;
     }
@@ -127,7 +155,7 @@ pub(crate) fn start_bounced(app: &mut SoundApp, path: &Path, start: i64, bounce:
         }
     };
     let params = json!({"path": path, "at": start.max(0), "source_offset": start.saturating_neg().max(0), "align_end": false});
-    app.imports.queue.push_back(Request { params, bounce: Some(bounce) });
+    app.imports.queue.push_back(Request { params, launch: Some(bounce), bounced: true });
 }
 
 /// Starts the next import, and places a finished one. Called every frame from `logic`.
@@ -164,7 +192,7 @@ fn spawn(app: &mut SoundApp, request: Request, ctx: &egui::Context) {
     let preserve_native = request.params.get("preserve_native").and_then(Value::as_bool).unwrap_or(false);
     let quality =
         request.params.get("resample_quality").and_then(Value::as_str).and_then(soundcraft_engine::io::ResampleQuality::parse).unwrap_or_default();
-    let bounce = request.bounce.clone();
+    let launch = request.launch.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     let ctx = ctx.clone();
     let work = move || {
@@ -180,8 +208,8 @@ fn spawn(app: &mut SoundApp, request: Request, ctx: &egui::Context) {
             }
             Ok(decoded)
         };
-        let r = match bounce {
-            Some(bounce) => with_launch_access(bounce.roots.as_ref(), decode),
+        let r = match launch {
+            Some(launch) => with_launch_access(launch.roots.as_ref(), decode),
             None => decode(),
         };
         let _ = tx.send(r);
@@ -216,7 +244,7 @@ fn finish(app: &mut SoundApp) {
     }
     match done {
         Ok(decoded) => {
-            let bounced = request.bounce.is_some();
+            let bounced = request.bounced;
             app.engine.offer_import(decoded);
             if run_now(app, request) {
                 app.ui.status = if bounced {
@@ -227,7 +255,7 @@ fn finish(app: &mut SoundApp) {
             }
             app.engine.drop_offered_imports();
         }
-        Err(e) => app.ui.status = failure(request.bounce.is_some(), e),
+        Err(e) => app.ui.status = failure(request.bounced, e),
     }
 }
 
@@ -236,10 +264,10 @@ fn run_now(app: &mut SoundApp, request: Request) -> bool {
     if !request.belongs_to(app) {
         return false;
     }
-    let bounced = request.bounce.is_some();
+    let bounced = request.bounced;
     let apply = || app.run("file.import_audio", request.params);
-    let result = match request.bounce {
-        Some(bounce) => with_launch_access(bounce.roots.as_ref(), apply),
+    let result = match request.launch {
+        Some(launch) => with_launch_access(launch.roots.as_ref(), apply),
         None => apply(),
     };
     match result {

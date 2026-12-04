@@ -49,7 +49,7 @@ pub(super) fn menu(ui: &mut egui::Ui, host: &mut Host<'_>, location: &Path, sear
     });
 }
 
-fn checked_folder(path: &Path) -> Result<PathBuf, String> {
+pub(super) fn checked_folder(path: &Path) -> Result<PathBuf, String> {
     soundcraft_engine::file_access::check_read(path)?;
     let folder = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
     soundcraft_engine::file_access::check_read(&folder)?;

@@ -306,6 +306,8 @@ pub struct UiState {
     pub workspace_asset_ratings: WorkspaceAssetRatings,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub workspace_library_roots: BTreeSet<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub workspace_transfer_only_roots: BTreeSet<std::path::PathBuf>,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -446,6 +448,7 @@ impl Default for UiState {
             workspace_asset_favorites: WorkspaceAssetFavorites::default(),
             workspace_asset_ratings: WorkspaceAssetRatings::default(),
             workspace_library_roots: BTreeSet::new(),
+            workspace_transfer_only_roots: BTreeSet::new(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,

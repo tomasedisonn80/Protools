@@ -2,7 +2,7 @@
 //! bounce can be cancelled.
 
 use crate::SoundApp;
-use crate::import::{BounceImport, start_bounced, with_launch_access};
+use crate::import::{ImportLaunch, start_bounced, with_launch_access};
 use crate::theme::{Tokens, bold};
 use serde_json::Value;
 use soundcraft_engine::cmd::{BounceBatch, BounceFileOutcome, BounceFileReport, NamedBounceSource, bounce_batch_job, delivery_reports};
@@ -26,7 +26,7 @@ enum Done {
 /// The bounce together with the document and file scope that launched it.
 pub struct RunningBounce {
     job: Delivery,
-    launch: BounceImport,
+    launch: ImportLaunch,
     import_back: bool,
 }
 
@@ -83,7 +83,7 @@ fn start_job(app: &mut SoundApp, params: &Value, movie: bool) {
     };
     match prepare() {
         Ok(job) => {
-            let launch = BounceImport { document: app.doc_epoch, roots: file_access::current() };
+            let launch = ImportLaunch { document: app.doc_epoch, roots: file_access::current() };
             let import_back = !movie && !cfg!(target_arch = "wasm32") && params.get("import_back").and_then(Value::as_bool).unwrap_or(false);
             app.bounce = Some(RunningBounce { job, launch, import_back });
         }
@@ -119,7 +119,7 @@ pub(crate) fn start_track(app: &mut SoundApp, params: &Value) {
     };
     match job {
         Ok(job) => {
-            let launch = BounceImport { document: app.doc_epoch, roots: file_access::current() };
+            let launch = ImportLaunch { document: app.doc_epoch, roots: file_access::current() };
             app.bounce = Some(RunningBounce { job: Delivery::Single(Box::new(job)), launch, import_back: false });
         }
         Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
@@ -178,7 +178,7 @@ fn report_audio(app: &mut SoundApp, bounce: RunningBounce, delivery: BounceDeliv
     }
 }
 
-fn report_files(app: &mut SoundApp, files: Vec<BounceFileReport>, start: i64, launch: BounceImport, import_back: bool) {
+fn report_files(app: &mut SoundApp, files: Vec<BounceFileReport>, start: i64, launch: ImportLaunch, import_back: bool) {
     let mut written = 0;
     for file in &files {
         if matches!(file.outcome, BounceFileOutcome::Written { .. }) {

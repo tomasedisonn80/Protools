@@ -161,7 +161,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), reinterpret_sample_rate?: false (keep decoded frames at the session rate), align_end?: bool (default follows Options), convert_to_bwf?: false (write a Broadcast Wave copy on save), convert_bit_depth?: false (use session PCM precision), dither?: true (when reducing precision)} — supports single-track PCM MXF as decoded audio",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), transfer_only?: false (store audio in the project without an external link), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), reinterpret_sample_rate?: false (keep decoded frames at the session rate), align_end?: bool (default follows Options), convert_to_bwf?: false (write a Broadcast Wave copy on save), convert_bit_depth?: false (use session PCM precision), dither?: true (when reducing precision)} — supports single-track PCM MXF as decoded audio",
             always,
             import_audio
         ),
@@ -844,6 +844,10 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
         .transpose()?
         .unwrap_or(false);
+    let transfer_only = p
+        .get("transfer_only")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`transfer_only` must be a boolean")))?;
+    let mut transfer_writes = crate::io::MediaWrites::default();
     let depth_conversion = match p.get("convert_bit_depth") {
         Some(Value::Bool(true)) => {
             let dither =
@@ -903,8 +907,14 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
             let _ = e.session_mut().tempo.set_tempo(0, timing.bpm);
             adopt_loop_tempo = false;
         }
-        out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), placement)?);
+        let imported = if transfer_only {
+            crate::io::place_transfer_import(e, &name, decoded, placement, &mut transfer_writes)?
+        } else {
+            crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), placement)?
+        };
+        out.push(imported);
     }
+    transfer_writes.commit();
     let mut result = json!({"imported": out});
     if reinterpret {
         result["reinterpret_sample_rate"] = json!(true);

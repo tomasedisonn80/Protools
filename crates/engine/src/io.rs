@@ -69,7 +69,7 @@ pub use field_recorder::{
     FieldRecorderChannel, FieldRecorderMatches, FieldRecorderMetadata, FieldRecorderRecording, field_recorder_matches, field_recorder_metadata,
 };
 pub(crate) use field_recorder::{expand_field_recorder, replace_field_recorder_channel};
-pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded};
+pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded, place_transfer_import};
 pub use import::{
     DecodedImport, ResampleQuality, add_source, decode_import, decode_import_reinterpreted, decode_import_with_format, decode_import_with_quality,
     import_audio_bytes, load_sampler_bytes, relink_videos,

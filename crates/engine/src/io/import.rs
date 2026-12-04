@@ -430,6 +430,43 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
     place_import(e, name, d.info, d.audio, details, placement)
 }
 
+/// Keep imported media independent of a transfer-only root.
+pub(crate) fn place_transfer_import(
+    e: &mut Engine,
+    name: &str,
+    mut decoded: DecodedImport,
+    placement: AudioImportPlacement,
+    writes: &mut super::MediaWrites,
+) -> Result<Value> {
+    let Some(digest) = &decoded.native_digest else {
+        return place_decoded(e, name, decoded, None, placement);
+    };
+    let project = e
+        .path
+        .as_deref()
+        .and_then(|path| Path::new(path).parent())
+        .ok_or_else(|| EngineError::Io("Save the session before copying original-format media from a transfer-only folder.".into()))?;
+    let folder = super::canonical_path(if project.as_os_str().is_empty() { Path::new(".") } else { project })?.join("Audio Files");
+    let extension = super::native_source::extension(decoded.info.format)
+        .ok_or_else(|| EngineError::Io("The original audio format cannot be copied into the project.".into()))?;
+    let bytes = super::native_source::verified_bytes(&decoded.key, digest)?;
+    writes.mkdir(&folder, false)?;
+    let stem = sanitize_name(Path::new(name).file_stem().and_then(OsStr::to_str).unwrap_or("Audio"));
+    let (filename, created) = super::store_audio(&folder, &stem, extension, &bytes)?;
+    let path = folder.join(&filename);
+    if created {
+        writes.files.push(path.clone());
+    }
+    let relative = super::source_folders::audio_path(Path::new(""), &filename);
+    decoded.key = path;
+    let result = place_decoded(e, name, decoded, Some(&relative), placement)?;
+    if let Some(source) = e.session_mut().sources.last_mut() {
+        source.path = relative;
+        source.unsaved = false;
+    }
+    Ok(result)
+}
+
 #[derive(Default)]
 struct ImportSourceDetails<'a> {
     conversion: Option<super::import_depth::Storage>,
