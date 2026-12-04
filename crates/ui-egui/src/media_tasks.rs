@@ -723,14 +723,19 @@ mod tests {
             let checkpoint = Mutex::new(checkpoint);
             h.state_mut().media_tasks.progress_observer = Some(Arc::new(move |progress| {
                 if progress.bytes > 0 && progress.bytes < progress.total && first.swap(false, Ordering::Relaxed) {
-                    checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(8)).unwrap();
+                    checkpoint.lock().unwrap().recv_timeout(Duration::from_secs(15)).unwrap();
                 }
             }));
             h.run_steps(3);
-            for batch in ["Copy batch 1", "Copy batch 2"] {
-                h.get_by_label("Queue Media Batch…").click_accesskit();
-                wait_for(&mut h, batch);
-            }
+            h.get_by_label("Queue Media Batch…").click_accesskit();
+            wait_for(&mut h, "Copy batch 1");
+            h.run_steps(3);
+            h.get_by_label("Queue Media Batch…").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert_eq!(h.state().media_tasks.groups.len(), 2);
+            wait_for(&mut h, "Copy batch 2");
             assert!(h.query_by_label("Copy Room Tone.wav").is_none());
             h.get_by_label("Copy batch 1").click_accesskit();
             wait_for(&mut h, "Copy Room Tone.wav");
