@@ -61,7 +61,7 @@ fn xml(bytes: &[u8]) -> ReadResult<El> {
     options.parse(&bytes[..end]).map_err(|error| Error::invalid(format!("invalid ADM XML: {error}")))
 }
 
-fn index<'a>(document: &'a El, node: &str, key: &str) -> ReadResult<HashMap<&'a str, &'a El>> {
+fn index<'a>(document: &'a El, node: &'a str, key: &str) -> ReadResult<HashMap<&'a str, &'a El>> {
     let mut result = HashMap::new();
     for element in document.children(node) {
         let id = element.attr(key).ok_or_else(|| Error::invalid(format!("{node} is missing {key}")))?;
