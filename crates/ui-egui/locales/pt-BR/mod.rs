@@ -1,6 +1,9 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Swing (%) for Pad {note}" => "Swing (%) do pad {note}",
+        "Timing Offset (ticks) for Pad {note}" => "Deslocamento de tempo (ticks) do pad {note}",
+        "Open Task Manager" => "Abrir gerenciador de tarefas",
         "Pan Glide" => "Transição de panorama",
         "Glide Duration" => "Duração da transição",
         "Glide Left–Right" => "Transição esquerda–direita",
