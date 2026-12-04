@@ -217,6 +217,35 @@ const O_NONBLOCK: i32 = if cfg!(all(
     0
 };
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+pub(crate) type SerialDevice = File;
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "freebsd"))]
+pub(crate) fn open_deck_serial(path: &Path) -> io::Result<SerialDevice> {
+    use rustix::fs::{Mode, OFlags};
+    use std::os::unix::fs::FileTypeExt;
+    let check = |path: &Path| {
+        crate::file_access::check_read(path)
+            .and_then(|()| crate::file_access::check_write(path))
+            .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
+    };
+    let not_device = || io::Error::new(io::ErrorKind::InvalidData, "not a serial device");
+    check(path)?;
+    let canonical = std::fs::canonicalize(path)?;
+    check(&canonical)?;
+    let before = std::fs::metadata(&canonical)?;
+    if !before.file_type().is_char_device() {
+        return Err(not_device());
+    }
+    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let file = File::from(rustix::fs::open(&canonical, flags, Mode::empty())?);
+    let opened = file.metadata()?;
+    if !opened.file_type().is_char_device() || file_identity(&opened) != file_identity(&before) {
+        return Err(not_device());
+    }
+    Ok(file)
+}
+
 /// Open a regular file inside the read scope and verify its identity where the host allows it.
 fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
     crate::file_access::check_read(path).map_err(EngineError::Io)?;

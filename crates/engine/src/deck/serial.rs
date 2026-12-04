@@ -1,11 +1,9 @@
 use super::{DeckFailure, DeckStatus};
+use crate::io::{SerialDevice, open_deck_serial};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::{self, Mode, OFlags};
 use rustix::termios::{self, ControlModes, OptionalActions, QueueSelector, Termios};
 use soundcraft_time::{FrameRate, Timecode};
-use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
-use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -15,7 +13,6 @@ const MAX_LINE_BYTES: usize = 32;
 pub(super) fn cue(path: &Path, requested: String, rate: FrameRate) -> DeckStatus {
     let mut acknowledged = false;
     let mut exchange = || -> Result<String, DeckFailure> {
-        crate::file_access::check_read(path).and_then(|()| crate::file_access::check_write(path)).map_err(|_| DeckFailure::Access)?;
         let mut port = SerialPort::open(path)?;
         write!(port, "CUE {requested}\n").map_err(wire_fault)?;
         let mut input = BufReader::with_capacity(64, port);
@@ -63,7 +60,7 @@ fn wire_fault(error: io::Error) -> DeckFailure {
 }
 
 struct SerialPort {
-    file: File,
+    file: SerialDevice,
     saved: Termios,
     deadline: Instant,
 }
@@ -71,12 +68,11 @@ struct SerialPort {
 impl SerialPort {
     fn open(path: &Path) -> Result<Self, DeckFailure> {
         let deadline = Instant::now() + CUE_TIMEOUT;
-        if !std::fs::metadata(path).map_err(|_| DeckFailure::Open)?.file_type().is_char_device() {
-            return Err(DeckFailure::Configure);
-        }
-        let file = fs::open(path, OFlags::RDWR | OFlags::NOCTTY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
-            .map(File::from)
-            .map_err(|_| DeckFailure::Open)?;
+        let file = open_deck_serial(path).map_err(|error| match error.kind() {
+            io::ErrorKind::PermissionDenied => DeckFailure::Access,
+            io::ErrorKind::InvalidData => DeckFailure::Configure,
+            _ => DeckFailure::Open,
+        })?;
         let saved = termios::tcgetattr(&file).map_err(|_| DeckFailure::Configure)?;
         let mut settings = saved.clone();
         settings.make_raw();
@@ -89,7 +85,7 @@ impl SerialPort {
         Ok(port)
     }
 
-    fn exchange<T>(&mut self, flags: PollFlags, mut perform: impl FnMut(&mut File) -> io::Result<T>) -> io::Result<T> {
+    fn exchange<T>(&mut self, flags: PollFlags, mut perform: impl FnMut(&mut SerialDevice) -> io::Result<T>) -> io::Result<T> {
         loop {
             let remaining = self.deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
