@@ -1,6 +1,13 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Configuration Scope" => "Escopo da configuração",
+        "All Windows" => "Todas as janelas",
+        "Edit Window" => "Janela de edição",
+        "Mix Window" => "Janela de mixagem",
+        "Recall Window Configuration" => "Restaurar configuração das janelas",
+        "Undo Layout Recall" => "Desfazer restauração do layout",
+        "Redo Layout Recall" => "Refazer restauração do layout",
         "Resize Alternate Playlist Lane" => "Redimensionar faixa da playlist alternativa",
         "Lane height for {}" => "Altura da faixa para {}",
         "Activate Input Assignment" => "Ativar atribuição de entrada",

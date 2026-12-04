@@ -661,6 +661,7 @@ pub struct SoundApp {
     pub(crate) docking_context: Option<egui::Context>,
     /// The workspaces and panel specs the Edit and Mix docks show.
     pub(crate) docks: docking::LiveDocks,
+    pub(crate) layout_history: windows::LayoutHistory,
     /// The framework dialogs (update check and prompt); they run once per pass after the app's own UI.
     pub framework_dialogs: craft_ui::dialog::DialogHost,
     /// Who SoundCraft is to the framework's components.

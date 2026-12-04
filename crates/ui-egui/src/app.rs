@@ -125,6 +125,7 @@ impl SoundApp {
             theme_applied: None,
             docking_context: None,
             docks: crate::docking::LiveDocks::default(),
+            layout_history: crate::windows::LayoutHistory::default(),
             framework_dialogs: craft_ui::dialog::DialogHost::new(),
             framework_host: crate::framework::host(),
             sim: None,

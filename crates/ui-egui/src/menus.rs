@@ -57,6 +57,9 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.configurations", "Window Configuration List", "Window > Configurations > Window Configuration List", Some("Cmd+Alt+J")),
     ("window.config_new", "New Configuration", "Window > Configurations > New Configuration...", None),
     ("window.config_update", "Update Active Configuration", "Window > Configurations > Update Active Configuration", None),
+    ("window.config_recall", "Recall Window Configuration", "", None),
+    ("window.layout_undo", "Undo Layout Recall", "", None),
+    ("window.layout_redo", "Redo Layout Recall", "", None),
     ("window.config_auto_update", "Auto-Update Active Configuration", "Window > Configurations > Auto-Update Active Configuration", None),
     ("window.renderer", "Renderer", "Window > Renderer", None),
     ("window.ui_customization", "UI Customization", "Window > UI Customization", None),
@@ -948,25 +951,8 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({"value": false})
         }
         "window.configurations" => toggle(&mut app.ui.show_configurations),
-        "window.config_new" | "window.config_update" => {
-            if let Err(error) = crate::docking::validate(&app.ui.docking).and_then(|()| crate::docking::validate_mix(&app.ui.mix_docking)) {
-                return Some(Err(error));
-            }
-            let mut snap = app.ui.clone();
-            snap.configurations.clear();
-            snap.workspace_favorite_folders.clear();
-            snap.group_link_presets.clear();
-            snap.docking_version = crate::docking::LAYOUT_VERSION;
-            let v = serde_json::to_value(&snap).unwrap_or_default();
-            if id == "window.config_update" && !app.ui.configurations.is_empty() {
-                if let Some(last) = app.ui.configurations.last_mut() {
-                    last.1 = v;
-                }
-            } else {
-                let n = app.ui.configurations.len() + 1;
-                app.ui.configurations.push((format!("Configuration {n}"), v));
-            }
-            json!({"configurations": app.ui.configurations.len()})
+        "window.config_new" | "window.config_update" | "window.config_recall" | "window.layout_undo" | "window.layout_redo" => {
+            return Some(crate::windows::configuration_command(app, id, p));
         }
         "window.arrange_tile" | "window.arrange_tile_h" | "window.arrange_tile_v" | "window.arrange_cascade" => {
             if let Err(error) = crate::docking::arrange(app) {

@@ -2028,3 +2028,10 @@ automation	trim	微调
 	No hosted effects found.	未找到第三方效果器。
 	MIDI Input	MIDI 输入
 	Commit as Separate Clips	提交为独立片段
+	Configuration Scope	配置范围
+	All Windows	所有窗口
+	Edit Window	编辑窗口
+	Mix Window	混音窗口
+	Recall Window Configuration	调出窗口配置
+	Undo Layout Recall	撤销布局调出
+	Redo Layout Recall	重做布局调出

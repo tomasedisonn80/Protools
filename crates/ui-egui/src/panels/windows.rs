@@ -724,38 +724,190 @@ fn midi_keyboard(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.show_midi_keyboard = open;
 }
 
-/// Window Configurations window: capture the current UI state and restore a saved configuration after validating both
-/// dock layouts.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum LayoutScope {
+    #[default]
+    All,
+    Edit,
+    Mix,
+}
+
+impl LayoutScope {
+    fn parse(value: Option<&Value>) -> Result<Self, String> {
+        match value.and_then(Value::as_str) {
+            None if value.is_none() => Ok(Self::All),
+            Some("all") => Ok(Self::All),
+            Some("edit") => Ok(Self::Edit),
+            Some("mix") => Ok(Self::Mix),
+            _ => Err("window configuration scope must be all, edit, or mix".into()),
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Edit => "edit",
+            Self::Mix => "mix",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        crate::localization::text(match self {
+            Self::All => "All Windows",
+            Self::Edit => "Edit Window",
+            Self::Mix => "Mix Window",
+        })
+    }
+
+    fn fields(self) -> &'static [&'static str] {
+        match self {
+            Self::All => &[],
+            Self::Edit => {
+                &["docking", "edit_views", "show_tracks_list", "show_clip_list", "show_memory_locations", "show_undo_history", "show_universe"]
+            }
+            Self::Mix => &["mix_docking", "mix_views", "narrow_mix"],
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LayoutHistory {
+    scope: LayoutScope,
+    undo: Vec<LayoutChange>,
+    redo: Vec<LayoutChange>,
+}
+
+#[derive(Clone)]
+struct LayoutChange {
+    before: Value,
+    after: Value,
+}
+
+fn layout_snapshot(app: &SoundApp, scope: LayoutScope) -> Result<Value, String> {
+    let mut snap = app.ui.clone();
+    snap.configurations.clear();
+    snap.favorite_plugins.clear();
+    snap.workspace_favorite_folders.clear();
+    snap.insert_default_presets.clear();
+    snap.group_link_presets.clear();
+    snap.docking_version = crate::docking::LAYOUT_VERSION;
+    let mut value = serde_json::to_value(&snap).map_err(|error| error.to_string())?;
+    let Some(fields) = value.as_object_mut() else { return Err("window settings could not be recorded".into()) };
+    if scope != LayoutScope::All {
+        fields.retain(|key, _| key == "docking_version" || scope.fields().contains(&key.as_str()));
+    }
+    fields.insert("layout_scope".into(), json!(scope.id()));
+    Ok(value)
+}
+
+pub(crate) fn configuration_command(app: &mut SoundApp, command: &str, params: &Value) -> Result<Value, String> {
+    match command {
+        "window.config_new" | "window.config_update" => save_configuration(app, params, command == "window.config_update"),
+        "window.config_recall" => {
+            let index = params.get("index").and_then(Value::as_u64).and_then(|index| usize::try_from(index).ok()).unwrap_or(usize::MAX);
+            let saved = app.ui.configurations.get(index).map(|(_, saved)| saved.clone()).ok_or("select a saved window configuration")?;
+            let changed = recall_tracked(app, &saved)?;
+            Ok(json!({"changed": changed}))
+        }
+        "window.layout_undo" | "window.layout_redo" => {
+            let changed = step_layout(app, command == "window.layout_redo")?;
+            Ok(json!({"changed": changed}))
+        }
+        _ => Err("unknown window configuration command".into()),
+    }
+}
+
+fn save_configuration(app: &mut SoundApp, params: &Value, update: bool) -> Result<Value, String> {
+    let old = update.then(|| app.ui.configurations.last()).flatten();
+    let scope = LayoutScope::parse(params.get("scope").or_else(|| old.and_then(|(_, saved)| saved.get("layout_scope"))))?;
+    match scope {
+        LayoutScope::All => crate::docking::validate(&app.ui.docking).and_then(|()| crate::docking::validate_mix(&app.ui.mix_docking))?,
+        LayoutScope::Edit => crate::docking::validate(&app.ui.docking)?,
+        LayoutScope::Mix => crate::docking::validate_mix(&app.ui.mix_docking)?,
+    }
+    let name = params.get("name").and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
+    let snapshot = layout_snapshot(app, scope)?;
+    if update && let Some((old_name, old_snapshot)) = app.ui.configurations.last_mut() {
+        if let Some(name) = name {
+            *old_name = name;
+        }
+        *old_snapshot = snapshot;
+    } else {
+        let n = app.ui.configurations.len() + 1;
+        app.ui.configurations.push((name.unwrap_or_else(|| format!("Configuration {n}")), snapshot));
+    }
+    Ok(json!({"configurations": app.ui.configurations.len()}))
+}
+
+fn recall_tracked(app: &mut SoundApp, saved: &Value) -> Result<bool, String> {
+    let scope = LayoutScope::parse(saved.get("layout_scope"))?;
+    let before = layout_snapshot(app, scope)?;
+    apply_configuration(app, saved, scope, false)?;
+    let after = layout_snapshot(app, scope)?;
+    if before == after {
+        return Ok(false);
+    }
+    if app.layout_history.undo.len() >= 32 {
+        app.layout_history.undo.remove(0);
+    }
+    app.layout_history.undo.push(LayoutChange { before, after });
+    app.layout_history.redo.clear();
+    Ok(true)
+}
+
+fn step_layout(app: &mut SoundApp, redo: bool) -> Result<bool, String> {
+    let from = if redo { &app.layout_history.redo } else { &app.layout_history.undo };
+    let Some(change) = from.last().cloned() else { return Ok(false) };
+    let saved = if redo { &change.after } else { &change.before };
+    let scope = LayoutScope::parse(saved.get("layout_scope"))?;
+    apply_configuration(app, saved, scope, false)?;
+    if redo {
+        app.layout_history.redo.pop();
+        app.layout_history.undo.push(change);
+    } else {
+        app.layout_history.undo.pop();
+        app.layout_history.redo.push(change);
+    }
+    Ok(true)
+}
+
+/// Capture, recall or navigate the saved layouts without changing the session edit history.
 fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_configurations;
     win(ctx, &mut open, "Window Configurations", vec2(320.0, 240.0), |ui| {
-        if ui.button(crate::localization::text("New Configuration…")).clicked() {
-            let n = app.ui.configurations.len() + 1;
-            let mut snap = app.ui.clone();
-            snap.configurations.clear();
-            snap.favorite_plugins.clear();
-            snap.workspace_favorite_folders.clear();
-            snap.insert_default_presets.clear();
-            snap.group_link_presets.clear();
-            snap.docking_version = crate::docking::LAYOUT_VERSION;
-            if let Ok(v) = serde_json::to_value(&snap) {
-                app.ui.configurations.push((format!("Configuration {n}"), v));
+        ui.horizontal(|ui| {
+            let scope = &mut app.layout_history.scope;
+            egui::ComboBox::from_label(crate::localization::text("Configuration Scope")).selected_text(scope.label()).show_ui(ui, |ui| {
+                for value in [LayoutScope::All, LayoutScope::Edit, LayoutScope::Mix] {
+                    ui.selectable_value(scope, value, value.label());
+                }
+            });
+            if ui.button(crate::localization::text("New Configuration…")).clicked() {
+                let _ = app.run("window.config_new", json!({"scope": app.layout_history.scope.id()}));
             }
-        }
+        });
         ui.separator();
-        let list = app.ui.configurations.clone();
-        for (i, (name, v)) in list.iter().enumerate() {
+        let names: Vec<_> = app.ui.configurations.iter().map(|(name, _)| name.clone()).collect();
+        for (i, name) in names.iter().enumerate() {
             ui.horizontal(|ui| {
-                if ui.button(format!("{}  {name}", i + 1)).clicked()
-                    && let Err(error) = recall_configuration(app, v)
-                {
-                    app.ui.status = crate::localized_format!("Window configuration could not be restored: {error}", error = error);
+                if ui.button(format!("{}  {name}", i + 1)).clicked() {
+                    let _ = app.run("window.config_recall", json!({"index": i}));
                 }
                 if crate::widgets::close_button(ui, "Remove configuration").clicked() {
                     app.ui.configurations.remove(i);
                 }
             });
         }
+        ui.horizontal(|ui| {
+            for (label, command, enabled) in [
+                ("Undo Layout Recall", "window.layout_undo", !app.layout_history.undo.is_empty()),
+                ("Redo Layout Recall", "window.layout_redo", !app.layout_history.redo.is_empty()),
+            ] {
+                if ui.add_enabled(enabled, egui::Button::new(crate::localization::text(label))).clicked() {
+                    let _ = app.run(command, json!({}));
+                }
+            }
+        });
     });
     app.ui.show_configurations = open;
 }
@@ -763,9 +915,20 @@ fn configurations(app: &mut SoundApp, ctx: &egui::Context) {
 /// Restore a window layout while retaining current application preferences and any open draft.
 /// A configuration saved before the current panel layouts gets the default layouts.
 pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), String> {
+    let scope = LayoutScope::parse(saved.get("layout_scope"))?;
+    apply_configuration(app, saved, scope, true)
+}
+
+fn apply_configuration(app: &mut SoundApp, saved: &Value, scope: LayoutScope, sync_history_limit: bool) -> Result<(), String> {
+    if scope.fields().iter().any(|&field| saved.get(field).is_none()) {
+        return Err("scoped configuration is incomplete".into());
+    }
     let mut saved = saved.clone();
     crate::docking::reset_old_layouts(&mut saved);
     let mut st = serde_json::from_value::<crate::UiState>(saved).map_err(|error| error.to_string())?;
+    if scope != LayoutScope::All {
+        return apply_scoped_configuration(app, st, scope);
+    }
     crate::docking::validate(&st.docking).and_then(|()| crate::docking::validate_mix(&st.mix_docking))?;
     st.configurations = app.ui.configurations.clone();
     st.theme = app.ui.theme;
@@ -821,9 +984,100 @@ pub fn recall_configuration(app: &mut SoundApp, saved: &Value) -> Result<(), Str
     st.score_entry = app.ui.score_entry;
     st.show_configurations = true;
     crate::docking::cancel_replaced_state(app, &st);
-    app.engine.set_history_limit(st.undo_levels);
+    if sync_history_limit {
+        app.engine.set_history_limit(st.undo_levels);
+    }
     app.ui = st;
     Ok(())
+}
+
+fn apply_scoped_configuration(app: &mut SoundApp, saved: crate::UiState, scope: LayoutScope) -> Result<(), String> {
+    let mut next = app.ui.clone();
+    match scope {
+        LayoutScope::Edit => {
+            crate::docking::validate(&saved.docking)?;
+            next.docking = saved.docking;
+            next.edit_views = saved.edit_views;
+            next.show_tracks_list = saved.show_tracks_list;
+            next.show_clip_list = saved.show_clip_list;
+            next.show_memory_locations = saved.show_memory_locations;
+            next.show_undo_history = saved.show_undo_history;
+            next.show_universe = saved.show_universe;
+        }
+        LayoutScope::Mix => {
+            crate::docking::validate_mix(&saved.mix_docking)?;
+            next.mix_docking = saved.mix_docking;
+            next.mix_views = saved.mix_views;
+            next.narrow_mix = saved.narrow_mix;
+        }
+        LayoutScope::All => return Ok(()),
+    }
+    crate::docking::cancel_replaced_state(app, &next);
+    app.ui = next;
+    Ok(())
+}
+
+#[cfg(test)]
+mod configuration_tests {
+    use super::{SoundApp, configurations, json};
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    fn configuration_panel(app: SoundApp) -> Harness<'static, SoundApp> {
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .build_ui_state(|ui, app: &mut SoundApp| configurations(app, ui.ctx()), app);
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn a_mix_only_configuration_recalls_its_controls_without_replacing_the_edit_layout() {
+        let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, crate::Services::default());
+        app.ui.show_configurations = true;
+        app.ui.mix_views = vec!["io".into(), "comments".into()];
+        app.ui.narrow_mix = true;
+        app.run("window.config_new", json!({"scope": "mix", "name": "Mix only"})).unwrap();
+        assert!(app.ui.configurations[0].1.get("docking").is_none());
+        app.ui.mix_views.clear();
+        app.ui.narrow_mix = false;
+        app.ui.edit_views = vec!["color".into()];
+        app.ui.show_tracks_list = false;
+        let edit_docking = app.ui.docking.clone();
+        let mut h = configuration_panel(app);
+        h.get_by_label("1  Mix only").click();
+        h.run_steps(2);
+        let ui = &h.state().ui;
+        assert!(ui.narrow_mix);
+        assert_eq!(ui.mix_views, ["io", "comments"]);
+        assert_eq!(ui.edit_views, ["color"]);
+        assert_eq!(ui.docking, edit_docking);
+        assert!(!ui.show_tracks_list);
+    }
+
+    #[test]
+    fn undo_and_redo_of_layout_recall_never_consume_edit_history() {
+        let mut app = SoundApp::new(soundcraft_engine::demo::demo_engine(), None, crate::Services::default());
+        app.ui.show_configurations = true;
+        app.ui.edit_views = vec!["io".into()];
+        app.run("window.config_new", json!({"scope": "edit", "name": "Editing"})).unwrap();
+        app.ui.edit_views = vec!["comments".into()];
+        let clip = app.engine.session().track_by_name("Kick").unwrap().clips()[0].id;
+        app.engine.execute("clip.gain", &json!({"clip": clip, "db": -3.0})).unwrap();
+        let project = app.engine.session_arc();
+        let edits = app.engine.timed_undo_history();
+        let mut h = configuration_panel(app);
+        h.get_by_label("1  Editing").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.edit_views, ["io"]);
+        h.get_by_label("Undo Layout Recall").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.edit_views, ["comments"]);
+        h.get_by_label("Redo Layout Recall").click();
+        h.run_steps(2);
+        assert_eq!(h.state().ui.edit_views, ["io"]);
+        assert_eq!(h.state().engine.timed_undo_history(), edits);
+        assert!(std::sync::Arc::ptr_eq(&h.state().engine.session_arc(), &project));
+    }
 }
 
 /// The audio systems as last enumerated (enumerating probes devices: done when the window opens
