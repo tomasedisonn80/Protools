@@ -2566,3 +2566,5 @@ automation	trim	微调
 	Swing (%) for Pad {note}	鼓垫 {note} 的摇摆 (%)
 	Timing Offset (ticks)	时序偏移（滴答）
 	Timing Offset (ticks) for Pad {note}	鼓垫 {note} 的时序偏移（滴答）
+	Interpret at session sample rate	按会话采样率解释
+	Keep every decoded frame. Playback speed and pitch follow the session rate.	保留每个解码帧。播放速度和音高随会话采样率变化。

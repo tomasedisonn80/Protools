@@ -159,6 +159,7 @@ fn spawn(app: &mut SoundApp, request: Request, ctx: &egui::Context) {
     let name = std::path::Path::new(&path).file_name().map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     let rate = app.engine.session().sample_rate.hz();
     let depth = (request.params.get("convert_bit_depth").and_then(Value::as_bool) == Some(true)).then_some(app.engine.session().bit_depth);
+    let reinterpret = request.params.get("reinterpret_sample_rate").and_then(Value::as_bool) == Some(true);
     let dither = request.params.get("dither").and_then(Value::as_bool).unwrap_or(true);
     let preserve_native = request.params.get("preserve_native").and_then(Value::as_bool).unwrap_or(false);
     let quality =
@@ -168,7 +169,12 @@ fn spawn(app: &mut SoundApp, request: Request, ctx: &egui::Context) {
     let ctx = ctx.clone();
     let work = move || {
         let decode = || {
-            let mut decoded = soundcraft_engine::io::decode_import_with_quality(&path, rate, preserve_native, quality).map_err(|e| e.to_string())?;
+            let mut decoded = if reinterpret && !preserve_native {
+                soundcraft_engine::io::decode_import_reinterpreted(&path, rate, quality)
+            } else {
+                soundcraft_engine::io::decode_import_with_quality(&path, rate, preserve_native, quality)
+            }
+            .map_err(|e| e.to_string())?;
             if let Some(depth) = depth {
                 decoded.convert_depth(depth, dither);
             }

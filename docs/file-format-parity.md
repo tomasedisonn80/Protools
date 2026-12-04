@@ -83,6 +83,11 @@ to integer PCM applies TPDF dither once before placement. The saved managed audi
 uses that selected depth and keeps the supported Broadcast Wave metadata fields.
 The preserve-original choice continues to copy intact compatible files byte for byte.
 
+**Interpret at session sample rate** keeps every decoded frame and plays it at
+the session rate. This changes playback speed and pitch. A 48,048-frame production
+take interpreted at 48 kHz lasts 1.001 seconds. Broadcast Wave time references
+retain their absolute time when written at the session rate.
+
 ## MIDI and notation
 
 | Format | Pro Tools | Read | Write | Tests / notes |

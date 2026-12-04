@@ -1072,6 +1072,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Clear Latch Primes" => "Limpar preparações de Latch",
         "Clear Punch" => "Limpar ponto de entrada",
         "Color notes by velocity" => "Colorir notas pela velocidade",
+        "Interpret at session sample rate" => "Interpretar na taxa de amostragem da sessão",
+        "Keep every decoded frame. Playback speed and pitch follow the session rate." => "Preserva todos os quadros decodificados. A velocidade e a afinação seguem a taxa da sessão.",
         "Convert to session bit depth" => "Converter para a profundidade de bits da sessão",
         "Convert audio files" => "Converter arquivos de áudio",
         "Copying pan requires a mono track sending to a stereo bus." => {

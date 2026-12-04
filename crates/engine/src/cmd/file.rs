@@ -161,7 +161,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), align_end?: bool (default follows Options), convert_to_bwf?: false (write a Broadcast Wave copy on save), convert_bit_depth?: false (use session PCM precision), dither?: true (when reducing precision)} — supports single-track PCM MXF as decoded audio",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), reinterpret_sample_rate?: false (keep decoded frames at the session rate), align_end?: bool (default follows Options), convert_to_bwf?: false (write a Broadcast Wave copy on save), convert_bit_depth?: false (use session PCM precision), dither?: true (when reducing precision)} — supports single-track PCM MXF as decoded audio",
             always,
             import_audio
         ),
@@ -776,6 +776,12 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(Value::Bool(false)) | None => None,
         Some(_) => return Err(bad("file.import_audio", "`convert_bit_depth` must be a boolean")),
     };
+    let reinterpret = p
+        .get("reinterpret_sample_rate")
+        .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`reinterpret_sample_rate` must be a boolean")))?;
+    if reinterpret && (preserve_native || conform_loop_tempo) {
+        return Err(bad("file.import_audio", "Rate reinterpretation requires managed media without loop tempo conforming"));
+    }
     if preserve_native && depth_conversion.is_some() {
         return Err(bad("file.import_audio", "Choose session bit depth conversion or preserving the original file"));
     }
@@ -798,11 +804,18 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         // the path is checked the same way either way.
         crate::file_access::check_read(std::path::Path::new(path)).map_err(crate::EngineError::Io)?;
         let decoded = match e.take_import(std::path::Path::new(path)).filter(|decoded| {
-            decoded.preserves_native() == preserve_native && decoded.quality == quality && decoded.depth_conversion == depth_conversion
+            decoded.preserves_native() == preserve_native
+                && decoded.quality == quality
+                && decoded.reinterpreted == reinterpret
+                && decoded.depth_conversion == depth_conversion
         }) {
             Some(decoded) => decoded,
             None => {
-                let mut decoded = crate::io::decode_import_with_quality(path, rate, preserve_native, quality)?;
+                let mut decoded = if reinterpret {
+                    crate::io::decode_import_reinterpreted(path, rate, quality)?
+                } else {
+                    crate::io::decode_import_with_quality(path, rate, preserve_native, quality)?
+                };
                 if let Some((depth, dither)) = depth_conversion {
                     decoded.convert_depth(depth, dither);
                 }
@@ -816,6 +829,9 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
         out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), placement)?);
     }
     let mut result = json!({"imported": out});
+    if reinterpret {
+        result["reinterpret_sample_rate"] = json!(true);
+    }
     if p.get("resample_quality").is_some() {
         result["resample_quality"] = json!(quality.id());
     }

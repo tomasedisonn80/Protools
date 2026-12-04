@@ -541,6 +541,7 @@ pub struct Dialogs {
     recover_media_names: bool,
     recovery_folder: String,
     convert_import_bit_depth: bool,
+    reinterpret_import_rate: bool,
     audio_resample_quality: soundcraft_engine::io::ResampleQuality,
     reference_clip_group_media: bool,
     clip_group_list_only: bool,
@@ -856,6 +857,7 @@ impl Dialogs {
         if id == "file.import_audio" {
             self.preserve_native_audio = false;
             self.convert_import_bit_depth = false;
+            self.reinterpret_import_rate = false;
             self.audio_resample_quality = Default::default();
             self.adopt_loop_tempo = false;
             self.conform_loop_tempo = false;
@@ -2878,13 +2880,18 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         }
         ui.add_enabled_ui(!app.dialogs.preserve_native_audio, |ui| {
             crate::widgets::checkbox(ui, &mut app.dialogs.convert_import_bit_depth, crate::localization::text("Convert to session bit depth"));
+            crate::widgets::checkbox(ui, &mut app.dialogs.reinterpret_import_rate, crate::localization::text("Interpret at session sample rate"));
         });
     }
+    let reinterpret = importing && !app.dialogs.preserve_native_audio && app.dialogs.reinterpret_import_rate;
     if importing {
-        crate::widgets::checkbox(ui, &mut app.dialogs.conform_loop_tempo, crate::localization::text("Conform tagged loops to session tempo"));
-    }
-    if importing {
-        audio_resample_quality_form(ui, &mut app.dialogs.audio_resample_quality, !app.dialogs.preserve_native_audio);
+        if reinterpret {
+            ui.small(crate::localization::text("Keep every decoded frame. Playback speed and pitch follow the session rate."));
+        }
+        ui.add_enabled_ui(!reinterpret, |ui| {
+            crate::widgets::checkbox(ui, &mut app.dialogs.conform_loop_tempo, crate::localization::text("Conform tagged loops to session tempo"));
+        });
+        audio_resample_quality_form(ui, &mut app.dialogs.audio_resample_quality, !app.dialogs.preserve_native_audio && !reinterpret);
     }
     let offer_tempo = importing && app.engine.session().content_end() == 0;
     if offer_tempo {
@@ -2913,7 +2920,10 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
         if offer_tempo && app.dialogs.adopt_loop_tempo {
             params["adopt_loop_tempo"] = json!(true);
         }
-        if importing && app.dialogs.conform_loop_tempo {
+        if reinterpret {
+            params["reinterpret_sample_rate"] = json!(true);
+        }
+        if importing && !reinterpret && app.dialogs.conform_loop_tempo {
             params["conform_loop_tempo"] = json!(true);
         }
         if importing_clip_group && app.dialogs.clip_group_list_only {

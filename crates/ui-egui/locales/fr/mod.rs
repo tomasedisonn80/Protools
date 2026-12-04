@@ -300,6 +300,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Constant..." => "Constant...",
         "Continuous" => "Continu",
         "Contributors" => "Contributeurs",
+        "Interpret at session sample rate" => "Interpréter à la fréquence de la session",
+        "Keep every decoded frame. Playback speed and pitch follow the session rate." => "Conserver toutes les trames décodées. La vitesse et la hauteur suivent la fréquence de la session.",
         "Convert to session bit depth" => "Convertir à la résolution de la session",
         "Convert Aux to Routing Folder" => "Convertir l'aux en dossier de routage",
         "Convert Clip Gain to Volume Automation" => "Convertir le gain de clip en automation de volume",
