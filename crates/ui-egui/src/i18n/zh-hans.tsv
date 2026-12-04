@@ -2521,3 +2521,8 @@ automation	trim	微调
 	Purple	紫色
 	Pink	粉色
 	Inherited Path Color	继承的路径颜色
+	Waiting for stable MIDI Timecode ({stable}/{required} frames)	正在等待稳定的 MIDI 时间码（{stable}/{required} 帧）
+	Remove library folder {path}	移除声音库文件夹 {path}
+	{name} · {rating}	{name} · {rating}
+	{} stars	{} 星
+	Stable timecode before play (frames)	播放前的稳定时间码（帧）

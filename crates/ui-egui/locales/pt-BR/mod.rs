@@ -1,6 +1,11 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Waiting for stable MIDI Timecode ({stable}/{required} frames)" => "Aguardando código de tempo MIDI estável ({stable}/{required} quadros)",
+        "Remove library folder {path}" => "Remover a pasta {path} da biblioteca",
+        "{name} · {rating}" => "{name} · {rating}",
+        "{} stars" => "{} estrelas",
+        "Stable timecode before play (frames)" => "Código de tempo estável antes de reproduzir (quadros)",
         "AAF Effect Media" => "Mídia de efeito AAF",
         "Use supported clip effects" => "Usar efeitos de clipe compatíveis",
         "Use original source media" => "Usar a mídia de origem original",
