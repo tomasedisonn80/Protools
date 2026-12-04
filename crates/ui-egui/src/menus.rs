@@ -593,6 +593,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("options.link_track_edit") => e.link_track_edit,
         Some("options.insertion_follows_playback") => e.insertion_follows_playback,
         Some("options.tab_to_transient") => e.tab_to_transient,
+        Some("options.align_audio_import_tail") => e.flag("options.align_audio_import_tail"),
         Some("options.automation_follows_edit") => e.automation_follows_edit,
         Some("options.markers_follow_edit") => e.markers_follow_edit,
         Some("options.click") => e.click,

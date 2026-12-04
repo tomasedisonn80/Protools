@@ -1,6 +1,7 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Align Imported Audio Tail to Edit Cursor" => "Alinhar final do áudio importado ao cursor de edição",
         "📁 {}" => "📁 {}",
         "no audio output engine" => "nenhum mecanismo de saída de áudio",
         "Commit File Precision" => "Precisão do arquivo de consolidação",

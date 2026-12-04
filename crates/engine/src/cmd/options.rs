@@ -16,6 +16,8 @@ macro_rules! toggle {
     };
 }
 
+pub(crate) const ALIGN_AUDIO_IMPORT_TAIL: &str = "options.align_audio_import_tail";
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         toggle!("options.loop_record", "Loop Record", ["Options"], Some("Alt+L"), loop_record),
@@ -26,6 +28,14 @@ pub fn specs() -> Vec<CommandSpec> {
         toggle!("options.link_track_edit", "Link Track and Edit Selection", ["Options"], None, link_track_edit),
         toggle!("options.insertion_follows_playback", "Insertion Follows Playback", ["Options"], None, insertion_follows_playback),
         toggle!("options.tab_to_transient", "Tab to Transient", ["Options"], Some("Cmd+Alt+Tab"), tab_to_transient),
+        cmd!(noundo "options.align_audio_import_tail", "Align Imported Audio Tail to Edit Cursor", ["Options"], None, "{value?: bool}", always, |e, p| {
+            let old = e.session().edit.flag(ALIGN_AUDIO_IMPORT_TAIL);
+            let value = bool_or(p, "value", !old);
+            if value != old {
+                e.session_mut().edit.set_flag(ALIGN_AUDIO_IMPORT_TAIL, value);
+            }
+            Ok(json!({"value": value}))
+        }),
         toggle!("options.mirrored_midi", "Mirrored MIDI Editing", ["Options"], None, mirrored_midi),
         toggle!("options.automation_follows_edit", "Automation Follows Edit", ["Options"], None, automation_follows_edit),
         toggle!("options.markers_follow_edit", "Markers Follow Edit", ["Options"], None, markers_follow_edit),

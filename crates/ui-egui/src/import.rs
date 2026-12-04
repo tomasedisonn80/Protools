@@ -120,7 +120,7 @@ pub(crate) fn start_bounced(app: &mut SoundApp, path: &Path, start: i64, bounce:
             return;
         }
     };
-    let params = json!({"path": path, "at": start.max(0), "source_offset": start.saturating_neg().max(0)});
+    let params = json!({"path": path, "at": start.max(0), "source_offset": start.saturating_neg().max(0), "align_end": false});
     app.imports.queue.push_back(Request { params, bounce: Some(bounce) });
 }
 

@@ -235,7 +235,7 @@ pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option
     let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz(), false)?;
     let production = super::field_recorder::parse_wave(bytes, audio.buffer.num_channels());
     let details = ImportSourceDetails { path, production, ..ImportSourceDetails::default() };
-    place_import(e, name, &info, audio, details, AudioImportPlacement { target, at, source_offset: 0, conform_loop_tempo: false })
+    place_import(e, name, &info, audio, details, AudioImportPlacement { target, at, source_offset: 0, conform_loop_tempo: false, align_end: false })
 }
 
 #[derive(Clone, Copy)]
@@ -245,6 +245,7 @@ pub(crate) struct AudioImportPlacement {
     /// Samples at the session rate, after any import resampling.
     pub source_offset: Samples,
     pub conform_loop_tempo: bool,
+    pub align_end: bool,
 }
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
@@ -286,7 +287,7 @@ fn place_import(
     details: ImportSourceDetails<'_>,
     placement: AudioImportPlacement,
 ) -> Result<Value> {
-    let AudioImportPlacement { target, at, source_offset, .. } = placement;
+    let AudioImportPlacement { target, at, source_offset, align_end, .. } = placement;
     let channels = audio.buffer.channels.len();
     let file_rate = info.sample_rate;
     let source_frames = i64::try_from(audio.frames()).unwrap_or(0);
@@ -294,15 +295,24 @@ fn place_import(
     if frames <= 0 || source_offset < 0 {
         return Err(EngineError::BadParams("file.import_audio".into(), "source offset must lie inside the audio file".into()));
     }
-    let s = e.session_mut();
-    let session_rate = s.sample_rate.hz();
+    let session = e.session();
+    let length = details.loop_timing.map_or(frames, |timing| fitted_import_len(session, timing, at, align_end, frames, source_frames));
+    let start = if align_end {
+        at.checked_sub(length)
+            .filter(|&start| start >= 0)
+            .ok_or_else(|| EngineError::BadParams("file.import_audio".into(), "tail alignment would start the clip before the session".into()))?
+    } else {
+        at
+    };
+    let session_rate = session.sample_rate.hz();
     // An explicit non-audio target cannot play the clip: refuse it before registering
     // the source, like `clip.place_source` does.
     if let Some(t) = target
-        && !s.track(t).is_some_and(|tr| tr.kind == TrackKind::Audio)
+        && !session.track(t).is_some_and(|tr| tr.kind == TrackKind::Audio)
     {
         return Err(EngineError::BadParams("file.import_audio".into(), "audio files go on audio tracks".into()));
     }
+    let s = e.session_mut();
     let src = add_source_audio(s, name, audio, details.path, FileFormat::of(info));
     if let Some(digest) = details.native_digest {
         super::native_source::set_digest(s, src, digest);
@@ -325,21 +335,22 @@ fn place_import(
     };
     let cid = s.new_clip_id();
     let stem = s.source(src).map(|x| x.name.clone()).unwrap_or_default();
-    let mut clip = Clip::audio(cid, stem, src, source_offset, at, frames);
-    if let Some(timing) = details.loop_timing {
-        let kept_ticks = soundcraft_time::to_samples(timing.ticks as f64 * frames as f64 / source_frames as f64).max(1);
-        let start_tick = s.tempo.samples_to_ticks(at, s.sample_rate);
-        let start = s.tempo.tick_to_samples(start_tick, s.sample_rate);
-        let end = s.tempo.tick_to_samples(start_tick.saturating_add(kept_ticks), s.sample_rate);
-        let length = end.saturating_sub(start).max(1);
-        if length != frames {
-            clip = crate::cmd::prepare_elastic_clip(s, track, clip, length, length as f64 / frames as f64, "file.import_audio")?
-                .ok_or_else(|| EngineError::Io("Could not render the imported WAV loop".into()))?;
-        }
+    let mut clip = Clip::audio(cid, stem, src, source_offset, start, frames);
+    if length != frames {
+        clip = crate::cmd::prepare_elastic_clip(s, track, clip, length, length as f64 / frames as f64, "file.import_audio")?
+            .ok_or_else(|| EngineError::Io("Could not render the imported WAV loop".into()))?;
     }
     let placed_frames = clip.length;
     crate::edit::place_clip(s, track, clip);
     Ok(json!({"track": track, "clip": cid, "source": src, "frames": placed_frames, "channels": channels}))
+}
+
+fn fitted_import_len(session: &Session, timing: LoopTiming, at: Samples, align_end: bool, frames: Samples, source_frames: Samples) -> Samples {
+    let ticks = soundcraft_time::to_samples(timing.ticks as f64 * frames as f64 / source_frames as f64).max(1);
+    let anchor = session.tempo.samples_to_ticks(at, session.sample_rate);
+    let (start, end) = if align_end { (anchor.saturating_sub(ticks), anchor) } else { (anchor, anchor.saturating_add(ticks)) };
+    let time = |tick| session.tempo.tick_to_samples(tick, session.sample_rate);
+    time(end).saturating_sub(time(start)).max(1)
 }
 
 /// Loads an audio file's bytes into an instrument track's Sampler as one undo step ("Load

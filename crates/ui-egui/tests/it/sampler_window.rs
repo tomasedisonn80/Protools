@@ -161,3 +161,50 @@ fn a_built_in_instruments_menu_opens_its_parameters() {
     h.step();
     assert_eq!(h.state().ui.plugin_windows, vec![(keys, soundcraft_mix::INSTRUMENT_SLOT)]);
 }
+
+#[test]
+fn desktop_audio_drop_aligns_the_clip_tail_to_the_edit_cursor() {
+    use serde_json::json;
+    use soundcraft_ui_egui::{dialogs, framework, menus};
+
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drop-tail").unwrap();
+    let path = root.join("Pickup.wav");
+    std::fs::write(&path, wav(0.5)).unwrap();
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.run("edit.select", json!({"start": 96_000})).unwrap();
+    menus::invoke_menu(&mut app, "options.align_audio_import_tail", "Options > Align Imported Audio Tail to Edit Cursor");
+    let mut h = Harness::builder().with_context_setup(framework::install_headless).with_size(vec2(1000.0, 700.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            for file in app.take_dropped_files() {
+                dialogs::open_path(app, file.path());
+            }
+            app.ui(ui);
+        },
+        app,
+    );
+    for _ in 0..6 {
+        step(&mut h);
+    }
+    h.input_mut().dropped_files.push(Arc::new(Dropped { path: path.clone(), bytes: Vec::new() }));
+    for _ in 0..400 {
+        step(&mut h);
+        if !h.state().engine.session().tracks.is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let session = h.state().engine.session();
+    assert_eq!(session.tracks.len(), 1, "{:?}", h.state().ui.status);
+    let clip = &session.tracks[0].clips()[0];
+    assert_eq!((clip.start, clip.end(), clip.length, clip.stretch), (72_000, 96_000, 24_000, 1.0));
+    assert_eq!(session.edit.selection.start, 96_000);
+    let source = session.source(clip.source().unwrap()).unwrap();
+    assert_eq!(source.frames, 24_000);
+
+    let rejected = h.state_mut().engine.execute("file.import_audio", &json!({"path": path, "at": 12_000}));
+    assert!(rejected.unwrap_err().to_string().contains("before the session"));
+    assert_eq!(h.state().engine.session().sources.len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}

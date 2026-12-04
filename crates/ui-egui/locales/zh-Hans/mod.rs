@@ -121,6 +121,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Adds ±1 LSB triangular dither when writing 16- or 24-bit files. Leave it off when the master chain already dithers." => "写入 16 位或 24 位文件时加入 ±1 LSB 三角抖动。主控链已做抖动时请保持关闭。",
         "Adjust Existing Crossfade Shape" => "调整现有交叉淡化的形状",
         "After Playback" => "播放后",
+        "Align Imported Audio Tail to Edit Cursor" => "将导入音频的末尾对齐到编辑光标",
         "All" => "全部",
         "All Automation" => "全部自动化",
         "All MIDI" => "所有 MIDI",

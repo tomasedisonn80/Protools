@@ -155,7 +155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high)}",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high), align_end?: bool (default follows Options)}",
             always,
             import_audio
         ),
@@ -634,13 +634,15 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
     if paths.is_empty() {
         return Err(bad("file.import_audio", "`path` or `paths` required"));
     }
-    let at = position_param(e, "file.import_audio", p, "at")?.unwrap_or(0).max(0);
+    let align_end = bool_or(p, "align_end", e.session().edit.flag(super::options::ALIGN_AUDIO_IMPORT_TAIL));
+    let default_position = if align_end { e.session().edit.selection.start } else { 0 };
+    let at = position_param(e, "file.import_audio", p, "at")?.unwrap_or(default_position).max(0);
     let target = import_audio_target(e, p)?;
     let source_offset = p.get("source_offset").map_or(Ok(0), |value| {
         value.as_i64().filter(|offset| *offset >= 0).ok_or_else(|| bad("file.import_audio", "`source_offset` must be nonnegative samples"))
     })?;
     let conform_loop_tempo = bool_or(p, "conform_loop_tempo", false);
-    let placement = crate::io::AudioImportPlacement { target, at, source_offset, conform_loop_tempo };
+    let placement = crate::io::AudioImportPlacement { target, at, source_offset, conform_loop_tempo, align_end };
     let preserve_native = p
         .get("preserve_native")
         .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
