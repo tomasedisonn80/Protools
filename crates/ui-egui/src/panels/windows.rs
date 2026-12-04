@@ -1885,6 +1885,7 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
                 clip_input_cut(app, ui, cid, soundcraft_mix::ClipInputCut::Low);
                 clip_input_cut(app, ui, cid, soundcraft_mix::ClipInputCut::High);
             });
+            clip_effect_order_picker(app, ui, cid);
             let status = soundcraft_mix::clip_effects_status(app.engine.session(), cid);
             clip_eq::show(&mut app.engine, ui, cid, status.bypassed || status.eq_bypassed);
             ui.columns(2, |cols| {
@@ -1899,6 +1900,27 @@ pub fn clip_effects(app: &mut SoundApp, ctx: &egui::Context) {
         });
     });
     app.ui.show_clip_effects = open;
+}
+
+fn clip_effect_order_picker(app: &mut SoundApp, ui: &mut Ui, clip: ClipId) {
+    use soundcraft_mix::{ClipEffectOrder, ClipEffectStage};
+
+    let before = ClipEffectOrder::of(app.engine.session(), clip);
+    let mut order = before;
+    let label = |order: ClipEffectOrder| order.stages().map(|stage| crate::localization::text(stage.label())).join(" → ");
+    let caption = crate::localization::text("Effect order");
+    egui::ComboBox::new(("clip_effect_order", clip.0), caption)
+        .selected_text(label(order))
+        .show_ui(ui, |ui| {
+            for candidate in ClipEffectOrder::ALL {
+                ui.selectable_value(&mut order, candidate, label(candidate));
+            }
+        })
+        .response
+        .accessible_name(caption);
+    if order != before {
+        let _ = app.run("clip.effects_order", json!({"clips": [clip], "order": order.stages().map(ClipEffectStage::id)}));
+    }
 }
 
 fn clip_input_cut(app: &mut SoundApp, ui: &mut Ui, clip: ClipId, cut: soundcraft_mix::ClipInputCut) {

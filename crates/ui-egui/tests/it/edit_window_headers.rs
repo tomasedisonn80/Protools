@@ -806,3 +806,49 @@ fn clip_list_choice_renders_every_matching_occurrence_without_editing_a_differen
     assert_eq!(s.find_clip(unrelated.id).unwrap().1, &unrelated);
     assert_eq!(s.pool.get(shared).unwrap().buffer.channels[0], vec![-0.5; 300]);
 }
+
+#[test]
+fn clip_effect_order_control_changes_the_measured_signal() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let length = rate as usize;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("EQ and dynamics"));
+    let samples = (0..length).map(|frame| 0.065 * (std::f32::consts::TAU * 200.0 * frame as f32 / rate as f32).sin()).collect();
+    let pcm = craft_audio::AudioBuffer { sample_rate: rate, channels: vec![samples] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Generated bass tone", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Bass tone", source, 0, 0, length as i64);
+    let id = clip.id;
+    let range = clip.range();
+    soundcraft_engine::edit::place_clip(&mut session, track, clip);
+    session.edit.selected_clips = vec![id];
+    let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+    app.run(
+        "clip.effects_set",
+        json!({"clip": id, "params": {
+            "eq.low_shelf_freq": 800.0, "eq.low_shelf_gain": 18.0, "comp.threshold": -18.0, "comp.ratio": 8.0, "comp.attack": 0.5
+        }}),
+    )
+    .unwrap();
+    app.ui.show_clip_effects = true;
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(4);
+    let measure =
+        |s: &Session| soundcraft_mix::render_clips(s, track, range)[0][length / 2..].iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+    let eq_first = measure(h.state().engine.session());
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Effect order").click();
+    h.run_steps(3);
+    h.get_by_label("Dynamics → EQ → Output Gain").click();
+    h.run_steps(4);
+    let s = h.state().engine.session();
+    assert_eq!(soundcraft_mix::ClipEffectOrder::of(s, id), soundcraft_mix::ClipEffectOrder::from_ids(["dynamics", "eq", "output_gain"]).unwrap());
+    assert!(measure(s) > eq_first * 1.5);
+}

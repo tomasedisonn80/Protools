@@ -400,3 +400,82 @@ fn offline_all_occurrences_shares_one_render_across_playlists_and_keeps_other_of
     assert_eq!(std::fs::read_dir(temp.join("Audio Files")).unwrap().count(), 2);
     std::fs::remove_dir_all(temp).unwrap();
 }
+
+#[test]
+fn reordering_clip_eq_and_dynamics_changes_measured_playback_and_the_reopened_render() {
+    use soundcraft_mix::ClipEffectOrder;
+    use std::f32::consts::TAU;
+
+    let mut session = Session::default();
+    let rate = session.sample_rate.hz();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Two-tone signal"));
+    let sweep: Vec<_> = (0..rate)
+        .map(|frame| {
+            let t = frame as f32 / rate as f32;
+            0.065 * (TAU * 200.0 * t).sin() + 0.03 * (TAU * 3200.0 * t).sin()
+        })
+        .collect();
+    let pcm = AudioBuffer { sample_rate: rate, channels: vec![sweep.clone(), sweep] };
+    let source = io::add_source(&mut session, "Generated tone pair", pcm, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Clip with EQ and compression", source, 0, 0, i64::from(rate));
+    let id = clip.id;
+    let range = clip.range();
+    edit::place_clip(&mut session, track, clip);
+    let mut engine = Engine::new(session);
+    engine
+        .execute(
+            "clip.effects_set",
+            &json!({"clip": id, "params": {
+                "eq.low_shelf_freq": 800.0, "eq.low_shelf_gain": 18.0, "comp.threshold": -18.0, "comp.ratio": 8.0,
+                "comp.attack": 0.5, "comp.release": 90.0, "comp.knee": 0.0
+            }}),
+        )
+        .unwrap();
+    let eq_first = engine.session_arc();
+    let invalid = json!({"clip": id, "order": ["eq", "eq", "output_gain"]});
+    assert!(engine.execute("clip.effects_order", &invalid).is_err());
+    assert_eq!(engine.session(), eq_first.as_ref());
+    let command = json!({"clip": id, "order": ["dynamics", "eq", "output_gain"]});
+    engine.execute("clip.effects_order", &command).unwrap();
+    let dynamics_first = engine.session_arc();
+
+    let frequencies = |channel: &[f32]| {
+        [200.0, 3200.0].map(|freq| {
+            let steady = &channel[(rate / 2) as usize..];
+            let (cosine, sine) = steady.iter().enumerate().fold((0.0, 0.0), |(cosine, sine), (frame, &sample)| {
+                let phase = TAU * freq * frame as f32 / rate as f32;
+                (cosine + sample * phase.cos(), sine + sample * phase.sin())
+            });
+            2.0 * cosine.hypot(sine) / steady.len() as f32
+        })
+    };
+    let play_eq_first = soundcraft_mix::render_range(&eq_first, range, 256);
+    let play_dyn_first = soundcraft_mix::render_range(&dynamics_first, range, 256);
+    let baked_eq_first = soundcraft_mix::render_clips(&eq_first, track, range);
+    let baked_dyn_first = soundcraft_mix::render_clips(&dynamics_first, track, range);
+    for (eq_first, dyn_first) in [(&play_eq_first[0], &play_dyn_first[0]), (&baked_eq_first[0], &baked_dyn_first[0])] {
+        let eq_first = frequencies(eq_first);
+        let dyn_first = frequencies(dyn_first);
+        assert!(dyn_first[0] > eq_first[0] * 1.5, "bass amplitudes {eq_first:?} and {dyn_first:?}");
+        assert!(dyn_first[1] > eq_first[1] * 1.4, "high tone amplitudes {eq_first:?} and {dyn_first:?}");
+    }
+    for (live, offline) in frequencies(&play_dyn_first[0]).into_iter().zip(frequencies(&baked_dyn_first[0])) {
+        assert!((live - offline).abs() < 0.005);
+    }
+    assert!(engine.undo());
+    assert_eq!(engine.session(), eq_first.as_ref());
+    assert!(engine.redo());
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-clip-effect-order").unwrap();
+    let doc = dir.join("Tones.scraft");
+    io::save_session(&mut engine, doc.to_str().unwrap()).unwrap();
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, doc.to_str().unwrap()).unwrap().is_empty());
+    assert_eq!(ClipEffectOrder::of(reopened.session(), id), ClipEffectOrder::from_ids(["dynamics", "eq", "output_gain"]).unwrap());
+    assert_eq!(soundcraft_mix::render_range(reopened.session(), range, 256), play_dyn_first);
+    reopened.execute("clip.effects_render", &json!({"clip": id})).unwrap();
+    let media = reopened.session().find_clip(id).unwrap().1.source().unwrap();
+    assert_eq!(reopened.session().pool.get(media).unwrap().buffer.channels, baked_dyn_first);
+    assert_eq!(ClipEffectOrder::of(reopened.session(), id), ClipEffectOrder::default());
+    std::fs::remove_dir_all(dir).unwrap();
+}
