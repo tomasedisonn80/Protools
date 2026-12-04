@@ -1,4 +1,4 @@
-use super::row_opened;
+use super::{MediaSelection, row_opened, row_selected};
 use crate::{
     Services,
     localization::{error_text, text},
@@ -35,11 +35,6 @@ struct CatalogJob {
 enum Item {
     Asset(u64),
     Folder(u64),
-}
-
-pub(super) struct CatalogSelection {
-    pub(super) path: PathBuf,
-    pub(super) open: bool,
 }
 
 impl CatalogPane {
@@ -108,7 +103,7 @@ impl CatalogPane {
         }
     }
 
-    pub(super) fn show(&mut self, ui: &mut egui::Ui, services: &Services) -> Option<CatalogSelection> {
+    pub(super) fn show(&mut self, ui: &mut egui::Ui, services: &Services, follow: bool) -> Option<MediaSelection> {
         let name = &self.document.as_ref()?.1.name;
         ui.heading(name);
         ui.add_enabled_ui(self.job.is_none(), |ui| {
@@ -156,15 +151,13 @@ impl CatalogPane {
                         })
                         .inner
                         .on_hover_text(path.to_string_lossy());
-                    let open = row_opened(ui, &row);
-                    if row.clicked() || open {
+                    let open = available && row_opened(ui, &row);
+                    if open || row_selected(ui, &row, follow) {
                         if self.selected != Some(item) {
                             self.relink = None;
                         }
                         self.selected = Some(item);
-                        if available {
-                            result = Some(CatalogSelection { path: path.to_owned(), open });
-                        }
+                        result = Some(MediaSelection { path: path.to_owned(), open, available });
                     }
                 }
             }

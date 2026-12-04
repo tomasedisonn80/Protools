@@ -252,7 +252,7 @@ impl Directory {
         reveal: Option<(&Path, bool)>,
         reload: bool,
         favorites: Option<&WorkspaceAssetFavorites>,
-        selected: impl Fn(&Path) -> bool,
+        selection: (bool, impl Fn(&Path) -> bool),
     ) -> Option<Action> {
         let (reveal, scroll_to_reveal) = reveal.map_or((None, false), |(path, scroll)| (Some(path), scroll));
         if self.order_open {
@@ -284,7 +284,7 @@ impl Directory {
             }
         };
         match page {
-            Ok(page) => show_rows(ui, page, reveal, std::mem::take(&mut self.reset_scroll), self.order.needs_audio(), selected),
+            Ok(page) => show_rows(ui, page, reveal, std::mem::take(&mut self.reset_scroll), self.order.needs_audio(), selection),
             Err(error) => {
                 ui.label(error_text(error));
                 None
@@ -318,8 +318,9 @@ fn show_rows(
     reveal: Option<&Path>,
     reset_scroll: bool,
     show_audio: bool,
-    selected: impl Fn(&Path) -> bool,
+    selection: (bool, impl Fn(&Path) -> bool),
 ) -> Option<Action> {
+    let (follow, selected) = selection;
     let count = if page.total == 0 {
         text("No supported files or folders.").to_owned()
     } else {
@@ -339,7 +340,9 @@ fn show_rows(
     }
     let mut action = None;
     scroll.show(ui, |ui| {
-        for entry in &page.entries {
+        let mut shown = Vec::new();
+        let mut next = None;
+        for (index, entry) in page.entries.iter().enumerate() {
             let path = entry.path.as_path();
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             let icon = if entry.is_dir() {
@@ -378,8 +381,23 @@ fn show_rows(
                 row.scroll_to_me(None);
             }
             let open = super::row_opened(ui, &row);
-            if row.clicked() || open {
+            if open || super::row_selected(ui, &row, follow && !entry.is_dir()) {
                 action = Some(Action::Select(entry.clone(), open));
+            }
+            let step = super::preview_row_step(ui, &row, follow);
+            if follow {
+                if let Some(step) = step {
+                    next = index.checked_add_signed(step);
+                }
+                shown.push(row);
+            }
+        }
+        if let Some(index) = next
+            && let Some(row) = shown.get(index)
+        {
+            super::focus_preview_row(ui, row);
+            if let Some(entry) = page.entries.get(index).filter(|entry| !entry.is_dir()) {
+                action = Some(Action::Select(entry.clone(), false));
             }
         }
     });

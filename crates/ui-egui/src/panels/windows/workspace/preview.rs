@@ -1,4 +1,4 @@
-use super::{files::WorkspaceFiles, inspection::Inspector};
+use super::{MediaSelection, files::WorkspaceFiles, inspection::Inspector};
 use crate::localization::text;
 use soundcraft_engine::file_access::{self, AutomationRoots};
 use soundcraft_engine::io::{can_preview_split_stereo, decode_workspace_preview, decode_workspace_preview_loop, decode_workspace_split_preview};
@@ -25,8 +25,11 @@ pub(crate) struct WorkspacePreview {
     playing: Option<PathBuf>,
     error: Option<String>,
     inspection: Inspector,
+    selected_online: bool,
     selected_channel_only: bool,
     loop_preview: bool,
+    follow_selection: bool,
+    automatic: bool,
     gain_db: f32,
     peaks: [f32; 2],
 }
@@ -59,26 +62,65 @@ impl WorkspacePreview {
             self.stop(player);
             folder.clone_into(&mut self.folder);
             self.selected = None;
+            self.selected_online = false;
             self.selected_channel_only = false;
             self.files.clear_selection();
         }
     }
 
     pub(super) fn select(&mut self, path: &Path) {
-        self.select_file(path, false);
+        self.select_file(path, false, true);
     }
 
-    pub(super) fn select_file(&mut self, path: &Path, toggle: bool) {
-        let picked = self.files.select(path, toggle);
-        if picked != self.selected.as_deref() {
+    fn select_file(&mut self, path: &Path, toggle: bool, online: bool) -> bool {
+        let picked = if online {
+            self.files.select(path, toggle)
+        } else {
+            self.files.clear_selection();
+            Some(path)
+        };
+        let changed = picked != self.selected.as_deref();
+        if changed {
             self.selected_channel_only = false;
         }
         self.selected = picked.map(Path::to_owned);
-        self.error = None;
+        let availability_changed = self.selected_online != online;
+        self.selected_online = online;
+        if changed || availability_changed {
+            self.error = None;
+        }
+        changed || availability_changed
+    }
+
+    pub(super) fn follows_selection(&self) -> bool {
+        self.follow_selection
+    }
+
+    pub(super) fn choose(&mut self, selection: &MediaSelection, toggle: bool, player: Option<&Player>) -> bool {
+        let changed = self.select_file(&selection.path, toggle, selection.available);
+        if selection.open {
+            if self.automatic {
+                self.stop(player);
+            }
+            return false;
+        }
+        if !self.follow_selection || !changed {
+            return false;
+        }
+        self.stop(player);
+        if !selection.available {
+            self.error = Some(text("This file is offline and cannot be previewed.").into());
+        }
+        self.can_audition() && player.is_some_and(|player| !player.silent)
+    }
+
+    fn can_audition(&self) -> bool {
+        self.selected_online && self.selected.as_deref().is_some_and(is_audio)
     }
 
     pub(crate) fn stop(&mut self, player: Option<&Player>) {
         self.pending = None;
+        self.automatic = false;
         self.peaks = [0.0; 2];
         if let Some(worker) = &self.worker {
             worker.canceled.store(true, Ordering::Relaxed);
@@ -99,13 +141,17 @@ impl WorkspacePreview {
         self.files.folder_creation.close();
     }
 
-    pub(super) fn play(&mut self, player: &Player) {
+    pub(super) fn play(&mut self, player: &Player, automatic: bool) {
+        if !self.can_audition() {
+            return;
+        }
         let Some(path) = self.selected.clone() else { return };
         self.stop(Some(player));
+        self.automatic = automatic;
         let split_stereo = !self.selected_channel_only && can_preview_split_stereo(&path);
         self.pending = Some(Request {
             path,
-            start_seconds: self.inspection.start_seconds(),
+            start_seconds: if automatic { 0.0 } else { self.inspection.start_seconds() },
             device_rate: player.device_rate,
             roots: file_access::current(),
             split_stereo,
@@ -119,7 +165,7 @@ impl WorkspacePreview {
 
     pub(super) fn controls(&mut self, ui: &mut egui::Ui, player: Option<&Player>) -> bool {
         let player = player.filter(|player| !player.silent);
-        let audio_selected = self.selected.as_deref().is_some_and(is_audio);
+        let audio_selected = self.can_audition();
         self.poll(player, ui.ctx());
         let requested = ui
             .horizontal_wrapped(|ui| {
@@ -130,9 +176,7 @@ impl WorkspacePreview {
                 if ui.add_enabled(self.loading() || self.playing.is_some(), egui::Button::new(text("Stop Preview"))).clicked() {
                     self.stop(player);
                 }
-                if audio_selected {
-                    self.options(ui, player);
-                }
+                self.options(ui, player);
                 if self.loading() {
                     ui.label(text("Preparing preview…"));
                 } else if let Some(path) = &self.playing {
@@ -144,13 +188,17 @@ impl WorkspacePreview {
             })
             .inner;
         if let Some(error) = &self.error {
-            ui.label(crate::localization::error_text(error));
+            let label = ui.label(crate::localization::error_text(error));
+            ui.ctx().accesskit_node_builder(label.id, |node| node.set_live(egui::accesskit::Live::Polite));
         }
         requested
     }
 
     fn options(&mut self, ui: &mut egui::Ui, player: Option<&Player>) {
         ui.menu_button(text("Preview Options"), |ui| {
+            if ui.checkbox(&mut self.follow_selection, text("Auto Preview")).changed() && !self.follow_selection && self.automatic {
+                self.stop(player);
+            }
             ui.checkbox(&mut self.loop_preview, text("Loop Preview"))
                 .on_hover_text(text("Repeat the complete file the next time you play a preview."));
             if self.selected.as_deref().is_some_and(can_preview_split_stereo) {
@@ -169,7 +217,7 @@ impl WorkspacePreview {
     }
 
     pub(super) fn inspection_panel(&mut self, ui: &mut egui::Ui, cache: Option<&Path>, player: Option<&Player>) -> bool {
-        if let Some(path) = self.selected.as_deref().filter(|path| is_audio(path)) {
+        if let Some(path) = self.selected.as_deref().filter(|_| self.can_audition()) {
             let audition = egui::Panel::bottom("workspace-audio-inspection").show(ui, |ui| self.inspection.show(ui, path, cache)).inner;
             audition && player.is_some_and(|player| !player.silent)
         } else {
