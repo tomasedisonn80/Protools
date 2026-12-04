@@ -5617,10 +5617,10 @@ mod tests {
         app.dialogs.set(Dialog::ClearClips { clips: vec![ClipId(1)], sources: Vec::new(), message: String::new() });
         app.document_replaced();
         assert!(app.dialogs.open.is_none());
-        app.dialogs.set(Dialog::Group { id: None, name: "Group".into(), edit: true, mix: true, members: vec![(1, "Kick".into(), true)] });
+        assert!(app.dialogs.open_for_command(&app.engine, "track.group"));
         app.document_replaced();
         assert!(app.dialogs.open.is_none(), "Create Group must not group tracks of the new session");
-        app.dialogs.set(Dialog::NewSession { name: "Untitled".into(), sample_rate: 48_000, demo: false });
+        assert!(app.dialogs.open_for_command(&app.engine, "session.new"));
         app.document_replaced();
         assert_eq!(app.dialogs.open_name(), Some("new_session"), "a dialog without session ids stays open");
     }
