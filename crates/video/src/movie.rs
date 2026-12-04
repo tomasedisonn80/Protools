@@ -187,6 +187,57 @@ impl std::fmt::Debug for Movie {
 }
 
 impl Movie {
+    /// Absolute source timecode at movie position zero. The frame number is continuous even
+    /// for drop-frame numbering. The ratio gives the real duration of one frame in seconds.
+    pub fn start_timecode(&self) -> Result<(i64, isobmff::TimecodeConfig)> {
+        let video = &self.mp4.tracks[self.track];
+        let linked = video.references.iter().filter(|(kind, _)| kind == b"tmcd").flat_map(|(_, ids)| ids);
+        let linked: Vec<_> = linked.collect();
+        let mut candidates = self
+            .mp4
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, track)| track.kind == TrackKind::Timecode && (linked.is_empty() || linked.contains(&&track.id)));
+        let Some((index, track)) = candidates.next() else {
+            return Err(VideoError::Unsupported("the picture has no embedded timecode track".into()));
+        };
+        if candidates.next().is_some() {
+            return Err(VideoError::Unsupported("more than one timecode track applies to the picture".into()));
+        }
+        let unsupported = || VideoError::Unsupported("the timecode track has no supported frame value at the start of the movie".into());
+        const NORMAL_RATE: i32 = 1 << 16;
+        if track.timescale == 0 || !matches!(track.edits.as_slice(), [] | [isobmff::Edit { media_time: 0.., media_rate: NORMAL_RATE, .. }]) {
+            return Err(unsupported());
+        }
+        let sample_index = track.sample_at_presentation_time(0).ok_or_else(unsupported)?;
+        let sample = &track.samples[sample_index];
+        let elapsed = track
+            .presentation_pts(sample_index)
+            .and_then(i64::checked_neg)
+            .filter(|&ticks| ticks < i64::from(sample.duration))
+            .ok_or_else(unsupported)?;
+        if elapsed < 0 || sample.size != 4 {
+            return Err(unsupported());
+        }
+        let entry = sample.description_index.checked_sub(1).and_then(|index| track.entries.get(index as usize));
+        let Some(CodecConfig::Timecode(config)) = entry.map(|entry| &entry.codec) else {
+            return Err(unsupported());
+        };
+        if config.flags & 8 != 0 || config.timescale == 0 || config.frame_duration == 0 || config.frames_per_second == 0 {
+            return Err(unsupported());
+        }
+        let bytes = self.mp4.read_sample(&*self.src, index, sample_index).map_err(|error| VideoError::Container(error.to_string()))?;
+        let bytes: [u8; 4] = bytes.try_into().map_err(|_| unsupported())?;
+        let frame = i32::from_be_bytes(bytes);
+        if frame < 0 && config.flags & 4 == 0 {
+            return Err(unsupported());
+        }
+        let advance = i128::from(elapsed) * i128::from(config.timescale) / (i128::from(track.timescale) * i128::from(config.frame_duration));
+        let frame = i64::try_from(i128::from(frame) + advance).map_err(|_| unsupported())?;
+        Ok((frame, config.clone()))
+    }
+
     /// Open a movie held in memory.
     pub fn open(bytes: impl Into<Arc<[u8]>>) -> Result<Movie> {
         let b: Arc<[u8]> = bytes.into();

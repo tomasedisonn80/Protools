@@ -691,7 +691,12 @@ pub(crate) fn write_path(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> Res
 /// never copied) plus its audio on a new audio track when it has a usable audio stream. Fails
 /// only when the file has neither a readable picture nor audio.
 pub fn import_video_bytes(e: &mut Engine, path: &str, bytes: Vec<u8>, at: Samples) -> Result<Value> {
-    import_video_with_options(e, path, bytes, VideoImportOptions { at, destination: None, import_audio: true, require_picture: false })
+    import_video_with_options(
+        e,
+        path,
+        bytes,
+        VideoImportOptions { at, destination: None, import_audio: true, require_picture: false, movie_timecode: false },
+    )
 }
 
 /// Decode movie audio in picture time. Keep its source origin so a trimmed picture clip can
@@ -745,19 +750,33 @@ pub(crate) struct VideoImportOptions {
     pub destination: Option<TrackId>,
     pub import_audio: bool,
     pub require_picture: bool,
+    pub movie_timecode: bool,
 }
 
 /// Import picture at a caller-selected destination and include movie audio if requested.
 pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u8>, options: VideoImportOptions) -> Result<Value> {
-    let VideoImportOptions { at, destination, import_audio, require_picture } = options;
+    let VideoImportOptions { mut at, destination, import_audio, require_picture, movie_timecode } = options;
     let stem = Path::new(path).file_stem().and_then(OsStr::to_str).unwrap_or("Video").to_string();
     let ext = Path::new(path).extension().and_then(OsStr::to_str).unwrap_or("mp4").to_ascii_lowercase();
     let bytes: Arc<[u8]> = bytes.into();
     let audio_name = format!("{stem} audio.{}", if ext == "mov" { "mp4" } else { ext.as_str() });
     let import_movie_audio = |e: &mut Engine| import_audio_bytes(e, &audio_name, &bytes, Some(path), None, at);
     let info = match soundcraft_video::Movie::open(Arc::clone(&bytes)) {
-        Ok(movie) => movie.info().clone(),
-        Err(verr) if import_audio && !require_picture && destination.is_none() => match import_movie_audio(e) {
+        Ok(movie) => {
+            if movie_timecode {
+                let (frame, config) = movie.start_timecode().map_err(|error| EngineError::Io(format!("{path}: {error}")))?;
+                let s = e.session();
+                let units = i128::from(frame) * i128::from(config.frame_duration) * i128::from(s.sample_rate.hz());
+                let scale = i128::from(config.timescale);
+                let position = (units + scale / 2).div_euclid(scale) - i128::from(s.timecode_start);
+                at = i64::try_from(position)
+                    .ok()
+                    .filter(|&sample| (0..=crate::cmd::MAX_POSITION).contains(&sample))
+                    .ok_or_else(|| crate::cmd::bad("file.import_video", "the embedded timecode is outside this project timeline"))?;
+            }
+            movie.info().clone()
+        }
+        Err(verr) if import_audio && !require_picture && !movie_timecode && destination.is_none() => match import_movie_audio(e) {
             Ok(audio) => {
                 e.message(format!("{stem}: imported the audio; no picture ({verr})"));
                 return Ok(json!({"audio": audio, "video": Value::Null, "video_error": verr.to_string()}));
@@ -770,7 +789,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
     let len = (info.duration * sr).round();
     let len = if len.is_finite() { (len as Samples).clamp(1, sr as Samples * 3600 * 48) } else { 1 };
     let range = Range::new(at, at.saturating_add(len));
-    if require_picture && range.end > crate::cmd::MAX_POSITION {
+    if (require_picture || movie_timecode) && range.end > crate::cmd::MAX_POSITION {
         return Err(crate::cmd::bad("file.import_video", "the picture extends past the timeline limit"));
     }
     if let Some(destination) = destination {
@@ -828,7 +847,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
         e.message(format!("{stem}: no usable audio stream ({err})"));
     }
     Ok(json!({
-        "video": {"track": track, "clip": cid, "source": vid, "length": len, "info": info},
+        "video": {"track": track, "clip": cid, "source": vid, "start": at, "length": len, "info": info},
         "audio": audio.as_ref().and_then(|audio| audio.as_ref().ok()),
         "audio_error": audio_error.map(ToString::to_string),
     }))

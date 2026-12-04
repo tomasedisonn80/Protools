@@ -2431,10 +2431,12 @@ pub struct ImportVideoForm {
     gap_seconds: String,
     destination: Option<TrackId>,
     import_audio: bool,
+    movie_timecode: bool,
+    position: String,
 }
 
 fn import_video_form(app: &mut SoundApp, ui: &mut egui::Ui, form: &mut ImportVideoForm, enter: bool) -> Option<DialogCommand> {
-    let ImportVideoForm { path, multiple, gap_seconds, destination, import_audio } = form;
+    let ImportVideoForm { path, multiple, gap_seconds, destination, import_audio, movie_timecode, position } = form;
     let text = crate::localization::text;
     ui.horizontal(|ui| {
         if multiple.is_empty() {
@@ -2479,6 +2481,16 @@ fn import_video_form(app: &mut SoundApp, ui: &mut egui::Ui, form: &mut ImportVid
         }
     }
 
+    if multiple.is_empty() {
+        crate::widgets::checkbox(ui, movie_timecode, text("Use embedded movie timecode"));
+    }
+    if !*movie_timecode || !multiple.is_empty() {
+        ui.horizontal(|ui| {
+            let label = ui.label(text("Timeline position"));
+            ui.add(egui::TextEdit::singleline(position).hint_text(text("Project start")).desired_width(135.0)).labelled_by(label.id);
+        });
+    }
+
     let s = app.engine.session();
     let auto = text("Automatic");
     let selected = match destination {
@@ -2501,6 +2513,12 @@ fn import_video_form(app: &mut SoundApp, ui: &mut egui::Ui, form: &mut ImportVid
         };
         if let Some(id) = destination {
             params["track"] = json!(id);
+        }
+        if multiple.is_empty() && *movie_timecode {
+            params["movie_timecode"] = json!(true);
+        } else if !position.trim().is_empty() {
+            let value = position.trim();
+            params["at"] = value.parse::<i64>().map_or_else(|_| json!(value), |samples| json!(samples));
         }
         return Some(("file.import_video".into(), params));
     }
@@ -4757,6 +4775,62 @@ mod tests {
         assert_eq!(s.tracks.len(), 2);
         assert!(s.track(first).unwrap().clips().is_empty());
         assert!(s.track(second).unwrap().clips()[0].video_source().is_some());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_import_dialog_switches_between_embedded_timecode_and_an_explicit_position() {
+        use egui_kittest::{Harness, kittest::Queryable};
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let fixture = Fixture(std::env::temp_dir().join(format!("sc-picture-timecode-dialog-{}.mov", std::process::id())));
+        let clock = soundcraft_video::isobmff::TimecodeConfig { timescale: 25, frame_duration: 1, frames_per_second: 25, ..Default::default() };
+        let source_frame = 25 * (3600 + 12) + 7;
+        std::fs::write(&fixture.0, soundcraft_video::synth::mjpeg_timecode_mov(5, clock, source_frame).unwrap()).unwrap();
+        let picked = fixture.0.clone();
+        let mut engine = Engine::default();
+        engine.session_mut().timecode_start = engine.session().sample_rate.samples(3600.0);
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Default::default() };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "file.import_video", "File > Import > Video...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Use embedded movie timecode").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Import").click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        assert_eq!(session.tracks[0].clips()[0].start, session.sample_rate.samples(12.0 + 7.0 / 25.0));
+
+        let app = h.state_mut();
+        crate::menus::invoke_menu(app, "file.import_video", "File > Import > Video...");
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::TextInput, "Timeline position").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("20000".into()));
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Import").click();
+        h.run_steps(2);
+        let clips = h.state().engine.session().tracks[0].clips();
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].start, 20_000);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

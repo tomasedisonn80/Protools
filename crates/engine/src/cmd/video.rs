@@ -269,6 +269,51 @@ mod tests {
     }
 
     #[test]
+    fn embedded_movie_timecode_maps_source_frames_to_an_exact_project_sample() {
+        // An original numbered-frame movie with source label 01:01:00;02 at 30000/1001.
+        let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-picture-timecode-test").unwrap();
+        struct Files(std::path::PathBuf);
+        impl Drop for Files {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Files(dir);
+        let picture = dir.0.join("timestamped.mov");
+        let unstamped = dir.0.join("without-timecode.mov");
+        let code = soundcraft_video::isobmff::TimecodeConfig {
+            flags: 1,
+            timescale: 30_000,
+            frame_duration: 1001,
+            frames_per_second: 30,
+            ..Default::default()
+        };
+        std::fs::write(&picture, soundcraft_video::synth::mjpeg_timecode_mov(5, code, 109_692).unwrap()).unwrap();
+        std::fs::write(&unstamped, soundcraft_video::synth::mjpeg_mov(3).unwrap()).unwrap();
+        let mut e = Engine::default();
+        e.session_mut().timecode_start = e.session().sample_rate.samples(3600.0);
+        e.session_mut().frame_rate = soundcraft_time::FrameRate::Fps25;
+        assert!(e.execute("file.import_video", &json!({"path":unstamped,"movie_timecode":true})).is_err());
+        assert!(e.execute("file.import_video", &json!({"path":picture,"movie_timecode":true,"at":0})).is_err());
+        assert!(e.session().tracks.is_empty());
+
+        let result = e.execute("file.import_video", &json!({"path":picture,"movie_timecode":true,"import_audio":false})).unwrap();
+        let expected = 2_882_707;
+        assert_eq!(result["video"]["start"], expected);
+        let id = serde_json::from_value(result["video"]["clip"].clone()).unwrap();
+        assert_eq!(e.session().find_clip(id).unwrap().1.start, expected);
+        assert_eq!(e.session().frame_rate, soundcraft_time::FrameRate::Fps25);
+        let result = e.execute("file.import_video", &json!({"path":picture,"at":10_025,"import_audio":false})).unwrap();
+        let id = serde_json::from_value(result["video"]["clip"].clone()).unwrap();
+        assert_eq!(e.session().find_clip(id).unwrap().1.start, 10_025);
+
+        e.session_mut().timecode_start = e.session().sample_rate.samples(3700.0);
+        let current = e.session().videos.len();
+        assert!(e.execute("file.import_video", &json!({"path":picture,"movie_timecode":true,"import_audio":false})).is_err());
+        assert_eq!(e.session().videos.len(), current);
+    }
+
+    #[test]
     fn batch_picture_import_preserves_order_and_exact_gaps_in_one_undo() {
         // Original numbered fixtures use the in-tree MJPEG writer, with varying frame counts.
         struct Files(std::path::PathBuf);

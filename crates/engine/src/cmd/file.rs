@@ -225,7 +225,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Video...",
             ["File", "Import"],
             Some("Cmd+Ctrl+I"),
-            "{path or paths: [file, ...], at?, gap?: samples or {seconds}, track?: video track ID or name, import_audio?: true} — imports picture in supplied order, with a gap between successive clips",
+            "{path or paths: [file, ...], at?, gap?: samples or {seconds}, movie_timecode?: false (single movie, replaces at), track?: video track ID or name, import_audio?: true} — imports picture in supplied order or places a single picture at its embedded timecode",
             always,
             import_video
         ),
@@ -477,9 +477,21 @@ fn import_video(e: &mut Engine, p: &Value) -> Result<Value> {
         None => true,
         Some(value) => value.as_bool().ok_or_else(|| bad(ID, "`import_audio` must be a boolean"))?,
     };
+    let movie_timecode = match p.get("movie_timecode") {
+        None => false,
+        Some(value) => value.as_bool().ok_or_else(|| bad(ID, "`movie_timecode` must be a boolean"))?,
+    };
+    if movie_timecode && (p.get("at").is_some() || p.get("paths").is_some()) {
+        return Err(bad(ID, "movie timecode placement requires one movie and cannot be combined with an explicit timeline position"));
+    }
     let Some(paths) = p.get("paths") else {
         let path = str_param(p, "path").ok_or_else(|| bad(ID, "`path` required"))?;
-        return import_video_with_options(e, path, read_file(path)?, VideoImportOptions { at, destination, import_audio, require_picture: false });
+        return import_video_with_options(
+            e,
+            path,
+            read_file(path)?,
+            VideoImportOptions { at, destination, import_audio, require_picture: false, movie_timecode },
+        );
     };
     if p.get("path").is_some() {
         return Err(bad(ID, "supply either `path` or `paths`"));
@@ -496,8 +508,12 @@ fn import_video(e: &mut Engine, p: &Value) -> Result<Value> {
     let result = (|| {
         for (index, path) in paths.iter().enumerate() {
             let path = path.as_str().filter(|path| !path.is_empty()).ok_or_else(|| bad(ID, "each movie path must be a nonempty string"))?;
-            let result =
-                import_video_with_options(e, path, read_file(path)?, VideoImportOptions { at, destination, import_audio, require_picture: true })?;
+            let result = import_video_with_options(
+                e,
+                path,
+                read_file(path)?,
+                VideoImportOptions { at, destination, import_audio, require_picture: true, movie_timecode: false },
+            )?;
             let video = &result["video"];
             destination = video["track"].as_u64().map(TrackId);
             if index + 1 < paths.len() {
