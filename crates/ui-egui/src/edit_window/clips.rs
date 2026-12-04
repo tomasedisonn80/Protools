@@ -356,7 +356,8 @@ fn draw_gain_line(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
     let ClipLane { painter, s, track, tl, lane, .. } = *cl;
     let ClipGeom { body_r, x0, x1, dim, .. } = *g;
     // Clip gain line.
-    let show_gain = s.edit.flag("view.clip.gain_line") && (!clip.gain_env.is_empty() || clip.gain_db.abs() > 0.01 || track.view == "clip_gain");
+    let gain_lane = track.view == "clip_gain";
+    let show_gain = gain_lane || s.edit.flag("view.clip.gain_line") && (!clip.gain_env.is_empty() || clip.gain_db.abs() > 0.01);
     if show_gain && body_r.height() > 12.0 {
         let gy = |db: f32| body_r.max.y - 3.0 - ((db.clamp(-36.0, 36.0) + 36.0) / 72.0) * (body_r.height() - 6.0);
         let col = Color32::from_rgba_unmultiplied(255, 255, 255, 170);
@@ -367,7 +368,11 @@ fn draw_gain_line(cl: &ClipLane<'_>, clip: &Clip, g: &ClipGeom<'_>) {
             for (o, db) in &clip.gain_env {
                 let p = pos2(x_of(s, tl, clip.start + o), gy(clip.gain_db + db));
                 pts.push(p);
-                painter.circle_filled(p, 2.5, col);
+                let selected = gain_lane
+                    && s.edit.selected_tracks.contains(&track.id)
+                    && soundcraft_engine::cmd::clip_gain_point_selected(s.edit.selection, clip.start + o);
+                let point_color = if selected { crate::theme::Tokens::current().accent } else { col };
+                painter.circle_filled(p, if selected { 3.5 } else { 2.5 }, point_color);
             }
             pts.push(pos2(x1, gy(clip.gain_db + clip.gain_env.last().map_or(0.0, |p| p.1))));
             painter.add(Shape::line(pts, Stroke::new(1.0, col)));

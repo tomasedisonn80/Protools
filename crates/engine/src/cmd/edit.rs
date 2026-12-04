@@ -209,7 +209,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Nudge",
             [],
             Some("Plus/Minus"),
-            "{direction: 1|-1, count?: n, next?: bool (next larger value)} — an exact crossfade range shifts its overlap",
+            "{direction: 1|-1, count?: n, next?: bool (next larger value)} — nudges selected breakpoints in Clip Gain lanes or an exact crossfade range",
             has_selection,
             nudge
         ),
@@ -1567,6 +1567,9 @@ fn nudge(e: &mut Engine, p: &Value) -> Result<Value> {
     let s = e.session();
     let range = s.edit.selection;
     let step = nudge_step(s, p, direction, range.start);
+    if super::clip_gain_nudge::lane_active(s, p) {
+        return super::clip_gain_nudge::nudge(e, step);
+    }
     if let [track] = s.edit.selected_tracks.as_slice()
         && s.edit.selected_clips.is_empty()
         && p.get("clip").is_none()

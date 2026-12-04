@@ -21,6 +21,7 @@ mod bounce_sources;
 mod clap;
 mod clip;
 mod clip_groups;
+mod clip_gain_nudge;
 mod clip_list;
 mod clip_more;
 mod clip_pitch;
@@ -85,6 +86,7 @@ pub use clip_groups::gain::{ClipGroupGain, selected as selected_clip_group_gain}
 pub use clip_groups::members as clip_group_members;
 pub use clip_groups::trim::is_member as is_clip_group_trim_member;
 pub(crate) use clip_groups::trim::retained_sources as trimmed_group_sources;
+pub use clip_gain_nudge::point_selected as clip_gain_point_selected;
 pub(crate) use clip_pitch::pitch_correction_original;
 pub use clip_pitch::selected_pitch_shift;
 pub use clip_stretch_input::{MIN_ELASTIC_INPUT_DB, elastic_input_db};
