@@ -5,12 +5,15 @@ use crate::{EngineError, Result, file_access};
 use soundcraft_model::{BusId, ChannelFormat, ClipContent, Session, SourceId, TrackId, TrackKind, VideoSource};
 use soundcraft_time::{Range, Samples};
 use soundcraft_video::isobmff::{Brand, Mp4Writer, PcmConfig, SampleEntry, TimecodeConfig, TrackConfig, WriteSample, WriterOptions};
-use soundcraft_video::{Frame, Movie, aac, convert::scale_rgba, fit_size, mjpeg};
+use soundcraft_video::{Frame, Movie, aac, convert::scale_rgba, fit_size};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod burn_timecode;
+mod picture_encoder;
+use picture_encoder::PictureEncoder;
+pub use picture_encoder::{MOVIE_BITRATE_RANGE, MovieColorSpace, MoviePictureCodec};
 mod source_picture;
 use source_picture::SourcePicture;
 
@@ -53,6 +56,9 @@ pub struct MovieBounceOptions {
     pub picture: bool,
     pub source_picture: bool,
     pub burn_timecode: bool,
+    pub picture_codec: MoviePictureCodec,
+    pub picture_bitrate: Option<u32>,
+    pub color_space: Option<MovieColorSpace>,
     pub timecode: bool,
     pub replace: bool,
     pub codec: MovieAudioCodec,
@@ -71,7 +77,7 @@ struct PictureDelivery {
     burn_timecode: bool,
     raster: (u32, u32),
     rgba: Vec<u8>,
-    encoder: mjpeg::Encoder,
+    encoder: Option<PictureEncoder>,
     movie: Option<(SourceId, Movie)>,
     source_picture: Option<Box<SourcePicture>>,
 }
@@ -109,6 +115,12 @@ impl MovieBounce {
         }
         if opts.burn_timecode && (!opts.picture || opts.source_picture) {
             return Err(bad("timecode burn-in requires rendered picture. Clear source picture to burn timecode into frames"));
+        }
+        if (!opts.picture || opts.source_picture) && (opts.picture_codec != MoviePictureCodec::Mjpeg || opts.picture_bitrate.is_some()) {
+            return Err(bad("picture codec and bitrate require rendered picture"));
+        }
+        if opts.color_space.is_some() && (!opts.picture || opts.source_picture || opts.picture_codec != MoviePictureCodec::H264) {
+            return Err(bad("select rendered H.264 picture to set a video color space"));
         }
         if !(1..=MAX_MOVIE_AUDIO_STREAMS).contains(&opts.sources.len()) {
             return Err(bad("choose between one and sixteen audio mixes"));
@@ -327,6 +339,7 @@ impl PictureDelivery {
             None
         };
         let mut movie = None;
+        let mut encoder = None;
         let mut source_picture = None;
         let mut raster = (0, 0);
         let entry = if opts.source_picture {
@@ -351,8 +364,14 @@ impl PictureDelivery {
                     return Err(bad("picture aspect ratio leaves too little room for timecode burn-in"));
                 }
             }
+            if opts.picture_codec == MoviePictureCodec::H264 {
+                raster = (raster.0.next_multiple_of(2), raster.1.next_multiple_of(2));
+            }
             movie = Some((source_id, decoder));
-            SampleEntry::jpeg(raster.0 as u16, raster.1 as u16)
+            let (picture_encoder, entry) =
+                PictureEncoder::new(opts.picture_codec, opts.picture_bitrate, opts.color_space, raster, (timescale, picture_duration), path)?;
+            encoder = Some(picture_encoder);
+            entry
         };
         let stream = mux.add_track(TrackConfig::new(entry, timescale)).map_err(|err| io_error(path, err))?;
         if let Some(start_frame) = first_timecode_frame {
@@ -377,7 +396,7 @@ impl PictureDelivery {
             burn_timecode: opts.burn_timecode,
             raster,
             rgba: vec![0; raster.0 as usize * raster.1 as usize * 4],
-            encoder: mjpeg::Encoder::default(),
+            encoder,
             movie,
             source_picture,
         })
@@ -414,7 +433,7 @@ impl PictureDelivery {
     fn write(&mut self, session: &Session, path: &Path, mux: &mut Mp4Writer<Out>, at: Samples) -> Result<()> {
         let (packet, is_sync) = match &self.source_picture {
             Some(source) => source.packet((self.next - self.first) as usize)?,
-            None => (self.encode(session, path, at)?, true),
+            None => self.encode(session, path, at)?,
         };
         mux.write_sample(self.stream, WriteSample { data: &packet, duration: self.frame_duration, composition_offset: 0, is_sync })
             .map_err(|err| io_error(path, err))?;
@@ -422,16 +441,18 @@ impl PictureDelivery {
         Ok(())
     }
 
-    fn encode(&mut self, session: &Session, path: &Path, at: Samples) -> Result<Vec<u8>> {
+    fn encode(&mut self, session: &Session, path: &Path, at: Samples) -> Result<(Vec<u8>, bool)> {
         let (width, height) = self.raster;
         let frame = self.frame_at(session, path, at)?;
+        let encoder = self.encoder.as_mut().ok_or_else(|| bad("picture encoder is unavailable"))?;
+        let index = self.next - self.first;
         if !self.burn_timecode
             && let Some((frame, aspect)) = &frame
             && frame.width == width
             && frame.height == height
             && *aspect == 1.0
         {
-            return self.encoder.encode(width, height, 4, &frame.rgba).map_err(|err| io_error(path, err));
+            return encoder.encode(path, self.raster, &frame.rgba, index);
         }
         self.rgba.fill(0);
         if let Some((frame, aspect)) = frame {
@@ -449,7 +470,7 @@ impl PictureDelivery {
             let label = session.format_position(at, soundcraft_time::TimeFormat::Timecode);
             burn_timecode::draw(&mut self.rgba, self.raster, &label);
         }
-        self.encoder.encode(width, height, 4, &self.rgba).map_err(|err| io_error(path, err))
+        encoder.encode(path, self.raster, &self.rgba, index)
     }
 }
 
@@ -486,6 +507,103 @@ mod tests {
     use serde_json::json;
     use soundcraft_time::FrameRate;
     use soundcraft_video::isobmff::{CodecConfig, open};
+
+    #[test]
+    fn rec709_delivery_signals_and_converts_black_and_white_to_the_selected_range() {
+        use soundcraft_video::isobmff::ColorInfo;
+
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-movie-color").unwrap());
+        let input = dir.0.join("Color target.mp4");
+        let original = soundcraft_video::synth::h264_mp4_with(4, 1, 10, 6, 24, &|_, x, _| match x {
+            0..=2 => [16, 128, 128],
+            3..=5 => [235, 128, 128],
+            6..=7 => [81, 90, 240],
+            _ => [41, 240, 110],
+        })
+        .unwrap();
+        std::fs::write(&input, original).unwrap();
+        let mut e = crate::Engine::default();
+        e.session_mut().frame_rate = FrameRate::Fps24;
+        e.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+        for (space, full, black, white) in [("rec709_limited", false, 16_i16, 235_i16), ("rec709_full", true, 0, 255)] {
+            let output = dir.0.join(format!("{space}.mov"));
+            e.execute(COMMAND, &json!({"path":output,"picture_codec":"h264","color_space":space})).unwrap();
+            let bytes = std::fs::read(output).unwrap();
+            let index = open(&bytes).unwrap();
+            let (track, picture) = index.tracks.iter().enumerate().find(|(_, t)| matches!(t.codec(), Some(CodecConfig::Avc(_)))).unwrap();
+            assert_eq!(
+                picture.entries[0].video.as_ref().unwrap().color,
+                Some(ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: full })
+            );
+            let mut decoder = soundcraft_video::h264::Decoder::from_avcc(&picture.codec_params().extradata).unwrap();
+            let first = index.read_sample(&bytes, track, 0).unwrap();
+            let mut decoded = decoder.decode(&first, 0).unwrap();
+            decoded.extend(decoder.flush());
+            let frame = &decoded[0];
+            assert_eq!((frame.color.primaries, frame.color.transfer, frame.color.matrix, frame.color.full_range), (1, 1, 1, full));
+            let y = |x| i16::from(frame.y[30 * frame.y_stride + x]);
+            assert!((y(20) - black).abs() <= 3);
+            assert!((y(70) - white).abs() <= 3);
+            assert!(y(115) > y(140));
+        }
+        let denied = dir.0.join("Unavailable.mov");
+        let error = e.execute(COMMAND, &json!({"path":denied,"picture_codec":"h264","color_space":"rec2020_pq"})).unwrap_err();
+        assert!(error.to_string().contains("video color space is unavailable"));
+        assert!(!denied.exists());
+        let error = e.execute(COMMAND, &json!({"path":denied,"color_space":"rec709_full"})).unwrap_err();
+        assert!(error.to_string().contains("select rendered H.264"));
+        assert!(!denied.exists());
+    }
+
+    #[test]
+    fn h264_quality_and_bitrate_targets_preserve_frame_order_and_audio_sync() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-h264-delivery").unwrap());
+        let input = dir.0.join("Frame numbers.mp4");
+        let bytes = soundcraft_video::synth::h264_mp4_with(8, 2, 10, 6, 24, &|index, x, y| {
+            let level =
+                if x < 4 && y == 0 { if index & (1 << x) != 0 { 210 } else { 40 } } else { (67 + (x * 29 + y * 19 + index * 31) % 148) as u8 };
+            [level, 128, 128]
+        })
+        .unwrap();
+        std::fs::write(&input, bytes).unwrap();
+        let mut e = crate::Engine::default();
+        e.session_mut().frame_rate = FrameRate::Fps24;
+        e.execute("file.import_video", &json!({"path":input,"import_audio":false})).unwrap();
+        let mut streams = Vec::new();
+        for (name, bitrate) in [("Quality", None), ("Target", Some(96))] {
+            let path = dir.0.join(format!("{name}.mov"));
+            let result = e.execute(COMMAND, &json!({"path":path,"picture_codec":"h264","picture_bitrate":bitrate})).unwrap();
+            assert_eq!(result["picture_frames"], 8);
+            assert_eq!(result["audio_samples"], 16_000);
+            let bytes = std::fs::read(path).unwrap();
+            let index = open(&bytes).unwrap();
+            let (track, picture) = index.tracks.iter().enumerate().find(|(_, track)| matches!(track.codec(), Some(CodecConfig::Avc(_)))).unwrap();
+            assert_eq!(picture.tkhd_duration, 16_000);
+            streams.push(index.read_sample(&bytes, track, 0).unwrap());
+            let mut movie = Movie::open(bytes).unwrap();
+            for expected in 0..8 {
+                let frame = movie.frame_at((expected as f64 + 0.25) / 24.0).unwrap();
+                let number = (0..4).fold(0, |number, x| {
+                    let value = frame.rgba[((7 * frame.width as usize) + x * 16 + 7) * 4];
+                    number | (usize::from(value > 128) << x)
+                });
+                assert_eq!(number, expected);
+            }
+        }
+        assert_ne!(streams[0], streams[1]);
+    }
 
     #[test]
     fn burn_timecode_draws_the_start_and_last_labels_only_into_enabled_picture() {

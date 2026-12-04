@@ -117,6 +117,7 @@ pub(crate) struct CommitOptions {
     pub mix_automation: CommitAutomation,
     pub copy_sends: Option<bool>,
     pub copy_groups: bool,
+    pub precision: Option<super::CommitPrecision>,
 }
 
 const COMMIT_TAIL_FLOOR: f32 = 0.000_031_623; // -90 dBFS
@@ -142,7 +143,7 @@ fn commit_channel_format(s: &Session, track: &soundcraft_model::Track, editable:
 pub(crate) fn commit_track_with_options(
     e: &mut Engine,
     t: TrackId,
-    CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups }: CommitOptions,
+    CommitOptions { layout, selection, through, source_action, grouped, mix_automation, copy_sends, copy_groups, precision }: CommitOptions,
 ) -> Result<Option<TrackId>> {
     let s = e.session();
     let Some(tr) = s.track(t) else { return Ok(None) };
@@ -178,7 +179,7 @@ pub(crate) fn commit_track_with_options(
         });
         regions = merge_bridged_regions(prefix.as_ref().unwrap_or(s), t, regions, minimum_tail as usize).ok_or_else(too_long)?;
     }
-    let (range, audio) = if let Some(through) = through {
+    let (range, mut audio) = if let Some(through) = through {
         let render_error = || {
             EngineError::BadParams(
                 "track.commit".into(),
@@ -230,6 +231,9 @@ pub(crate) fn commit_track_with_options(
     if audio.len() != fmt.channels() || audio.iter().any(|channel| channel.len() as Samples != range.len()) {
         return Err(EngineError::Io("track commit did not render the complete channel format and range".into()));
     }
+    if let Some(precision) = precision {
+        precision.apply(&mut audio);
+    }
     let regions = if layout == CommitLayout::Consolidated {
         vec![(range, name.clone())]
     } else {
@@ -263,6 +267,9 @@ pub(crate) fn commit_track_with_options(
     let buf = AudioBuffer { sample_rate: s.sample_rate.hz(), channels: audio };
     let s = e.session_mut();
     let src = add_source(s, &name, buf, None, FileFormat::Wav);
+    if let Some(precision) = precision {
+        precision.set(s, src);
+    }
     let nt = s.add_track(TrackKind::Audio, fmt, Some(&name));
     if !grouped && let (Some(idx), Some(new_idx)) = (s.track_index(t), s.track_index(nt)) {
         let tr = s.tracks.remove(new_idx);

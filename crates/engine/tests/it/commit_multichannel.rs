@@ -991,3 +991,69 @@ fn freeze_by_type_processes_only_eligible_tracks_and_reverses_as_one_transaction
     assert_eq!(e.undo_history().len(), history);
     assert_eq!(e.run("track.freeze_status").unwrap()["count"], 0);
 }
+
+#[test]
+fn track_commit_writes_chosen_pcm_precision_and_preserves_float_headroom_after_reopen() {
+    let (mut e, source, _) = fixture(ChannelFormat::Stereo);
+    let track = e.session_mut().track_mut(source).unwrap();
+    track.mixer.trim_db = 20.0;
+    let (left, right) = (-1.371_281, 0.123_456_7);
+    let signal = io::add_source(
+        e.session_mut(),
+        "Headroom",
+        AudioBuffer { sample_rate: 8_000, channels: vec![vec![left; 128], vec![right; 128]] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = e.session_mut().new_clip_id();
+    e.session_mut().track_mut(source).unwrap().playlist_mut().unwrap().clips = vec![Clip::audio(clip, "Headroom", signal, 0, 0, 128)];
+    let snapshot = e.session_arc();
+    let history = e.undo_history().len();
+    assert!(e.execute("track.commit", &json!({"track": source, "bit_depth": 12})).unwrap_err().to_string().contains("bit_depth"));
+    assert!(Arc::ptr_eq(&snapshot, &e.session_arc()));
+    assert_eq!(e.undo_history().len(), history);
+
+    let commits: Vec<_> = [json!(16), json!("24"), json!("32f")]
+        .into_iter()
+        .map(|precision| {
+            let result = e
+                .execute("track.commit", &json!({"track": source, "source_action": "keep", "bit_depth": precision, "start": 0, "end": 128}))
+                .unwrap();
+            TrackId(result["tracks"][0].as_u64().unwrap())
+        })
+        .collect();
+    assert!(e.undo());
+    assert!(e.session().track(commits[2]).is_none());
+    assert!(e.redo());
+    assert_eq!(e.session().track(source), snapshot.track(source));
+    let original = &snapshot.pool.get(signal).unwrap().buffer;
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-commit-precision").unwrap();
+    let document = dir.join("Precision.scraft");
+    io::save_session(&mut e, document.to_str().unwrap()).unwrap();
+
+    let mut reopened = Engine::default();
+    assert!(io::open_session(&mut reopened, document.to_str().unwrap()).unwrap().is_empty());
+    let copy = dir.join("Copy").join("Copy.scraft");
+    io::save_session(&mut reopened, copy.to_str().unwrap()).unwrap();
+    assert_audio_eq(&reopened.session().pool.get(signal).unwrap().buffer.channels, &original.channels);
+    for (id, width, scale) in [(commits[0], 16, 32_768.0_f32), (commits[1], 24, 8_388_608.0), (commits[2], 32, 0.0)] {
+        for (project, path) in [(&e, &document), (&reopened, &copy)] {
+            let media = project.session().track(id).unwrap().clips()[0].source().unwrap();
+            let desc = project.session().source(media).unwrap();
+            let wav = std::fs::read(io::stored_path(&desc.path, path).unwrap()).unwrap();
+            let fmt = wav.windows(4).position(|tag| tag == b"fmt ").unwrap() + 8;
+            assert_eq!(u16::from_le_bytes(wav[fmt + 14..fmt + 16].try_into().unwrap()), width);
+            let (info, decoded) = craft_audio::decode(&wav, Some("wav")).unwrap();
+            if scale == 0.0 {
+                assert_eq!(info.sample_format, craft_audio::SampleFormat::Float32);
+                assert!((decoded.channels[0][42] + left * 10.0).abs() < 1.0e-5);
+            } else {
+                assert_eq!(decoded.channels[0][42], 1.0 - scale.recip());
+                assert!((decoded.channels[1][42] + 1.0).abs() < f32::EPSILON);
+            }
+            assert_audio_eq(&decoded.channels, &committed_audio(&e, id).channels);
+            assert_audio_eq(&decoded.channels, &committed_audio(&reopened, id).channels);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

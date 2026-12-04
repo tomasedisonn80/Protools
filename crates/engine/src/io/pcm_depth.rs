@@ -5,6 +5,66 @@ use soundcraft_model::{FileFormat, Session, SourceId};
 
 const PREFIX: &str = "source.native.pcm.";
 
+const COMMIT_PREFIX: &str = "source.commit.precision.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum CommitPrecision {
+    Int16,
+    Int24,
+    Float32,
+}
+
+impl CommitPrecision {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "16" => Some(Self::Int16),
+            "24" => Some(Self::Int24),
+            "32f" => Some(Self::Float32),
+            _ => None,
+        }
+    }
+
+    pub(super) fn bit_depth(self) -> BitDepth {
+        match self {
+            Self::Int16 => BitDepth::Int16,
+            Self::Int24 => BitDepth::Int24,
+            Self::Float32 => BitDepth::Float32,
+        }
+    }
+
+    pub(super) fn set(self, session: &mut Session, id: SourceId) {
+        let value = match self {
+            Self::Int16 => "16",
+            Self::Int24 => "24",
+            Self::Float32 => "32f",
+        };
+        session.edit.flags.insert(format!("{COMMIT_PREFIX}{}={value}", id.0));
+    }
+
+    pub(super) fn get(session: &Session, id: SourceId) -> Option<Self> {
+        let prefix = format!("{COMMIT_PREFIX}{}=", id.0);
+        let value = session.edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix)?;
+        Self::parse(value)
+    }
+
+    pub(super) fn clear(session: &mut Session) {
+        session.edit.flags.retain(|flag| !flag.starts_with(COMMIT_PREFIX));
+    }
+
+    /// Match undithered integer PCM playback immediately, including full-scale clipping.
+    pub(super) fn apply(self, audio: &mut [Vec<f32>]) {
+        let scale: f64 = match self {
+            Self::Int16 => 32_768.0,
+            Self::Int24 => 8_388_608.0,
+            Self::Float32 => return,
+        };
+        for sample in audio.iter_mut().flatten() {
+            let value = if sample.is_nan() { 0.0 } else { f64::from(*sample) };
+            *sample = ((value * scale).clamp(-scale, scale - 1.0).round() / scale) as f32;
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Depth {
     storage: u16,

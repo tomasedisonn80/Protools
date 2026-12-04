@@ -75,6 +75,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         t.frozen.hash(&mut h);
         t.mixer.inserts.len().hash(&mut h);
         t.mixer.input.hash(&mut h);
+        if t.kind == TrackKind::Audio && matches!(t.mixer.input, Route::Bus(_)) {
+            t.mixer.record_arm.hash(&mut h);
+            t.mixer.input_monitor.hash(&mut h);
+        }
         t.mixer.output.hash(&mut h);
         for i in &t.mixer.inserts {
             i.as_ref().map(|x| x.plugin.as_str()).hash(&mut h);
@@ -140,18 +144,16 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
 }
 
 /// Audio/instrument tracks first, then auxes ordered so bus producers come before consumers.
-pub(crate) fn processing_order(s: &Session, inactive: &RouteSettings) -> Vec<usize> {
-    let mut order: Vec<usize> =
-        (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| !matches!(t.kind, TrackKind::Aux | TrackKind::Folder))).collect();
-    let mut auxes: Vec<usize> =
-        (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| matches!(t.kind, TrackKind::Aux | TrackKind::Folder))).collect();
+pub(crate) fn processing_order(s: &Session, inactive: &RouteSettings, monitor: Option<bool>) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| !super::reads_bus(t, monitor))).collect();
+    let mut auxes: Vec<usize> = (0..s.tracks.len()).filter(|&i| s.tracks.get(i).is_some_and(|t| super::reads_bus(t, monitor))).collect();
     if let Some(depths) = acyclic_aux_depths(s, &auxes, inactive) {
         // Stable sorting preserves session order among auxes at the same longest-path depth.
         auxes.sort_by_key(|&i| depths.get(i).copied().unwrap_or(0));
     } else {
         // A cycle keeps the existing bounded ordering for the entire graph, including any
         // independent acyclic branches. Feedback does not have a finite longest-path depth.
-        let depths = bounded_aux_depths(s, inactive);
+        let depths = bounded_aux_depths(s, inactive, monitor);
         auxes.sort_by_key(|&i| depths.get(i).copied().unwrap_or(0));
     }
     order.extend(auxes);
@@ -261,8 +263,8 @@ const MAX_BOUNDED_DEPTH: usize = 8;
 /// writes), capped at [`MAX_BOUNDED_DEPTH`] hops. One pass per hop over the tracks and their bus
 /// writes, so the cost is linear in the routing, not a fresh feeder search per track per
 /// sort comparison.
-fn bounded_aux_depths(s: &Session, inactive: &RouteSettings) -> Vec<usize> {
-    let is_aux = |t: &Track| matches!(t.kind, TrackKind::Aux | TrackKind::Folder);
+fn bounded_aux_depths(s: &Session, inactive: &RouteSettings, monitor: Option<bool>) -> Vec<usize> {
+    let is_aux = |t: &Track| super::reads_bus(t, monitor);
     // Tracks with a feeder chain of the current length ending at them (length 0: every aux).
     let mut reached: Vec<bool> = s.tracks.iter().map(is_aux).collect();
     let mut depths = vec![0usize; s.tracks.len()];
@@ -359,7 +361,7 @@ mod processing_order_tests {
         folder.mixer.output = Route::Bus(join);
         folder.mixer.sends[0] = Some(SendSlot::new(Route::Bus(join)));
 
-        assert_eq!(processing_order(&s, &RouteSettings::default()), vec![0, 2, 3, 4, 1]);
+        assert_eq!(processing_order(&s, &RouteSettings::default(), None), vec![0, 2, 3, 4, 1]);
     }
 
     #[test]
@@ -372,7 +374,7 @@ mod processing_order_tests {
             track.mixer.input = Route::Bus(busses[i]);
             track.mixer.output = if i == 0 { Route::Main } else { Route::Bus(busses[i - 1]) };
         }
-        assert_eq!(processing_order(&s, &RouteSettings::default()), vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+        assert_eq!(processing_order(&s, &RouteSettings::default(), None), vec![9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
         let cycle_bus = s.add_bus("Feedback", ChannelFormat::Stereo);
         let cycle = s.add_track(TrackKind::Aux, ChannelFormat::Stereo, None);
         let track = s.track_mut(cycle).unwrap();
@@ -380,7 +382,7 @@ mod processing_order_tests {
         track.mixer.output = Route::Bus(cycle_bus);
 
         // Both deepest independent returns tie with the cycle at the legacy eight-hop cap.
-        assert_eq!(processing_order(&s, &RouteSettings::default()), vec![9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 10]);
+        assert_eq!(processing_order(&s, &RouteSettings::default(), None), vec![9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 10]);
     }
 
     #[test]
@@ -392,13 +394,13 @@ mod processing_order_tests {
         s.track_mut(receiver).unwrap().mixer.input = Route::Bus(bus);
         s.track_mut(producer).unwrap().mixer.output = Route::Bus(bus);
         let mut inactive = RouteSettings::default();
-        assert_eq!(processing_order(&s, &inactive), [1, 0]);
+        assert_eq!(processing_order(&s, &inactive, None), [1, 0]);
 
         s.edit.set_flag(&soundcraft_model::inactive_output_flag(producer), true);
         inactive.sync(&s);
-        assert_eq!(processing_order(&s, &inactive), [0, 1]);
+        assert_eq!(processing_order(&s, &inactive, None), [0, 1]);
         s.track_mut(producer).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
-        assert_eq!(processing_order(&s, &inactive), [1, 0]);
+        assert_eq!(processing_order(&s, &inactive, None), [1, 0]);
     }
 
     /// The per-track feeder search `bounded_aux_depths` replaced, kept as its reference.
@@ -451,7 +453,7 @@ mod processing_order_tests {
                 t.mixer.sends[0] = Some(SendSlot::new(send));
             }
         }
-        let depths = bounded_aux_depths(&s, &RouteSettings::default());
+        let depths = bounded_aux_depths(&s, &RouteSettings::default(), None);
         for (i, (t, depth)) in s.tracks.iter().zip(&depths).enumerate() {
             if matches!(t.kind, TrackKind::Aux | TrackKind::Folder) {
                 assert_eq!(*depth, reference_depth(&s, i), "track {i}");
@@ -473,7 +475,7 @@ mod processing_order_tests {
             t.mixer.sends[0] = Some(SendSlot::new(Route::Bus(bus)));
         }
         let start = std::time::Instant::now();
-        let order = processing_order(&s, &RouteSettings::default());
+        let order = processing_order(&s, &RouteSettings::default(), None);
         assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
         assert_eq!(order, (0..3000).collect::<Vec<_>>());
     }

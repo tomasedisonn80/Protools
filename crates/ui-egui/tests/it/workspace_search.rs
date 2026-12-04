@@ -487,6 +487,402 @@ fn workspace_drop_through_folder_picker_copies_to_another_volume_without_source_
 }
 
 #[test]
+fn workspace_relinks_a_moved_catalog_asset_in_place_and_previews_its_new_path() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_playback::Player;
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Catalog-Relink").unwrap();
+    let original_dir = fixture.join("Original");
+    let relocated_dir = fixture.join("Relocated");
+    let documents = fixture.join("Catalogs");
+    for folder in [&original_dir, &relocated_dir, &documents] {
+        std::fs::create_dir(folder).unwrap();
+    }
+    let original = original_dir.join("Dialogue.wav");
+    let moved = relocated_dir.join("Moved Dialogue.wav");
+    let wrong = relocated_dir.join("Different Dialogue.wav");
+    let path = documents.join("Field Recordings.json");
+    write_workspace_audio(&original, vec![0.375; 4_096]);
+    write_workspace_audio(&wrong, vec![-0.5; 4_096]);
+    let expected = std::fs::read(&original).unwrap();
+    assert_eq!(expected.len(), std::fs::read(&wrong).unwrap().len());
+
+    let scope = AutomationRoots::new(&[&original_dir, &relocated_dir, &documents], &[&documents]).unwrap().unwrap();
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("workspace.catalog_create", &json!({"path": path, "name": "Field Recordings"})).unwrap();
+        let folders =
+            engine.execute("workspace.catalog_edit", &json!({"path": path, "edit": {"operation": "add_folder", "name": "Dialogue"}})).unwrap();
+        let folder = folders["folders"][0]["id"].as_u64().unwrap();
+        let added = engine
+            .execute("workspace.catalog_edit", &json!({"path": path, "edit": {"operation": "add", "files": [original], "folder": folder}}))
+            .unwrap();
+        let asset = added["assets"][0]["id"].as_u64().unwrap();
+        let open = path.clone();
+        let candidates = std::cell::RefCell::new(std::collections::VecDeque::from([moved.clone(), wrong.clone(), moved.clone()]));
+        let services = Services {
+            pick_open: Some(Box::new(move |purpose, _| match purpose {
+                "workspace.catalog_open" => Some(open.clone()),
+                "workspace.catalog_relink" => candidates.borrow_mut().pop_front(),
+                _ => None,
+            })),
+            ..Services::default()
+        };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.ui.workspace_dir = original_dir.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let project = app.engine.session_arc();
+        let (player, mut render) = Player::callback_fixture(project.clone());
+        let mut h = workspace_harness(app);
+        h.run_steps(2);
+        h.state_mut().player = Some(player);
+        h.get_by_label("Catalog").click();
+        h.run_steps(2);
+        h.get_by_label("Open Catalog…").click();
+        h.run_steps(3);
+        h.get_by_label("📁 Dialogue").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        h.get_by_label("Dialogue.wav").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::TextInput, "Catalog Comment").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Keep the quiet entrance.".into()));
+        h.run_steps(2);
+        h.get_by_label("Save Comment").click();
+        h.run_steps(3);
+        h.get_by_label("Catalog comment saved.");
+        let before = std::fs::read(&path).unwrap();
+
+        std::fs::rename(&original, &moved).unwrap();
+        h.run_steps(4);
+        h.get_by_label("Dialogue.wav · Offline").click();
+        h.run_steps(3);
+        let choose = |h: &mut Harness<'_, SoundApp>| {
+            h.get_by_label("Relink Catalog Entry…").click();
+            h.run_steps(3);
+        };
+        choose(&mut h);
+        h.get_by_label("Cancel Relink").click();
+        h.run_steps(3);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        choose(&mut h);
+        h.get_by_label("Confirm Relink").click();
+        h.run_steps(3);
+        wait_for_workspace(&mut h, |h| h.query_by_label_contains("does not match the catalog's saved audio identity").is_some());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        choose(&mut h);
+        h.get_by_label("Confirm Relink").click();
+        h.run_steps(3);
+        wait_for_workspace(&mut h, |h| h.query_by_label("Catalog entry relinked.").is_some());
+        let reopened = engine.execute("workspace.catalog_open", &json!({"path": path})).unwrap();
+        assert_eq!(reopened["assets"][0]["id"], asset);
+        assert_eq!(reopened["assets"][0]["folder"], folder);
+        assert_eq!(reopened["assets"][0]["path"], json!(moved));
+        assert_eq!(reopened["assets"][0]["comment"], "Keep the quiet entrance.");
+        assert_eq!(std::fs::read(&moved).unwrap(), expected);
+
+        h.get_by_label("Moved Dialogue.wav").click();
+        h.run_steps(3);
+        h.get_by_label("Play Preview").click();
+        wait_for_workspace(&mut h, |h| h.query_by_label("Previewing Moved Dialogue.wav").is_some());
+        let mut samples = [0.0; 512];
+        render(&mut samples);
+        assert!(samples[256] > 0.2);
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn workspace_reopens_nested_catalog_folders_and_moves_references_without_moving_media() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Catalog-Folders").unwrap();
+    let sources = fixture.join("Original Media");
+    let documents = fixture.join("Catalogs");
+    std::fs::create_dir(&sources).unwrap();
+    std::fs::create_dir(&documents).unwrap();
+    let media = sources.join("Take.wav");
+    let path = documents.join("Session Library.json");
+    write_workspace_audio(&media, vec![0.125; 96]);
+    let bytes = std::fs::read(&media).unwrap();
+
+    let scope = AutomationRoots::new(&[&sources, &documents], &[&documents]).unwrap().unwrap();
+    let open = |path: &Path| {
+        let picked = path.to_owned();
+        let services = Services { pick_open: Some(Box::new(move |_, _| Some(picked.clone()))), ..Services::default() };
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        app.ui.workspace_dir = sources.to_str().unwrap().into();
+        app.run("window.workspace", json!({})).unwrap();
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        h.get_by_label("Catalog").click();
+        h.run_steps(3);
+        h.get_by_label("Open Catalog…").click();
+        h.run_steps(4);
+        h
+    };
+    let open_folder = |h: &mut Harness<'_, SoundApp>, name| {
+        h.get_by_label(name).focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    };
+    confine(Some(&scope), || {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("workspace.catalog_create", &json!({"path": path, "name": "Session Library"})).unwrap();
+        let original = engine.execute("workspace.catalog_edit", &json!({"path": path, "edit": {"operation": "add", "files": [media]}})).unwrap();
+        assert!(original.get("folders").is_none());
+        let asset_id = original["assets"][0]["id"].as_u64().unwrap();
+
+        let mut h = open(&path);
+        let project = h.state().engine.session_arc();
+        for name in ["Raw Takes", "Reviewed"] {
+            h.get_by_role_and_label(Role::Button, "New Catalog Folder…").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert!(h.get_by_role_and_label(Role::TextInput, "Catalog folder name").accesskit_node().is_focused());
+            h.event(egui::Event::Text(name.into()));
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            h.get_by_label(&format!("📁 {name}"));
+        }
+        let move_item = |h: &mut Harness<'_, SoundApp>, label, destination| {
+            h.get_by_label(label).click();
+            h.run_steps(2);
+            h.get_by_label("Move Catalog Item").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::Button, destination).click();
+            h.run_steps(4);
+        };
+        move_item(&mut h, "Take.wav", "Raw Takes");
+        assert!(h.query_by_label("Take.wav").is_none());
+        open_folder(&mut h, "📁 Raw Takes");
+        move_item(&mut h, "Take.wav", "Reviewed");
+        assert!(h.query_by_label("Take.wav").is_none());
+        h.get_by_role_and_label(Role::Button, "Parent Catalog Folder").click();
+        h.run_steps(3);
+        move_item(&mut h, "📁 Reviewed", "Raw Takes");
+        assert!(h.query_by_label("📁 Reviewed").is_none());
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+
+        let exported = engine.execute("workspace.catalog_open", &json!({"path": path})).unwrap();
+        let folders = exported["folders"].as_array().unwrap();
+        let raw = folders.iter().find(|folder| folder["name"] == "Raw Takes").unwrap()["id"].as_u64().unwrap();
+        let reviewed = folders.iter().find(|folder| folder["name"] == "Reviewed").unwrap();
+        assert_eq!(reviewed["parent"], json!(raw));
+        assert_eq!(exported["assets"][0]["id"], asset_id);
+        assert_eq!(exported["assets"][0]["path"], json!(media));
+        assert_eq!(exported["assets"][0]["folder"], reviewed["id"]);
+        let snapshot = std::fs::read(&path).unwrap();
+        assert!(
+            engine
+                .execute(
+                    "workspace.catalog_edit",
+                    &json!({"path": path, "edit": {"operation": "move_folder", "folder": raw, "parent": reviewed["id"]}})
+                )
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), snapshot);
+
+        let mut restarted = open(&path);
+        open_folder(&mut restarted, "📁 Raw Takes");
+        open_folder(&mut restarted, "📁 Reviewed");
+        restarted.get_by_label("Take.wav");
+    });
+    assert_eq!(std::fs::read(media).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(sources).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(documents).unwrap().count(), 1);
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn workspace_catalog_round_trips_references_from_two_roots_and_removes_only_the_entry() {
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Catalog").unwrap();
+    let left = fixture.join("Studio");
+    let right = fixture.join("Field");
+    let documents = fixture.join("Catalogs");
+    let outside = fixture.join("Outside");
+    for directory in [&left, &right, &documents, &outside] {
+        std::fs::create_dir(directory).unwrap();
+    }
+    let studio = left.join("Studio.wav");
+    let field = right.join("Field.wav");
+    let denied = outside.join("Outside.wav");
+    write_workspace_audio(&studio, vec![0.125; 96]);
+    write_workspace_audio(&field, vec![0.25; 96]);
+    write_workspace_audio(&denied, vec![0.5; 96]);
+    let originals = [&studio, &field, &denied].map(|path| std::fs::read(path).unwrap());
+    let path = documents.join("Production Library.json");
+
+    let scope = AutomationRoots::new(&[&left, &right, &documents], &[&documents]).unwrap().unwrap();
+    let catalog_menu = |h: &mut Harness<'_, SoundApp>, item: &str| {
+        h.get_by_label("Catalog").click();
+        h.run_steps(3);
+        h.get_by_label(item).click();
+        h.run_steps(3);
+    };
+    let destination = path.clone();
+    let second = right.clone();
+    let services = Services {
+        pick_save: Some(Box::new(move |purpose, _| {
+            assert_eq!(purpose, "workspace.catalog_create");
+            Some(destination.clone())
+        })),
+        pick_folder: Some(Box::new(move |_| Some(second.clone()))),
+        ..Services::default()
+    };
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+    app.ui.workspace_dir = left.to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+    confine(Some(&scope), || {
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        catalog_menu(&mut h, "New Catalog…");
+        h.get_by_label("Catalog created.");
+        let before = std::fs::read(&path).unwrap();
+        assert!(
+            h.state_mut()
+                .engine
+                .execute("workspace.catalog_edit", &json!({"path": path, "edit": {"operation": "add", "files": [studio, denied]}}))
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        h.get_by_label("🔊 Studio.wav").click();
+        h.run_steps(3);
+        catalog_menu(&mut h, "Add Selected Files to Catalog");
+        wait_for_workspace(&mut h, |h| h.query_by_label("Selected files added to catalog.").is_some());
+        h.get_by_label("Choose Folder…").click();
+        h.run_steps(3);
+        h.get_by_label("🔊 Field.wav").click();
+        h.run_steps(3);
+        catalog_menu(&mut h, "Add Selected Files to Catalog");
+        wait_for_workspace(&mut h, |h| h.query_by_label("Selected files added to catalog.").is_some());
+
+        let catalog: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(catalog["name"], "Production Library");
+        assert_eq!(catalog["assets"].as_array().unwrap().len(), 2);
+        let read = h.state_mut().engine.execute("workspace.catalog_open", &json!({"path": path})).unwrap();
+        assert_eq!(read, catalog);
+    });
+
+    let picked = path.clone();
+    let services = Services {
+        pick_open: Some(Box::new(move |purpose, extensions| {
+            assert_eq!(purpose, "workspace.catalog_open");
+            assert_eq!(extensions, ["json"]);
+            Some(picked.clone())
+        })),
+        ..Services::default()
+    };
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+    app.ui.workspace_dir = left.to_str().unwrap().into();
+    app.run("window.workspace", json!({})).unwrap();
+    confine(Some(&scope), || {
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        let project = h.state().engine.session_arc();
+        catalog_menu(&mut h, "Open Catalog…");
+        h.get_by_label("Production Library");
+        h.get_by_label("Studio.wav");
+        h.get_by_label("Field.wav").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Button, "Remove Catalog Entry").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        h.get_by_label("Studio.wav");
+        assert!(h.query_by_label("Field.wav").is_none());
+        let catalog = h.state_mut().engine.execute("workspace.catalog_open", &json!({"path": path})).unwrap();
+        assert_eq!(catalog["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(catalog["assets"][0]["path"], json!(studio));
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+    });
+    for (path, bytes) in [&studio, &field, &denied].into_iter().zip(originals) {
+        assert_eq!(std::fs::read(path).unwrap(), bytes);
+    }
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
+fn workspace_favorites_filter_survives_restart_and_reacts_to_removing_a_file() {
+    use egui::accesskit::Toggled;
+    use soundcraft_engine::file_access::{AutomationRoots, confine};
+    use soundcraft_ui_egui::UiState;
+
+    let fixture = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Workspace-Asset-Favorites").unwrap();
+    let library = fixture.join("Library");
+    std::fs::create_dir(&library).unwrap();
+    let originals = ["Bells.wav", "Chimes.wav", "Strings.wav"].map(|name| {
+        let path = library.join(name);
+        write_workspace_audio(&path, vec![0.125; 96]);
+        let bytes = std::fs::read(&path).unwrap();
+        (path, bytes)
+    });
+    let scope = AutomationRoots::new(&[&library], &[]).unwrap().unwrap();
+    let snapshot = confine(Some(&scope), || {
+        let mut h = browse_workspace(&library);
+        let project = h.state().engine.session_arc();
+        for name in ["🔊 Bells.wav", "🔊 Chimes.wav"] {
+            h.get_by_label(name).click();
+            h.run_steps(3);
+            let favorite = h.get_by_role_and_label(Role::Button, "Favorite File");
+            assert_eq!(favorite.accesskit_node().toggled(), Some(Toggled::False));
+            favorite.focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert_eq!(h.get_by_role_and_label(Role::Button, "Favorite File").accesskit_node().toggled(), Some(Toggled::True));
+        }
+        h.get_by_role_and_label(Role::CheckBox, "Favorites Only").click();
+        h.run_steps(3);
+        h.get_by_label("🔊 Bells.wav");
+        h.get_by_label("🔊 Chimes.wav");
+        assert!(h.query_by_label("🔊 Strings.wav").is_none());
+        assert!(std::sync::Arc::ptr_eq(&project, &h.state().engine.session_arc()));
+        serde_json::to_vec(&h.state().ui).unwrap()
+    });
+    let prefs = fixture.join("Workspace Preferences.json");
+    std::fs::write(&prefs, snapshot).unwrap();
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+    app.ui = serde_json::from_slice::<UiState>(&std::fs::read(&prefs).unwrap()).unwrap();
+    app.run("window.workspace", json!({})).unwrap();
+    confine(Some(&scope), || {
+        let mut h = workspace_harness(app);
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::CheckBox, "Favorites Only").accesskit_node().toggled(), Some(Toggled::True));
+        h.get_by_label("🔊 Bells.wav").click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::Button, "Favorite File").accesskit_node().toggled(), Some(Toggled::True));
+        h.get_by_role_and_label(Role::Button, "Favorite File").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("🔊 Bells.wav").is_none());
+        assert!(h.query_by_label("🔊 Strings.wav").is_none());
+        h.get_by_label("🔊 Chimes.wav");
+
+        h.get_by_role_and_label(Role::TextInput, "Search filenames").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text(".wav".into()));
+        wait_for_workspace(&mut h, |h| h.query_by_label("Chimes.wav").is_some());
+        assert!(h.query_by_label("Bells.wav").is_none());
+        assert!(h.query_by_label("Strings.wav").is_none());
+    });
+    for (path, expected) in originals {
+        assert_eq!(std::fs::read(path).unwrap(), expected);
+    }
+    std::fs::remove_dir_all(fixture).unwrap();
+}
+
+#[test]
 fn workspace_searches_two_persisted_libraries_while_one_is_disconnected_and_recovers_its_rows() {
     use soundcraft_engine::file_access::{AutomationRoots, confine};
 

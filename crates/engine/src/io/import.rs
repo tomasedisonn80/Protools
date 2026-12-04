@@ -3,6 +3,7 @@ use super::{
     Arc, AudioBuffer, ChannelFormat, Clip, Engine, EngineError, FileFormat, OsStr, Path, PathBuf, Result, Samples, Session, Source, SourceAudio,
     SourceId, TrackId, TrackKind, Value, file_found, file_key, json, read_file, stored_path,
 };
+pub use soundcraft_dsp::offline::ResampleQuality;
 
 /// Largest import we accept (samples per channel × channels), ~4 GiB of f32.
 pub(crate) const MAX_IMPORT_SAMPLES: usize = 1 << 30;
@@ -35,7 +36,11 @@ impl RateError {
 
 /// `buf` converted to `rate`, unless it would then hold more than `limit` samples, or grow more
 /// than [`MAX_RATE_EXPANSION`]-fold: a file with a tiny sample rate grows by orders of magnitude.
-pub(crate) fn at_rate(mut buf: AudioBuffer, rate: u32, limit: usize) -> std::result::Result<AudioBuffer, RateError> {
+pub(crate) fn at_rate(buf: AudioBuffer, rate: u32, limit: usize) -> std::result::Result<AudioBuffer, RateError> {
+    at_rate_with_quality(buf, rate, limit, ResampleQuality::High)
+}
+
+fn at_rate_with_quality(mut buf: AudioBuffer, rate: u32, limit: usize, quality: ResampleQuality) -> std::result::Result<AudioBuffer, RateError> {
     let from = buf.sample_rate.max(1);
     // widened integers: dividing first would truncate 128.86-fold down to 128
     if u64::from(rate) > u64::from(from) * u64::from(MAX_RATE_EXPANSION) {
@@ -45,7 +50,7 @@ pub(crate) fn at_rate(mut buf: AudioBuffer, rate: u32, limit: usize) -> std::res
         return Err(RateError::TooLarge);
     }
     if from != rate {
-        buf.channels = soundcraft_dsp::offline::resample(&buf.channels, from, rate);
+        buf.channels = soundcraft_dsp::offline::resample_with_quality(&buf.channels, from, rate, quality);
         buf.sample_rate = rate;
     }
     Ok(buf)
@@ -127,6 +132,8 @@ pub struct DecodedImport {
     native_digest: Option<String>,
     native_depth: Option<super::pcm_depth::Depth>,
     production: Option<super::FieldRecorderMetadata>,
+    pub(crate) loop_timing: Option<LoopTiming>,
+    pub(crate) quality: ResampleQuality,
 }
 
 impl DecodedImport {
@@ -149,20 +156,59 @@ pub fn decode_import(path: &str, rate: u32) -> Result<DecodedImport> {
 /// As [`decode_import`], with an optional native-copy requirement. Only same-rate, decodable
 /// PCM WAV and AIFF can be kept without resampling or changing their container.
 pub fn decode_import_with_format(path: &str, rate: u32, preserve_native: bool) -> Result<DecodedImport> {
+    decode_import_with_quality(path, rate, preserve_native, ResampleQuality::High)
+}
+
+pub fn decode_import_with_quality(path: &str, rate: u32, preserve_native: bool, quality: ResampleQuality) -> Result<DecodedImport> {
     if preserve_native && cfg!(target_arch = "wasm32") {
         return Err(EngineError::Io("Preserving native audio files requires the desktop filesystem".into()));
     }
     let bytes =
         if preserve_native { super::read_interchange_file(Path::new(path), super::native_source::MAX_NATIVE_BYTES)? } else { read_file(path)? };
     let name = Path::new(path).file_name().and_then(OsStr::to_str).unwrap_or("Audio");
-    let (info, audio) = decode_import_bytes(name, &bytes, rate, preserve_native)?;
+    let (info, audio) = decode_import_bytes_with_quality(name, &bytes, rate, preserve_native, quality)?;
     let native_digest = preserve_native.then(|| super::native_source::fingerprint(&bytes));
     let native_depth = native_digest.as_ref().and_then(|_| super::pcm_depth::read(&bytes, FileFormat::of(&info)));
     let production = super::field_recorder::parse_wave(&bytes, audio.buffer.num_channels());
-    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth, production })
+    let loop_timing = declared_wave_loop_timing(&bytes);
+    Ok(DecodedImport { key: file_key(Path::new(path)), rate, info, audio, native_digest, native_depth, production, loop_timing, quality })
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LoopTiming {
+    pub bpm: f64,
+    ticks: i64,
+}
+
+// The documented ACID metadata chunk describes a WAV loop and its original tempo.
+fn declared_wave_loop_timing(bytes: &[u8]) -> Option<LoopTiming> {
+    if !matches!(bytes.get(..4), Some(b"RIFF" | b"RF64")) || bytes.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let data = super::pcm_depth::descriptor(bytes, b"acid", u32::from_le_bytes)?;
+    let flags = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
+    let beats = u32::from_le_bytes(data.get(12..16)?.try_into().ok()?);
+    let denominator = u16::from_le_bytes(data.get(16..18)?.try_into().ok()?);
+    let bpm = f64::from(f32::from_le_bytes(data.get(20..24)?.try_into().ok()?));
+    if flags & 1 != 0 || beats == 0 || !crate::cmd::valid_declared_tempo(bpm) {
+        return None;
+    }
+    let denominator = if denominator.is_power_of_two() && denominator <= 64 { i64::from(denominator) } else { 4 };
+    let ticks = i64::from(beats) * soundcraft_time::TICKS_PER_QUARTER * 4 / denominator;
+    Some(LoopTiming { bpm, ticks })
 }
 
 pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_native: bool) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
+    decode_import_bytes_with_quality(name, bytes, rate, preserve_native, ResampleQuality::High)
+}
+
+fn decode_import_bytes_with_quality(
+    name: &str,
+    bytes: &[u8],
+    rate: u32,
+    preserve_native: bool,
+    quality: ResampleQuality,
+) -> Result<(craft_audio::AudioInfo, Arc<SourceAudio>)> {
     let ext = Path::new(name).extension().and_then(OsStr::to_str).map(str::to_ascii_lowercase);
     let (info, buf) = craft_audio::decode(bytes, ext.as_deref()).map_err(|err| EngineError::Io(format!("{name}: {err}")))?;
     if preserve_native {
@@ -176,7 +222,8 @@ pub(super) fn decode_import_bytes(name: &str, bytes: &[u8], rate: u32, preserve_
             return Err(EngineError::Io(format!("{name}: native import requires intact PCM WAV or AIFF. Use standard import to decode this file.")));
         }
     }
-    let buf = at_rate(buf, rate, MAX_IMPORT_SAMPLES).map_err(|e| EngineError::Io(format!("{name}: {}", e.message("file is too large to import"))))?;
+    let buf = at_rate_with_quality(buf, rate, MAX_IMPORT_SAMPLES, quality)
+        .map_err(|e| EngineError::Io(format!("{name}: {}", e.message("file is too large to import"))))?;
     if buf.frames() == 0 {
         return Err(EngineError::Io(format!("{name}: no audio")));
     }
@@ -188,7 +235,7 @@ pub fn import_audio_bytes(e: &mut Engine, name: &str, bytes: &[u8], path: Option
     let (info, audio) = decode_import_bytes(name, bytes, e.session().sample_rate.hz(), false)?;
     let production = super::field_recorder::parse_wave(bytes, audio.buffer.num_channels());
     let details = ImportSourceDetails { path, production, ..ImportSourceDetails::default() };
-    place_import(e, name, &info, audio, details, AudioImportPlacement { target, at, source_offset: 0 })
+    place_import(e, name, &info, audio, details, AudioImportPlacement { target, at, source_offset: 0, conform_loop_tempo: false })
 }
 
 #[derive(Clone, Copy)]
@@ -197,6 +244,7 @@ pub(crate) struct AudioImportPlacement {
     pub at: Samples,
     /// Samples at the session rate, after any import resampling.
     pub source_offset: Samples,
+    pub conform_loop_tempo: bool,
 }
 
 /// Place audio from [`decode_import`] (made for this session's rate) as `import_audio_bytes` does.
@@ -216,6 +264,7 @@ pub(crate) fn place_decoded(e: &mut Engine, name: &str, d: DecodedImport, path: 
         native_digest: d.native_digest.as_deref(),
         depth: d.native_depth,
         production: d.production,
+        loop_timing: d.loop_timing.filter(|_| placement.conform_loop_tempo),
     };
     place_import(e, name, &d.info, d.audio, details, placement)
 }
@@ -226,6 +275,7 @@ struct ImportSourceDetails<'a> {
     native_digest: Option<&'a str>,
     depth: Option<super::pcm_depth::Depth>,
     production: Option<super::FieldRecorderMetadata>,
+    loop_timing: Option<LoopTiming>,
 }
 
 fn place_import(
@@ -236,10 +286,11 @@ fn place_import(
     details: ImportSourceDetails<'_>,
     placement: AudioImportPlacement,
 ) -> Result<Value> {
-    let AudioImportPlacement { target, at, source_offset } = placement;
+    let AudioImportPlacement { target, at, source_offset, .. } = placement;
     let channels = audio.buffer.channels.len();
     let file_rate = info.sample_rate;
-    let frames = i64::try_from(audio.frames()).unwrap_or(0).saturating_sub(source_offset);
+    let source_frames = i64::try_from(audio.frames()).unwrap_or(0);
+    let frames = source_frames.saturating_sub(source_offset);
     if frames <= 0 || source_offset < 0 {
         return Err(EngineError::BadParams("file.import_audio".into(), "source offset must lie inside the audio file".into()));
     }
@@ -274,8 +325,21 @@ fn place_import(
     };
     let cid = s.new_clip_id();
     let stem = s.source(src).map(|x| x.name.clone()).unwrap_or_default();
-    crate::edit::place_clip(s, track, Clip::audio(cid, stem, src, source_offset, at, frames));
-    Ok(json!({"track": track, "clip": cid, "source": src, "frames": frames, "channels": channels}))
+    let mut clip = Clip::audio(cid, stem, src, source_offset, at, frames);
+    if let Some(timing) = details.loop_timing {
+        let kept_ticks = soundcraft_time::to_samples(timing.ticks as f64 * frames as f64 / source_frames as f64).max(1);
+        let start_tick = s.tempo.samples_to_ticks(at, s.sample_rate);
+        let start = s.tempo.tick_to_samples(start_tick, s.sample_rate);
+        let end = s.tempo.tick_to_samples(start_tick.saturating_add(kept_ticks), s.sample_rate);
+        let length = end.saturating_sub(start).max(1);
+        if length != frames {
+            clip = crate::cmd::prepare_elastic_clip(s, track, clip, length, length as f64 / frames as f64, "file.import_audio")?
+                .ok_or_else(|| EngineError::Io("Could not render the imported WAV loop".into()))?;
+        }
+    }
+    let placed_frames = clip.length;
+    crate::edit::place_clip(s, track, clip);
+    Ok(json!({"track": track, "clip": cid, "source": src, "frames": placed_frames, "channels": channels}))
 }
 
 /// Loads an audio file's bytes into an instrument track's Sampler as one undo step ("Load

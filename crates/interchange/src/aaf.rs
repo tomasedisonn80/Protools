@@ -32,10 +32,11 @@
 //!   locator resolves under the AAF's folder (see `locator_path`). A file that cannot be found
 //!   is reported and its edits skipped; it does not abort the import.
 mod embedded;
+mod split;
 mod write_gain;
 mod write_linked;
 pub use embedded::{Essence, embedded_key};
-pub use write_linked::write_linked_aaf;
+pub use write_linked::write_audio_aaf;
 
 use crate::{ImportClip, ImportError, ImportTrack, Media, Plan, Rational, SkipReason, SkippedEdit, TimecodeRate};
 use craft_aaf::aaf::linked_audio::{AudioFileDescriptor, DescriptorFieldError, DescriptorKind, DescriptorProperty};
@@ -695,6 +696,7 @@ struct Builder<'a, F> {
     options: &'a AafOptions<'a>,
     media: &'a mut dyn MediaResolver,
     sources: Vec<Media>,
+    channel_combiners: HashMap<Vec<u8>, bool>,
     /// Sources whose file could not be found, with the number of edits left out because of them.
     missing: Vec<MissingMedia>,
     skipped_edits: Vec<SkippedEdit>,
@@ -791,6 +793,23 @@ impl<F: Read + Seek> Builder<'_, F> {
         }
         seen.push((key_urn, slot_id));
         self.resolve(&segment, rr, offset, seen)
+    }
+
+    fn resolve_edit(&mut self, item: Obj, rate: Q, length: i64, track: &str) -> Result<(Obj, String, Q, Option<f32>, Option<u16>)> {
+        if self.is_channel_combiner(&item)? {
+            let (source, offset) = self.resolve_channel_combiner(&item, rate)?;
+            return Ok((item, source, offset, None, None));
+        }
+        let (item, gain, channels) = if item.is(CLASS_OPERATION_GROUP) {
+            let (clip, gain, channels) = self.store.clip_gain_input(&item, length)?;
+            (clip, Some(gain), Some(channels))
+        } else if item.is(CLASS_SOURCE_CLIP) {
+            (item, None, None)
+        } else {
+            return Err(fail(format!("Unsupported component in {track}: {}", item.kind())));
+        };
+        let (source, offset) = self.resolve(&item, rate, Q::int(0), &mut Vec::new())?;
+        Ok((item, source, offset, gain, channels))
     }
 
     fn file_source(&mut self, mob: &Obj, slot: &Obj, desc: &Obj, key: String, offset: Q) -> Result<(String, Q)> {
@@ -901,6 +920,7 @@ impl<F: Read + Seek> Builder<'_, F> {
             channels: info.channels,
             frames: info.frames,
             sample_rate: info.sample_rate,
+            linked_channels: None,
         });
         Ok(())
     }
@@ -958,6 +978,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         options,
         media,
         sources: Vec::new(),
+        channel_combiners: HashMap::new(),
         missing: Vec::new(),
         skipped_edits: Vec::new(),
         skipped_edit_text_bytes: 0,
@@ -1023,15 +1044,7 @@ pub fn read_aaf_embedded<F: Read + Seek>(
                 cursor = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
                 continue;
             }
-            let (item, gain_db, gain_channels) = if item.is(CLASS_OPERATION_GROUP) {
-                let (clip, gain, channels) = b.store.clip_gain_input(&item, len)?;
-                (clip, Some(gain), Some(channels))
-            } else if item.is(CLASS_SOURCE_CLIP) {
-                (item, None, None)
-            } else {
-                return Err(fail(format!("Unsupported component in {name}: {}", item.kind())));
-            };
-            let (sid, offset) = b.resolve(&item, rr, Q::int(0), &mut Vec::new())?;
+            let (item, sid, offset, gain_db, gain_channels) = b.resolve_edit(item, rr, len, &name)?;
             let end = cursor.checked_add(len).ok_or_else(|| fail("length overflow"))?;
             let start_time = Q::int(cursor).div(rr)?.plan()?;
             let end_time = Q::int(end).div(rr)?.plan()?;
@@ -1071,6 +1084,8 @@ pub fn read_aaf_embedded<F: Read + Seek>(
         };
         plan_tracks.push(ImportTrack { name, channels, clips });
     }
+    let used: HashSet<_> = plan_tracks.iter().flat_map(|track| track.clips.iter().map(|clip| clip.source.as_str())).collect();
+    b.sources.retain(|source| used.contains(source.key.as_str()));
     for m in &b.missing {
         b.warnings.push(format!("Missing media: {}; locator={}; {} edit(s) skipped", m.path, m.url, m.edits));
     }

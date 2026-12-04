@@ -19,7 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::aaf::save_translation_report(path, report)
         }),
         cmd!(noundo "file.export_aaf", "Selected Tracks as AAF...", ["File", "Export"], None,
-            "{path, tracks?, start?, end?, render_fades?: bool} — editable mono or stereo tracks with linked WAV media", has_selection,
+            "{path, tracks?, start?, end?, render_fades?: bool, media?: linked|embedded} — editable mono or stereo audio", has_selection,
             |e,p| export(e, p, "file.export_aaf", ExportFormat::Aaf)),
         cmd!(noundo "file.export_omf", "Selected Tracks as OMF...", ["File", "Export"], None,
             "{path, tracks?, start?, end?} — OMF 2 with linked WAV files and a media manifest", has_selection,
@@ -67,7 +67,13 @@ fn export(e: &Engine, p: &Value, command: &str, format: ExportFormat) -> Result<
     if render_fades && !matches!(format, ExportFormat::Aaf) {
         return Err(bad(command, "Rendering fades is available for AAF export"));
     }
-    crate::aaf::write_export(e.session(), Path::new(path), &tracks, range, format, render_fades)
+    let embedded = match p.get("media") {
+        None => false,
+        Some(value) if value.as_str() == Some("linked") => false,
+        Some(value) if value.as_str() == Some("embedded") && matches!(format, ExportFormat::Aaf) => true,
+        _ => return Err(bad(command, "`media` must be linked, or embedded for AAF export")),
+    };
+    crate::aaf::write_export(e.session(), Path::new(path), &tracks, range, format, render_fades, embedded)
 }
 fn stopped(e: &Engine) -> std::result::Result<(), String> {
     if e.transport.playing || e.transport.recording { Err("Stop playback and recording before importing session data".into()) } else { Ok(()) }

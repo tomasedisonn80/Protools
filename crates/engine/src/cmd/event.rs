@@ -129,7 +129,7 @@ fn clear_marker_ticks(s: &mut Session, id: MarkerId) {
     }
 }
 
-fn set_marker_ticks(s: &mut Session, id: MarkerId) {
+pub(crate) fn set_marker_ticks(s: &mut Session, id: MarkerId) {
     if let Some(m) = s.marker(id) {
         let start = s.tempo.samples_to_ticks(m.start, s.sample_rate);
         let end = s.tempo.samples_to_ticks(m.end, s.sample_rate);

@@ -90,7 +90,8 @@ impl SoundApp {
     /// as a slow disk loses input.
     pub(super) fn watch_input(&mut self) {
         let recording = self.engine.transport.recording;
-        let Some(r) = &mut self.recorder else { return };
+        let routed = self.routed_recorder.is_some();
+        let Some(r) = self.routed_recorder.as_mut().or(self.recorder.as_mut()) else { return };
         let Some(trouble) = r.trouble() else {
             let lost = r.lost_ms();
             if recording && lost > self.lost_shown {
@@ -104,8 +105,10 @@ impl SoundApp {
         }
         let (what, then) = match trouble {
             Trouble::Device(what) => {
-                self.recorder = None;
-                self.recorder_failed = true;
+                if !routed {
+                    self.recorder = None;
+                    self.recorder_failed = true;
+                }
                 (what, crate::localization::text("Reconnect it, then use Reconnect audio device in Setup › Playback Engine."))
             }
             Trouble::Disk(what) => (what, crate::localization::text("Check the disk, then record again.")),
@@ -208,7 +211,10 @@ pub(super) fn feed_meter(d: &mut MeterDisplay, peak: [f32; 2], gr: f32, dt: f32)
 /// arming one does not open an audio device or complain that there is none.
 pub(super) fn wants_audio_input(s: &soundcraft_model::Session) -> bool {
     s.tracks.iter().any(|t| {
-        !t.kind.is_midi() && (t.mixer.input_monitor || t.mixer.record_arm) && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id)
+        !t.kind.is_midi()
+            && !matches!(t.mixer.input, soundcraft_model::Route::Bus(_))
+            && (t.mixer.input_monitor || t.mixer.record_arm)
+            && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id)
     })
 }
 

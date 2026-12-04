@@ -55,6 +55,7 @@ pub(crate) fn import_omf(destination: &Session, path: &Path, media_dir: Option<&
                 channels: metadata.channels,
                 frames: metadata.frames,
                 sample_rate: metadata.sample_rate,
+                linked_channels: None,
             })
             .collect(),
         tracks,
@@ -182,6 +183,7 @@ fn decode_source(source: &mut Source, index: usize, media_dir: &Path, remaining_
         channels: audio.num_channels(),
         frames: audio.frames() as u64,
         sample_rate: audio.sample_rate,
+        linked_channels: None,
     };
     Ok((metadata, audio))
 }

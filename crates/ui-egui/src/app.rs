@@ -14,6 +14,7 @@ mod files;
 pub(super) use files::CheckpointSchedule;
 mod input;
 mod midi;
+pub(crate) use midi::MidiActivity;
 mod playback;
 mod plugins;
 
@@ -39,11 +40,13 @@ impl SoundApp {
             engine,
             player,
             recorder: None,
+            routed_recorder: None,
             record_start: 0,
             waiting_for_midi_note: false,
             punch: None,
             recorder_failed: false,
             midi_inputs: None,
+            midi_activity: Default::default(),
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
             midi_chase_started: false,
@@ -119,6 +122,7 @@ impl SoundApp {
             uptime: 0.0,
             last_rendered_tick: None,
             pending_open: None,
+            plugin_window_ids: std::collections::BTreeMap::new(),
             last_rev: 0,
             fonts_ready: false,
             fonts_installed: false,
@@ -283,6 +287,7 @@ impl SoundApp {
         self.autosave();
         self.session_checkpoints();
         self.service_midi(self.uptime, ctx);
+        self.service_midi_activity(ctx);
         if self.recorder.is_none() && !self.recorder_failed && audio::wants_audio_input(self.engine.session()) {
             self.ensure_input();
         }

@@ -13,6 +13,7 @@ use soundcraft_model::{
 
 mod convolution;
 mod insert_transfer;
+mod insert_settings;
 mod session_presets;
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
@@ -215,6 +216,11 @@ pub fn specs() -> Vec<CommandSpec> {
             insert
         ),
         cmd!(query "mix.session_presets", "List Session Plugin Presets", [], None, "{plugin: id}", always, session_presets::list),
+        cmd!(
+            noundo "mix.insert_settings_copy", "Copy Plug-in Settings", [], None, "{track?, slot}",
+            has_selection, insert_settings::copy
+        ),
+        cmd!("mix.insert_settings_paste", "Paste Plug-in Settings", [], None, "{track?, slot}", has_selection, insert_settings::paste),
         cmd!("mix.session_preset_save", "Save Plugin Preset in Session", [], None, "{track?, slot, name}", has_selection, session_presets::save),
         cmd!("mix.session_preset_load", "Recall Session Plugin Preset", [], None, "{track?, slot, name}", has_selection, session_presets::load),
         cmd!(

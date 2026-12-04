@@ -31,11 +31,20 @@ pub fn midi_rtp_delay_ms(s: &Session, track: TrackId) -> Option<f64> {
     s.edit.values.get(key.as_str()).copied().filter(|value| value.is_finite()).map(|value| value.clamp(-MIDI_RTP_MAX_DELAY_MS, MIDI_RTP_MAX_DELAY_MS))
 }
 
+pub const MIDI_GLOBAL_PLAYBACK_OFFSET_KEY: &str = "midi.global_playback_offset_samples";
+pub const MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT: Samples = 10_000_000;
+
+/// The signed sample offset applied to MIDI playback throughout the session.
+pub fn global_midi_playback_offset(session: &Session) -> Samples {
+    let value = session.edit.value(MIDI_GLOBAL_PLAYBACK_OFFSET_KEY, 0.0);
+    (value as Samples).clamp(-MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT, MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT)
+}
+
 fn rtp_offset(s: &Session, t: &Track) -> (Samples, i64) {
     if s.edit.values.is_empty() {
         return (0, 0);
     }
-    let offset = midi_offset(s, t);
+    let offset = midi_offset(s, t).saturating_add(global_midi_playback_offset(s));
     if let Some(ms) = midi_rtp_delay_ms(s, t.id) {
         return (offset.saturating_add(s.sample_rate.samples(ms / 1000.0)), 0);
     }
@@ -265,7 +274,8 @@ pub(crate) fn schedule_notes(
     held: &mut Vec<u8>,
     live: &mut LiveNotes,
     mut playback: NotePlayback<'_>,
-) {
+) -> bool {
+    let mut activity = false;
     let sr = s.sample_rate;
     // MIDI Track Offsets: the track's notes sound `offset` samples later (earlier if negative), so
     // the block looks that far back into the clips.
@@ -307,6 +317,7 @@ pub(crate) fn schedule_notes(
                 } else {
                     inst.plugin.note_on(at, n.pitch, n.velocity);
                 }
+                activity = true;
                 if !held.contains(&n.pitch) && held.len() < 128 {
                     held.push(n.pitch);
                 }
@@ -315,10 +326,12 @@ pub(crate) fn schedule_notes(
                 let at = usize::try_from(off - pos).unwrap_or(0);
                 if let Some(notes) = playback.expression.as_deref_mut() {
                     notes.clip_off(inst.plugin.as_mut(), at, n);
+                    activity = true;
                 } else if live.holds(n.pitch) {
                     live.clip_off_held_back(n.pitch, at);
                 } else {
                     inst.plugin.note_off(at, n.pitch);
+                    activity = true;
                 }
                 if playback.expression.as_deref().is_none_or(|notes| !notes.clip_holds(n.pitch)) {
                     held.retain(|p| *p != n.pitch);
@@ -344,9 +357,11 @@ pub(crate) fn schedule_notes(
                 } else {
                     inst.plugin.midi(at, message);
                 }
+                activity = true;
             }
         }
     }
+    activity
 }
 
 /// A controller event as a MIDI 1.0 message on channel 1 (where the notes go), with `transpose`

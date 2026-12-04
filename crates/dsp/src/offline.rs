@@ -184,8 +184,12 @@ struct SincTable {
 
 impl SincTable {
     fn new(cutoff: f64) -> Self {
+        Self::with_lobes(cutoff, SINC_ZC)
+    }
+
+    fn with_lobes(cutoff: f64, lobes: f64) -> Self {
         let cutoff = cutoff.clamp(0.01, 1.0);
-        let half_width = SINC_ZC / cutoff;
+        let half_width = lobes / cutoff;
         let n = (half_width * SINC_RES as f64).ceil() as usize + 2;
         let beta = 9.0;
         let i0b = bessel_i0(beta);
@@ -343,14 +347,47 @@ pub fn resampled_len(len: usize, from: u32, to: u32) -> usize {
     rounded.min(MAX_OFFLINE_SAMPLES as u128) as usize
 }
 
+/// Both modes band-limit audio when downsampling. Fast uses a shorter sinc filter with a wider transition band.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResampleQuality {
+    #[default]
+    High,
+    Fast,
+}
+
+impl ResampleQuality {
+    pub fn parse(id: &str) -> Option<Self> {
+        match id {
+            "high" => Some(Self::High),
+            "fast" => Some(Self::Fast),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Fast => "fast",
+        }
+    }
+}
+
 /// High-quality windowed-sinc sample-rate conversion from `from` Hz to `to` Hz.
 pub fn resample(ch: &[Vec<f32>], from: u32, to: u32) -> Vec<Vec<f32>> {
+    resample_with_quality(ch, from, to, ResampleQuality::High)
+}
+
+/// Offline conversion with the same sample count and timeline alignment in both quality modes.
+pub fn resample_with_quality(ch: &[Vec<f32>], from: u32, to: u32, quality: ResampleQuality) -> Vec<Vec<f32>> {
     if from == 0 || to == 0 || from == to {
         return ch.to_vec();
     }
     let ratio = f64::from(to) / f64::from(from);
     let cutoff = if ratio < 1.0 { ratio * 0.94 } else { 0.97 };
-    let table = SincTable::new(cutoff);
+    let table = match quality {
+        ResampleQuality::High => SincTable::new(cutoff),
+        ResampleQuality::Fast => SincTable::with_lobes(cutoff, 12.0),
+    };
     let bank = Polyphase::new(from, to, &table);
     ch.iter()
         .map(|c| {

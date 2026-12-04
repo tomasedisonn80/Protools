@@ -1,6 +1,7 @@
 //! Machine-local saved Workspace locations.
 
-use crate::localization::text;
+use crate::{WorkspaceAssetFavorites, localization::text};
+use soundcraft_engine::{file_access, io::WorkspaceMatches};
 use std::path::Path;
 
 fn folder_is_available(path: &str) -> bool {
@@ -60,4 +61,59 @@ pub(super) fn menu(ui: &mut egui::Ui, folders: &mut Vec<String>, dir: &str, noti
 
 fn unavailable(path: &str) -> String {
     crate::localized_format!("Could not open favorite folder {}", path)
+}
+
+impl WorkspaceAssetFavorites {
+    pub(super) fn contains(&self, path: &Path) -> bool {
+        if path.is_absolute() { self.assets.contains(path) } else { std::path::absolute(path).is_ok_and(|path| self.assets.contains(&path)) }
+    }
+
+    pub(super) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(super) fn filter_for(&self, library: &Path) -> Option<&Self> {
+        std::path::absolute(library).ok().filter(|root| self.libraries.contains(root)).map(|_| self)
+    }
+
+    pub(super) fn filter_control(&mut self, ui: &mut egui::Ui, library: &Path) {
+        let Ok(root) = std::path::absolute(library) else { return };
+        let mut filtered = self.libraries.contains(&root);
+        if ui.checkbox(&mut filtered, text("Favorites Only")).changed() {
+            if filtered {
+                self.libraries.insert(root);
+            } else {
+                self.libraries.remove(&root);
+            }
+        }
+    }
+
+    pub(super) fn asset_control(&mut self, ui: &mut egui::Ui, selected: Option<&Path>) {
+        let path =
+            selected.and_then(|path| std::path::absolute(path).ok()).filter(|path| path.to_str().is_some() && file_access::check_read(path).is_ok());
+        let favorite = path.as_ref().is_some_and(|path| self.assets.contains(path));
+        let button = ui.add_enabled(path.is_some(), egui::Button::selectable(favorite, text("Favorite File")));
+        if button.on_hover_text(text("Mark the selected Workspace file as a favorite.")).clicked()
+            && let Some(path) = path
+        {
+            if favorite {
+                self.assets.remove(&path);
+            } else {
+                self.assets.insert(path);
+            }
+            self.revision = self.revision.wrapping_add(1);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(super) fn filter_matches(&self, report: &WorkspaceMatches) -> WorkspaceMatches {
+        let retain = |paths: &[std::path::PathBuf]| paths.iter().filter(|path| self.contains(path)).cloned().collect();
+        WorkspaceMatches {
+            paths: retain(&report.paths),
+            offline: retain(&report.offline),
+            metadata_unavailable: retain(&report.metadata_unavailable),
+            skipped: report.skipped,
+            limited: report.limited,
+        }
+    }
 }

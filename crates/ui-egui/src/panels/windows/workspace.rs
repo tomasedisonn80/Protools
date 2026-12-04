@@ -1,5 +1,5 @@
 use crate::{
-    Services, SoundApp,
+    Services, SoundApp, WorkspaceAssetFavorites,
     localization::{error_text, text},
 };
 use egui::vec2;
@@ -7,6 +7,7 @@ use soundcraft_playback::Player;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+mod catalog;
 mod directory;
 mod favorites;
 mod files;
@@ -31,6 +32,7 @@ struct Browser {
     location: String,
     search: WorkspaceSearch,
     preview: WorkspacePreview,
+    catalog: catalog::CatalogPane,
     reveal: Option<WorkspaceReveal>,
     favorite_notice: Option<String>,
     focus_location: bool,
@@ -105,6 +107,7 @@ struct Host<'a> {
     services: &'a Services,
     player: Option<&'a Player>,
     favorites: &'a mut Vec<String>,
+    asset_favorites: &'a mut WorkspaceAssetFavorites,
     status: &'a mut String,
 }
 
@@ -141,8 +144,13 @@ fn window_id(id: u64) -> egui::Id {
 }
 
 pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
-    let mut host =
-        Host { services: &app.services, player: app.player.as_ref(), favorites: &mut app.ui.workspace_favorite_folders, status: &mut app.ui.status };
+    let mut host = Host {
+        services: &app.services,
+        player: app.player.as_ref(),
+        favorites: &mut app.ui.workspace_favorite_folders,
+        asset_favorites: &mut app.ui.workspace_asset_favorites,
+        status: &mut app.ui.status,
+    };
     let windows = &mut app.workspace_windows;
     let mut actions = Vec::new();
     windows.main.location.clone_from(&app.ui.workspace_dir);
@@ -209,13 +217,37 @@ fn show_window(ctx: &egui::Context, id: u64, open: &mut bool, browser: &mut Brow
 
 fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -> FrameAction {
     let mut action = FrameAction { create: choose_folder(browser, host, ui), ..FrameAction::default() };
-    if !cfg!(target_arch = "wasm32")
-        && !browser.search.presets
-        && let Some(folder) = browser.preview.files.folder_creation.show(ui, &browser.location)
-    {
-        browser.location = folder;
-        browser.favorite_notice = None;
-        ui.ctx().request_repaint();
+    if !cfg!(target_arch = "wasm32") && !browser.search.presets {
+        let files = &mut browser.preview.files;
+        let catalog = &mut browser.catalog;
+        let location = Path::new(&browser.location);
+        if catalog.showing {
+            catalog.menu(ui, host.services, location, files.paths());
+        } else {
+            let (form, selected) = files.folder_and_selection();
+            if let Some(folder) = form.show(ui, &browser.location, |ui| {
+                host.asset_favorites.filter_control(ui, location);
+                host.asset_favorites.asset_control(ui, browser.preview.selected.as_deref());
+                catalog.menu(ui, host.services, location, selected);
+            }) {
+                browser.location = folder;
+                browser.favorite_notice = None;
+                ui.ctx().request_repaint();
+            }
+        }
+        catalog.status(ui);
+        if catalog.showing {
+            browser.preview.folder_changed("media-catalog", host.player);
+            let audition = browser.preview.inspection_panel(ui, host.services.workspace_waveform_cache.as_deref(), host.player);
+            action.preview = browser.preview.controls(ui, host.player) || audition;
+            if let Some(selection) = catalog.show(ui, host.services) {
+                browser.preview.select(&selection.path);
+                if selection.open {
+                    action.open = Some(Open::Media(selection.path));
+                }
+            }
+            return action;
+        }
     }
     ui.separator();
     let mut files_changed = false;
@@ -232,7 +264,10 @@ fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -
         search_field(&mut browser.search, host.services, ui, &browser.location, files_changed);
         if browser.search.requested() {
             let preview = &mut browser.preview;
-            if let Some((path, open)) = search_results(ui, &browser.search, |path| preview.files.selected(path, preview.selected.as_deref())) {
+            let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
+            if let Some((path, open)) =
+                search_results(ui, &browser.search, favorites, |path| preview.files.selected(path, preview.selected.as_deref()))
+            {
                 preview.select_file(&path, ui.input(|input| input.modifiers.command) && !open);
                 if open {
                     action.open = Some(Open::Media(path));
@@ -257,7 +292,8 @@ fn show_directory(browser: &mut Browser, host: &mut Host<'_>, ui: &mut egui::Ui,
     });
     let preview = &mut browser.preview;
     let selected = |path: &Path| preview.files.selected(path, preview.selected.as_deref().or(reveal_path));
-    let choice = directory::show(ui, &browser.location, reveal_path, scroll_to_reveal, changed, selected);
+    let favorites = host.asset_favorites.filter_for(Path::new(&browser.location));
+    let choice = directory::show(ui, &browser.location, reveal_path, scroll_to_reveal, changed, favorites, selected);
     ui.label(egui::RichText::new(text("Double-click a row or focus it and press Enter to open it.")).small());
     match choice {
         Some(directory::Action::Transfer(file, folder)) => preview.files.transfer(ui, file, folder),
@@ -324,7 +360,7 @@ fn show_preset_search(browser: &mut Browser, host: &Host<'_>, ui: &mut egui::Ui)
         ui.label(text("Enter a tag to find saved track presets in this folder and its subfolders."));
         return None;
     }
-    let (path, open) = search_results(ui, search, |path| search.selected_preset.as_deref() == Some(path))?;
+    let (path, open) = search_results(ui, search, None, |path| search.selected_preset.as_deref() == Some(path))?;
     search.selected_preset = Some(path.clone());
     open.then_some(Open::Preset(path))
 }
@@ -371,7 +407,12 @@ fn search_field(search: &mut WorkspaceSearch, services: &Services, ui: &mut egui
     });
 }
 
-fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: impl Fn(&Path) -> bool) -> Option<(PathBuf, bool)> {
+fn search_results(
+    ui: &mut egui::Ui,
+    search: &WorkspaceSearch,
+    favorites: Option<&WorkspaceAssetFavorites>,
+    selected: impl Fn(&Path) -> bool,
+) -> Option<(PathBuf, bool)> {
     let Some(report) = &search.result else {
         ui.label(text(if search.busy() { "Searching folders…" } else { "Search cancelled" }));
         return None;
@@ -383,6 +424,8 @@ fn search_results(ui: &mut egui::Ui, search: &WorkspaceSearch, selected: impl Fn
             return None;
         }
     };
+    let filtered = favorites.map(|favorites| favorites.filter_matches(report));
+    let report = filtered.as_ref().unwrap_or(report);
     if report.paths.is_empty() && report.offline.is_empty() {
         ui.label(text(if search.presets { "No matching track presets." } else { "No matching media files." }));
     }

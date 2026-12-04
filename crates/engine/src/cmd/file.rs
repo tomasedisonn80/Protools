@@ -155,7 +155,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Audio...",
             ["File", "Import"],
             Some("Cmd+Shift+I"),
-            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF)}",
+            "{path | paths: [..], track?: target track, at?: position, source_offset?: nonnegative samples after resampling, new_tracks?: true (false uses `track` or the selected audio track), preserve_native?: false (same-rate PCM WAV/AIFF), adopt_loop_tempo?: false (first tagged loop in an empty session), conform_loop_tempo?: false (stretch tagged loops to the session tempo), resample_quality?: high|fast (default high)}",
             always,
             import_audio
         ),
@@ -164,7 +164,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "MIDI...",
             ["File", "Import"],
             Some("Cmd+Alt+I"),
-            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi|clip_list (default instrument), key_signatures?: false}",
+            "{path, at?, tempo_map?: true, split_channels?: false (format 0), track_kind?: instrument|midi|clip_list (default instrument), key_signatures?: false, markers?: false}",
             always,
             |e, p| {
                 let path = str_param(p, "path").ok_or_else(|| bad("file.import_midi", "`path` required"))?.to_string();
@@ -181,13 +181,17 @@ pub fn specs() -> Vec<CommandSpec> {
                     split_channels: bool_or(p, "split_channels", false),
                     destination,
                     key_signatures: bool_or(p, "key_signatures", false),
+                    markers: bool_or(p, "markers", false),
                 };
                 let imported = crate::io::import_midi(e, &bytes, at, bool_or(p, "tempo_map", true), options)?;
+                let mut result = json!({"tracks": imported.tracks});
                 if destination == MidiImportDestination::ClipList {
-                    Ok(json!({"tracks": imported.tracks, "clips": imported.clips}))
-                } else {
-                    Ok(json!({"tracks": imported.tracks}))
+                    result["clips"] = json!(imported.clips);
                 }
+                if options.markers {
+                    result["markers"] = json!(imported.markers);
+                }
+                Ok(result)
             }
         ),
         cmd!(
@@ -220,7 +224,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (individually named output files, replaces source), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
-            "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
+            "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, picture_codec?: mjpeg|h264, picture_bitrate?: kbit/s (H.264 target), color_space?: rec709_limited|rec709_full, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
             let dir = str_param(p, "dir").ok_or_else(|| bad("file.bounce_stems", "`dir` required"))?.to_string();
             let r = range_param(e, "file.bounce_stems", p)?;
@@ -376,10 +380,14 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             Ok(json!({"track": track.0, "mode": mode.id()}))
         }),
-        cmd!(noundo "file.export_clip_groups", "Export Clip Groups...", [], None, "{path, clips?} — writes a .scgrp clip group file with its audio", always, |e, p| {
+        cmd!(noundo "file.export_clip_groups", "Export Clip Groups...", [], None, "{path, clips?, reference_media?: false} — writes a .scgrp with audio copies or references to existing media", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("file.export_clip_groups", "`path` required"))?.to_string();
             let ids = clip_ids_param(e, p);
-            let n = crate::clip_group_file::export(e, &ids, &path)?;
+            let n = if bool_or(p, "reference_media", false) {
+                crate::clip_group_file::export_with_media_mode(e, &ids, &path, true)?
+            } else {
+                crate::clip_group_file::export(e, &ids, &path)?
+            };
             Ok(json!({"path": path, "clips": n}))
         }),
         cmd!("file.import_clip_groups", "Clip Groups...", ["File", "Import"], None, "{path, track?: first target track, at?}", always, |e, p| {
@@ -631,26 +639,43 @@ fn import_audio(e: &mut Engine, p: &Value) -> Result<Value> {
     let source_offset = p.get("source_offset").map_or(Ok(0), |value| {
         value.as_i64().filter(|offset| *offset >= 0).ok_or_else(|| bad("file.import_audio", "`source_offset` must be nonnegative samples"))
     })?;
-    let placement = crate::io::AudioImportPlacement { target, at, source_offset };
+    let conform_loop_tempo = bool_or(p, "conform_loop_tempo", false);
+    let placement = crate::io::AudioImportPlacement { target, at, source_offset, conform_loop_tempo };
     let preserve_native = p
         .get("preserve_native")
         .map(|value| value.as_bool().ok_or_else(|| bad("file.import_audio", "`preserve_native` must be a boolean")))
         .transpose()?
         .unwrap_or(false);
+    let quality = match p.get("resample_quality") {
+        None => crate::io::ResampleQuality::default(),
+        Some(value) => value
+            .as_str()
+            .and_then(crate::io::ResampleQuality::parse)
+            .ok_or_else(|| bad("file.import_audio", "`resample_quality` must be high or fast"))?,
+    };
     let rate = e.session().sample_rate.hz();
+    let mut adopt_loop_tempo = bool_or(p, "adopt_loop_tempo", false) && e.session().content_end() == 0;
     let mut out = Vec::new();
     for path in &paths {
         let name = std::path::Path::new(path).file_name().and_then(std::ffi::OsStr::to_str).unwrap_or("Audio").to_string();
         // Audio the app decoded on a worker thread (`Engine::offer_import`) is only placed here;
         // the path is checked the same way either way.
         crate::file_access::check_read(std::path::Path::new(path)).map_err(crate::EngineError::Io)?;
-        let decoded = match e.take_import(std::path::Path::new(path)).filter(|d| d.preserves_native() == preserve_native) {
+        let decoded = match e.take_import(std::path::Path::new(path)).filter(|d| d.preserves_native() == preserve_native && d.quality == quality) {
             Some(decoded) => decoded,
-            None => crate::io::decode_import_with_format(path, rate, preserve_native)?,
+            None => crate::io::decode_import_with_quality(path, rate, preserve_native, quality)?,
         };
+        if adopt_loop_tempo && let Some(timing) = decoded.loop_timing {
+            let _ = e.session_mut().tempo.set_tempo(0, timing.bpm);
+            adopt_loop_tempo = false;
+        }
         out.push(crate::io::place_decoded(e, &name, decoded, Some(path.as_str()), placement)?);
     }
-    Ok(json!({"imported": out}))
+    let mut result = json!({"imported": out});
+    if p.get("resample_quality").is_some() {
+        result["resample_quality"] = json!(quality.id());
+    }
+    Ok(result)
 }
 
 /// Destination for `file.import_audio`: an explicit `track` wins; otherwise `new_tracks`
@@ -781,7 +806,39 @@ pub fn movie_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::MovieBounce>
         }
         None => vec![resolve_bounce_bus(e.session(), CMD, p.get("source"))?],
     };
-    let options = crate::io::MovieBounceOptions { picture, source_picture, burn_timecode, timecode, replace, codec, sources };
+    use crate::io::MoviePictureCodec;
+    let picture_codec = match p.get("picture_codec") {
+        None => MoviePictureCodec::Mjpeg,
+        Some(value) if value == "mjpeg" => MoviePictureCodec::Mjpeg,
+        Some(value) if value == "h264" => MoviePictureCodec::H264,
+        _ => return Err(bad(CMD, "`picture_codec` must be mjpeg or h264")),
+    };
+    let picture_bitrate = p
+        .get("picture_bitrate")
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value.as_u64().and_then(|rate| u32::try_from(rate).ok()).ok_or_else(|| bad(CMD, "`picture_bitrate` must be a bitrate in kbit/s"))
+        })
+        .transpose()?;
+    use crate::io::MovieColorSpace;
+    let color_space = match p.get("color_space") {
+        None => None,
+        Some(value) if value == "rec709_limited" => Some(MovieColorSpace::Rec709Limited),
+        Some(value) if value == "rec709_full" => Some(MovieColorSpace::Rec709Full),
+        _ => return Err(bad(CMD, "video color space is unavailable. Choose rec709_limited or rec709_full")),
+    };
+    let options = crate::io::MovieBounceOptions {
+        picture,
+        source_picture,
+        burn_timecode,
+        picture_codec,
+        picture_bitrate,
+        color_space,
+        timecode,
+        replace,
+        codec,
+        sources,
+    };
     crate::io::MovieBounce::new(e.session_arc(), std::path::Path::new(path), range, options)
 }
 

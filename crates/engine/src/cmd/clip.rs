@@ -275,10 +275,25 @@ pub(super) fn unwarped_clip(s: &Session, mut clip: Clip) -> Clip {
     clip
 }
 
-pub(super) fn render_elastic(s: &mut Session, track: TrackId, mut base: Clip, ratio: f64, command: &str) -> Result<bool> {
+pub(super) fn render_elastic(s: &mut Session, track: TrackId, base: Clip, ratio: f64, command: &str) -> Result<bool> {
     let id = base.id;
     let out_len = soundcraft_time::to_samples(base.length as f64 * ratio).max(1);
-    let Some(source) = super::more_util::render_stretched_on_track(s, track, command, &base, out_len)? else { return Ok(false) };
+    let Some(clip) = prepare_elastic_clip(s, track, base, out_len, ratio, command)? else { return Ok(false) };
+    super::more_util::replace_clip(s, track, id, clip);
+    Ok(true)
+}
+
+/// Render a warp before inserting or replacing its clip, retaining the original media for Remove Warp.
+pub(crate) fn prepare_elastic_clip(
+    s: &mut Session,
+    track: TrackId,
+    mut base: Clip,
+    out_len: Samples,
+    ratio: f64,
+    command: &str,
+) -> Result<Option<Clip>> {
+    let id = base.id;
+    let Some(source) = super::more_util::render_stretched_on_track(s, track, command, &base, out_len)? else { return Ok(None) };
     let key = |field| crate::edit::elastic_key(id, field);
     if warp_original(s, id).is_none()
         && let ClipContent::Audio { source, offset } = base.content
@@ -292,8 +307,7 @@ pub(super) fn render_elastic(s: &mut Session, track: TrackId, mut base: Clip, ra
     base.length = out_len;
     base.stretch = 1.0;
     base.clamp_fades();
-    super::more_util::replace_clip(s, track, id, base);
-    Ok(true)
+    Ok(Some(base))
 }
 
 pub(super) fn forget_rendered_warp(s: &mut Session, clip: ClipId) {

@@ -27,6 +27,7 @@ mod missing_plugins;
 mod movie_delivery;
 pub(crate) mod native_source;
 mod pcm_depth;
+pub(crate) use pcm_depth::CommitPrecision;
 mod picture_copy;
 mod range_copy;
 mod record;
@@ -55,7 +56,10 @@ pub use field_recorder::{
 };
 pub(crate) use field_recorder::{expand_field_recorder, replace_field_recorder_channel};
 pub(crate) use import::{AudioImportPlacement, MAX_IMPORT_SAMPLES, at_rate, place_decoded};
-pub use import::{DecodedImport, add_source, decode_import, decode_import_with_format, import_audio_bytes, load_sampler_bytes, relink_videos};
+pub use import::{
+    DecodedImport, ResampleQuality, add_source, decode_import, decode_import_with_format, decode_import_with_quality, import_audio_bytes,
+    load_sampler_bytes, relink_videos,
+};
 pub(crate) use midi::export_midi_with_format;
 pub(crate) use midi::{MidiImportDestination, MidiImportOptions, import_midi, midi_clip_length};
 pub use midi::{export_midi, import_midi_bytes};
@@ -65,7 +69,10 @@ pub use midi_take::{
 };
 pub(crate) use missing_plugins::export_missing_plugins;
 pub use missing_plugins::{MissingPlugin, missing_plugins};
-pub use movie_delivery::{DeliveredMovie, MAX_MOVIE_AUDIO_STREAMS, MovieAudioCodec, MovieBounce, MovieBounceOptions};
+pub use movie_delivery::{
+    DeliveredMovie, MAX_MOVIE_AUDIO_STREAMS, MOVIE_BITRATE_RANGE, MovieAudioCodec, MovieBounce, MovieBounceOptions, MovieColorSpace,
+    MoviePictureCodec,
+};
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
@@ -77,9 +84,10 @@ pub(crate) use session::{
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub use strip::{StripMode, StripNames, StripScan, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in};
 pub use workspace::{
-    WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion,
-    WorkspaceMetadataField, WorkspaceMetadataOperator, WorkspaceSearchFilters, WorkspaceTextMatch, decode_workspace_preview,
-    inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, refresh_workspace_index, search_track_presets, search_workspace,
+    CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, WorkspaceAudioFilter, WorkspaceAudioInspection, WorkspaceCatalog, WorkspaceFileVersion,
+    WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator, WorkspaceSearchFilters,
+    WorkspaceTextMatch, create_workspace_catalog, decode_workspace_preview, edit_workspace_catalog, inspect_cached_workspace_waveform,
+    inspect_workspace_audio, is_workspace_media, open_workspace_catalog, refresh_workspace_index, search_track_presets, search_workspace,
     search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed, search_workspace_media,
 };
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
@@ -1349,6 +1357,7 @@ struct PendingAudio {
     audio: Arc<SourceAudio>,
     format: craft_audio::EncodeFormat,
     compatible_source: Option<PathBuf>,
+    precision: Option<CommitPrecision>,
     folder: PathBuf,
     sources: Vec<usize>,
 }
@@ -1438,6 +1447,7 @@ fn divergent_source_paths(session: &Session) -> Vec<bool> {
 
 fn configure_converted_session(session: &mut Session, encoding: &EncodeOptions, pictures: bool) {
     native_source::clear(session);
+    CommitPrecision::clear(session);
     session.bit_depth = match encoding.bit_depth {
         craft_audio::BitDepth::Int16 => soundcraft_model::BitDepthSetting::Int16,
         craft_audio::BitDepth::Float32 => soundcraft_model::BitDepthSetting::Float32,
@@ -1460,6 +1470,11 @@ pub(crate) fn with_project_bounce_folder<T>(root: &Path, folder: &Path, start: i
     let job = start()?;
     created.commit();
     Ok(job)
+}
+
+fn source_encode_format(source: &Source, requested: craft_audio::EncodeFormat, convert: bool) -> craft_audio::EncodeFormat {
+    // A take stored as AIFF keeps that container when the project is saved at the session rate.
+    if !convert && source.format == FileFormat::Aiff { craft_audio::EncodeFormat::Aiff } else { requested }
 }
 
 fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
@@ -1493,6 +1508,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         configure_converted_session(&mut s, &encoding, options.pictures);
     }
     let from = s.folder.clone();
+    let precision: HashMap<_, _> = s.sources.iter().filter_map(|src| CommitPrecision::get(&s, src.id).map(|depth| (src.id, depth))).collect();
     let same_dir = from.as_deref().is_some_and(|f| same_path(f, &dir));
     let shared_paths = divergent_source_paths(&s);
     // Files for audio in this save: sources playing the same audio share one. The files still to
@@ -1530,7 +1546,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
         if let Some(paths) = split_sources.get(&src.id) {
             let from_doc = from.as_deref().unwrap_or(Path::new(".")).join("session.scraft");
-            let format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
+            let format = source_encode_format(src, encoding.format, convert);
             let reuse = same_dir && !options.complete_audio && !src.unsaved;
             let destination = SplitDestination { audio_dir: &audio_dir, folder, reuse, format, portable: options.preserve_folders };
             let (paths, planned) = plan_split_source(src, &from_doc, destination, s.pool.get(src.id).cloned(), paths)?;
@@ -1556,9 +1572,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             continue;
         }
         let Some(audio) = s.pool.get(src.id) else { continue };
-        // A take recorded before Save As or at a different device rate still uses its AIFF
-        // container when its samples have to be written into the saved project.
-        let encode_format = if !convert && src.format == FileFormat::Aiff { EncodeFormat::Aiff } else { encoding.format };
+        let encode_format = source_encode_format(src, encoding.format, convert);
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
         let compatible_source = if options.preserve_compatible
@@ -1571,7 +1585,8 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         } else {
             None
         };
-        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), folder);
+        let precision = precision.get(&src.id).copied();
+        let key = (Arc::as_ptr(audio), encode_format, compatible_source.clone(), precision, folder);
         if let Some(path) = files.get(&key) {
             src.path.clone_from(path);
             src.unsaved = false;
@@ -1610,6 +1625,7 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
             audio: Arc::clone(audio),
             format: encode_format,
             compatible_source,
+            precision,
             folder: folder.to_owned(),
             sources: vec![i],
         });
@@ -1619,9 +1635,12 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
     }
     // Reserve the exact metadata field length before the document-size check. Byte-preserving
     // copies fill in the original width once the bytes are read for writing.
-    for index in pending.iter().flat_map(|item| item.sources.iter().copied()) {
-        let source = s.sources[index].id;
-        pcm_depth::set(&mut s, source, pcm_depth::for_encoding(encoding.bit_depth));
+    for item in &pending {
+        let depth = item.precision.map_or(encoding.bit_depth, CommitPrecision::bit_depth);
+        for &index in &item.sources {
+            let source = s.sources[index].id;
+            pcm_depth::set(&mut s, source, pcm_depth::for_encoding(depth));
+        }
     }
     let picture_links = picture_copy::copy_pictures(&mut s, &dir, options.pictures, options.exclusive, &mut media)?;
     s.folder = Some(dir.clone());
@@ -1701,7 +1720,8 @@ fn write_interleaved_audio(
         let bytes = if let Some(bytes) = compatible {
             bytes
         } else {
-            let opts = encoding.clone().with_format(item.format);
+            let depth = item.precision.map_or(encoding.bit_depth, CommitPrecision::bit_depth);
+            let opts = encoding.clone().with_format(item.format).with_bit_depth(depth);
             craft_audio::encode(&item.audio.buffer, &opts).map_err(|err| EngineError::Io(format!("{}: {err}", item.stem)))?
         };
         let (path, new) = write_managed_audio(audio_dir, &item.folder, &item.stem, item.format.extension(), &bytes, tracked, media)?;
@@ -2331,6 +2351,7 @@ pub type PlannedTake = (TrackId, Vec<usize>, PathBuf);
 
 pub struct ReadyTakes {
     pub takes: Vec<PlannedTake>,
+    pub bus_inputs: std::collections::HashMap<TrackId, soundcraft_model::BusId>,
     default_folder: Option<PathBuf>,
 }
 
@@ -2426,8 +2447,24 @@ pub fn plan_takes_with_fallback(
     if needs_confirmation {
         return Err(TakePlanError::Unavailable(failures));
     }
+    let mut bus_inputs = std::collections::HashMap::new();
+    for (track, _) in &destinations {
+        if let soundcraft_model::Route::Bus(id) = track.mixer.input {
+            let bus = s.bus(id).ok_or_else(|| EngineError::Io(format!("{}: the recording input bus is missing", track.name)))?;
+            if bus.format != track.format {
+                return Err(EngineError::Io(format!(
+                    "{}: the recording input bus has layout {}; choose a {} bus",
+                    track.name,
+                    bus.format.label(),
+                    track.format.label()
+                ))
+                .into());
+            }
+            bus_inputs.insert(track.id, id);
+        }
+    }
     let takes = take_paths(s, destinations, input_channels)?;
-    Ok(ReadyTakes { takes, default_folder })
+    Ok(ReadyTakes { takes, bus_inputs, default_folder })
 }
 
 fn take_paths(s: &Session, destinations: Vec<(&soundcraft_model::Track, PathBuf)>, input_channels: usize) -> Result<Vec<PlannedTake>> {

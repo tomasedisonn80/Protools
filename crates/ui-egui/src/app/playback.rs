@@ -231,7 +231,7 @@ impl SoundApp {
             .into();
             return false;
         }
-        if audio_tracks {
+        if audio_tracks && super::audio::wants_audio_input(self.engine.session()) {
             self.ensure_input();
         }
         let takes = if audio_tracks {
@@ -323,7 +323,7 @@ impl SoundApp {
     /// Remember where the armed `takes` go (split into passes of `pass` when loop recording) and
     /// autosave that plan with the session.
     fn plan_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, pass: Option<Samples>) {
-        let rate = self.recorder.as_ref().map_or(0, |r| r.sample_rate);
+        let rate = self.routed_recorder.as_ref().or(self.recorder.as_ref()).map_or(0, |r| r.sample_rate);
         self.take_plan = Some(soundcraft_engine::io::Recording { start: self.record_start, pass, punch: self.punch, rate, takes });
         if let Some(root) = self.autosave_dir.clone() {
             self.queue_autosave(root);
@@ -343,16 +343,12 @@ impl SoundApp {
             None if self.engine.path.is_some() => std::path::PathBuf::new(),
             None => self.fallback_take_dir().map_err(error)?,
         };
-        let Some(r) = &mut self.recorder else { return Err(error(crate::localization::text("no audio input device").into()).into()) };
-        let plan = soundcraft_engine::io::plan_takes_with_fallback(&self.engine, &unsaved_dir, r.channels, fallback)?;
+        let input_channels = self.recorder.as_ref().map_or(0, |recorder| recorder.channels);
+        let plan = soundcraft_engine::io::plan_takes_with_fallback(&self.engine, &unsaved_dir, input_channels, fallback)?;
         let split_mono = soundcraft_model::recording::split_mono(self.engine.session());
         if plan.takes.is_empty() {
             return Err(error(crate::localization::text("no audio track is record-enabled").into()).into());
         }
-        // The takes are unsaved work: on Unix the folder they go into is owner-only, like the
-        // autosaves, before the recorder makes anything in it (other systems get the folder's
-        // inherited access: no ACLs are set, so the temporary folder's own per-user access applies).
-        plan.prepare_default_folder(self.engine.path.is_none())?;
         let takes = plan
             .takes
             .iter()
@@ -363,9 +359,47 @@ impl SoundApp {
                 split_mono: split_mono && inputs.len() > 1,
             })
             .collect();
+        let session = self.engine.session();
+        let rate = session.sample_rate.hz();
+        if !plan.bus_inputs.is_empty() {
+            use soundcraft_playback::record::RoutedInput;
+            let player = self.player.as_ref().ok_or_else(|| error(crate::localization::text("no audio output engine").into()))?;
+            let mut inputs = Vec::new();
+            let mut offsets = Vec::with_capacity(plan.takes.len());
+            for (track, indices, _) in &plan.takes {
+                let start = inputs.len();
+                if let Some(&bus) = plan.bus_inputs.get(track) {
+                    inputs.extend((0..indices.len()).map(|channel| RoutedInput::Bus(bus, channel)));
+                } else {
+                    if self.recorder.is_none() && session.track(*track).is_some_and(|track| track.mixer.input != soundcraft_model::Route::None) {
+                        return Err(error(crate::localization::text("no audio input device").into()).into());
+                    }
+                    inputs.extend(indices.iter().copied().map(RoutedInput::Device));
+                }
+                offsets.push(start..inputs.len());
+            }
+            plan.prepare_default_folder(self.engine.path.is_none())?;
+            let mut destinations = plan.takes;
+            for ((_, indices, _), offset) in destinations.iter_mut().zip(offsets) {
+                *indices = offset.collect();
+            }
+            let files = soundcraft_playback::record::TakeFiles {
+                samples: soundcraft_engine::io::take_file_samples(rate, rate),
+                part: soundcraft_engine::io::take_part,
+            };
+            let mut recorder = player.routed_recorder(rate, inputs);
+            if let Err(problem) = recorder.arm_in_existing_folders(destinations, files, split_mono) {
+                player.clear_routed_recorder();
+                return Err(error(problem).into());
+            }
+            self.routed_recorder = Some(recorder);
+            return Ok(takes);
+        }
+        let Some(r) = &mut self.recorder else { return Err(error(crate::localization::text("no audio input device").into()).into()) };
+        plan.prepare_default_folder(self.engine.path.is_none())?;
         // Each take file holds no more than the session can read back; a longer take goes on in the next.
         let files = soundcraft_playback::record::TakeFiles {
-            samples: soundcraft_engine::io::take_file_samples(r.sample_rate, self.engine.session().sample_rate.hz()),
+            samples: soundcraft_engine::io::take_file_samples(r.sample_rate, rate),
             part: soundcraft_engine::io::take_part,
         };
         r.arm_in_existing_folders(plan.takes, files, split_mono).map_err(error)?;
@@ -422,7 +456,13 @@ impl SoundApp {
         self.autosaved_rev = 0;
         // The recorder can already be gone (tests run headless): the plan still names the takes,
         // so place what it holds; with neither, there is nothing to place.
-        let (takes, problem) = match (&mut self.recorder, &plan) {
+        let mut routed_recorder = self.routed_recorder.take();
+        if routed_recorder.is_some()
+            && let Some(player) = &self.player
+        {
+            player.clear_routed_recorder();
+        }
+        let (takes, problem) = match (routed_recorder.as_mut().or(self.recorder.as_mut()), &plan) {
             (Some(r), _) => r.finish(),
             (None, Some(plan)) => (plan.takes.iter().flat_map(|t| t.paths(1).into_iter().map(move |path| (t.track, path))).collect(), None),
             (None, None) => (Vec::new(), None),
@@ -1984,12 +2024,14 @@ impl SoundApp {
                         p.stop();
                         p.reset_loudness();
                         p.set_recording(false);
+                        p.clear_routed_recorder();
                         p.set_speed(1.0);
                         p.locate(self.engine.transport.position);
                     }
                     self.sim = None;
                     // The old capture belongs to the replaced document, never to the new one.
                     self.recorder = None;
+                    self.routed_recorder = None;
                     self.recorder_failed = false;
                     self.punch = None;
                     self.gesture = None;

@@ -460,3 +460,27 @@ fn track_menu_freezes_the_selected_type_and_shows_the_session_count() {
     h.run_steps(4);
     assert!(h.query_by_label("Frozen tracks (1)").is_none());
 }
+
+#[test]
+fn track_commit_precision_menu_writes_the_requested_file_header() {
+    let (mut h, source, _) = commit_and_freeze_menu_fixture();
+    h.get_by_label("Track").click();
+    h.run_steps(4);
+    h.get_by_label("Commit File Precision").hover();
+    h.run_steps(6);
+    h.get_by_label("16-bit Integer").click();
+    h.run_steps(6);
+    let engine = &mut h.state_mut().engine;
+    let session = engine.session();
+    let committed = session.tracks[session.track_index(source).unwrap() + 1].clips()[0].source().unwrap();
+    let temp = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-commit-desktop").unwrap();
+    let document = temp.join("Commit.scraft");
+    soundcraft_engine::io::save_session(engine, document.to_str().unwrap()).unwrap();
+    let file = soundcraft_engine::io::stored_path(&engine.session().source(committed).unwrap().path, &document).unwrap();
+    let wav = std::fs::read(file).unwrap();
+    let fmt = wav.windows(4).position(|tag| tag == b"fmt ").unwrap() + 8;
+    assert_eq!(u16::from_le_bytes(wav[fmt + 14..fmt + 16].try_into().unwrap()), 16);
+    let (_, pcm) = craft_audio::decode(&wav, Some("wav")).unwrap();
+    assert!((pcm.channels[0][40] - 0.3).abs() < 1.0 / 32_768.0);
+    std::fs::remove_dir_all(temp).unwrap();
+}

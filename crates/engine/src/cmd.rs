@@ -60,15 +60,15 @@ mod zoom_toggle;
 
 pub use clip::elastic_ratio;
 pub(crate) use clip::loop_fades::loop_fade_original;
-pub(crate) use clip::warp_original;
+pub(crate) use clip::{prepare_elastic_clip, warp_original};
 pub(crate) use clip_pitch::pitch_correction_original;
 pub use clip_pitch::selected_pitch_shift;
 pub(crate) use clip_tempo::workspace_source_tempo;
 pub use clip_tempo::{
     ClipSourceBar, ClipSourceMeter, ClipTempoEstimate, ClipTempoInput, declared_clip_meter, declared_clip_tempo, valid_declared_tempo,
 };
-pub(crate) use event::project_musical_markers;
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
+pub(crate) use event::{project_musical_markers, set_marker_ticks};
 pub use event_more::{held_chord_name, input_quantize_options};
 pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
 pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};

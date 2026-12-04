@@ -31,6 +31,27 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!(v))
         }),
         cmd!(query "engine.parity", "Parity Report", [], None, "{}", always, |_, _| Ok(crate::catalog::parity_json())),
+        cmd!(noundo "workspace.catalog_create", "Create Media Catalog", [], None, "{path, name} — create a standalone media reference collection", always, |_, p| {
+            let id = "workspace.catalog_create";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let name = str_param(p, "name").ok_or_else(|| bad(id, "`name` required"))?;
+            let catalog = crate::io::create_workspace_catalog(std::path::Path::new(path), name)?;
+            serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
+        }),
+        cmd!(query "workspace.catalog_open", "Open Media Catalog", [], None, "{path} — read a saved media reference collection", always, |_, p| {
+            let id = "workspace.catalog_open";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let catalog = crate::io::open_workspace_catalog(std::path::Path::new(path))?;
+            serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
+        }),
+        cmd!(noundo "workspace.catalog_edit", "Edit Media Catalog", [], None, "{path, edit: {operation: add|remove|add_folder|move_asset|move_folder|comment|relink, files?, asset?, name?, folder?, parent?, comment?, file?}}", always, |_, p| {
+            let id = "workspace.catalog_edit";
+            let path = str_param(p, "path").filter(|path| !path.is_empty()).ok_or_else(|| bad(id, "`path` required"))?;
+            let edit = p.get("edit").ok_or_else(|| bad(id, "`edit` required"))?;
+            let edit = serde_json::from_value(edit.clone()).map_err(|error| bad(id, error.to_string()))?;
+            let catalog = crate::io::edit_workspace_catalog(std::path::Path::new(path), edit)?;
+            serde_json::to_value(catalog).map_err(|error| crate::EngineError::Io(error.to_string()))
+        }),
         cmd!(noundo "workspace.create_folder", "Create Workspace Folder", [], None, "{parent, name} — create a named subfolder in the chosen location", always, |_, p| {
             let id = "workspace.create_folder";
             let parent = str_param(p, "parent").filter(|value| !value.is_empty()).ok_or_else(|| bad(id, "`parent` required"))?;

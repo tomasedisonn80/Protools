@@ -80,7 +80,18 @@ pub struct Media {
     pub channels: u16,
     pub frames: u64,
     pub sample_rate: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_channels: Option<[LinkedChannel; 2]>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LinkedChannel {
+    pub path: String,
+    pub frames: u64,
+    pub start: u64,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ImportTrack {
@@ -238,7 +249,15 @@ mod tests {
             frame_rate: Some(TimecodeRate { rate: Rational(25, 1), drop: false }),
             skipped_edits: Vec::new(),
             warnings: vec![],
-            sources: vec![Media { key: "s".into(), name: "src".into(), path: "a.wav".into(), channels: 1, frames: 480000, sample_rate: 48000 }],
+            sources: vec![Media {
+                key: "s".into(),
+                name: "src".into(),
+                path: "a.wav".into(),
+                channels: 1,
+                frames: 480000,
+                sample_rate: 48000,
+                linked_channels: None,
+            }],
             tracks: vec![ImportTrack {
                 name: "DX".into(),
                 channels: 1,

@@ -100,6 +100,16 @@ pub struct InsertDefaultPreset {
     pub params: std::collections::BTreeMap<String, f32>,
 }
 
+/// File favorites and per-library filter preferences on this machine.
+#[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+pub struct WorkspaceAssetFavorites {
+    assets: std::collections::BTreeSet<std::path::PathBuf>,
+    libraries: std::collections::BTreeSet<std::path::PathBuf>,
+    #[serde(skip)]
+    revision: u64,
+}
+
 /// UI state (serde, so agents can read and set it).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -265,6 +275,7 @@ pub struct UiState {
     pub workspace_dir: String,
     /// Saved paths for the Workspace’s Favorite Folders menu on this machine.
     pub workspace_favorite_folders: Vec<String>,
+    pub workspace_asset_favorites: WorkspaceAssetFavorites,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -395,6 +406,7 @@ impl Default for UiState {
             video_stretch_picture: false,
             workspace_dir: String::new(),
             workspace_favorite_folders: Vec::new(),
+            workspace_asset_favorites: WorkspaceAssetFavorites::default(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,
@@ -527,6 +539,8 @@ pub struct SoundApp {
     pub player: Option<Player>,
     /// Input capture, opened on first record.
     pub recorder: Option<soundcraft_playback::record::Recorder>,
+    /// A take pass containing mixer buses records from the output callback instead.
+    routed_recorder: Option<soundcraft_playback::record::Recorder>,
     record_start: Samples,
     waiting_for_midi_note: bool,
     /// Punch range to trim the take to (pre/post-roll recordings).
@@ -534,6 +548,7 @@ pub struct SoundApp {
     recorder_failed: bool,
     /// MIDI device input, opened on the first frame of an app that has an audio engine.
     pub midi_inputs: Option<soundcraft_playback::midi::MidiInputs>,
+    midi_activity: app::MidiActivity,
     computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).
     midi_scan_at: f64,
@@ -672,6 +687,7 @@ pub struct SoundApp {
     last_rendered_tick: Option<web_time::Instant>,
     /// An insert just picked from its menu, opened once the audio engine has its instance.
     pub(crate) pending_open: Option<(TrackId, usize)>,
+    pub(crate) plugin_window_ids: std::collections::BTreeMap<(TrackId, usize), egui::Id>,
     last_rev: u64,
     fonts_ready: bool,
     fonts_installed: bool,

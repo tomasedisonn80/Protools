@@ -1132,7 +1132,11 @@ automation	trim	微调
 	Main Output Format	主输出格式
 	Move Clips	移动片段
 	Copy Insert	复制插入插件
+	Copy Plug-in Settings	复制插件设置
+	Paste Plug-in Settings	粘贴插件设置
 	Move Insert	移动插入
+	Editor Target	编辑器目标
+	Editor Target for {}, slot {}	{} 的编辑器目标，插槽 {}
 	Move Notes	移动音符
 	Move Track	移动轨道
 	Movies	影片
@@ -1341,6 +1345,7 @@ automation	trim	微调
 	media offline	媒体离线
 	movie missing from session	会话中缺少影片
 	no audio input device	没有音频输入设备
+	no audio output engine	没有音频输出引擎
 	no audio track is record-enabled	没有已启用录音的音频轨道
 	no instrument	没有乐器
 	start bpm 	起始 BPM 
@@ -1979,6 +1984,8 @@ automation	trim	微调
 	Analyzing source audio…	正在分析源音频…
 	Save Translation Report…	保存转换报告…
 	Render fades to linked audio	将淡化渲染为链接音频
+	Embed audio in the AAF	将音频嵌入 AAF
+	Render fades to embedded audio	将淡化渲染为嵌入音频
 	Adds one file per selected audio track to the Clip List.	为每条选中的音频轨道向片段列表添加一个文件。
 	Adds the processed audio to the Clip List for later use.	将处理后的音频添加到片段列表以供后续使用。
 	Continuous selection	连续选区
@@ -2118,6 +2125,10 @@ automation	trim	微调
 	{time:.2} s · {value:.1} {unit}	{time:.2} 秒 · {value:.1} {unit}
 	Hosted Effects	第三方效果器
 	No hosted effects found.	未找到第三方效果器。
+	MIDI input active	MIDI 输入活动
+	MIDI input idle	MIDI 输入空闲
+	MIDI playback active	MIDI 回放活动
+	MIDI playback idle	MIDI 回放空闲
 	MIDI Input	MIDI 输入
 	Commit as Separate Clips	提交为独立片段
 	Configuration Scope	配置范围
@@ -2190,6 +2201,10 @@ automation	trim	微调
 	Keep Volume, Pan and Mute Editable	保留可编辑的音量、声像和静音
 	Render Volume, Pan and Mute	渲染音量、声像和静音
 	Commit Routing	提交路由设置
+	Commit File Precision	提交文件精度
+	16-bit Integer	16 位整数
+	24-bit Integer	24 位整数
+	32-bit Float	32 位浮点
 	Copy Sends	复制发送
 	Copy Group Membership	复制组成员关系
 	Donor configuration	来源工程配置
@@ -2231,3 +2246,14 @@ automation	trim	微调
 	Import tempo and meter	导入速度和拍号
 	Import key signatures	导入调号
 	Clip List only	仅片段列表
+	Use tagged loop tempo in an empty session	在空会话中使用循环标注的速度
+	Conform tagged loops to session tempo	将标注的循环适配到会话速度
+	Reference existing media	引用现有媒体
+	Global MIDI Playback Offset	全局 MIDI 回放偏移
+	samples	采样点
+	Import MIDI markers	导入 MIDI 标记
+	📁 {}	📁 {}
+	High quality	高质量
+	Fast conversion	快速转换
+	Sample rate conversion	采样率转换
+	Relink to {}?	重新链接到 {}？

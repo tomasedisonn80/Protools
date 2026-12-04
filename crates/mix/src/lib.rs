@@ -88,8 +88,9 @@ pub use live_midi::{LiveMidi, MAX_MIDI_PORTS, MAX_OWNERS, MidiPorts, has_midi_th
 pub use meter::{StripDelay, StripMeter};
 use midi::sync_sample;
 pub use midi::{
-    MIDI_CLIP_RTP_PREFIX, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS, MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform,
-    MidiRtpQuantize, midi_clip_rtp, midi_note_chase_enabled, midi_rtp_delay_ms, midi_rtp_quantize,
+    MIDI_CLIP_RTP_PREFIX, MIDI_GLOBAL_PLAYBACK_OFFSET_KEY, MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS,
+    MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, global_midi_playback_offset, midi_clip_rtp, midi_note_chase_enabled,
+    midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
 pub use offline::{
@@ -157,7 +158,7 @@ pub struct MixEngine {
     /// Last rendered position end (to detect seeks).
     last_end: Samples,
     /// Snapshot key of the session the strips/order were synced to.
-    synced: (usize, usize, usize),
+    synced: (usize, usize, usize, Option<bool>),
     order: Vec<usize>,
     route_settings: RouteSettings,
     /// Current total compensation delay (samples) of the main mix: the slowest track and aux
@@ -190,6 +191,7 @@ pub struct MixEngine {
     pub mute_armed_while_stopped: bool,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
+    clip_midi_activity: bool,
     /// Mix the metronome (Options > Click) into the output. Playback turns this on; offline renders
     /// (bounces, stems, exports) leave it off so the click is never printed into a file.
     pub metronome: bool,
@@ -220,7 +222,7 @@ impl MixEngine {
             bus_meters: HashMap::new(),
             pan_law: PanLaw::Minus3,
             last_end: 0,
-            synced: (0, 0, 0),
+            synced: (0, 0, 0, None),
             order: Vec::new(),
             route_settings: RouteSettings::default(),
             latency: 0,
@@ -235,6 +237,7 @@ impl MixEngine {
             monitor_only: false,
             mute_armed_while_stopped: false,
             recording: false,
+            clip_midi_activity: false,
             metronome: false,
             external: false,
             offline: false,
@@ -263,7 +266,7 @@ impl MixEngine {
             }
         }
         // Force a re-sync so waiting slots pick their instance up.
-        self.synced = (usize::MAX, usize::MAX, usize::MAX);
+        self.synced = (usize::MAX, usize::MAX, usize::MAX, None);
     }
 
     /// Instances taken out of service since the last call (drop them off the audio thread).
@@ -282,7 +285,7 @@ impl MixEngine {
             out.extend(st.instrument.take().map(|s| s.plugin));
         }
         out.extend(self.adopt.drain().map(|(_, p)| p.plugin));
-        self.synced = (usize::MAX, usize::MAX, usize::MAX);
+        self.synced = (usize::MAX, usize::MAX, usize::MAX, None);
         out
     }
 
@@ -505,12 +508,19 @@ impl MixEngine {
     /// since the last sync (or instances were adopted). `render` calls it; a realtime host may
     /// also call it right after swapping sessions so slots are filled before playback starts.
     pub fn ensure_synced(&mut self, s: &Session) {
-        let key = (structure_fingerprint(s), s.tracks.len(), s.busses.len());
+        let bus_monitor = self.bus_monitor();
+        let order_monitor =
+            bus_monitor.filter(|_| s.tracks.iter().any(|t| t.kind == TrackKind::Audio && !t.frozen && matches!(t.mixer.input, Route::Bus(_))));
+        let key = (structure_fingerprint(s), s.tracks.len(), s.busses.len(), order_monitor);
         if key != self.synced {
             self.sync(s);
-            self.order = processing_order(s, &self.route_settings);
+            self.order = processing_order(s, &self.route_settings, bus_monitor);
             self.synced = key;
         }
+    }
+
+    fn bus_monitor(&self) -> Option<bool> {
+        (self.external && !self.offline).then_some(if self.monitor_only { !self.mute_armed_while_stopped } else { self.recording })
     }
 
     /// Inspect the prepared processors at a stopped position without consuming audio.
@@ -527,12 +537,13 @@ impl MixEngine {
         };
         let (mut tracks, mut returns, mut masters) = (0, 0, 0_usize);
         let pdc = s.edit.delay_compensation;
+        let bus_monitor = self.bus_monitor();
         for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
             let Some(strip) = self.strips.get_mut(&track.id) else { continue };
             note_insert_latency(track, strip, blk, &s.edit);
             if track.kind == TrackKind::Master {
                 masters = masters.saturating_add(strip.compensation_latency());
-            } else if is_aux(track) {
+            } else if reads_bus(track, bus_monitor) {
                 returns = returns.max(strip.alignment_floor());
             } else {
                 strip.set_reported_latency(strip.reported_latency.saturating_add(strip.instrument_latency()));
@@ -545,7 +556,7 @@ impl MixEngine {
             let Some(strip) = self.strips.get(&track.id) else { continue };
             let compensation = if !pdc || track.kind == TrackKind::Master {
                 0
-            } else if is_aux(track) {
+            } else if reads_bus(track, bus_monitor) {
                 strip.alignment_delay(returns)
             } else {
                 strip.alignment_delay(tracks) + if self.waits_for_aux_output(track) { returns } else { 0 }
@@ -574,11 +585,12 @@ impl MixEngine {
             console_tone: console::ToneFilter::new(console, self.sample_rate),
         };
         let order = std::mem::take(&mut self.order);
+        let bus_monitor = self.bus_monitor();
         // Phase 1: independent strips (audio, instrument, MIDI), in parallel except on the audio thread.
         let mut work = std::mem::take(&mut self.work);
         work.clear();
         for &i in &order {
-            let Some(t) = s.tracks.get(i).filter(|t| is_live(t) && !is_aux(t)) else { continue };
+            let Some(t) = s.tracks.get(i).filter(|t| is_live(t) && !reads_bus(t, bus_monitor)) else { continue };
             if let Some(st) = self.strips.remove(&t.id) {
                 work.push((i, st));
             }
@@ -619,10 +631,16 @@ impl MixEngine {
         self.write_output(frames, out);
     }
 
+    /// Whether the last rendered block sent MIDI events from a session clip.
+    pub fn clip_midi_activity(&self) -> bool {
+        self.clip_midi_activity
+    }
+
     /// The live audio and MIDI input of the block.
     fn live_input(&self, midi_thru: MidiThru) -> LiveInput<'_> {
         LiveInput {
             input: &self.input,
+            bus_monitor: self.bus_monitor(),
             midi: &self.midi,
             audition: &self.audition,
             ports: self.midi_ports.as_deref(),
@@ -636,15 +654,18 @@ impl MixEngine {
 
     /// Release held notes that used previous clip properties, without resetting other tracks or live input.
     pub fn refresh_midi_clip_rtp(&mut self, previous: &Session, next: &Session, pos: Samples) {
-        if !midi::midi_clip_rtp_changed(previous, next) {
+        let offset_changed = global_midi_playback_offset(previous) != global_midi_playback_offset(next);
+        if !offset_changed && !midi::midi_clip_rtp_changed(previous, next) {
             return;
         }
-        for track in &previous.tracks {
-            if let Some(strip) = self.strips.get_mut(&track.id)
-                && !strip.held.is_empty()
-                && midi::held_clip_rtp_changed(previous, next, track, pos, &strip.held)
-            {
-                strip.restart_clip_notes = true;
+        for track in previous.tracks.iter().filter(|track| track.kind.is_midi()) {
+            if let Some(strip) = self.strips.get_mut(&track.id) {
+                if offset_changed && strip.clips_played {
+                    strip.chase = true;
+                }
+                if !strip.held.is_empty() && (offset_changed || midi::held_clip_rtp_changed(previous, next, track, pos, &strip.held)) {
+                    strip.restart_clip_notes = true;
+                }
             }
         }
     }
@@ -696,8 +717,9 @@ impl MixEngine {
 
     fn note_aux_bus_outputs(&mut self, s: &Session) {
         self.aux_fed.clear();
+        let bus_monitor = self.bus_monitor();
         if s.edit.delay_compensation {
-            for t in s.tracks.iter().filter(|t| is_aux(t) && is_live(t)) {
+            for t in s.tracks.iter().filter(|t| reads_bus(t, bus_monitor) && is_live(t)) {
                 if let Route::Bus(bus) = &t.mixer.output
                     && !self.route_settings.output(t.id)
                     && !self.aux_fed.contains(bus)
@@ -720,8 +742,9 @@ impl MixEngine {
     fn compensate_delay(&mut self, s: &Session, work: &mut Vec<(usize, Strip)>, blk: Block, law: PanLaw) {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
+        let bus_monitor = self.bus_monitor();
         if pdc {
-            for t in s.tracks.iter().filter(|t| is_aux(t) && !t.inactive) {
+            for t in s.tracks.iter().filter(|t| reads_bus(t, bus_monitor) && !t.inactive) {
                 if let Some(st) = self.strips.get_mut(&t.id) {
                     note_insert_latency(t, st, blk, &s.edit);
                 }
@@ -740,7 +763,12 @@ impl MixEngine {
         }
         let lmax_t = if pdc { work.iter().map(|(_, st)| st.alignment_floor()).max().unwrap_or(0) } else { 0 };
         let lmax_a = if pdc {
-            self.strips.iter().filter(|(id, _)| s.track(**id).is_some_and(is_aux)).map(|(_, st)| st.alignment_floor()).max().unwrap_or(0)
+            self.strips
+                .iter()
+                .filter(|(id, _)| s.track(**id).is_some_and(|t| reads_bus(t, bus_monitor)))
+                .map(|(_, st)| st.alignment_floor())
+                .max()
+                .unwrap_or(0)
         } else {
             0
         };
@@ -769,7 +797,9 @@ impl MixEngine {
                 self.route_strip(t, st, blk, law, &s.edit);
             }
         }
+        self.clip_midi_activity = false;
         for (i, st) in work.drain(..) {
+            self.clip_midi_activity |= st.clip_midi_activity;
             if let Some(t) = s.tracks.get(i) {
                 self.strips.insert(t.id, st);
             }
@@ -781,7 +811,8 @@ impl MixEngine {
         let frames = blk.frames;
         let pdc = s.edit.delay_compensation;
         let lmax_a = self.aux_latency;
-        for t in order.iter().filter_map(|&i| s.tracks.get(i)).filter(|t| is_live(t)).filter(|t| is_aux(t)) {
+        let bus_monitor = self.bus_monitor();
+        for t in order.iter().filter_map(|&i| s.tracks.get(i)).filter(|t| is_live(t) && reads_bus(t, bus_monitor)) {
             let Some(mut st) = self.strips.remove(&t.id) else { continue };
             if st.scratch.len() < self.max_block {
                 st.scratch.resize(self.max_block, 0.0);
@@ -870,6 +901,11 @@ impl MixEngine {
     /// slowest aux return when an aux returns onto this bus.
     fn bus_latency(&self, bus: BusId) -> usize {
         self.track_latency + if self.aux_fed.contains(&bus) { self.aux_latency } else { 0 }
+    }
+
+    /// The current block on a mixer bus, after all source faders, sends and auxiliary returns.
+    pub fn bus_audio(&self, bus: BusId) -> Option<&[Vec<f32>]> {
+        self.busses.get(&bus).map(|bus| bus.buf.as_slice())
     }
 
     /// Copy one rendered block of `bus` into `out`. A missing bus stays silent.
@@ -1000,6 +1036,17 @@ fn is_live(t: &Track) -> bool {
 
 fn is_aux(t: &Track) -> bool {
     matches!(t.kind, TrackKind::Aux | TrackKind::Folder)
+}
+
+fn monitors_bus(t: &Track, auto_input: Option<bool>) -> bool {
+    t.kind == TrackKind::Audio
+        && !t.frozen
+        && matches!(t.mixer.input, Route::Bus(_))
+        && auto_input.is_some_and(|auto| t.mixer.input_monitor || (auto && t.mixer.record_arm))
+}
+
+fn reads_bus(t: &Track, auto_input: Option<bool>) -> bool {
+    is_aux(t) || monitors_bus(t, auto_input)
 }
 
 /// Metronome: a short synthesized blip on every beat of the tempo map, accented on beat 1 of

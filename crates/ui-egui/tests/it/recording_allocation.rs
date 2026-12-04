@@ -89,3 +89,106 @@ fn an_unavailable_allocation_records_only_after_confirming_a_replacement() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn mixer_bus_recording_captures_the_submix_and_a_live_source_fader_ride() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, Route, Session, TrackKind};
+    use soundcraft_playback::Player;
+
+    let sample_rate = soundcraft_time::SampleRate::new(48_000).unwrap();
+    let mut session = Session::new("Route to a take", sample_rate);
+    let bus = session.add_bus("Print bus", ChannelFormat::Stereo);
+    let mut sources = Vec::new();
+    for (name, left, right) in [("First", 0.2, -0.1), ("Second", 0.15, 0.3)] {
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+        let pcm = craft_audio::AudioBuffer { sample_rate: sample_rate.hz(), channels: vec![vec![left; 4096], vec![right; 4096]] };
+        let media = soundcraft_engine::io::add_source(&mut session, name, pcm, None, FileFormat::Wav);
+        let clip = session.new_clip_id();
+        soundcraft_engine::edit::place_clip(&mut session, track, Clip::audio(clip, name, media, 0, 0, 4096));
+        session.track_mut(track).unwrap().mixer.output = Route::Bus(bus);
+        sources.push(track);
+    }
+    let target = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Print"));
+    let mut app = SoundApp::new(Engine::new(session), None, Services::default());
+    app.run("track.input", json!({"track": target, "input": "Print bus"})).unwrap();
+    assert_eq!(app.engine.session().track(target).unwrap().mixer.input, Route::Bus(bus));
+    app.run("window.mix", json!({"value": true})).unwrap();
+    app.ui.show_transport = true;
+
+    let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-bus-take").unwrap();
+    let doc = dir.join("Bus Record.scraft");
+    soundcraft_engine::io::save_session(&mut app.engine, doc.to_str().unwrap()).unwrap();
+    let (player, mut render) = Player::callback_fixture(app.engine.session_arc());
+    let (hardware, _) = Recorder::callback_fixture(sample_rate.hz(), 2);
+    player.set_input(std::sync::Arc::clone(&hardware.monitor));
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(egui::vec2(1440.0, 960.0)).build_ui_state(
+            move |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(2);
+    h.state_mut().player = Some(player);
+    h.get_by_label("Record enable for Print").click();
+    h.run_steps(2);
+    h.get_by_label("transport.record").click();
+    h.run_steps(3);
+    assert!(h.state().engine.transport.recording, "{}", h.state().ui.status);
+    assert!(h.state().recorder.is_none(), "a bus-only capture has no hardware input recorder");
+    let mut block = [0.0; 1024];
+    hardware.monitor.push(&[0.97, -0.88].repeat(512));
+    render(&mut block);
+    assert!((block[100] - 0.35).abs() < 1e-5 && (block[101] - 0.2).abs() < 1e-5, "monitor output {block:?}");
+
+    let from = h.get_by_label("First level").rect().center();
+    let to = from + egui::vec2(0.0, 30.0);
+    h.input_mut().events.push(egui::Event::PointerMoved(from));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerMoved(to));
+    h.step();
+    h.input_mut().events.push(egui::Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(2);
+    let db = h.state().engine.session().track(sources[0]).unwrap().mixer.volume_db;
+    assert!(db < -1.0, "the mixer fader did not move: {db}");
+    let gain = 10.0_f32.powf(db / 20.0);
+    hardware.monitor.push(&[0.97, -0.88].repeat(512));
+    render(&mut block);
+    let left = 0.2 * gain + 0.15;
+    let right = -0.1 * gain + 0.3;
+    assert!((block[100] - left).abs() < 1e-5 && (block[101] - right).abs() < 1e-5);
+
+    h.get_by_label("transport.stop").click();
+    h.run_steps(4);
+    assert!(!h.state().engine.transport.recording);
+    let engine = &mut h.state_mut().engine;
+    let clip = &engine.session().track(target).unwrap().clips()[0];
+    assert_eq!((clip.start, clip.length), (0, 1024));
+    let source = clip.source().unwrap();
+    let wav = std::fs::read(soundcraft_engine::io::stored_path(&engine.session().source(source).unwrap().path, &doc).unwrap()).unwrap();
+    let (_, audio) = craft_audio::decode(&wav, Some("wav")).unwrap();
+    for (offset, expected) in [(32, [0.35, 0.2]), (768, [left, right])] {
+        for (pcm, expected) in audio.channels.iter().zip(expected) {
+            assert!((pcm[offset] - expected).abs() < 1e-5);
+        }
+    }
+    soundcraft_engine::io::save_session(engine, doc.to_str().unwrap()).unwrap();
+    let mut reopened = Engine::default();
+    assert!(soundcraft_engine::io::open_session(&mut reopened, doc.to_str().unwrap()).unwrap().is_empty());
+    assert_eq!(reopened.session().track(target).unwrap().mixer.input, Route::Bus(bus));
+    assert_eq!(reopened.session().pool.get(source).unwrap().buffer.channels, audio.channels);
+    std::fs::remove_dir_all(dir).unwrap();
+}
