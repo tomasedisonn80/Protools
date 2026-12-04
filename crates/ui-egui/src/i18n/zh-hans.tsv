@@ -2997,3 +2997,6 @@ mix	{} +{}	{} +{}
 	Import I/O Profile...	导入 I/O 配置…
 	I/O profile exported.	已导出 I/O 配置。
 	I/O profile imported.	已导入 I/O 配置。
+	I/O Profile	I/O 配置
+	Session defaults	会话默认设置
+	Choose I/O Profile…	选择 I/O 配置…

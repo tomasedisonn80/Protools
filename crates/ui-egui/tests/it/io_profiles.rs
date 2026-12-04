@@ -92,3 +92,88 @@ fn io_profile_round_trip_preserves_existing_routes_and_rejects_conflicting_path_
     assert_eq!(std::fs::read(profile).unwrap(), bytes);
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn new_session_chooser_applies_two_different_profiles_before_any_tracks_exist() {
+    use egui::{Event, Key, Modifiers};
+    use std::{cell::RefCell, collections::VecDeque};
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Create-Io-Profile").unwrap();
+    let projects = folder.join("Projects");
+    std::fs::create_dir(&projects).unwrap();
+    let booth_file = folder.join("Booth paths.json");
+    let theater_file = folder.join("Theater paths.json");
+    for (path, main, format, first, cue) in [
+        (&booth_file, "Booth speakers", ChannelFormat::Stereo, 2, "Booth talkback"),
+        (&theater_file, "Theater speakers", ChannelFormat::Surround51, 8, "Theater return"),
+    ] {
+        let mut writer = Engine::default();
+        let s = writer.session_mut();
+        let main_path = &mut s.outputs[0];
+        main_path.name = main.into();
+        main_path.format = format;
+        main_path.first_channel = first;
+        s.add_bus(cue, ChannelFormat::Mono);
+        writer.execute("setup.io_profile_export", &json!({"path":path})).unwrap();
+    }
+    let sequence = RefCell::new(VecDeque::from([booth_file.clone(), theater_file.clone()]));
+    let location = projects.clone();
+    let services = Services {
+        pick_open: Some(Box::new(move |purpose, types| {
+            assert_eq!(purpose, "setup.io_profile_import");
+            assert_eq!(types, ["json"]);
+            sequence.borrow_mut().pop_front()
+        })),
+        pick_folder: Some(Box::new(move |_| Some(location.clone()))),
+        ..Default::default()
+    };
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1440.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            SoundApp::new(Engine::default(), None, services),
+        );
+    for (name, main, width, first, cue) in
+        [("Dialogue", "Booth speakers", 2, 2, "Booth talkback"), ("Screening", "Theater speakers", 6, 8, "Theater return")]
+    {
+        invoke_menu(h.state_mut(), "session.new", "File > New...");
+        h.run_steps(4);
+        h.get_by_role_and_label(Role::TextInput, "Name").focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.event(Event::Text(name.into()));
+        h.run_steps(2);
+        for label in ["Choose I/O Profile…", "Browse…", "Create"] {
+            h.get_by_role_and_label(Role::Button, label).click();
+            h.run_steps(3);
+        }
+        let app = h.state_mut();
+        let path = projects.join(name).join(format!("{name}.scraft"));
+        assert_eq!(app.engine.path.as_deref(), path.to_str(), "{}", app.ui.status);
+        let check = |engine: &Engine| {
+            let session = engine.session();
+            assert!(session.tracks.is_empty());
+            assert_eq!(session.outputs.len(), 1);
+            assert_eq!(session.outputs[0].name, main);
+            assert_eq!(session.outputs[0].first_channel, first);
+            assert_eq!(session.main_format().channels(), width);
+            assert_eq!(session.bus_by_name(cue).unwrap().format, ChannelFormat::Mono);
+        };
+        check(&app.engine);
+        let mut reread = Engine::default();
+        reread.execute("session.open", &json!({"path":path})).unwrap();
+        check(&reread);
+    }
+    let app = h.state_mut();
+    let before = app.engine.session_arc();
+    let path = app.engine.path.clone();
+    let broken = folder.join("Unreadable profile.json");
+    std::fs::write(&broken, br#"{"format":"soundcraft-io-profile","version":37}"#).unwrap();
+    assert!(app.run("session.new", json!({"name":"Failed creation","location":projects,"io_profile":broken})).is_err());
+    assert_eq!(app.engine.path, path);
+    assert!(std::sync::Arc::ptr_eq(&before, &app.engine.session_arc()));
+    assert!(!projects.join("Failed creation").exists());
+    std::fs::remove_dir_all(folder).unwrap();
+}

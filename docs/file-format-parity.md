@@ -239,6 +239,11 @@ session and preserves existing track routes, session settings and path order.
 If a path name already has different assignments or a different width, the
 app rejects the import before changing the session.
 
+The **I/O Profile** field in New Session applies a chosen JSON file before
+saving. Blank sessions take the profile's path order and hardware assignments.
+Saved templates and the demo add compatible profile paths while retaining
+their existing routing. Leave the field blank to use the session defaults.
+
 ## Revision history
 
 | Date | Change | Summary |

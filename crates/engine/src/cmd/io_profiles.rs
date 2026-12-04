@@ -141,6 +141,16 @@ impl IoProfile {
         Ok(())
     }
 
+    pub(super) fn create(&self, session: &mut Session, blank: bool, command: &str) -> Result<()> {
+        if blank {
+            if self.outputs.first().is_some_and(|path| !(2..=16).contains(&path.format.channels())) {
+                return Err(bad(command, "the profile's main output must have 2 to 16 channels"));
+            }
+            session.outputs.clear();
+        }
+        self.merge(session, command)
+    }
+
     fn report(&self) -> Value {
         json!({"busses":self.busses.len(),"outputs":self.outputs.len()})
     }

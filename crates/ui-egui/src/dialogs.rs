@@ -142,6 +142,7 @@ pub enum Dialog {
         location: String,
         template_path: String,
         template_category: Option<String>,
+        io_profile: String,
     },
     SaveSessionTemplate {
         path: String,
@@ -1006,6 +1007,7 @@ impl Dialogs {
                 location: String::new(),
                 template_path: String::new(),
                 template_category: None,
+                io_profile: String::new(),
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
             "file.import_midi" => Dialog::ImportMidi {
@@ -3322,7 +3324,18 @@ fn new_tracks_form(app: &mut SoundApp, ui: &mut egui::Ui, tracks: &mut new_track
 }
 
 fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<(String, Value)> {
-    let Dialog::NewSession { name, sample_rate, bit_depth, recording_format, split_mono, demo, location, template_path, template_category } = dialog
+    let Dialog::NewSession {
+        name,
+        sample_rate,
+        bit_depth,
+        recording_format,
+        split_mono,
+        demo,
+        location,
+        template_path,
+        template_category,
+        io_profile,
+    } = dialog
     else {
         return None;
     };
@@ -3356,6 +3369,7 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         ui.add_enabled_ui(!saved_template, |ui| {
             crate::widgets::checkbox(ui, split_mono, crate::localization::text("Record multichannel takes as separate mono files"));
         });
+        new_session_io_profile(app, ui, io_profile);
         new_session_location(app, ui, location);
     }
     if saved_template {
@@ -3373,6 +3387,9 @@ fn new_session_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, 
         }
         if !location.trim().is_empty() {
             params["location"] = json!(location.trim());
+        }
+        if !io_profile.trim().is_empty() {
+            params["io_profile"] = json!(io_profile.trim());
         }
         return Some(("session.new".into(), params));
     }
@@ -3907,6 +3924,26 @@ fn recording_format_choice(ui: &mut egui::Ui, recording_format: &mut RecordingFo
                 }
             },
         );
+    });
+}
+
+fn new_session_io_profile(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String) {
+    let label = crate::localization::text("I/O Profile");
+    ui.label(label);
+    ui.horizontal(|ui| {
+        crate::widgets::named_text_field(
+            ui.add(egui::TextEdit::singleline(path).desired_width(280.0).hint_text(crate::localization::text("Session defaults"))),
+            label,
+        );
+        if let Some(pick) = &app.services.pick_open
+            && ui.button(crate::localization::text("Choose I/O Profile…")).clicked()
+            && let Some(file) = pick("setup.io_profile_import", &["json"])
+        {
+            match unicode(&file) {
+                Ok(file) => *path = file.into(),
+                Err(error) => app.ui.status = crate::localization::error_text(&error.to_string()),
+            }
+        }
     });
 }
 
