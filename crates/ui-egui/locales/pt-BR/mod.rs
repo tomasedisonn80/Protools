@@ -1,6 +1,18 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Close the track punches before moving the transport." => "Encerre as inserções nas faixas antes de mover o transporte.",
+        "Track punch for {}" => "Inserção de gravação em {}",
+        "Track punch: {problem}" => "Inserção na faixa: {problem}",
+        "Placed the track punch take." => "A tomada por inserção foi colocada na faixa.",
+        "Track punch recording" => "Gravação por inserção na faixa",
+        "No audio output engine." => "O mecanismo de saída de áudio está indisponível.",
+        "The track has no recording input." => "A faixa não tem entrada de gravação.",
+        "No audio input device." => "Nenhum dispositivo de entrada de áudio.",
+        "The track no longer exists." => "A faixa não existe mais.",
+        "Too many active track punches." => "Há inserções de gravação demais em andamento.",
+        "Cannot punch this track: {error}" => "Não foi possível inserir a gravação nesta faixa: {error}",
+        "Track punch needs local linear playback at normal speed." => "A inserção na faixa exige reprodução linear local em velocidade normal.",
         "Direct-to-Reverberant Ratio" => "Relação direto/reverberado",
         "Headphone Render" => "Renderização para fones",
         "Bypass Virtualization" => "Ignorar virtualização",

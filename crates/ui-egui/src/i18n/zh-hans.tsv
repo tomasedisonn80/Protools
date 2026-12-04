@@ -3060,3 +3060,15 @@ mix	{} +{}	{} +{}
 	Bypass Virtualization	旁通虚拟化
 	Headphone Render	耳机渲染
 	Direct-to-Reverberant Ratio	直达声与混响声比
+	Track punch needs local linear playback at normal speed.	轨道插入录音需要以正常速度进行本地线性播放。
+	Cannot punch this track: {error}	无法在此轨道插入录音：{error}
+	Too many active track punches.	正在插入录音的轨道过多。
+	The track no longer exists.	该轨道已不存在。
+	No audio input device.	没有音频输入设备。
+	The track has no recording input.	该轨道没有录音输入。
+	No audio output engine.	音频输出引擎不可用。
+	Track punch recording	轨道插入录音
+	Placed the track punch take.	已放置轨道插入录音片段。
+	Track punch: {problem}	轨道插入录音：{problem}
+	Track punch for {}	{} 的轨道插入录音
+	Close the track punches before moving the transport.	移动走带位置前，请结束轨道插入录音。
