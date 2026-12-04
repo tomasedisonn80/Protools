@@ -2932,3 +2932,8 @@ mix	{} +{}	{} +{}
 	Exported standalone copy to {}	已将独立副本导出到 {}
 	Save as Shared Project...	存为共享项目...
 	Export Standalone Copy...	导出独立副本...
+	Import Tracks from {}	从 {} 导入轨道
+	Choose tracks to copy into this session.	选择要复制到此会话的轨道。
+	Import Selected Tracks	导入所选轨道
+	Back	返回
+	Imported {} version track(s)	已导入 {} 条版本轨道

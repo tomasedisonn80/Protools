@@ -6,6 +6,7 @@ use crate::cmd::{CommandSpec, bad, str_param};
 use crate::{Engine, EngineError, Result, cmd, file_access, io};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use soundcraft_model::{Session, TrackId};
 use std::path::{Path, PathBuf};
 
 pub(super) const RESTORE: &str = "shared_project.restore_revision";
@@ -13,6 +14,8 @@ const SAVE: &str = "shared_project.save_revision";
 const LIST: &str = "shared_project.revisions";
 const NOTE: &str = "shared_project.set_revision_note";
 const MAX_NOTE_BYTES: usize = 2048;
+const INSPECT: &str = "shared_project.inspect_revision";
+const IMPORT: &str = "shared_project.import_revision_tracks";
 const STORE: &str = ".soundcraft-revisions";
 const RECORD: &str = "revision.json";
 const OWNER: &str = "owner.json";
@@ -41,6 +44,16 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "shared_project.save_revision", "Save Named Version", [], None, "{cache_root?, id?, name, note?: text}", available, save),
         cmd!(noundo "shared_project.set_revision_note", "Set Shared Project Version Note", [], None, "{cache_root?, id?, revision, note}", available, set_note),
         cmd!(noundo "shared_project.restore_revision", "Restore Named Version", [], None, "{cache_root?, id?, revision}", available, restore),
+        cmd!(query "shared_project.inspect_revision", "Inspect Named Version", [], None, "{cache_root?, id?, revision}", available, inspect),
+        cmd!(
+            "shared_project.import_revision_tracks",
+            "Import Named Version Tracks",
+            [],
+            None,
+            "{cache_root?, id?, revision, tracks:[TrackId]}",
+            available,
+            import
+        ),
     ]
 }
 
@@ -166,6 +179,47 @@ fn query(engine: &mut Engine, params: &Value) -> Result<Value> {
         "revisions": list_revisions(&root, &entry.id)?,
         "revision_id": active.and_then(|(_, _, work)| work.revision_id),
     }))
+}
+
+fn with_revision_document<T>(
+    engine: &mut Engine,
+    params: &Value,
+    command: &str,
+    read: impl FnOnce(&mut Engine, &Session, &Path) -> Result<T>,
+) -> Result<T> {
+    let revision = str_param(params, "revision").ok_or_else(|| bad(command, "choose a named version"))?;
+    let (_, entry) = context(engine, params, command)?;
+    let dir = history(&entry, false)?.ok_or_else(|| bad(command, "there are no named versions for this shared project"))?;
+    let (_, folder) = read_revision(&dir, revision)?;
+    let path = entry.document_path(&folder)?;
+    if !matches!(io::path_kind(&path), Ok(io::PathKind::File)) {
+        return Err(error(&path, "expected a regular named version document"));
+    }
+    let scope = file_access::AutomationRoots::new(&[&folder], &[]).map_err(|why| error(&path, why))?;
+    file_access::confine(scope.as_ref(), || {
+        let content = io::read_session_text(&path)?;
+        let mut document = Session::from_json(&content).map_err(|why| error(&path, why))?;
+        crate::no_input::upgrade_legacy_inputs(&mut document);
+        read(engine, &document, &path)
+    })
+}
+
+fn inspect(engine: &mut Engine, params: &Value) -> Result<Value> {
+    with_revision_document(engine, params, INSPECT, |_, document, _| {
+        let tracks: Vec<_> = document
+            .tracks
+            .iter()
+            .filter(|track| cmd::revision_track_supported(track))
+            .map(|track| json!({"id":track.id,"name":track.name,"kind":track.kind}))
+            .collect();
+        Ok(json!({"tracks":tracks}))
+    })
+}
+
+fn import(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let tracks: Vec<TrackId> = serde_json::from_value(params.get("tracks").cloned().unwrap_or(Value::Null))
+        .map_err(|_| bad(IMPORT, "choose tracks by their saved version IDs"))?;
+    with_revision_document(engine, params, IMPORT, |engine, donor, path| cmd::import_revision_tracks(engine, donor, path, &tracks))
 }
 
 fn save(engine: &mut Engine, params: &Value) -> Result<Value> {

@@ -212,6 +212,12 @@ time. Restoring a version opens a new local working copy, preserving the
 previous working copy and every named version. Version history requires access
 to the shared directory.
 
+**Import Tracks from a named version** copies checked tracks and their audio into
+the open session as an undoable edit. The version and destination need the same
+sample rate. Audio, MIDI, instrument, and other non-video editable tracks are
+available. The master and video tracks stay with the named version. The next
+Save writes imported media into the working session's own audio folder.
+
 ## Revision history
 
 | Date | Change | Summary |

@@ -65,6 +65,7 @@ pub use setup_more::{
     external_timecode_offset, external_timecode_span, midi_machine_control, midi_machine_control_output, midi_surface, midi_surface_parameter,
     midi_timecode_freewheel, midi_timecode_lock_frames, midi_timecode_source, online_record_policy,
 };
+pub(crate) use setup_more::{import_revision_tracks, revision_track_supported};
 mod strip_silence;
 mod surround;
 mod tab;

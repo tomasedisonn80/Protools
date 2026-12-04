@@ -234,3 +234,93 @@ fn shared_project_versions_keep_distinct_notes_and_edit_only_the_selected_versio
     });
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn shared_version_import_copies_only_checked_tracks_without_restoring_the_donor() {
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Version-Import").unwrap();
+    let remote = folder.join("Authorized share");
+    let cache = folder.join("Local cache");
+    std::fs::create_dir(&remote).unwrap();
+    std::fs::create_dir(&cache).unwrap();
+    let donor_path = remote.join("Source project.scraft");
+    let mut donor = Engine::default();
+    let session = donor.session_mut();
+    let editor = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue guide"));
+    let unwanted = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Alternate guide"));
+    let original: Vec<f32> = (0..1024).map(|frame| (frame % 13 - 6) as f32 / 32.0).collect();
+    let source = add_source(session, "Guide voice", AudioBuffer { sample_rate: 48_000, channels: vec![original.clone()] }, None, FileFormat::Wav);
+    let alternate =
+        add_source(session, "Guide alternate", AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 1024]] }, None, FileFormat::Wav);
+    let guide = Clip::audio(session.new_clip_id(), "Saved take", source, 100, 200, 512);
+    let guide_id = guide.id;
+    place_clip(session, editor, guide);
+    let guide = Clip::audio(session.new_clip_id(), "Other take", alternate, 0, 0, 512);
+    let alternate_id = guide.id;
+    place_clip(session, unwanted, guide);
+    donor.execute("clip.group", &json!({"clips":[guide_id,alternate_id]})).unwrap();
+    donor.execute("session.save_as", &json!({"path":donor_path})).unwrap();
+    let shared_bytes = std::fs::read(&donor_path).unwrap();
+
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    app.run("shared_project.open", json!({"source":donor_path,"cache_root":cache})).unwrap();
+    let version = app.run("shared_project.save_revision", json!({"name":"Initial delivery"})).unwrap()["revision_id"].clone();
+    app.run("track.rename", json!({"track":editor,"name":"Current dialogue"})).unwrap();
+    app.run("track.rename", json!({"track":unwanted,"name":"Current guide"})).unwrap();
+    let current = app.run("shared_project.save_revision", json!({"name":"Approved delivery"})).unwrap()["revision_id"].clone();
+    app.run("shared_project.restore_revision", json!({"revision":current})).unwrap();
+    let path = app.engine.path.clone();
+    let before = app.engine.session_arc();
+    assert!(app.run("shared_project.import_revision_tracks", json!({"revision":version,"tracks":[u64::MAX]})).is_err());
+    assert_eq!(app.engine.session().tracks.len(), before.tracks.len());
+    assert_eq!(app.engine.path, path);
+
+    let mut h =
+        Harness::builder().with_context_setup(soundcraft_ui_egui::framework::install_headless).with_size(vec2(1440.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    invoke_menu(h.state_mut(), "shared_project.revisions", "File > Shared Project Versions...");
+    h.run_steps(4);
+    h.get_by_label("Import Tracks from Initial delivery").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::CheckBox, "Dialogue guide").click();
+    h.run_steps(2);
+    h.get_by_label("Import Selected Tracks").click();
+    h.run_steps(3);
+
+    let app = h.state_mut();
+    assert_eq!(app.ui.status, "Imported 1 version track(s)");
+    assert_eq!(app.engine.path, path);
+    assert_eq!(app.run("shared_project.status", json!({})).unwrap()["revision_id"], current);
+    let session = app.engine.session();
+    assert_eq!(session.tracks.len(), before.tracks.len() + 1);
+    assert!(session.track_by_name("Alternate guide").is_none());
+    assert_eq!(session.track(editor).unwrap().name, "Current dialogue");
+    assert_eq!(session.track(unwanted).unwrap().name, "Current guide");
+    let imported_track = session.track_by_name("Dialogue guide").unwrap();
+    let imported_clip = &imported_track.playlist().unwrap().clips[0];
+    let imported = imported_clip.source().unwrap();
+    assert_ne!(imported_clip.id, guide_id);
+    let current_group = session.find_clip(guide_id).unwrap().1.group;
+    assert!(current_group.is_some() && imported_clip.group.is_some());
+    assert_ne!(imported_clip.group, current_group);
+    assert_ne!(imported, source);
+    assert_eq!((imported_clip.source_offset(), imported_clip.start, imported_clip.length), (100, 200, 512));
+    assert_eq!(session.pool.get(imported).unwrap().buffer.channels[0], original);
+    assert!(session.source(imported).unwrap().path.is_empty());
+    app.run("edit.undo", json!({})).unwrap();
+    assert!(app.engine.session().track_by_name("Dialogue guide").is_none());
+    app.run("edit.redo", json!({})).unwrap();
+    app.run("session.save", json!({})).unwrap();
+
+    assert_eq!(std::fs::read(&donor_path).unwrap(), shared_bytes);
+    std::fs::rename(remote, folder.join("Disconnected")).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+    assert_eq!(reopened.session().pool.get(imported).unwrap().buffer.channels[0], original);
+    std::fs::remove_dir_all(folder).unwrap();
+}

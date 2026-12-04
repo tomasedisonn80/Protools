@@ -2932,6 +2932,10 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
             Ok(v) if cmd == "shared_project.export_local" => {
                 app.ui.status = crate::localized_format!("Exported standalone copy to {}", v["path"].as_str().unwrap_or_default());
             }
+            Ok(v) if cmd == "shared_project.import_revision_tracks" => {
+                let count = v["tracks"].as_array().map_or(0, Vec::len);
+                app.ui.status = crate::localized_format!("Imported {} version track(s)", count);
+            }
             Ok(v) if cmd == "file.export_clips" => {
                 app.ui.status = crate::localized_format!("Exported {} clip(s) to {}", v["written"], v["dir"].as_str().unwrap_or_default());
             }

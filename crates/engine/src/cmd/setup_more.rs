@@ -5,7 +5,7 @@ use super::{CommandSpec, always, bad, command_specs, i64_or, str_param, track_pa
 use super::more_util::{set_text, store_value, text, toggle_flag, values_with_prefix};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{BusId, ChannelFormat, EditState, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
+use soundcraft_model::{BusId, ChannelFormat, ClipContent, EditState, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
 use soundcraft_time::Timecode;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -1189,6 +1189,79 @@ fn import_session_data(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let out = import_new_tracks(s, &other, picked, &map, folders);
     Ok(json!({"tracks": out, "sources": map.len(), "missing": missing}))
+}
+
+pub(crate) fn import_revision_tracks(e: &mut Engine, donor: &Session, path: &Path, selected: &[TrackId]) -> Result<Value> {
+    let command = "shared_project.import_revision_tracks";
+    if e.transport.recording {
+        return Err(bad(command, "stop recording before importing version tracks"));
+    }
+    let unique: std::collections::BTreeSet<_> = selected.iter().copied().collect();
+    if unique.is_empty() || unique.len() != selected.len() {
+        return Err(bad(command, "choose one or more distinct tracks"));
+    }
+    if donor.sample_rate != e.session().sample_rate {
+        return Err(bad(command, "the version and destination must use the same sample rate"));
+    }
+    let picked: Vec<_> = donor.tracks.iter().filter(|track| unique.contains(&track.id) && revision_track_supported(track)).cloned().collect();
+    if picked.len() != unique.len() {
+        return Err(bad(command, "a selected track is unavailable in this named version"));
+    }
+    let needed = session_playlists::donor_source_ids(&picked, true, true, true);
+    let mut destination = e.session().clone();
+    let first_source = destination.sources.len();
+    let (sources, missing) = import_session_sources(&mut destination, donor, path, &needed, false)?;
+    session_playlists::require_audio(needed.len(), sources.len(), &missing)?;
+    // The detached buffers become ordinary managed sources on the next destination save.
+    for source in &mut destination.sources[first_source..] {
+        source.path.clear();
+        source.unsaved = true;
+    }
+    for &id in sources.values() {
+        crate::io::split_source::remove(&mut destination, id);
+    }
+    let mut picked = picked;
+    for track in &mut picked {
+        track.frozen = false;
+    }
+    import_revision_groups(&mut destination, donor, &mut picked);
+    for insert in picked.iter_mut().flat_map(|track| track.mixer.inserts.iter_mut().flatten()) {
+        insert.sample = insert.sample.and_then(|source| sources.get(&source.0).copied());
+    }
+    let tracks = import_new_tracks(&mut destination, donor, picked, &sources, session_folders::FolderImport::default());
+    *e.session_mut() = destination;
+    Ok(json!({"tracks":tracks,"sources":sources.len()}))
+}
+
+fn import_revision_groups(destination: &mut Session, donor: &Session, tracks: &mut [Track]) {
+    use soundcraft_model::clip_group::{FADE_IN_PREFIX, FADE_OUT_PREFIX, GAIN_PREFIX, PARENT_PREFIX, RANGE_PREFIX, lineage};
+
+    let groups: std::collections::BTreeSet<_> = tracks
+        .iter()
+        .flat_map(|track| track.playlists.iter().flat_map(|playlist| &playlist.clips))
+        .filter_map(|clip| clip.group)
+        .flat_map(|group| lineage(&donor.edit, group))
+        .collect();
+    let remapped: BTreeMap<_, _> = groups.into_iter().map(|group| (group, destination.alloc())).collect();
+    for (&old, &new) in &remapped {
+        for prefix in [RANGE_PREFIX, FADE_IN_PREFIX, FADE_OUT_PREFIX, GAIN_PREFIX] {
+            let key = format!("{prefix}{old}=");
+            if let Some(value) = donor.edit.flags.range(key.clone()..).next().and_then(|entry| entry.strip_prefix(&key)) {
+                destination.edit.flags.insert(format!("{prefix}{new}={value}"));
+            }
+        }
+        if let Some(parent) = lineage(&donor.edit, old).nth(1).and_then(|parent| remapped.get(&parent)) {
+            destination.edit.flags.insert(format!("{PARENT_PREFIX}{new}={parent}"));
+        }
+    }
+    for clip in tracks.iter_mut().flat_map(|track| track.playlists.iter_mut().flat_map(|playlist| &mut playlist.clips)) {
+        clip.group = clip.group.and_then(|group| remapped.get(&group).copied());
+    }
+}
+
+pub(crate) fn revision_track_supported(track: &Track) -> bool {
+    !matches!(track.kind, TrackKind::Master | TrackKind::Video)
+        && track.playlists.iter().flat_map(|playlist| &playlist.clips).all(|clip| !matches!(clip.content, ClipContent::Video { .. }))
 }
 
 fn import_new_tracks(
