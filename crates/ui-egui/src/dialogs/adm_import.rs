@@ -44,8 +44,8 @@ impl AdmImport {
             let objects = data["objects"].as_u64().unwrap_or_default();
             let rate = data["sample_rate"].as_u64().unwrap_or_default();
             let frames = data["frames"].as_u64().unwrap_or_default();
-            ui.label(localized_format!("Beds {beds} · Objects {objects}"));
-            ui.label(localized_format!("{rate} Hz · {frames} samples"));
+            ui.label(localized_format!("Beds {beds} · Objects {objects}", beds = beds, objects = objects));
+            ui.label(localized_format!("{rate} Hz · {frames} samples", rate = rate, frames = frames));
             if let Some(sample) = data["time_reference"].as_u64() {
                 ui.label(localized_format!("Broadcast start {} samples", sample));
                 ui.checkbox(&mut self.use_timestamp, text("Use Broadcast Wave Timestamp"));
