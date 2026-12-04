@@ -1236,6 +1236,27 @@ fn midi_event_text(e: &soundcraft_mix::LiveMidi) -> String {
     }
 }
 
+fn midi_timecode_input(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let source = soundcraft_engine::cmd::midi_timecode_source(app.engine.session());
+    let mut selected = source.map(str::to_owned);
+    let mut changed = false;
+    egui::ComboBox::from_label(crate::localization::text("MIDI Timecode Source"))
+        .selected_text(source.unwrap_or(crate::localization::text("None")))
+        .show_ui(ui, |ui| {
+            changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
+            for port in app.midi_inputs.iter().flat_map(|inputs| inputs.ports()).filter(|port| port.open) {
+                changed |= ui.selectable_value(&mut selected, Some(port.name.clone()), &port.name).changed();
+            }
+        });
+    if changed {
+        let _ = app.run("setup.midi_timecode_input", json!({"source": selected}));
+    }
+    let mut online = app.engine.session().edit.flag("options.transport_online");
+    if ui.checkbox(&mut online, crate::localization::text("Transport Online")).changed() {
+        let _ = app.run("options.transport_online", json!({"value": online}));
+    }
+}
+
 fn midi_machine_control(app: &mut SoundApp, ui: &mut egui::Ui) {
     let (source, mut device_id) = soundcraft_engine::cmd::midi_machine_control(app.engine.session());
     let mut selected = source.map(str::to_owned);
@@ -1485,6 +1506,8 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         ui.separator();
         ui.strong(crate::localization::text("MIDI Machine Control"));
         midi_machine_control(app, ui);
+        ui.separator();
+        midi_timecode_input(app, ui);
     });
     if refresh {
         audio_systems(ctx, true);

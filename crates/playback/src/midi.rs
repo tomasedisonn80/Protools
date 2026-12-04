@@ -172,6 +172,9 @@ impl MachineControl {
     }
 }
 
+mod timecode;
+pub use timecode::MidiTimecode;
+
 const MAX_MACHINE_COMMANDS: usize = 64;
 
 pub(crate) struct MidiWriters {
@@ -180,7 +183,8 @@ pub(crate) struct MidiWriters {
     /// Physically held notes, one pitch bitset per device and channel.
     held: [[u128; 16]; 64],
     machine: std::collections::VecDeque<MachineControl>,
-    wake_machine: Option<Arc<dyn Fn() + Send + Sync>>,
+    timecode: timecode::Input,
+    wake_transport: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl MidiWriters {
@@ -261,7 +265,8 @@ impl Default for MidiFeed {
                 owed: 0,
                 held: [[0; 16]; 64],
                 machine: std::collections::VecDeque::with_capacity(MAX_MACHINE_COMMANDS),
-                wake_machine: None,
+                timecode: Default::default(),
+                wake_transport: None,
             }),
             recorded: Ring::new(RECORDED),
             #[cfg(not(target_arch = "wasm32"))]
@@ -346,6 +351,10 @@ impl MidiFeed {
             self.receive_machine_control(open, message);
             return;
         }
+        if timecode::Decoder::recognizes(bytes) {
+            self.receive_timecode(open, port, bytes);
+            return;
+        }
         let Some(&status) = bytes.first().filter(|s| (0x80..0xF0).contains(*s)) else { return };
         // Program change and channel pressure have one data byte, the rest two.
         let needs = if matches!(status & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
@@ -401,6 +410,9 @@ impl MidiFeed {
         let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
         open.store(false, Ordering::Release);
         writers.machine.retain(|event| event.port != port);
+        if writers.timecode.source == Some(port) {
+            writers.timecode = Default::default();
+        }
         writers.clear_held(port);
         self.port_lost_at(port, self.now());
     }
@@ -410,6 +422,9 @@ impl MidiFeed {
     pub fn port_lost(&self, port: u8) {
         let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
         writers.machine.retain(|event| event.port != port);
+        if writers.timecode.source == Some(port) {
+            writers.timecode = Default::default();
+        }
         writers.clear_held(port);
         self.port_lost_at(port, self.now());
     }
@@ -420,7 +435,7 @@ impl MidiFeed {
             if open.is_some_and(|gate| !gate.load(Ordering::Acquire)) {
                 return;
             }
-            let wake = if writers.machine.is_empty() { writers.wake_machine.clone() } else { None };
+            let wake = if writers.machine.is_empty() { writers.wake_transport.clone() } else { None };
             if writers.machine.len() == MAX_MACHINE_COMMANDS {
                 writers.machine.pop_front();
             }
@@ -432,15 +447,40 @@ impl MidiFeed {
         }
     }
 
-    /// Wake the transport owner when new Machine Control commands arrive.
-    pub fn set_machine_control_wakeup(&self, wake: Arc<dyn Fn() + Send + Sync>) {
-        self.writers.lock().unwrap_or_else(PoisonError::into_inner).wake_machine = Some(wake);
+    /// Wake the transport owner when Machine Control or selected timecode arrives.
+    pub fn set_transport_wakeup(&self, wake: Arc<dyn Fn() + Send + Sync>) {
+        self.writers.lock().unwrap_or_else(PoisonError::into_inner).wake_transport = Some(wake);
     }
 
     /// Drain pending Machine Control commands on the UI thread. They never reach the audio
     /// callback or performance recorder.
     pub fn take_machine_control(&self) -> Vec<MachineControl> {
         self.writers.lock().unwrap_or_else(PoisonError::into_inner).machine.drain(..).collect()
+    }
+
+    fn receive_timecode(&self, open: Option<&AtomicBool>, port: u8, bytes: &[u8]) {
+        let wake = {
+            let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+            if writers.timecode.source != Some(port) || open.is_some_and(|gate| !gate.load(Ordering::Acquire)) {
+                return;
+            }
+            let Some(position) = writers.timecode.decoder.receive(bytes) else { return };
+            let new = writers.timecode.latest.replace(position).is_none();
+            new.then(|| writers.wake_transport.clone()).flatten()
+        };
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
+    /// Read the latest complete timecode. A change of source clears partial and stale messages.
+    pub fn timecode(&self, source: Option<u8>) -> (bool, Option<MidiTimecode>) {
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let changed = writers.timecode.source != source;
+        if changed {
+            writers.timecode = timecode::Input { source, ..Default::default() };
+        }
+        (changed, writers.timecode.latest.take())
     }
 
     /// UI thread: pitches physically held on the devices and channels routed to `input`.
@@ -1046,8 +1086,8 @@ mod backend {
 
     fn connect(name: &str, port: &MidiInputPort, feed: &Arc<MidiFeed>) -> Result<(Gate, MidiInputConnection<()>), String> {
         let mut input = MidiInput::new(CLIENT).map_err(|e| e.to_string())?;
-        // Receive MMC SysEx. Clock and active sensing do not need to wake the device thread.
-        input.ignore(Ignore::TimeAndActiveSense);
+        // Receive transport SysEx and timecode quarter frames. Ignore active sensing.
+        input.ignore(Ignore::ActiveSense);
         let index = feed.ports().assign(name);
         let feed = Arc::clone(feed);
         let gate: Gate = Arc::new(AtomicBool::new(true));
@@ -1147,7 +1187,7 @@ mod tests {
         let gate = AtomicBool::new(true);
         let wakes = Arc::new(AtomicUsize::new(0));
         let wakes_from_receiver = Arc::clone(&wakes);
-        feed.set_machine_control_wakeup(Arc::new(move || {
+        feed.set_transport_wakeup(Arc::new(move || {
             wakes_from_receiver.fetch_add(1, Ordering::Relaxed);
         }));
         for message in [

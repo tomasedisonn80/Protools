@@ -21,6 +21,10 @@ impl SoundApp {
         self.cancel_zoom_once();
         self.edit_layout.discard_zoom_drag();
         self.computer_keyboard.release(self.midi_inputs.as_ref());
+        self.midi_chase_started = false;
+        if let Some(inputs) = &self.midi_inputs {
+            inputs.feed().timecode(None);
+        }
         self.workspace_preview.stop(self.player.as_ref());
         crate::dialogs::stop_fade_audition(self);
         if let Some(player) = &self.player {

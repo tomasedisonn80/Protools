@@ -529,6 +529,7 @@ pub struct SoundApp {
     computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).
     midi_scan_at: f64,
+    midi_chase_started: bool,
     /// MIDI played during the current record pass.
     midi_take: Vec<soundcraft_playback::midi::RecordedMidi>,
     /// Recorded MIDI events of the current pass that were dropped before they got here.

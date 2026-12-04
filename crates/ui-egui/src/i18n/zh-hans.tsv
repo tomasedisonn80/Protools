@@ -270,7 +270,11 @@
 	MIDI Input Filter...	MIDI 输入过滤器...
 	MIDI Keyboard	MIDI 键盘
 	MIDI Live Mode	MIDI 实时模式
+	MIDI Machine Control	MIDI 机器控制
+	MIDI Machine Control...	MIDI 机器控制...
 	MIDI Operations	MIDI 操作
+	Machine Control Device ID	机器控制设备 ID
+	Machine Control Source	机器控制源
 	groove quantize	律动量化
 	New groove name	新律动名称
 	New groove comment	新律动备注
@@ -759,6 +763,10 @@
 	Threshold dB	阈值 dB
 	Ticks	Tick
 	Time Scale	时间刻度
+	MIDI Timecode Input...	MIDI 时间码输入…
+	MIDI Timecode Source	MIDI 时间码源
+	MIDI Timecode synchronized	MIDI 时间码已同步
+	Waiting for MIDI Timecode	正在等待 MIDI 时间码
 	Timecode Rate	时间码帧率
 	Title	标题
 	Track Height	轨道高度
@@ -2128,10 +2136,6 @@ automation	trim	微调
 	Commit Tracks Together	集中提交轨道
 	MIDI Polyphonic Expression	MIDI 复音表情
 	Playback uses a compatible instrument and preserves expression on each MIDI channel.	播放时使用兼容乐器，并保留各 MIDI 通道的表情。
-	MIDI Machine Control	MIDI 机器控制
-	MIDI Machine Control...	MIDI 机器控制...
-	Machine Control Source	机器控制源
-	Machine Control Device ID	机器控制设备 ID
 	Capture Clip	捕获片段
 	Capture	捕获
 	Captured clip {name}	已捕获片段 {name}

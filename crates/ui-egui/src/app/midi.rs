@@ -186,7 +186,7 @@ impl SoundApp {
             None => {
                 let m = MidiInputs::open(self.ui.midi_inputs_off.clone());
                 let ctx = ctx.clone();
-                m.feed().set_machine_control_wakeup(std::sync::Arc::new(move || ctx.request_repaint()));
+                m.feed().set_transport_wakeup(std::sync::Arc::new(move || ctx.request_repaint()));
                 p.set_midi(std::sync::Arc::clone(m.feed()));
                 self.midi_inputs = Some(m);
                 self.midi_scan_at = now;

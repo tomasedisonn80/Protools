@@ -133,6 +133,7 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"enabled": s.edit.flag("midi.beat_clock"), "offset": s.edit.value("midi.beat_clock.offset", 0.0), "destination": text(&s.edit, "midi.beat_clock.destination")}))
         }),
         cmd!(noundo "setup.midi_machine_control", "MIDI Machine Control...", ["Setup", "MIDI"], None, "{source?: port name or null, device_id?: 0..127} — receive transport commands from a MIDI port", always, configure_machine_control),
+        cmd!(noundo "setup.midi_timecode_input", "MIDI Timecode Input...", ["Setup", "MIDI"], None, "{source?: port name or null} — source for online transport", always, configure_timecode_input),
         cmd!(noundo "setup.midi_input_filter", "MIDI Input Filter...", ["Setup", "MIDI"], None, "{filter?: [notes|pitch_bend|mono_aftertouch|poly_aftertouch|program|cc|sysex|realtime], allow?: [...]} — filtered kinds are not recorded", always, midi_filter),
         cmd!(noundo "setup.midi_input_devices", "MIDI Input Devices...", ["Setup", "MIDI"], None, "{enable?: [names], disable?: [names]}", always, midi_inputs),
         cmd!(noundo "setup.transcription_settings", "Transcription Settings...", ["Setup"], None, "{enabled?: bool, language?: 'en'}", always, |e, p| {
@@ -303,6 +304,37 @@ fn recording_time(e: &mut Engine, p: &Value) -> Result<Value> {
     let fallback = if cfg!(target_arch = "wasm32") { std::path::PathBuf::new() } else { std::env::temp_dir() };
     let report = crate::io::recording_time(e, &fallback, rate);
     serde_json::to_value(report).map_err(|error| EngineError::Io(error.to_string()))
+}
+
+const TIMECODE_SOURCE: &str = "midi.timecode.source";
+
+pub fn midi_timecode_source(session: &Session) -> Option<&str> {
+    let prefix = "midi.timecode.source=";
+    session
+        .edit
+        .flags
+        .range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+        .next()
+        .and_then(|setting| setting.strip_prefix(prefix))
+        .filter(|source| !source.is_empty())
+}
+
+fn configure_timecode_input(e: &mut Engine, p: &Value) -> Result<Value> {
+    if let Some(source) = p.get("source") {
+        let source = if source.is_null() {
+            None
+        } else {
+            Some(
+                source
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(|| bad("setup.midi_timecode_input", "source must be a MIDI port name or null"))?,
+            )
+        };
+        set_text(&mut e.session_mut().edit, TIMECODE_SOURCE, source);
+    }
+    Ok(json!({"source": midi_timecode_source(e.session())}))
 }
 
 const MACHINE_SOURCE: &str = "midi.machine_control.source";

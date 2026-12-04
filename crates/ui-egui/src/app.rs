@@ -46,6 +46,7 @@ impl SoundApp {
             midi_inputs: None,
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
+            midi_chase_started: false,
             midi_take: Vec::new(),
             midi_take_lost: 0,
             midi_take_inputs: Vec::new(),
@@ -267,6 +268,7 @@ impl SoundApp {
         }
         // Stop the old playback before sending a replacement session to the audio thread.
         self.receive_midi_machine_control();
+        self.receive_midi_timecode();
         self.handle_transport(dt);
         if self.engine.revision != self.last_rev {
             self.last_rev = self.engine.revision;

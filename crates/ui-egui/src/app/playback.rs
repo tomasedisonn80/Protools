@@ -1827,11 +1827,54 @@ impl SoundApp {
         }
     }
 
+    fn online_timecode_source(&self) -> Option<&str> {
+        self.engine
+            .session()
+            .edit
+            .flag("options.transport_online")
+            .then(|| soundcraft_engine::cmd::midi_timecode_source(self.engine.session()))
+            .flatten()
+    }
+
+    pub(crate) fn receive_midi_timecode(&mut self) {
+        let Some(inputs) = &self.midi_inputs else { return };
+        let source = self
+            .online_timecode_source()
+            .filter(|name| inputs.ports().iter().any(|port| port.open && port.name == *name))
+            .map(|source| inputs.feed().ports().assign(source))
+            .filter(|&port| port != u8::MAX);
+        let (changed, position) = inputs.feed().timecode(source);
+        if changed || source.is_none() {
+            self.midi_chase_started = false;
+        }
+        if self.midi_chase_started || self.engine.transport.recording {
+            return;
+        }
+        let Some(position) = position else { return };
+        let session = self.engine.session();
+        let offset = session.edit.value("sync.external_offset", 0.0) as i64;
+        let at = position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start).saturating_add(offset);
+        if !(0..=soundcraft_time::MAX_POSITION).contains(&at) {
+            return;
+        }
+        self.midi_chase_started = true;
+        self.start_play(at, None, None);
+        self.ui.status = crate::localization::text("MIDI Timecode synchronized").into();
+    }
+
     /// Apply engine transport requests to the player and recorder. A reset also clears
     /// per-document capture, edit-gesture and meter state.
     fn apply_transport_requests(&mut self) {
         let reqs: Vec<TransportRequest> = std::mem::take(&mut self.engine.transport_requests);
         for r in reqs {
+            if self.online_timecode_source().is_some()
+                && !self.midi_chase_started
+                && matches!(r, TransportRequest::Play | TransportRequest::PlayFrom(_) | TransportRequest::PlaySelection | TransportRequest::HalfSpeed
+                    | TransportRequest::TogglePlay if !self.is_playing())
+            {
+                self.ui.status = crate::localization::text("Waiting for MIDI Timecode").into();
+                continue;
+            }
             if self.waiting_for_midi_note
                 && matches!(
                     r,
@@ -2409,6 +2452,65 @@ mod tests {
         let neutral = &neutral[0][overlap];
         assert!(magnitude(both, hz) < magnitude(neutral, hz) * 0.94, "pressure changes only the unbent member's level");
         assert!((magnitude(both, hz * 2.0) / magnitude(neutral, hz * 2.0) - 1.0).abs() < 0.02);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn online_transport_waits_for_its_midi_timecode_and_starts_at_the_decoded_position() {
+        use soundcraft_midi::{Note, Sequence};
+        use soundcraft_model::{ChannelFormat, Clip, Insert, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session { timecode_start: 48_000, ..Session::default() };
+        let target = 48_000 * 2 + 4_800;
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
+        let clip = session.new_clip_id();
+        let instrument = session.track_mut(track).unwrap();
+        instrument.instrument = Some(Insert::new("subtractive_synth"));
+        let sequence = Sequence {
+            notes: vec![Note { pitch: 53, velocity: 112, release_velocity: 60, channel: 0, start: 0, length: 960 }],
+            ..Sequence::default()
+        };
+        instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip, "Timecode cue fixture", target, 24_000, sequence));
+
+        let engine = crate::Engine::new(session);
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture timecode".into(), "Other timecode".into()]);
+        let feed = inputs.feed().clone();
+        let selected = feed.ports().assign("Fixture timecode");
+        let other = feed.ports().assign("Other timecode");
+        app.midi_inputs = Some(inputs);
+        app.attach_midi(app.player.as_ref().unwrap());
+        app.run("setup.midi_timecode_input", json!({"source": "Fixture timecode"})).unwrap();
+        app.run("options.transport_online", json!({"value": true})).unwrap();
+        app.run("setup.external_timecode_offset", json!({"samples": 960})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        app.receive_midi_timecode();
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+
+        // 00:00:03:00 at 25 fps. After two frames of quarter-frame transmission,
+        // the position is 3 s + 3,840 samples, adjusted by the session start and offset.
+        let qf = [0x00, 0x10, 0x23, 0x30, 0x40, 0x50, 0x60, 0x72];
+        for data in qf {
+            feed.receive(other, &[0xF1, data]);
+        }
+        for data in &qf[..7] {
+            feed.receive(selected, &[0xF1, *data]);
+        }
+        app.receive_midi_timecode();
+        app.handle_transport(0.0);
+        assert!(!app.is_playing());
+        feed.receive(selected, &[0xF1, qf[7]]);
+        app.receive_midi_timecode();
+        assert_eq!(app.engine.transport.position, target);
+        let mut audio = vec![0.0; 1024];
+        callback(&mut audio);
+        callback(&mut audio);
+        assert!(app.is_playing());
+        assert!(audio.iter().any(|sample| sample.abs() > 0.003));
+        assert_eq!(feed.activity(), (0, None));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
