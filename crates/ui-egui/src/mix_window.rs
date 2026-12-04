@@ -9,7 +9,7 @@ use crate::widgets::{
 };
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
-use soundcraft_model::{ChannelFormat, Route, SurroundPan, Track, TrackId, TrackKind};
+use soundcraft_model::{ChannelFormat, Route, Speaker, SurroundPan, Track, TrackId, TrackKind};
 use soundcraft_playback::MeterSnapshot;
 
 mod output;
@@ -243,6 +243,50 @@ fn panner_speakers(fmt: ChannelFormat) -> Vec<PannerSpeaker> {
             PannerSpeaker { label: s.label(), x, y, height: s.is_height() }
         })
         .collect()
+}
+
+const SURROUND_LEVEL_HEIGHT: f32 = 18.0;
+
+fn surround_pan_controls(app: &mut SoundApp, ui: &mut Ui, track: &Track, fmt: ChannelFormat, size: f32, location: &str) {
+    let pan = track
+        .mixer
+        .surround
+        .unwrap_or_else(|| SurroundPan::from_stereo(if track.mixer.pan.len() == 1 { track.mixer.pan.first().copied().unwrap_or(0.0) } else { 0.0 }));
+    let id = track.id;
+    let name = &track.name;
+    let label = crate::localized_format!("Surround position for {name}, {location}");
+    let z = fmt.has_height().then_some(pan.z);
+    let speakers = panner_speakers(fmt);
+    if let Some(edit) = surround_panner(ui, size, &speakers, (pan.x, pan.y), pan.divergence, z, &label) {
+        let params = match edit {
+            PannerEdit::Position(x, y) => json!({"track": id, "x": x, "y": y}),
+            PannerEdit::Divergence(d) => json!({"track": id, "divergence": d}),
+            PannerEdit::Height(h) => json!({"track": id, "z": h}),
+        };
+        let _ = app.engine.execute_merged("mix.surround_pan", &params, &format!("span:{id}"));
+    }
+    let mut center = pan.center;
+    let mut lfe = pan.lfe_db;
+    for (speaker, value, key, prefix, unit, range) in
+        [(Speaker::C, &mut center, "center", "C ", "%", 0.0..=100.0), (Speaker::Lfe, &mut lfe, "lfe_db", "LFE ", " dB", -144.0..=12.0)]
+    {
+        if !fmt.speakers().contains(&speaker) {
+            continue;
+        }
+        let label = if speaker == Speaker::C {
+            crate::localized_format!("Center contribution for {name}, {location}")
+        } else {
+            crate::localized_format!("LFE level for {name}, {location}")
+        };
+        let control = egui::DragValue::new(value).range(range).prefix(prefix).suffix(unit).max_decimals(1).speed(0.5);
+        let response = ui.add_sized(vec2(size, SURROUND_LEVEL_HEIGHT), control).accessible_name(label);
+        if response.changed() {
+            let _ = app.engine.execute_merged("mix.surround_pan", &json!({"track": id, (key): *value}), &format!("span:{id}:{key}"));
+        }
+        if response.drag_stopped() || response.lost_focus() {
+            app.engine.end_merge();
+        }
+    }
 }
 
 /// Ballistic per-channel meter levels for multichannel strips, kept in egui memory.
@@ -697,24 +741,14 @@ fn pan_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     let out_fmt = output_format(app, track);
     if surround_panned(app, track) {
         let size = (inner_w - 4.0).min(88.0);
-        let sp = track.mixer.surround.unwrap_or_else(|| {
-            SurroundPan::from_stereo(if track.mixer.pan.len() == 1 { track.mixer.pan.first().copied().unwrap_or(0.0) } else { 0.0 })
-        });
         let rows = if out_fmt.has_height() { 2.0 } else { 1.0 };
-        let pr = Rect::from_min_size(pos2(x0 + (inner_w - size) * 0.5, y), vec2(size, size + rows * 11.0));
+        let levels = [Speaker::C, Speaker::Lfe].iter().filter(|speaker| out_fmt.speakers().contains(speaker)).count();
+        let height = size + rows * 12.0 + levels as f32 * (SURROUND_LEVEL_HEIGHT + 1.0);
+        let pr = Rect::from_min_size(pos2(x0 + (inner_w - size) * 0.5, y), vec2(size, height));
         let mut c = ui.new_child(egui::UiBuilder::new().max_rect(pr).layout(egui::Layout::top_down(egui::Align::Min)));
         c.spacing_mut().item_spacing.y = 1.0;
-        let speakers = panner_speakers(out_fmt);
-        let z = out_fmt.has_height().then_some(sp.z);
-        if let Some(edit) = surround_panner(&mut c, size, &speakers, (sp.x, sp.y), sp.divergence, z) {
-            let params = match edit {
-                PannerEdit::Position(x, y) => json!({"track": id.0, "x": x, "y": y}),
-                PannerEdit::Divergence(d) => json!({"track": id.0, "divergence": d}),
-                PannerEdit::Height(h) => json!({"track": id.0, "z": h}),
-            };
-            let _ = app.engine.execute_merged("mix.surround_pan", &params, &format!("span:{}", id.0));
-        }
-        y += size + rows * 11.0 + 6.0;
+        surround_pan_controls(app, &mut c, track, out_fmt, size, crate::localization::text("Mix strip"));
+        y += height + 6.0;
     } else if !track.mixer.pan.is_empty() && track.kind != TrackKind::Vca {
         let n = track.mixer.pan.len().min(2);
         let ks = if n == 2 { (inner_w / 2.0 - 6.0).min(32.0) } else { 34.0 };

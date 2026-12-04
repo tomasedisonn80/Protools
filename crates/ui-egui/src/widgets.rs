@@ -785,10 +785,24 @@ pub enum PannerEdit {
 /// Pro Tools-style X/Y surround panner: a square room with speaker dots and a draggable puck.
 /// Drag moves the puck; double-click returns it to front centre; Alt-drag (or the slider below)
 /// sets divergence; height layouts get a second slider for elevation. Returns the edit, if any.
-pub fn surround_panner(ui: &mut Ui, size: f32, speakers: &[PannerSpeaker], puck: (f32, f32), divergence: f32, z: Option<f32>) -> Option<PannerEdit> {
+pub fn surround_panner(
+    ui: &mut Ui,
+    size: f32,
+    speakers: &[PannerSpeaker],
+    puck: (f32, f32),
+    divergence: f32,
+    z: Option<f32>,
+    label: &str,
+) -> Option<PannerEdit> {
     let t = Tokens::current();
-    let mut edit = None;
     let (r, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
+    let mut edit = surround_puck_keys(ui, &resp, puck);
+    resp.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label);
+        info.current_text_value =
+            Some(crate::localized_format!("Horizontal {x}, depth {y}", x = (puck.0 * 100.0).round(), y = (puck.1 * 100.0).round()));
+        info
+    });
     let half = size * 0.5 - 6.0;
     let c = r.center();
     let to_screen = |x: f32, y: f32| pos2(c.x + x * half, c.y - y * half);
@@ -871,6 +885,20 @@ pub fn surround_panner(ui: &mut Ui, size: f32, speakers: &[PannerSpeaker], puck:
             sresp.function_tip(crate::localization::text(if kind == 0 { "Divergence (0 = point source)" } else { "Elevation (height speakers)" }));
     }
     edit
+}
+
+fn surround_puck_keys(ui: &Ui, response: &egui::Response, puck: (f32, f32)) -> Option<PannerEdit> {
+    if response.clicked() {
+        response.request_focus();
+    }
+    if !response.has_focus() {
+        return None;
+    }
+    let (x, y) = ui.input_mut(|input| {
+        let mut step = |key| i8::from(input.consume_key(egui::Modifiers::NONE, key));
+        (step(egui::Key::ArrowRight) - step(egui::Key::ArrowLeft), step(egui::Key::ArrowUp) - step(egui::Key::ArrowDown))
+    });
+    (x != 0 || y != 0).then(|| PannerEdit::Position((puck.0 + f32::from(x) * 0.05).clamp(-1.0, 1.0), (puck.1 + f32::from(y) * 0.05).clamp(-1.0, 1.0)))
 }
 
 /// A bank of thin vertical peak meters, one per channel, labelled underneath (rotated text).

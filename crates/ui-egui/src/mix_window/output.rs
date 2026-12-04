@@ -3,7 +3,10 @@
 
 use super::routing::{destination_meter, output_name, route_popup};
 use super::sends::{Readout, editable_readout, parse_db, parse_pan};
-use super::{SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, pan_knob, pan_text, surround_panned, text_toggle, vec2};
+use super::{
+    SoundApp, Tokens, TrackId, TrackKind, db_text, fader, json, output_format, pan_knob, pan_text, surround_pan_controls, surround_panned,
+    text_toggle, vec2,
+};
 use crate::widgets::{SelectorLabels, selector_box_named};
 
 /// Open this track's Output controls, or close them when they are already open.
@@ -67,8 +70,10 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                         app.hold_mute_button(id, &mute);
                     });
                 }
-                // The stereo knobs, as on the track's strip; a surround panner stays in the Mix window.
-                if !track.mixer.pan.is_empty() && track.kind != TrackKind::Vca && !surround_panned(app, &track) {
+                if surround_panned(app, &track) {
+                    let format = output_format(app, &track);
+                    surround_pan_controls(app, ui, &track, format, 100.0, crate::localization::text("Output window"));
+                } else if !track.mixer.pan.is_empty() && track.kind != TrackKind::Vca {
                     ui.horizontal(|ui| {
                         let n = track.mixer.pan.len().min(2);
                         ui.add_space(((ui.available_width() - 36.0 * n as f32) / 2.0).max(0.0));
@@ -161,6 +166,118 @@ mod tests {
 
     fn kick_mixer(h: &Harness<'_, SoundApp>, kick: TrackId) -> soundcraft_model::Mixer {
         h.state().engine.session().track(kick).unwrap().mixer.clone()
+    }
+
+    fn surround_fixture() -> (Harness<'static, SoundApp>, TrackId, TrackId) {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat};
+
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("setup.main_format", json!({"format": "5.1"})).unwrap();
+        let session = app.engine.session_mut();
+        let target = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Surround fixture"));
+        let other = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Unrelated track"));
+        let signal = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.25; 256]] };
+        let source = soundcraft_engine::io::add_source(session, "Generated surround signal", signal, None, FileFormat::Wav);
+        let clip = Clip::audio(session.new_clip_id(), "Signal", source, 0, 0, 256);
+        soundcraft_engine::edit::place_clip(session, target, clip);
+        app.run("track.height", json!({"tracks": [target], "height": "medium"})).unwrap();
+        app.run("view.edit_io", json!({})).unwrap();
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1600.0, 1000.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_by_label("Output window for Surround fixture").click();
+        h.run_steps(3);
+        (h, target, other)
+    }
+
+    fn surround_frame(app: &SoundApp) -> Vec<f32> {
+        let session = app.engine.session();
+        let mut mix = soundcraft_mix::MixEngine::new(session.sample_rate.hz() as f32, 256);
+        let mut channels = vec![vec![0.0; 256]; session.main_format().channels()];
+        mix.render(session, 0, 256, &mut channels);
+        channels.into_iter().map(|channel| channel[128]).collect()
+    }
+
+    fn type_surround_level(h: &mut Harness<'_, SoundApp>, label: &str, value: &str) {
+        let p = h.get_by_label(label).rect().center();
+        h.hover_at(p);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        h.event(egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
+        h.event(egui::Event::Text(value.into()));
+        h.step();
+        h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn floating_surround_position_changes_the_target_pcm_and_mixer_strip() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, target, other) = surround_fixture();
+        let original_other = kick_mixer(&h, other);
+        let before = surround_frame(h.state());
+        let panner = h.get_by_label("Surround position for Surround fixture, Output window").rect();
+        let to = egui::pos2(panner.right() - 10.0, panner.top() + 10.0);
+        h.hover_at(to);
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        let pan = kick_mixer(&h, target).surround.unwrap();
+        assert!(pan.x > 0.5);
+        let after = surround_frame(h.state());
+        assert!(after[1] > before[1] && after[2] < before[2]);
+        assert_eq!(kick_mixer(&h, other), original_other);
+        h.state_mut().ui.window = MainWindow::Mix;
+        h.run_steps(4);
+        let label = "Surround position for Surround fixture, Mix strip";
+        let value = crate::localized_format!("Horizontal {x}, depth {y}", x = (pan.x * 100.0).round(), y = (pan.y * 100.0).round());
+        assert_eq!(h.get_by_label(label).value().as_deref(), Some(value.as_str()));
+    }
+
+    #[test]
+    fn surround_center_control_switches_to_phantom_center_and_survives_reopen() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, target, _) = surround_fixture();
+        let before = surround_frame(h.state());
+        type_surround_level(&mut h, "Center contribution for Surround fixture, Output window", "0");
+        let after = surround_frame(h.state());
+        let pan = kick_mixer(&h, target).surround.unwrap();
+        assert_eq!((pan.x, pan.y), (0.0, 1.0));
+        assert_eq!(pan.center, 0.0);
+        assert!(after[2] < before[2] && after[0] > before[0] && after[1] > before[1]);
+        let (bytes, _) = soundcraft_engine::io::session_bundle(h.state().engine.session()).unwrap();
+        let reopened = h.state_mut();
+        soundcraft_engine::io::open_session_bytes(&mut reopened.engine, "Surround.scraftz", &bytes).unwrap();
+        assert_eq!(surround_frame(reopened), after);
+    }
+
+    #[test]
+    fn surround_lfe_control_only_changes_its_channel_and_is_hidden_without_lfe() {
+        let _palette = crate::theme::lock_test_palette();
+        let (mut h, target, _) = surround_fixture();
+        let label = "LFE level for Surround fixture, Output window";
+        let before = surround_frame(h.state());
+        type_surround_level(&mut h, label, "-6");
+        let after = surround_frame(h.state());
+        assert_eq!(kick_mixer(&h, target).surround.unwrap().lfe_db, -6.0);
+        assert!(after[3] > before[3] + 0.1);
+        for channel in [0, 1, 2, 4, 5] {
+            assert_eq!(before[channel], after[channel]);
+        }
+        h.state_mut().run("setup.main_format", json!({"format": "5.0"})).unwrap();
+        h.run_steps(3);
+        assert!(h.query_by_label(label).is_none());
+        assert!(h.query_by_label("Center contribution for Surround fixture, Output window").is_some());
     }
 
     /// Drags the pointer from `from` by `dy` points with the primary button held.
