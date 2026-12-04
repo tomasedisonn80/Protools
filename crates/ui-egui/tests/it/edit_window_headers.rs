@@ -1246,3 +1246,50 @@ fn dragging_audio_onto_an_instrument_converts_in_place_and_audio_onto_audio_stil
     assert_eq!(moved.source(), Some(source));
     assert_eq!(s.find_clip(made).unwrap().0, instrument);
 }
+
+#[test]
+fn trimming_the_outer_loop_edge_adds_and_removes_partial_repetitions_in_one_undo() {
+    use soundcraft_time::Range;
+
+    let period = 5120;
+    let anchor = 4000;
+    let samples: Vec<_> = (0..period).map(|i| (i as f32 * 0.18).sin() * if i < period / 2 { 0.25 } else { 0.65 }).collect();
+    let (mut h, track, clip, _) = elastic_harness(samples.clone(), anchor, None);
+    h.state_mut().run("clip.loop", json!({"clip": clip, "count": 4})).unwrap();
+    h.state_mut().run("edit.tool", json!({"tool": "trim"})).unwrap();
+    h.state_mut().engine.session_mut().edit.zoom.samples_per_px = 64.0;
+    h.run_steps(5);
+
+    let drag_edge = |h: &mut Harness<'_, SoundApp>, current: i64, next: i64| {
+        let layout = &h.state().edit_layout;
+        let r = layout.rows.iter().find(|(id, _)| *id == track.0).unwrap().1;
+        let zoom = h.state().engine.session().edit.zoom;
+        let x = |sample| layout.timeline[0] + ((sample - zoom.scroll) as f64 / zoom.samples_per_px) as f32;
+        let y = (r[1] + r[3]) / 2.0;
+        let (from, to) = (pos2(x(current) - 2.0, y), pos2(x(next), y));
+        h.hover_at(from);
+        h.drag_at(from);
+        h.hover_at(from + (to - from) * 0.75);
+        h.hover_at(to);
+        h.drop_at(to);
+        h.run_steps(5);
+    };
+    let initial = anchor + 4 * period;
+    let a = anchor + 2 * period + period / 2;
+    let b = anchor + 3 * period + period / 2;
+    drag_edge(&mut h, initial, a);
+    let check = |h: &Harness<'_, SoundApp>, end, repetitions| {
+        let s = h.state().engine.session();
+        let clips = s.track(track).unwrap().clips();
+        assert_eq!(clips.len(), repetitions);
+        assert_eq!(clips.last().unwrap().end(), end);
+        let played = soundcraft_mix::render_clips(s, track, Range::new(anchor, end));
+        let expected: Vec<_> = samples.iter().copied().cycle().take((end - anchor) as usize).collect();
+        assert!(played[0] == expected, "audio playback did not keep the repeated period");
+    };
+    check(&h, a, 3);
+    drag_edge(&mut h, a, b);
+    check(&h, b, 4);
+    assert!(h.state_mut().engine.undo());
+    check(&h, a, 3);
+}

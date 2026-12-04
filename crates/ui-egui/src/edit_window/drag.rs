@@ -597,6 +597,11 @@ fn midi_render_landing(s: &Session, id: ClipId, offset: Samples, track: Option<T
 }
 
 fn trim_clip(app: &mut SoundApp, clip: ClipId, to: Samples, start: bool) {
+    if soundcraft_engine::cmd::is_loop_resize_edge(app.engine.session(), clip, start) {
+        let edge = if start { "start" } else { "end" };
+        let _ = app.run("clip.resize_loop", json!({"clip": clip, "edge": edge, "to": to}));
+        return;
+    }
     let spot = Spot::trim(app.engine.session(), clip, start, to);
     spot_or_run(app, spot);
 }

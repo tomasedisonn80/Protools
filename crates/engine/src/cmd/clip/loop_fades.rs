@@ -5,7 +5,7 @@ use soundcraft_time::Samples;
 
 const COMMAND: &str = "clip.loop";
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Settings {
     frames: Samples,
     shape: FadeShape,

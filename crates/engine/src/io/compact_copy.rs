@@ -100,7 +100,12 @@ fn source_uses(session: &Session, handles: Samples) -> (BTreeSet<SourceId>, Sour
     for clip in session.all_clips() {
         let ClipContent::Audio { source, offset } = clip.content else { continue };
         let original = crate::cmd::warp_original(session, clip.id).map(|(id, _, _)| id);
-        let restore_sources = [original, crate::cmd::pitch_correction_original(session, clip), crate::cmd::loop_fade_original(session, source)];
+        let restore_sources = [
+            original,
+            crate::cmd::pitch_correction_original(session, clip),
+            crate::cmd::loop_fade_original(session, source),
+            crate::cmd::loop_template_source(session, clip.id),
+        ];
         if restore_sources.iter().any(Option::is_some) {
             protected.insert(source);
             protected.extend(restore_sources.into_iter().flatten());
