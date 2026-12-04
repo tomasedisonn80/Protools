@@ -123,10 +123,7 @@ fn history(entry: &CacheEntry, create: bool) -> Result<Option<PathBuf>> {
 
 fn with_history_lock<T>(dir: &Path, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     let lock = dir.join(LOCK);
-    if io::path_kind(&lock).is_ok_and(|kind| kind != io::PathKind::File) {
-        return Err(error(&lock, "expected a regular revision lock"));
-    }
-    io::with_exclusive_file(&lock, operation)
+    files::transaction(&lock, operation)
 }
 
 fn read_revision(dir: &Path, revision: &str) -> Result<(Revision, PathBuf)> {

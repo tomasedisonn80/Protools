@@ -48,6 +48,16 @@ pub(super) fn child_dir(parent: &Path, child: &str, create: bool) -> Result<Path
     Ok(path)
 }
 
+pub(super) fn transaction<T>(lock: &Path, operation: impl FnOnce() -> Result<T>) -> Result<T> {
+    match io::path_kind(lock) {
+        Ok(PathKind::File) => {}
+        Err(why) if why.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Err(error(lock, "expected a regular transaction lock")),
+        Err(why) => return Err(error(lock, why)),
+    }
+    io::with_exclusive_file(lock, operation)
+}
+
 pub(super) fn read_metadata<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let (file, resolved) = io::open_checked_file(path)?;
     if resolved.parent() != path.parent() {

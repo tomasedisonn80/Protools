@@ -308,8 +308,5 @@ fn reserve_cache(root: &Path, id: &str) -> Result<PathBuf> {
 
 fn with_lock<T>(dir: &Path, operation: impl FnOnce() -> Result<T>) -> Result<T> {
     let lock = dir.join(CACHE_LOCK);
-    if io::path_kind(&lock).is_ok_and(|kind| kind != io::PathKind::File) {
-        return Err(error(&lock, "expected a regular transaction lock"));
-    }
-    io::with_exclusive_file(&lock, operation)
+    files::transaction(&lock, operation)
 }
