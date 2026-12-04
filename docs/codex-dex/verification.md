@@ -1,9 +1,9 @@
 # Codex-Dex Linux verification
 
-Candidate `0f2abc6e` has Linux regression evidence for **689** of the [1,000 inventoried workflows](parity.md).
-**311** inventory entries remain open.
+Candidate `3f71dc6e` has Linux regression evidence for **699** of the [1,000 inventoried workflows](parity.md).
+**301** inventory entries remain open.
 
-All 19 selected Linux tests passed in the latest checkpoint. Nine new workflows cover transfer-only media, portable Workspace catalog copies, picture draft quality and secondary timecode, isolated drum pad audio and delay, editable clip-group trimming, and renderer monitor comparison and preset recall. The renderer tests also measured the device feed while checking that the authored mix stayed sample-identical. The scoped file-access guard passed.
+All 18 selected Linux tests passed in the latest checkpoint. Ten new workflows cover bus master routing, renderer monitor delivery, sampler macros and legato, MIDI Studio profile recall and transfer, banked group keys, shared group link settings, and editable group gain and crossfade curves. The renderer tests compared monitor and bounced PCM. The scoped file-access guard passed.
 
 The full native Linux desktop and CLI build at `33333272` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -280,6 +280,8 @@ simulated devices.
 | DX-386 | Export a programmed instrument pattern as MIDI | `export_pattern_midi_keeps_rows_velocities_timing_and_selected_length` |
 | DX-387 | Render each instrument pattern lane as an isolated audio file | `export_pattern_lane_audio_delivers_isolated_pads_with_common_start_and_length` |
 | DX-388 | Blend per-pad effect sends inside one drum instrument | `internal_delay_send_echoes_one_pad_while_the_other_remains_dry` · `drum_pad_solo_in_the_instrument_window_preserves_existing_mute_settings` |
+| DX-389 | Control multiple sampler parameters with an authored macro | `sampler_macro_recalls_two_authored_ranges_and_drives_their_parameters` |
+| DX-390 | Choose monophonic sample glide without retriggering overlapping notes | `sampler_legato_glides_without_restarting_the_envelope_or_sample_cursor` · `sampler_end_control_omits_the_one_shot_tail_and_keeps_its_loop_points` |
 | DX-395 | Balance early reflections independently of the reverb tail | `early_reflection_level_changes_only_early_reverb_and_tail_can_be_muted_independently` |
 | DX-399 | Read momentary, short-term and integrated loudness while mixing | `live_main_output_tracks_loudness_windows_across_a_level_change_and_reset` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
 | DX-400 | Inspect a rolling graph of loudness and true peak | `loudness_history_retains_only_its_latest_minute_in_sample_order` · `desktop_loudness_window_exposes_playing_pcm_and_reset_to_accessibility` |
@@ -300,6 +302,8 @@ simulated devices.
 | DX-432 | Locate an external deck from the application transport | `serial_deck_cue_requires_ack_and_reports_the_returned_position_without_recording` |
 | DX-433 | Follow external deck play and stop in a remote machine role | `deck_follow_only_uses_remote_play_and_stop_while_connected` · `stale_deck_transport_actions_are_ignored_in_local_mode` |
 | DX-434 | Map remote record arming to a selected deck channel profile | `deck_channel_profile_arms_only_requested_mapped_channels_and_never_records` · `the_deck_arming_panel_selects_a_named_profile_by_keyboard` |
+| DX-446 | Name a MIDI device profile and bind its hardware ports | `a_reopened_midi_studio_alias_routes_only_its_port_and_channel` |
+| DX-447 | Export and restore a portable MIDI studio configuration | `midi_studio_exports_two_profiles_and_restores_their_ports_in_a_fresh_session` |
 | DX-486 | Import a pull-rate production source without resampling its frames | `import_reinterprets_pull_rate_audio_without_resampling_any_frames` |
 | DX-487 | Control whether a clip-list selection changes the timeline edit selection | `edit_selection_follows_clip_list_only_when_enabled_in_preferences` |
 | DX-491 | Set the gain increment used by clip volume nudge | `applied_half_db_clip_gain_nudge_accumulates_and_reverses_on_linux_and_mac` |
@@ -356,11 +360,13 @@ simulated devices.
 | DX-560 | Suspend all group behavior and restore the previous enable states | `suspending_groups_keeps_faders_and_clip_edits_local_until_the_prior_groups_resume` |
 | DX-561 | Delete currently enabled groups in one operation | `delete_active_groups_preserves_disabled_groups_and_all_member_tracks` |
 | DX-562 | Reveal only the tracks in a chosen group | `showing_only_group_tracks_preserves_routing_selection_and_audio` · `show_only_group_tracks_reveals_members_from_the_groups_menu` |
+| DX-563 | Assign stable group keys across several banks | `banked_group_keys_survive_save_and_address_same_letter_independently` |
 | DX-564 | Toggle a group by its letter with group keyboard focus | `group_letters_toggle_only_with_groups_keyboard_focus` |
 | DX-565 | Link tracks of a type through the built-in All group | `built_in_all_group_links_only_active_tracks_of_the_same_type` · `all_group_row_enables_same_type_fader_gestures` |
 | DX-566 | Preserve linked fader offsets after a member hits its limit | `linked_faders_recover_their_offset_and_pcm_after_hitting_the_ceiling` |
 | DX-567 | Resolve conflicting linked fader gestures using group precedence | `overlapping_mix_groups_move_a_shared_fader_once_using_the_groups_own_priority` |
 | DX-568 | Select only members showing automation during a grouped automation edit | `grouped_automation_range_expands_only_to_automation_views` · `selector_drag_groups_matching_automation_views_from_its_origin_track` |
+| DX-569 | Let chosen groups follow shared session-wide link settings | `shared_mix_links_change_only_following_groups_and_survive_project_reopen` |
 | DX-570 | Link compatible plugin controls across a mix group | `mix_groups_link_matching_plugin_controls_in_the_configured_slot` |
 | DX-571 | Link send level gestures by slot across a mix group | `mix_groups_link_send_level_changes_by_slot_and_preserve_offsets` |
 | DX-573 | Inherit a color from a related route until explicitly overridden | `a_bus_inherits_its_aux_outputs_color_until_an_explicit_bus_color_overrides_it` |
@@ -411,6 +417,7 @@ simulated devices.
 | DX-628 | Resize the session overview vertically | `resizing_the_session_overview_trades_vertical_space_with_the_lanes_at_the_same_zoom` |
 | DX-629 | Nudge source material within fixed clip boundaries | `nudging_audio_contents_moves_the_transient_with_fixed_bounds_and_stops_at_both_source_edges` |
 | DX-631 | Fit a multitrack audio edit to a separate timeline range with one shared ratio | `tce_uses_one_edit_to_timeline_ratio_for_staggered_clips_on_two_tracks` |
+| DX-633 | Control the level of a selected internal bus with a master fader | `master_output_selector_controls_only_the_assigned_bus_and_its_return` |
 | DX-636 | Deactivate one track's output assignment while keeping its path and automation | `inactive_output_keeps_its_route_automation_and_independent_send` · `floating_output_deactivation_retains_its_destination_and_automation` |
 | DX-638 | Identify pre-fader sends directly in the mixer and edit assignments | `collapsed_sends_show_and_change_pre_and_post_fader_modes` |
 | DX-639 | Open and retain separate output controls for several tracks | `separate_output_windows_keep_each_tracks_controls_available` |
@@ -522,6 +529,8 @@ simulated devices.
 | DX-761 | Make a clip group from a range containing partial clips and silence | `range_group_moves_partial_audio_and_trailing_silence_after_reopen` · `grabbing_a_partial_range_group_moves_its_audio_and_trailing_gap_together` |
 | DX-762 | Nest groups and ungroup only the outer layer | `nested_groups_move_together_and_ungroup_one_level_at_a_time_after_reopen` |
 | DX-763 | Trim an entire clip group nondestructively across member tracks | `trimming_a_mixed_group_restores_audio_handles_and_original_midi_after_reopen` |
+| DX-764 | Fade across the outer boundary of a clip group as one object | `external_group_crossfade_spans_internal_edits_without_changing_any_member_fades_or_positions` |
+| DX-765 | Apply a group gain envelope independently of member clip gains | `group_gain_is_continuous_across_members_and_clears_without_changing_their_gain_curves` |
 | DX-766 | Switch each selected track to its next or previous playlist | `shift_arrow_cycles_each_edit_track_from_its_own_playlist` |
 | DX-767 | Transfer a clip between compatible alternate playlist lanes on different tracks | `alternate_transfer_preserves_clip_identity_and_rejects_incompatible_or_active_lanes` · `dragging_an_alternate_clip_between_tracks_preserves_the_main_playlists_and_undoes_once` |
 | DX-768 | Hide and reveal individual alternate lanes from the Track List | `track_list_can_hide_and_reveal_one_alternate_playlist_lane` |
@@ -579,6 +588,7 @@ simulated devices.
 | DX-830 | Import available bed and object input assignments from a connected renderer | `renderer_import_keeps_named_formats_and_reports_conflicts_without_reassigning_a_bus` · `renderer_window_imports_remote_bed_and_objects_and_shows_the_unrelated_name_conflict` |
 | DX-831 | Generate an initial set of bed and object paths for an internal renderer | `renderer_defaults_keep_their_addresses_and_do_not_repurpose_existing_bus_names` · `renderer_creates_repeatable_bed_and_object_input_paths_from_the_window` |
 | DX-832 | Mute all beds or all objects independently for monitor playback | `renderer_mutes_bed_and_object_pcm_independently_without_changing_the_document` |
+| DX-833 | Control a renderer monitor feed with its own master fader and inserts | `renderer_monitor_source_opens_bounce_for_its_own_mastered_feed` · `renderer_monitor_device_and_bus_bounce_share_the_master_filter_and_fader` |
 | DX-834 | Compare current renderer trim and downmix settings with defaults for new sessions | `renderer_monitor_compares_session_and_new_defaults_before_copying_each_scope` · `renderer_monitor_trim_and_downmix_change_device_pcm_without_changing_authored_mix` |
 | DX-835 | Recall portable renderer trim and downmix presets by name | `two_named_renderer_presets_export_and_recall_in_an_independent_session` |
 | DX-845 | Keep track timebase, input and solo-safe state after Commit | `commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_inserts_twice` · `commit_menu_retains_tick_timebase_input_and_solo_safe` |
