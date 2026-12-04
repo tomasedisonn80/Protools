@@ -209,3 +209,7 @@ moving channels placed on separate tracks. Import is one undoable edit.
 The supported ADM subset covers DirectSpeakers and positioned Objects with
 explicit channel assignments. The importer reports unsupported pack types,
 ambiguous channel references, nested timed objects and alternative mixes.
+
+Enable **Apply Object Motion Only** to select existing compatible audio tracks.
+The operation replaces surround automation over the imported time span and
+keeps the destination clips, media and automation outside that span.

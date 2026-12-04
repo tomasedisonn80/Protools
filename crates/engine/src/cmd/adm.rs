@@ -5,8 +5,9 @@ use std::path::Path;
 
 const IMPORT: &str = "file.import_adm";
 const PREVIEW: &str = "file.preview_adm";
+const MOTION: &str = "file.apply_adm_motion";
 
-pub(super) fn specs() -> [CommandSpec; 2] {
+pub(super) fn specs() -> [CommandSpec; 3] {
     [
         cmd!(query "file.preview_adm", "Inspect ADM Master", [], None,
         "{path} — list ADM timing, beds, objects and physical channel assignments", always, |_, params| {
@@ -22,6 +23,15 @@ pub(super) fn specs() -> [CommandSpec; 2] {
             stopped,
             import
         ),
+        cmd!(
+            "file.apply_adm_motion",
+            "Apply ADM Object Motion",
+            [],
+            None,
+            "{path, at?: position, use_timestamp?: false, targets: [{part: preview index, track: id}]} — update only surround automation",
+            stopped,
+            apply_motion
+        ),
     ]
 }
 
@@ -30,15 +40,36 @@ fn stopped(engine: &Engine) -> std::result::Result<(), String> {
 }
 
 fn import(engine: &mut Engine, params: &Value) -> Result<Value> {
-    stopped(engine).map_err(|reason| bad(IMPORT, reason))?;
-    let path = str_param(params, "path").ok_or_else(|| bad(IMPORT, "`path` required"))?;
-    let use_timestamp =
-        params.get("use_timestamp").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(IMPORT, "`use_timestamp` must be a boolean")))?;
-    if use_timestamp && params.get("at").is_some() {
-        return Err(bad(IMPORT, "choose a destination position or the Broadcast Wave timestamp"));
-    }
-    let at = position_param(engine, IMPORT, params, "at")?.unwrap_or(engine.session().edit.selection.start).max(0);
+    let (path, at, use_timestamp) = args(engine, params, IMPORT)?;
     let (updated, report) = crate::adm::import(engine.session(), Path::new(path), at, use_timestamp)?;
     *engine.session_mut() = updated;
     Ok(report)
+}
+
+fn apply_motion(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let (path, at, use_timestamp) = args(engine, params, MOTION)?;
+    let entries = params
+        .get("targets")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= 256)
+        .ok_or_else(|| bad(MOTION, "choose one to 256 ADM object and track pairs"))?;
+    let targets = entries
+        .iter()
+        .map(|entry| serde_json::from_value(entry.clone()).map_err(|error| bad(MOTION, error.to_string())))
+        .collect::<Result<Vec<_>>>()?;
+    let (updated, report) = crate::adm::apply_motion(engine.session(), Path::new(path), at, use_timestamp, &targets)?;
+    *engine.session_mut() = updated;
+    Ok(report)
+}
+
+fn args<'a>(engine: &Engine, params: &'a Value, id: &str) -> Result<(&'a str, soundcraft_time::Samples, bool)> {
+    stopped(engine).map_err(|reason| bad(id, reason))?;
+    let path = str_param(params, "path").ok_or_else(|| bad(id, "`path` required"))?;
+    let use_timestamp =
+        params.get("use_timestamp").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(id, "`use_timestamp` must be a boolean")))?;
+    if use_timestamp && params.get("at").is_some() {
+        return Err(bad(id, "choose a destination position or the Broadcast Wave timestamp"));
+    }
+    let at = position_param(engine, id, params, "at")?.unwrap_or(engine.session().edit.selection.start).max(0);
+    Ok((path, at, use_timestamp))
 }

@@ -67,3 +67,51 @@ fn adm_chna_conflict_is_reported_without_changing_the_session() {
     assert!(!engine.undo());
     std::fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn adm_motion_only_rebases_automation_without_replacing_trimmed_dialogue() {
+    use craft_audio::AudioBuffer;
+    use soundcraft_model::{Clip, FileFormat, TrackKind};
+    let folder = autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-ADM-Motion").unwrap();
+    let master = folder.join("Motion.bw64");
+    std::fs::write(&master, fixture::mixed_master()).unwrap();
+    let mut engine = Engine::default();
+    let track_id;
+    let param = AutoParam::parse(SurroundLane::LeftRight.id()).unwrap();
+    {
+        let session = engine.session_mut();
+        let source = soundcraft_engine::io::add_source(
+            session,
+            "Dialogue.wav",
+            AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.375; 16_000]] },
+            None,
+            FileFormat::Wav,
+        );
+        track_id = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let id = session.new_clip_id();
+        soundcraft_engine::edit::place_clip(session, track_id, Clip::audio(id, "Trimmed line".into(), source, 997, 49_000, 10_000));
+        let lane = session.track_mut(track_id).unwrap().lane_mut(&param);
+        for (time, value) in [(49_000, 0.1), (51_000, 0.25), (59_000, 0.5)] {
+            lane.set_point(time, value);
+        }
+    }
+    let before = engine.session().clone();
+    let args = json!({"path":master,"at":48_000,"targets":[{"part":1,"track":track_id}]});
+    let report = engine.execute("file.apply_adm_motion", &args).unwrap();
+    assert_eq!((report["tracks"][0]["start"].as_i64(), report["tracks"][0]["end"].as_i64()), (Some(50_400), Some(57_600)));
+    let after = engine.session();
+    assert_eq!(serde_json::to_value(&after.sources).unwrap(), serde_json::to_value(&before.sources).unwrap());
+    let old = before.track(track_id).unwrap();
+    let current = after.track(track_id).unwrap();
+    assert_eq!(serde_json::to_value(current.clips()).unwrap(), serde_json::to_value(old.clips()).unwrap());
+    let previous = old.lane(&param).unwrap();
+    let result = current.lane(&param).unwrap();
+    for sample in [49_000, 50_100, 50_399, 57_600, 58_100, 59_000] {
+        assert!((result.value_at(sample, 0.0) - previous.value_at(sample, 0.0)).abs() < 1e-6);
+    }
+    assert_eq!(result.value_at(50_400, 0.0), -0.75);
+    assert_eq!(result.value_at(52_800, 0.0), 0.5);
+    assert!(engine.undo());
+    assert_eq!(engine.session().to_json().unwrap(), before.to_json().unwrap());
+    std::fs::remove_dir_all(folder).unwrap();
+}

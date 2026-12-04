@@ -2836,3 +2836,7 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Broadcast start {} samples	广播起点为 {} 个采样
 	Use Broadcast Wave Timestamp	使用 Broadcast Wave 时间戳
 	Timecode rate {} fps	时间码帧率为 {} fps
+	Apply Object Motion Only	仅应用对象运动
+	Skip Object	跳过对象
+	Apply Motion	应用运动
+	Apply ADM Object Motion	应用 ADM 对象运动

@@ -1,12 +1,16 @@
 use super::DialogCommand;
 use crate::{SoundApp, localization::text, localized_format, widgets::named_text_field};
 use serde_json::{Value, json};
+use soundcraft_model::{TrackId, TrackKind};
+use std::collections::BTreeMap;
 
-#[derive(Default)]
-pub(super) struct AdmImport {
+#[derive(Clone, Debug, Default)]
+pub struct AdmImport {
     path: String,
     preview: Option<Value>,
     use_timestamp: bool,
+    motion_only: bool,
+    targets: BTreeMap<u64, Option<TrackId>>,
     error: String,
 }
 
@@ -48,18 +52,52 @@ impl AdmImport {
             if let Some(rate) = data["timecode_rate"].as_str() {
                 ui.label(localized_format!("Timecode rate {} fps", rate));
             }
+            ui.checkbox(&mut self.motion_only, text("Apply Object Motion Only"));
             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                 if let Some(parts) = data["tracks"].as_array() {
                     for part in parts {
                         let name = part["name"].as_str().unwrap_or_default();
                         let format = part["format"].as_str().unwrap_or_default();
-                        ui.label(format!("{name} · {format}"));
+                        let Some(index) = part["part"].as_u64() else { continue };
+                        if self.motion_only && part["kind"] == "object" {
+                            ui.horizontal(|ui| {
+                                let label = ui.label(format!("{name} · {format}"));
+                                let selected = self.targets.entry(index).or_default();
+                                let session = app.engine.session();
+                                let track = selected.and_then(|id| session.track(id)).map(|track| track.name.as_str());
+                                egui::ComboBox::from_id_salt(("adm target", index))
+                                    .selected_text(track.unwrap_or(text("Skip Object")))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(selected, None, text("Skip Object"));
+                                        for track in
+                                            session.tracks.iter().filter(|track| track.kind == TrackKind::Audio && track.format.label() == format)
+                                        {
+                                            ui.selectable_value(selected, Some(track.id), &track.name);
+                                        }
+                                    })
+                                    .response
+                                    .labelled_by(label.id);
+                            });
+                        } else if !self.motion_only {
+                            ui.label(format!("{name} · {format}"));
+                        }
                     }
                 }
             });
         }
-        if ui.add_enabled(self.preview.is_some(), egui::Button::new(text("Import"))).clicked() || (enter && ready) {
-            return Some(("file.import_adm".into(), json!({"path":self.path.trim(),"use_timestamp":self.use_timestamp})));
+        let can_submit = self.preview.is_some() && (!self.motion_only || self.targets.values().any(Option::is_some));
+        let action = if self.motion_only { "Apply Motion" } else { "Import" };
+        if ui.add_enabled(can_submit, egui::Button::new(text(action))).clicked() || (enter && ready && can_submit) {
+            let mut params = json!({"path":self.path.trim(),"use_timestamp":self.use_timestamp});
+            let command = if self.motion_only {
+                params["targets"] = json!(
+                    self.targets.iter().filter_map(|(part, track)| track.map(|track| json!({"part": part, "track":track}))).collect::<Vec<_>>()
+                );
+                "file.apply_adm_motion"
+            } else {
+                "file.import_adm"
+            };
+            return Some((command.into(), params));
         }
         None
     }
@@ -75,6 +113,8 @@ impl AdmImport {
     fn clear_preview(&mut self) {
         self.preview = None;
         self.use_timestamp = false;
+        self.motion_only = false;
+        self.targets.clear();
         self.error.clear();
     }
 }

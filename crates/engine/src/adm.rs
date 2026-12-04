@@ -3,10 +3,14 @@
 use crate::{EngineError, Result, io};
 use craft_audio::{AudioBuffer, CodecId, DecodeOptions, Decoder, ReadSeekSource};
 use document::MotionBlock;
+use serde::Deserialize;
 use serde_json::{Value, json};
-use soundcraft_model::{AutoParam, ChannelFormat, Clip, FileFormat, Session, SurroundPan, TrackKind, surround_automation::SurroundLane};
+use soundcraft_model::{
+    AutoParam, ChannelFormat, Clip, FileFormat, Session, SurroundPan, Track, TrackId, TrackKind, surround_automation::SurroundLane,
+};
 use soundcraft_time::{MAX_POSITION, Samples, to_samples};
 use std::{
+    collections::HashSet,
     io::{Read, Seek},
     path::Path,
 };
@@ -98,13 +102,14 @@ pub(crate) fn preview(path: &Path) -> Result<Value> {
     let parts: Vec<_> = master
         .parts
         .iter()
-        .map(|part| {
-            json!({"id":part.id,"name":part.name,"kind":if part.motion.is_some() {"object"} else {"bed"},
+        .enumerate()
+        .map(|(index, part)| {
+            json!({"part":index,"id":part.id,"name":part.name,"kind":if part.motion.is_some() {"object"} else {"bed"},
             "channels":part.channels.iter().map(|channel| channel + 1).collect::<Vec<_>>(),
             "format":part.format.label(),"start_seconds":part.start,"duration_seconds":part.duration})
         })
         .collect();
-    let objects = master.parts.iter().filter(|part| part.motion.is_some()).map(|part| &part.id).collect::<std::collections::HashSet<_>>().len();
+    let objects = master.parts.iter().filter(|part| part.motion.is_some()).map(|part| &part.id).collect::<HashSet<_>>().len();
     let beds = master.parts.iter().filter(|part| part.motion.is_none()).count();
     Ok(json!({"sample_rate":master.rate,"frames":master.frames,"time_reference":master.time_reference,
         "timecode_rate":master.timecode_rate,"beds":beds,"objects":objects,"tracks":parts}))
@@ -114,18 +119,9 @@ pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp:
     let mut master = io::read_adm_master(path, true)?;
     let mut audio = master.audio.take().ok_or_else(|| EngineError::Io("ADM master contains no audio".into()))?;
     let rate = session.sample_rate.hz();
-    let sample = |seconds: f64| to_samples(seconds * f64::from(rate));
-    let stamp = master.time_reference.map(|stamp| sample(stamp as f64 / f64::from(master.rate)));
-    let base = if use_timestamp { stamp.ok_or_else(|| EngineError::Io("ADM master has no Broadcast Wave timestamp".into()))? } else { at };
-    let mut part_ranges = Vec::with_capacity(master.parts.len());
+    let (base, stamp) = placement(&master, rate, at, use_timestamp)?;
     let total = master.frames as f64 / f64::from(master.rate);
-    for part in &master.parts {
-        let end = part.duration.map_or(total, |duration| part.start + duration);
-        if part.start >= end || end > total + 0.5 / f64::from(master.rate) || base.saturating_add(sample(end)) > MAX_POSITION {
-            return Err(EngineError::Io(format!("{}: ADM object timing exceeds the audio or session range", part.id)));
-        }
-        part_ranges.push((sample(part.start), sample(end)));
-    }
+    let part_ranges = master.parts.iter().map(|part| part_span(part, total, master.rate, rate, base)).collect::<Result<Vec<_>>>()?;
     let mut output = session.clone();
     let mut tracks = Vec::new();
     for (part, (offset, end)) in master.parts.into_iter().zip(part_ranges) {
@@ -149,29 +145,7 @@ pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp:
             if let Some(target) = output.track_mut(track) {
                 let [x, y, z] = motion[0].position;
                 target.mixer.surround = Some(SurroundPan { x, y, z, ..SurroundPan::from_stereo(0.0) });
-                let origin = base + offset;
-                let limit = base + end - 1;
-                let lanes = [SurroundLane::LeftRight, SurroundLane::FrontBack, SurroundLane::Height].map(|lane| AutoParam::parse(lane.id()));
-                let mut previous = motion[0].position;
-                for (index, block) in motion.iter().enumerate() {
-                    let start = (origin + sample(block.start)).min(limit);
-                    let ramp = block.interpolate.unwrap_or(block.duration).min(block.duration);
-                    let reach = (start + sample(ramp)).min(limit);
-                    for (axis, param) in lanes.iter().enumerate() {
-                        let Some(param) = param else { continue };
-                        let lane = target.lane_mut(param);
-                        if index == 0 {
-                            lane.set_point(origin, block.position[axis]);
-                        } else if reach == start {
-                            lane.set_point(start.saturating_sub(1).max(origin), previous[axis]);
-                            lane.set_point(start, block.position[axis]);
-                        } else {
-                            lane.set_point(start, previous[axis]);
-                            lane.set_point(reach, block.position[axis]);
-                        }
-                    }
-                    previous = block.position;
-                }
+                write_motion(target, &motion, rate, base + offset, base + end, false);
             }
         }
         let clip = output.new_clip_id();
@@ -179,4 +153,93 @@ pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp:
         tracks.push(json!({"track":track,"source":source,"clip":clip,"id":part.id}));
     }
     Ok((output, json!({"tracks":tracks,"at":base})))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct MotionTarget {
+    part: usize,
+    track: TrackId,
+}
+
+pub(crate) fn apply_motion(session: &Session, path: &Path, at: Samples, use_timestamp: bool, targets: &[MotionTarget]) -> Result<(Session, Value)> {
+    let master = io::read_adm_master(path, false)?;
+    let rate = session.sample_rate.hz();
+    let (base, _) = placement(&master, rate, at, use_timestamp)?;
+    let total = master.frames as f64 / f64::from(master.rate);
+    let mut used_tracks = HashSet::new();
+    let mut planned = Vec::new();
+    for target in targets {
+        let Some(part) = master.parts.get(target.part).filter(|part| part.motion.is_some()) else {
+            return Err(EngineError::Io(format!("ADM part {} does not contain object motion", target.part + 1)));
+        };
+        if !session.track(target.track).is_some_and(|track| track.kind == TrackKind::Audio && track.format == part.format)
+            || !used_tracks.insert(target.track)
+        {
+            return Err(EngineError::Io(format!("Choose a distinct {} audio track for {}", part.format.label(), part.name)));
+        }
+        let (start, end) = part_span(part, total, master.rate, rate, base)?;
+        planned.push((target.track, part, base + start, base + end));
+    }
+    let mut updated = session.clone();
+    let mut report = Vec::new();
+    for (track, part, start, end) in planned {
+        if let Some(motion) = &part.motion
+            && let Some(destination) = updated.track_mut(track)
+        {
+            write_motion(destination, motion, rate, start, end, true);
+            report.push(json!({"track":track,"id":part.id,"start":start,"end":end}));
+        }
+    }
+    Ok((updated, json!({"tracks":report,"at":base})))
+}
+
+fn placement(master: &Master, rate: u32, at: Samples, use_timestamp: bool) -> Result<(Samples, Option<Samples>)> {
+    let stamp = master.time_reference.map(|stamp| to_samples(stamp as f64 * f64::from(rate) / f64::from(master.rate)));
+    let base = if use_timestamp { stamp.ok_or_else(|| EngineError::Io("ADM master has no Broadcast Wave timestamp".into()))? } else { at };
+    Ok((base, stamp))
+}
+
+fn part_span(part: &ScenePart, total: f64, source_rate: u32, rate: u32, base: Samples) -> Result<(Samples, Samples)> {
+    let end = part.duration.map_or(total, |duration| part.start + duration);
+    let start_at = to_samples(part.start * f64::from(rate));
+    let end_at = to_samples(end * f64::from(rate));
+    if start_at >= end_at || end > total + 0.5 / f64::from(source_rate) || base.saturating_add(end_at) > MAX_POSITION {
+        return Err(EngineError::Io(format!("{}: ADM object timing exceeds the audio or session range", part.id)));
+    }
+    Ok((start_at, end_at))
+}
+
+fn write_motion(target: &mut Track, motion: &[MotionBlock], rate: u32, origin: Samples, end: Samples, preserve_edges: bool) {
+    let Some(first) = motion.first() else { return };
+    let coordinates = [SurroundLane::LeftRight, SurroundLane::FrontBack, SurroundLane::Height];
+    let mut static_pan = SurroundLane::static_pan(target);
+    let samples = |seconds: f64| to_samples(seconds * f64::from(rate));
+    for (axis, axis_lane) in coordinates.into_iter().enumerate() {
+        let Some(param) = AutoParam::parse(axis_lane.id()) else { continue };
+        let lane = target.lane_mut(&param);
+        if preserve_edges {
+            let initial = *axis_lane.field(&mut static_pan);
+            let before = origin.checked_sub(1).map(|edge| (edge, lane.value_at(edge, initial)));
+            let after = lane.value_at(end, initial);
+            lane.points.retain(|point| point.at < origin || point.at >= end);
+            if let Some((time, value)) = before {
+                lane.set_point(time, value);
+            }
+            lane.set_point(end, after);
+        }
+        lane.set_point(origin, first.position[axis]);
+        let mut previous = first.position[axis];
+        for block in &motion[1..] {
+            let start = (origin + samples(block.start)).min(end - 1);
+            let ramp = block.interpolate.unwrap_or(block.duration).min(block.duration);
+            let reach = (start + samples(ramp)).min(end - 1);
+            let hold = if reach == start { start.saturating_sub(1).max(origin) } else { start };
+            lane.set_point(hold, previous);
+            lane.set_point(reach, block.position[axis]);
+            previous = block.position[axis];
+        }
+        if preserve_edges {
+            lane.set_point(end - 1, previous);
+        }
+    }
 }
