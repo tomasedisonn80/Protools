@@ -472,6 +472,21 @@ fn edit_toolbar_tracks_routed_keys_and_updates_its_chord_as_notes_change() {
             && paint.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
     }));
 
+    // Add the major seventh and a lower E to exercise the wider inversion readout.
+    for pitch in [52, 71] {
+        feed.receive(keyboard, &[0x92, pitch, 100]);
+    }
+    callback(&mut output);
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::Status, "Chord · Cmaj7/E");
+    assert!(h.output().shapes.iter().any(|paint| {
+        matches!(&paint.shape, egui::Shape::Text(text) if text.galley.text() == "Chord · Cmaj7/E"
+            && paint.clip_rect.contains_rect(text.galley.rect.translate(text.pos.to_vec2())))
+    }));
+    for pitch in [52, 71] {
+        feed.receive(keyboard, &[0x82, pitch, 0]);
+    }
+
     feed.receive(keyboard, &[0x92, 64, 0]);
     feed.receive(keyboard, &[0x92, 63, 100]);
     callback(&mut output);
