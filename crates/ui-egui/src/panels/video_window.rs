@@ -105,6 +105,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = true;
     let mut burn = app.ui.video_burn_in;
     let mut always_on_top = app.ui.video_always_on_top;
+    let mut stretch = app.ui.video_stretch_picture;
     let modal_open = app.ui.show_preferences || app.dialogs.open_name().is_some();
     let order = if always_on_top && !modal_open { egui::Order::Foreground } else { egui::Order::Middle };
     let playing = app.is_playing();
@@ -149,24 +150,28 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                     ctx.request_repaint();
                 }
             });
+            let text = crate::localization::text;
+            egui::ComboBox::from_label(text("Picture scaling")).selected_text(text(if stretch { "Stretch" } else { "Fit" })).show_ui(ui, |ui| {
+                ui.selectable_value(&mut stretch, false, text("Fit"));
+                ui.selectable_value(&mut stretch, true, text("Stretch"));
+            });
             let avail = ui.available_rect_before_wrap();
             let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(64.0, 36.0)), Sense::hover());
             let painter = ui.painter_at(r);
             painter.rect_filled(r, 0.0, Color32::BLACK);
-            // Fit the picture inside the area, keeping its aspect.
-            let (mut w, mut h) = (r.width(), r.width() / aspect);
-            if h > r.height() {
-                h = r.height();
-                w = h * aspect;
-            }
-            let img = Rect::from_center_size(r.center(), vec2(w, h));
+            let img = if stretch {
+                r
+            } else {
+                let h = (r.width() / aspect).min(r.height());
+                Rect::from_center_size(r.center(), vec2(h * aspect, h))
+            };
             draw_video_surface(app, &painter, img, pic.as_ref(), on);
             if playing && active_picture.is_some() && ui.is_rect_visible(img) && !ctx.will_discard() {
                 app.video.mark_presented(pos);
             }
             if burn {
                 let tc = s.format_position(pos, TimeFormat::Timecode);
-                let size = (h / 12.0).clamp(10.0, 36.0);
+                let size = (img.height() / 12.0).clamp(10.0, 36.0);
                 let galley = painter.layout_no_wrap(tc, mono(size), Color32::WHITE);
                 let at = pos2(img.center().x - galley.size().x / 2.0, img.max.y - galley.size().y - size * 0.6);
                 painter.rect_filled(Rect::from_min_size(at, galley.size()).expand2(vec2(6.0, 2.0)), 2.0, Color32::from_black_alpha(200));
@@ -178,6 +183,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
     }
     app.ui.video_burn_in = burn;
     app.ui.video_always_on_top = always_on_top;
+    app.ui.video_stretch_picture = stretch;
     if !open {
         app.ui.show_video = false;
     }
@@ -481,6 +487,88 @@ mod tests {
         assert!(!frame_rate_mismatch((60_000, 2_002), FrameRate::Fps29_97Drop));
         assert!(!frame_rate_mismatch((60_000, 1_001), FrameRate::Fps59_94Drop));
         assert!(frame_rate_mismatch((60, 1), FrameRate::Fps59_94));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn video_fit_preserves_differing_picture_aspects_and_stretch_fills_the_same_viewport() {
+        use egui::Shape;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use serde_json::json;
+
+        struct Pictures(std::path::PathBuf);
+        impl Drop for Pictures {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let folder = Pictures(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-video-fitting").unwrap());
+        let mut engine = soundcraft_engine::Engine::default();
+        let movies = [("Wide", 0, 16, 9), ("Standard", 48_000, 4, 3)];
+        for (name, at, width, height) in movies {
+            let path = folder.0.join(format!("{name}.mp4"));
+            let bytes = soundcraft_video::synth::h264_mp4_with(2, 1, width, height, 24, &|i, _, _| soundcraft_video::synth::frame_color(i)).unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            engine.execute("file.import_video", &json!({"path":path,"at":at,"import_audio":false})).unwrap();
+        }
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_video = true;
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1200.0, 800.0)).build_ui_state(
+            |ui, app: &mut crate::SoundApp| {
+                let s = app.engine.session_arc();
+                let pos = app.position();
+                if let Some(picture) = super::picture_at(&s, pos)
+                    && app.video.current(picture.key).is_none()
+                    && let Ok(path) = picture.path
+                {
+                    app.video.deliver_test_frame(ui.ctx(), picture.key, path, picture.target.secs_at(pos));
+                }
+                super::show(app, ui.ctx());
+            },
+            app,
+        );
+        h.run_steps(3);
+
+        let geometry = |h: &Harness<'_, crate::SoundApp>| {
+            let app = h.state();
+            let picture = super::picture_at(app.engine.session(), app.position()).unwrap();
+            let texture = app.video.current(picture.key).unwrap().id();
+            h.output()
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some((mesh.calc_bounds(), shape.clip_rect)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let choose = |h: &mut Harness<'_, crate::SoundApp>, name| {
+            h.get_by_role_and_label(egui::Role::ComboBox, "Picture scaling").focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            h.get_by_label(name).click();
+            h.run_steps(2);
+        };
+        let (wide, viewport) = geometry(&h);
+        assert!(viewport.width() > viewport.height());
+        assert!((wide.aspect_ratio() - 16.0 / 9.0).abs() < 0.001);
+
+        h.state_mut().run("edit.select", json!({"start":48_000})).unwrap();
+        h.run_steps(2);
+        let (standard, area) = geometry(&h);
+        assert_eq!(area, viewport);
+        assert!((standard.aspect_ratio() - 4.0 / 3.0).abs() < 0.001);
+        assert!(standard.width() < area.width());
+        assert!((standard.center().x - area.center().x).abs() < 0.01);
+
+        choose(&mut h, "Stretch");
+        assert_eq!(geometry(&h), (viewport, viewport));
+        h.state_mut().run("edit.select", json!({"start":0})).unwrap();
+        h.run_steps(2);
+        assert_eq!(geometry(&h), (viewport, viewport));
+        choose(&mut h, "Fit");
+        assert_eq!(geometry(&h), (wide, viewport));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

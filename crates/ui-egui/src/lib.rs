@@ -255,6 +255,8 @@ pub struct UiState {
     pub video_burn_in: bool,
     /// Keep the floating Video window above other editing panels.
     pub video_always_on_top: bool,
+    /// Scale the picture to the full Video viewport instead of preserving its aspect ratio.
+    pub video_stretch_picture: bool,
     pub workspace_dir: String,
     /// Saved paths for the Workspace’s Favorite Folders menu on this machine.
     pub workspace_favorite_folders: Vec<String>,
@@ -384,6 +386,7 @@ impl Default for UiState {
             show_video_universe: false,
             video_burn_in: false,
             video_always_on_top: false,
+            video_stretch_picture: false,
             workspace_dir: String::new(),
             workspace_favorite_folders: Vec::new(),
             configurations: Vec::new(),
