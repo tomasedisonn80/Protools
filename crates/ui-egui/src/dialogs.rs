@@ -382,6 +382,7 @@ pub enum Dialog {
     },
     Session {
         frame_rate: String,
+        feet_frames_rate: Option<soundcraft_model::FeetFramesRate>,
         bit_depth: String,
         recording_format: RecordingFormat,
         split_mono: bool,
@@ -1095,6 +1096,7 @@ impl Dialogs {
             }
             "setup.session" => Dialog::Session {
                 frame_rate: e.session().frame_rate.label().into(),
+                feet_frames_rate: e.session().feet_frames_rate_override(),
                 bit_depth: session_depth_arg(e.session().bit_depth).into(),
                 recording_format: RecordingFormat::of(e.session()),
                 split_mono: soundcraft_model::recording::split_mono(e.session()),
@@ -1128,7 +1130,7 @@ impl Dialogs {
                 let crossfade = (clip.is_audio() || clips.any(|clip| clip.is_audio())).then(LoopFadeDialog::default);
                 let format = s.edit.main_counter;
                 let exact = clip.length.saturating_mul(4);
-                let length = soundcraft_time::format_length(clip.start, exact, format, s.sample_rate, &s.tempo, s.frame_rate);
+                let length = soundcraft_time::format_length(clip.start, exact, format, s.sample_rate, &s.tempo, s.timebase_rate(format));
                 Dialog::Loop { by: LoopBy::Count, count: 4, length: length.clone(), format, start: clip.start, filled: (length, exact), crossfade }
             }
             _ => match path_dialog(id, &home, &name) {
@@ -2496,7 +2498,7 @@ fn score_staff_and_margin_controls(ui: &mut egui::Ui, paper: &mut ScorePaper) {
 }
 
 fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter: bool) -> Option<DialogCommand> {
-    let Dialog::Session { frame_rate, bit_depth, recording_format, split_mono, pan_depth_db } = dialog else { return None };
+    let Dialog::Session { frame_rate, feet_frames_rate, bit_depth, recording_format, split_mono, pan_depth_db } = dialog else { return None };
     ui.horizontal(|ui| {
         ui.label(crate::localization::text("Total mix delay"));
         let delay = app.meter_snapshot.output_delay_samples;
@@ -2513,6 +2515,16 @@ fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, en
             }
         },
     );
+    let text = crate::localization::text;
+    let label = |rate: Option<soundcraft_model::FeetFramesRate>| {
+        rate.map_or_else(|| text("Follow timecode rate").to_owned(), |rate| crate::localized_format!("{rate} fps", rate = rate.id()))
+    };
+    egui::ComboBox::from_label(text("Feet+Frames rate")).selected_text(label(*feet_frames_rate)).show_ui(ui, |ui| {
+        ui.selectable_value(feet_frames_rate, None, label(None));
+        for rate in soundcraft_model::FeetFramesRate::ALL {
+            ui.selectable_value(feet_frames_rate, Some(rate), label(Some(rate)));
+        }
+    });
     egui::ComboBox::from_label(crate::localization::text("Bit Depth")).selected_text(crate::localization::text(bit_depth.as_str())).show_ui(
         ui,
         |ui| {
@@ -2538,7 +2550,7 @@ fn session_setup_form(app: &SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, en
     }
     if buttons(ui, "OK", enter) {
         let mut params = json!({
-            "frame_rate": frame_rate, "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono,
+            "frame_rate": frame_rate, "feet_frames_rate": feet_frames_rate.map(soundcraft_model::FeetFramesRate::id), "bit_depth": bit_depth, "recording_format": recording_format.label(), "split_mono": split_mono,
         });
         if let Some(depth) = pan_depth_db {
             params["stereo_pan_depth_db"] = json!(depth);
@@ -4554,6 +4566,60 @@ mod tests {
     }
 
     #[test]
+    fn feet_frames_rate_changes_spot_and_the_film_counter_without_changing_smpte() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use soundcraft_time::{FrameRate, TimeFormat};
+
+        let mut e = Engine::default();
+        let s = e.session_mut();
+        s.frame_rate = FrameRate::Fps29_97;
+        s.edit.main_counter = TimeFormat::FeetFrames;
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Film reference"));
+        let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; 4_800]] };
+        let source = soundcraft_engine::io::add_source(s, "Reference", buffer, None, FileFormat::Wav);
+        let clip = s.new_clip_id();
+        soundcraft_engine::edit::place_clip(s, track, Clip::audio(clip, "Reference", source, 0, 0, 4_800));
+        let app = SoundApp::new(e, None, crate::Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app: &mut SoundApp| show(app, ui.ctx()), app);
+        let counter_at = 28_800_000;
+        let smpte = h.state().engine.session().format_timeline_position(counter_at, TimeFormat::Timecode);
+        let mut film_labels = Vec::new();
+        for (choice, expected) in [("24 fps", 32_000_000), ("23.976 fps", 32_032_000)] {
+            let app = h.state_mut();
+            assert!(app.dialogs.open_for_command(&app.engine, "setup.session"));
+            h.run_steps(3);
+            h.get_by_role_and_label(egui::Role::ComboBox, "Feet+Frames rate").focus();
+            h.run_steps(1);
+            h.key_press(egui::Key::Enter);
+            h.run_steps(2);
+            h.get_by_label(choice).click();
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::Role::Button, "OK").click();
+            h.run_steps(3);
+            let s = h.state().engine.session();
+            assert_eq!(s.frame_rate, FrameRate::Fps29_97);
+            assert_eq!(s.format_timeline_position(counter_at, TimeFormat::Timecode), smpte);
+            film_labels.push(s.format_timeline_position(counter_at, TimeFormat::FeetFrames));
+            let spot = crate::dialogs::spot::Spot::clips(s, vec![clip], None, 0).unwrap();
+            h.state_mut().dialogs.set(Dialog::Spot(spot));
+            h.run_steps(3);
+            h.event(egui::Event::Text("1000+00".into()));
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::Role::Button, "OK").click();
+            h.run_steps(3);
+            assert_eq!(h.state().engine.session().find_clip(clip).unwrap().1.start, expected);
+        }
+        assert_ne!(film_labels[0], film_labels[1]);
+    }
+
+    #[test]
     fn session_setup_can_change_the_stereo_pan_depth() {
         use egui_kittest::{Harness, kittest::Queryable};
         let mut app = SoundApp::new(Engine::default(), None, crate::Services::default());
@@ -5068,7 +5134,7 @@ mod tests {
         let start = s.sample_rate.samples(3.0);
         for format in soundcraft_time::TimeFormat::ALL {
             for len in [s.sample_rate.samples(2.0), s.sample_rate.samples(7.5)] {
-                let text = soundcraft_time::format_length(start, len, format, s.sample_rate, &s.tempo, s.frame_rate);
+                let text = soundcraft_time::format_length(start, len, format, s.sample_rate, &s.tempo, s.timebase_rate(format));
                 assert_eq!(loop_length(s, &text, format, start), Some(len), "{format:?} {text}");
             }
         }

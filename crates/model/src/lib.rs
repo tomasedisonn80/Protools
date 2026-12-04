@@ -85,7 +85,7 @@ mod transport_step;
 mod waveform;
 
 pub use automation_lanes::{AUTOMATION_LANE_PREFIX, AutomationLaneAccess, automation_lane_enabled, automation_lane_flag};
-pub use bar_numbering::{SessionPosition, parse_timeline_duration};
+pub use bar_numbering::{FeetFramesRate, SessionPosition, parse_timeline_duration};
 pub use beat_anchors::{BeatAnchor, BeatAnchors};
 pub use conductor::{BeatRhythm, BeatUnit, MeterClick, TempoNotation, TrackPitch};
 

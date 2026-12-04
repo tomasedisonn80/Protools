@@ -346,7 +346,7 @@ fn counters(app: &mut SoundApp, ui: &mut Ui) {
     let rows = [
         (SelectionCounter::Start, fmt_pos(app, sel.start, main_fmt)),
         (SelectionCounter::End, fmt_pos(app, sel.end, main_fmt)),
-        (SelectionCounter::Length, format_length(sel.start, sel.len(), main_fmt, s.sample_rate, &s.tempo, s.frame_rate)),
+        (SelectionCounter::Length, format_length(sel.start, sel.len(), main_fmt, s.sample_rate, &s.tempo, s.timebase_rate(main_fmt))),
     ];
     for (i, (field, val)) in rows.into_iter().enumerate() {
         let y = r.min.y + 10.0 + i as f32 * 13.0;

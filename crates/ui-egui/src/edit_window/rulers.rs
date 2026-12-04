@@ -432,7 +432,7 @@ pub(super) fn draw_rulers(app: &mut SoundApp, ui: &mut Ui, area: Rect, tl: Rect,
             }
             _ => {
                 if let Some(f) = fmt {
-                    timebase_ruler(&painter, &s, &place, f, s.frame_rate);
+                    timebase_ruler(&painter, &s, &place, f, s.timebase_rate(f));
                     timebase_input(app, ui, &painter, &s, &place, id, i == main);
                 }
             }
@@ -717,6 +717,22 @@ fn timebase_ruler(painter: &egui::Painter, s: &Session, place: &RulerRow, f: Tim
             while at <= view.end && marks.len() < 400 {
                 marks.push((at, true));
                 at += step;
+            }
+        }
+        TimeFormat::FeetFrames => {
+            let foot_px = rate.samples_per_frame(sr) * 16.0 / spp;
+            let every = [1_i64, 2, 5, 10, 20, 50, 100, 200, 500, 1_000].into_iter().find(|n| *n as f64 * foot_px >= 70.0).unwrap_or(2_000);
+            let step = every * 16;
+            let origin = s.feet_frames_start();
+            let first = rate.frames_at(view.start, sr).saturating_add(origin);
+            let mut frame = first.saturating_sub(first.rem_euclid(step));
+            while marks.len() < 400 {
+                let at = rate.samples_at_frame(frame.saturating_sub(origin), sr);
+                if at > view.end {
+                    break;
+                }
+                marks.push((at, true));
+                frame = frame.saturating_add(step);
             }
         }
         _ => {

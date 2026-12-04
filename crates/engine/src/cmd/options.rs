@@ -97,7 +97,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Session",
             ["Setup"],
             Some("Cmd+2"),
-            "{frame_rate?: '29.97 Drop'…, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: bool, stereo_pan_depth_db?: 0|-3|-4.5|-6, timecode_start?: position, name?}",
+            "{frame_rate?: '29.97 Drop'…, feet_frames_rate?: 24|23.976|null, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: bool, stereo_pan_depth_db?: 0|-3|-4.5|-6, timecode_start?: position, name?}",
             always,
             session_setup
         ),
@@ -160,6 +160,21 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         }
         None => None,
     };
+    use soundcraft_model::{FeetFramesRate, SessionPosition};
+    let film = p
+        .get("feet_frames_rate")
+        .map(|value| {
+            if value.is_null() {
+                return Ok(None);
+            }
+            let rate = match (value.as_str(), value.as_f64()) {
+                (Some("24"), _) | (_, Some(24.0)) => Some(FeetFramesRate::Fps24),
+                (Some("23.976"), _) | (_, Some(23.976)) => Some(FeetFramesRate::Fps23_976),
+                _ => None,
+            };
+            rate.map(Some).ok_or_else(|| bad("setup.session", "Feet+Frames rate must be 24, 23.976 or null"))
+        })
+        .transpose()?;
     let bd = match p.get("bit_depth").map(|v| v.to_string().trim_matches('"').to_ascii_lowercase()) {
         Some(b) if b == "16" => Some(BitDepthSetting::Int16),
         Some(b) if b == "24" => Some(BitDepthSetting::Int24),
@@ -189,6 +204,9 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     if let Some(f) = fr {
         s.frame_rate = f;
     }
+    if let Some(film) = film {
+        s.set_feet_frames_rate(film);
+    }
     if let Some(b) = bd {
         s.bit_depth = b;
     }
@@ -205,6 +223,6 @@ fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         s.name = n.to_string();
     }
     Ok(
-        json!({"frame_rate": s.frame_rate.label(), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label(), "split_mono": soundcraft_model::recording::split_mono(s), "stereo_pan_depth_db": soundcraft_model::stereo_pan_depth(&s.edit).unwrap_or(-3.0)}),
+        json!({"frame_rate": s.frame_rate.label(), "feet_frames_rate": s.feet_frames_rate_override().map(FeetFramesRate::id), "bit_depth": s.bit_depth, "sample_rate": s.sample_rate.hz(), "recording_format": RecordingFormat::of(s).label(), "split_mono": soundcraft_model::recording::split_mono(s), "stereo_pan_depth_db": soundcraft_model::stereo_pan_depth(&s.edit).unwrap_or(-3.0)}),
     )
 }

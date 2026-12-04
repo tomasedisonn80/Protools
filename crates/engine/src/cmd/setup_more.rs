@@ -726,7 +726,8 @@ fn current_feet_frames(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let s = e.session_mut();
     let at = s.edit.selection.start.max(0);
-    let frames_at = s.frame_rate.frames_at(at, s.sample_rate);
+    use soundcraft_model::SessionPosition;
+    let frames_at = s.timebase_rate(soundcraft_time::TimeFormat::FeetFrames).frames_at(at, s.sample_rate);
     let start = ft * 16 + fr - frames_at;
     s.edit.values.insert(soundcraft_model::FEET_FRAMES_START.into(), start as f64);
     Ok(json!({"feet_frames_start": start}))

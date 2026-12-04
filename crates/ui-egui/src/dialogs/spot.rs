@@ -185,7 +185,7 @@ pub fn fields(ui: &mut Ui, s: &Session, d: &mut Spot) {
             spot_field_row(ui, s, d, i, label);
         }
         ui.label(crate::localization::text("Duration"));
-        ui.label(RichText::new(format_length(d.start, d.len, d.format, s.sample_rate, &s.tempo, s.frame_rate)).font(mono(13.0)));
+        ui.label(RichText::new(format_length(d.start, d.len, d.format, s.sample_rate, &s.tempo, s.timebase_rate(d.format))).font(mono(13.0)));
         ui.end_row();
         if let Some(at) = d.stamp {
             time_stamp_row(ui, s, d, at, StampKind::Original);
