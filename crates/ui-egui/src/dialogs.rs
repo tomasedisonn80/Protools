@@ -4093,9 +4093,9 @@ mod tests {
 
         let file = std::env::temp_dir().join(format!("sc-midi-import-keys-{}.mid", std::process::id()));
         let smf = Smf {
-            tempos: vec![(0, 192.0), (PPQ, 170.0)],
+            tempos: vec![(0, 192.0), (i64::from(PPQ), 170.0)],
             meters: vec![(0, 5, 8)],
-            key_sigs: vec![(0, -7, false), (PPQ, 3, true)],
+            key_sigs: vec![(0, -7, false), (i64::from(PPQ), 3, true)],
             ..Default::default()
         };
         std::fs::write(&file, write_smf(&smf).unwrap()).unwrap();
