@@ -133,14 +133,15 @@ mod tests {
         h.get_by_label("Binaural Headphones").click_accesskit();
         h.run_steps(4);
         assert_eq!(Profile::read(&h.state().engine.session().edit).downmix, Downmix::Binaural);
-        let location = tempfile::tempdir().unwrap();
-        let path = location.path().join("Headphones.soundcraft");
+        let location = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Binaural-Monitor").unwrap();
+        let path = location.join("Headphones.scraft");
         let app = h.state_mut();
         app.run("session.save", json!({"path":path})).unwrap();
         app.run("session.new", json!({"name":"Another project"})).unwrap();
         assert_eq!(Profile::read(&app.engine.session().edit).downmix, Downmix::Itu);
         app.run("session.open", json!({"path":path})).unwrap();
         assert_eq!(Profile::read(&app.engine.session().edit).downmix, Downmix::Binaural);
+        std::fs::remove_dir_all(location).unwrap();
     }
 
     #[test]
