@@ -2975,3 +2975,13 @@ mix	{} +{}	{} +{}
 	Picture reference locked	画面参考已锁定
 	Picture reference locked at {address}	画面参考已锁定至 {address}
 	Ambisonic components for {path}	{path} 的全景声分量
+	Add {}	添加 {}
+	Alt-drag to warp within the time selection	按住 Alt 拖动，仅在时间选区内变形
+	Channel {channel} — {name}	通道 {channel} — {name}
+	Clear {} Local Cache…	清除 {} 的本地缓存…
+	Cleared the local cache for {}.	已清除 {} 的本地缓存。
+	Promote to Warp Anchor	转换为变形锚点
+	Remove the local working copies and synchronized media for {}?	移除 {} 的本地工作副本和已同步的媒体？
+	Restore {} from Share	从共享位置恢复 {}
+	Roll {roll}	卷号 {roll}
+	Source offset: {} samples	源偏移：{} 个采样
