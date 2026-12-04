@@ -1659,20 +1659,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                 }
                 Dialog::EditAlternatePlaylist { track, index, original, rename } => {
-                    if let Some(name) = rename {
-                        name_field(ui, name);
-                        if buttons(ui, "OK", enter) {
-                            action = Some((
-                                "track.playlist_rename".into(),
-                                json!({"track": track, "index": index, "expected_name": original, "name": name}),
-                            ));
-                        }
-                    } else {
-                        ui.label(crate::localized_format!("Remove the alternate playlist {name} from this track?", name = original));
-                        if buttons(ui, "Delete", enter) {
-                            action = Some(("track.playlist_delete".into(), json!({"track": track, "index": index, "expected_name": original})));
-                        }
-                    }
+                    action = alternate_playlist_form(ui, *track, *index, original, rename.as_mut(), enter);
                 }
                 Dialog::RenameClip { id, name } => {
                     name_field(ui, name);
@@ -2856,6 +2843,24 @@ fn new_session_location(app: &mut SoundApp, ui: &mut egui::Ui, location: &mut St
             });
     }
     ui.label(crate::localization::text("Leave the location blank to create an unsaved session."));
+}
+
+fn alternate_playlist_form(
+    ui: &mut egui::Ui,
+    track: TrackId,
+    index: usize,
+    original: &str,
+    rename: Option<&mut String>,
+    enter: bool,
+) -> Option<(String, Value)> {
+    if let Some(name) = rename {
+        name_field(ui, name);
+        buttons(ui, "OK", enter)
+            .then(|| ("track.playlist_rename".into(), json!({"track": track, "index": index, "expected_name": original, "name": name})))
+    } else {
+        ui.label(crate::localized_format!("Remove the alternate playlist {name} from this track?", name = original));
+        buttons(ui, "Delete", enter).then(|| ("track.playlist_delete".into(), json!({"track": track, "index": index, "expected_name": original})))
+    }
 }
 
 /// Cancel/OK row; returns true when OK was pressed (or Enter).

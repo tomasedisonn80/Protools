@@ -18,7 +18,7 @@ fn history_label(label: String, created: SystemTime, show_timestamps: bool) -> S
 }
 
 pub(crate) fn undo_history(app: &mut SoundApp, ui: &mut Ui) {
-    let confirm_id = ui.id().with("clear_undo_history");
+    let confirm_id = ui.scope_id().with("clear_undo_history");
     let mut confirm = ui.ctx().data(|data| data.get_temp::<bool>(confirm_id)).unwrap_or(false);
     ui.horizontal(|ui| {
         ui.checkbox(&mut app.ui.undo_history_show_timestamps, crate::localization::text(TIMESTAMPS_LABEL));

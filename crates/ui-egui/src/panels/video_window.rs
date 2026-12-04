@@ -168,7 +168,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
                 painter.galley(at, galley, Color32::WHITE);
             }
         });
-    if !open || !window.is_some_and(|window| window.inner.is_some()) {
+    if !open || window.is_none_or(|window| window.inner.is_none()) {
         app.video.break_presentation_span();
     }
     app.ui.video_burn_in = burn;
