@@ -89,6 +89,7 @@ pub(crate) struct Strip {
     pub(crate) restore_controllers: bool,
     /// A clip property changed while notes were held. Release their old pitches before chasing.
     pub(crate) restart_clip_notes: bool,
+    midi_shift: i8,
     pub(crate) clip_midi_activity: bool,
     /// The last block played the clips: stopped monitoring has their sustain pedal to let go of.
     pub(crate) clips_played: bool,
@@ -257,6 +258,7 @@ impl Strip {
             note_onsets_from: None,
             restore_controllers: false,
             restart_clip_notes: false,
+            midi_shift: 0,
             clip_midi_activity: false,
             clips_played: false,
             muted: false,
@@ -488,6 +490,12 @@ fn render_instrument(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         }
         inst.plugin.set_transport(transport);
         update_expression_mode(s, t, strip, &mut inst);
+        let shift = crate::midi_transposer(s, t.id).map_or(0, crate::MidiTransposer::shift);
+        if shift != strip.midi_shift {
+            strip.restart_clip_notes |= strip.clips_played;
+            strip.midi_shift = shift;
+        }
+        strip.live.shift = shift;
         if strip.mpe.active {
             render_expression(s, t, strip, live, blk, &mut inst);
         } else {
@@ -542,7 +550,7 @@ fn render_expression(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         }
     }
     if !live.monitor_only {
-        let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: Some(&mut strip.mpe) };
+        let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: Some(&mut strip.mpe), shift: strip.midi_shift };
         strip.clip_midi_activity = schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
         strip.clips_played = true;
     }
@@ -551,7 +559,7 @@ fn render_expression(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput
         strip.live.audition(inst.plugin.as_mut(), event.pitch, event.velocity, s.sample_rate.hz());
     }
     let route = soundcraft_model::MidiInput::of(&t.mixer.input);
-    strip.mpe.monitor(inst.plugin.as_mut(), route, live, frames, live.midi_thru.monitors(t));
+    strip.mpe.monitor(inst.plugin.as_mut(), route, live, frames, live.midi_thru.monitors(t), strip.midi_shift);
 }
 
 fn render_standard_midi(s: &Session, t: &Track, strip: &mut Strip, live: &LiveInput<'_>, blk: Block, inst: &mut PluginSlot) {
@@ -593,7 +601,7 @@ fn render_standard_midi(s: &Session, t: &Track, strip: &mut Strip, live: &LiveIn
         chased = true;
     }
     if !live.monitor_only {
-        let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: None };
+        let playback = NotePlayback { chase, onsets_from: strip.note_onsets_from, expression: None, shift: strip.midi_shift };
         strip.clip_midi_activity = schedule_notes(s, t, pos, frames, inst, &mut strip.held, &mut strip.live, playback);
         strip.clips_played = true;
     } else {

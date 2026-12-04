@@ -221,6 +221,7 @@ pub(crate) fn midi_clip_rtp_changed(previous: &Session, next: &Session) -> bool 
 /// An already-sounding pitch must release before its updated playback properties take effect.
 pub(crate) fn held_clip_rtp_changed(previous: &Session, next: &Session, track: &Track, pos: Samples, held: &[u8]) -> bool {
     let transform = MidiPlaybackTransform::new(previous, track);
+    let shift = crate::midi_transposer(previous, track.id).map_or(0, crate::MidiTransposer::shift);
     let pos = pos.saturating_sub(transform.offset);
     track.clips().iter().any(|clip| {
         let ClipContent::Midi { sequence } = &clip.content else { return false };
@@ -235,7 +236,8 @@ pub(crate) fn held_clip_rtp_changed(previous: &Session, next: &Session, track: &
         let end_tick = transform.end_tick(previous, clip, base);
         sequence.notes.iter().any(|note| {
             let mapped = props.map_note(transform.map_note(*note, base, end_tick));
-            held.contains(&mapped.pitch) && MidiPlaybackTransform::span(previous, clip, mapped, base).is_some_and(|(on, off)| on < pos && pos <= off)
+            crate::midi_transposer::transpose(mapped.pitch, shift).is_some_and(|pitch| held.contains(&pitch))
+                && MidiPlaybackTransform::span(previous, clip, mapped, base).is_some_and(|(on, off)| on < pos && pos <= off)
         })
     })
 }
@@ -252,6 +254,7 @@ pub(crate) struct NotePlayback<'a> {
     /// For a pass with note chase disabled, the first allowed onset in session samples.
     pub(crate) onsets_from: Option<Samples>,
     pub(crate) expression: Option<&'a mut ExpressionNotes>,
+    pub(crate) shift: i8,
 }
 
 /// Send note on/offs and controllers for MIDI clips overlapping the block. With `chase` (the
@@ -300,7 +303,9 @@ pub(crate) fn schedule_notes(
         let near = s.tempo.samples_to_ticks(pos, sr).saturating_sub(base).saturating_sub(1)
             ..=s.tempo.samples_to_ticks(end, sr).saturating_sub(base).saturating_add(1);
         for n0 in &sequence.notes {
-            let n = clip_transform.map_note(transform.map_note(*n0, base, end_tick));
+            let mut n = clip_transform.map_note(transform.map_note(*n0, base, end_tick));
+            let Some(pitch) = crate::midi_transposer::transpose(n.pitch, playback.shift) else { continue };
+            n.pitch = pitch;
             // A note whose on and off both fall outside the block sends nothing: skip it before
             // converting its positions, so a long sequence costs a comparison per note per block.
             if n.start > *near.end() || n.start.saturating_add(n.length) < *near.start() {
@@ -348,7 +353,8 @@ pub(crate) fn schedule_notes(
             if at >= pos && at < end && at < clip.end() {
                 let mut message = ctrl_message(c.kind, c.value, transform.transpose);
                 if matches!(c.kind, CtrlKind::PolyPressure(_)) {
-                    message[1] = clip_transform.map_pitch(message[1]);
+                    let Some(pitch) = crate::midi_transposer::transpose(clip_transform.map_pitch(message[1]), playback.shift) else { continue };
+                    message[1] = pitch;
                 }
                 let at = usize::try_from(at - pos).unwrap_or(0);
                 if playback.expression.is_some() {

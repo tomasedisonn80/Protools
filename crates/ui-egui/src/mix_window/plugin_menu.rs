@@ -133,6 +133,10 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         }
         ui.separator();
     }
+    if current.is_some() {
+        midi_transposer_menu(app, ui, id);
+        ui.separator();
+    }
     let mut picked = favorites_menu(app, ui, true);
     ui.menu_button(crate::localization::text("Built-in"), |ui| {
         for p in soundcraft_dsp::plugins().iter().filter(|p| p.is_instrument) {
@@ -147,6 +151,33 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     if let Some(plugin) = picked {
         run_pick(app, ui, "mix.instrument", json!({"track": id.0, "plugin": plugin}));
     }
+}
+
+fn midi_transposer_menu(app: &mut SoundApp, ui: &mut Ui, track: TrackId) {
+    let installed = soundcraft_mix::midi_transposer(app.engine.session(), track);
+    let Some(setting) = installed else {
+        if ui.button(crate::localization::text("Add MIDI Transposer")).clicked() {
+            let _ = app.run("mix.midi_transposer", json!({"track": track, "semitones": 12}));
+        }
+        return;
+    };
+    ui.menu_button(crate::localization::text("MIDI Transposer"), |ui| {
+        ui.horizontal(|ui| {
+            let label = ui.label(crate::localization::text("Semitones"));
+            let mut semitones = setting.semitones;
+            if ui.add(egui::DragValue::new(&mut semitones).range(-127..=127).update_while_editing(false)).labelled_by(label.id).changed() {
+                let _ = app.run("mix.midi_transposer", json!({"track": track, "semitones": semitones}));
+            }
+        });
+        let mut bypass = setting.bypass;
+        if ui.checkbox(&mut bypass, crate::localization::text("Bypass MIDI Transposer")).changed() {
+            let _ = app.run("mix.midi_transposer", json!({"track": track, "bypass": bypass}));
+        }
+        if ui.button(crate::localization::text("Remove MIDI Transposer")).clicked() {
+            let _ = app.run("mix.midi_transposer", json!({"track": track, "remove": true}));
+            ui.close();
+        }
+    });
 }
 
 /// Inserts the plugin picked in an insert's menu and, as DAWs do, opens it once the audio engine has
@@ -479,5 +510,49 @@ mod active_tests {
             assert_eq!(insert(h.state()).active, active);
         }
         assert_eq!(insert(h.state()), original);
+    }
+}
+
+#[cfg(test)]
+mod midi_transposer_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+    use soundcraft_time::{Range, TICKS_PER_QUARTER};
+
+    #[test]
+    fn instrument_menu_adds_and_bypasses_the_midi_transposer_in_playback() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Instrument"));
+        let note = soundcraft_midi::Note { pitch: 57, velocity: 108, release_velocity: 64, channel: 0, start: 0, length: TICKS_PER_QUARTER };
+        let cid = session.new_clip_id();
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(
+            cid,
+            "Generated note",
+            0,
+            24_000,
+            soundcraft_midi::Sequence { notes: vec![note], ..Default::default() },
+        ));
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
+        app.run("mix.instrument", json!({"track": track, "plugin": "subtractive_synth"})).unwrap();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(760.0, 460.0))
+            .build_ui_state(|ui, app| instrument_menu(app, ui, track), app);
+        let render = |app: &SoundApp| soundcraft_mix::render_range(&app.playback_session(), Range::new(0, 32_000), 256);
+        let dry = render(h.state());
+        assert!(dry[0].iter().any(|sample| sample.abs() > 0.01));
+        h.get_by_label("Add MIDI Transposer").click();
+        h.run_steps(2);
+        let shifted = render(h.state());
+        assert_ne!(shifted, dry);
+        h.get_by_label("MIDI Transposer").click();
+        h.run_steps(2);
+        h.get_by_label("Bypass MIDI Transposer").click();
+        h.run_steps(2);
+        assert_eq!(render(h.state()), dry);
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert_eq!(render(h.state()), shifted);
     }
 }

@@ -67,6 +67,7 @@ mod key_alignment;
 mod live_midi;
 mod meter;
 mod midi;
+mod midi_transposer;
 mod mono_effects;
 mod mpe;
 mod offline;
@@ -93,6 +94,7 @@ pub use midi::{
     MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, global_midi_playback_offset, midi_clip_rtp, midi_note_chase_enabled,
     midi_rtp_delay_ms, midi_rtp_quantize,
 };
+pub use midi_transposer::{MIDI_TRANSPOSER_BYPASS_PREFIX, MIDI_TRANSPOSER_PREFIX, MidiTransposer, midi_transposer};
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
 pub use offline::{
     MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_bus, render_clips, render_range, render_track_commit_controls,

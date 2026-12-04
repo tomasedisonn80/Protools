@@ -1,6 +1,7 @@
 //! Per-channel voice ownership for MIDI Polyphonic Expression tracks.
 use super::clips::Key;
 use super::live_midi::midi_port_bit;
+use super::midi_transposer::{HeldKeys, transpose};
 use super::strip::LiveInput;
 use super::{Plugin, Session, TrackId};
 use soundcraft_midi::Note;
@@ -15,7 +16,7 @@ pub fn midi_expression_enabled(session: &Session, track: TrackId) -> bool {
 #[derive(Default)]
 struct Channel {
     clip: u128,
-    live: u128,
+    live: HeldKeys,
     port: Option<u8>,
 }
 
@@ -38,7 +39,7 @@ impl ExpressionNotes {
         let pitch = note.pitch & 0x7F;
         let keys = &mut self.channels[usize::from(channel)];
         keys.clip &= !(1u128 << pitch);
-        if keys.live & (1u128 << pitch) == 0 {
+        if keys.live.outputs() & (1u128 << pitch) == 0 {
             instrument.mpe_midi(at, [0x80 | channel, pitch, note.release_velocity]);
         }
     }
@@ -54,7 +55,7 @@ impl ExpressionNotes {
     pub(crate) fn release_clips(&mut self, instrument: &mut dyn Plugin) {
         for (channel, state) in (0..16u8).zip(&mut self.channels) {
             let notes = std::mem::take(&mut state.clip);
-            release(instrument, channel, notes & !state.live);
+            release(instrument, channel, notes & !state.live.outputs());
             if state.port.is_none() {
                 instrument.mpe_midi(0, [0xB0 | channel, 64, 0]);
             }
@@ -64,18 +65,26 @@ impl ExpressionNotes {
     pub(crate) fn release_all(&mut self, instrument: &mut dyn Plugin) {
         if self.active {
             for (channel, state) in (0..16u8).zip(&mut self.channels) {
-                release(instrument, channel, state.clip | state.live);
+                release(instrument, channel, state.clip | state.live.outputs());
                 instrument.mpe_midi(0, [0xB0 | channel, 121, 0]);
                 *state = Channel::default();
             }
         }
     }
 
-    pub(crate) fn monitor(&mut self, instrument: &mut dyn Plugin, filter: MidiInput<'_>, input: &LiveInput<'_>, frames: usize, enabled: bool) {
+    pub(crate) fn monitor(
+        &mut self,
+        instrument: &mut dyn Plugin,
+        filter: MidiInput<'_>,
+        input: &LiveInput<'_>,
+        frames: usize,
+        enabled: bool,
+        shift: i8,
+    ) {
         let accepts = |port, channel| enabled && filter.accepts(input.ports.and_then(|ports| ports.name(port)), channel);
         for (channel, state) in (0..16u8).zip(&mut self.channels) {
             if state.port.is_some_and(|port| input.midi_lost & midi_port_bit(port) != 0 || !accepts(port, channel)) {
-                release(instrument, channel, std::mem::take(&mut state.live) & !state.clip);
+                release(instrument, channel, std::mem::take(&mut state.live).outputs() & !state.clip);
                 instrument.mpe_midi(0, [0xB0 | channel, 121, 0]);
                 state.port = None;
             }
@@ -88,23 +97,27 @@ impl ExpressionNotes {
             let pressed = event.status & 0xF0 == 0x90 && data2 > 0;
             // Member channels identify voices. While a source holds a channel, another source
             // cannot move its expression or release its keys.
-            if state.port.is_some_and(|port| port != event.port) && (!pressed || state.live != 0) {
+            if state.port.is_some_and(|port| port != event.port) && (!pressed || state.live.outputs() != 0) {
                 continue;
             }
-            let bit = 1u128 << data1;
-            match (event.status & 0xF0, pressed) {
-                (0x90, true) => state.live |= bit,
-                (0x80 | 0x90, false) => {
-                    if state.live & bit == 0 {
-                        continue;
-                    }
-                    state.live &= !bit;
-                    if state.clip & bit != 0 {
-                        continue;
-                    }
+            let data1 = match (event.status & 0xF0, pressed) {
+                (0x90, true) => {
+                    let Some(pitch) = state.live.press(data1, shift) else { continue };
+                    pitch
                 }
-                _ => {}
-            }
+                (0x80 | 0x90, false) => {
+                    let Some(pitch) = state.live.release(data1) else { continue };
+                    if (state.clip | state.live.outputs()) & (1u128 << pitch) != 0 {
+                        continue;
+                    }
+                    pitch
+                }
+                (0xA0, _) => {
+                    let Some(pitch) = state.live.get(data1).or_else(|| transpose(data1, shift)) else { continue };
+                    pitch
+                }
+                _ => data1,
+            };
             state.port = Some(event.port);
             instrument.mpe_midi(at, [event.status, data1, data2]);
         }

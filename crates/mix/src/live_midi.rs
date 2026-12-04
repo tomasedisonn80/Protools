@@ -212,7 +212,7 @@ struct Owner {
     ports: u64,
     channels: u16,
     /// Keys held down.
-    down: NoteSet,
+    down: super::midi_transposer::HeldKeys,
     /// Keys released while the sustain pedal was down.
     sustained: NoteSet,
     pedal: bool,
@@ -252,7 +252,7 @@ impl Owner {
     }
 
     fn holds(&self, note: u8) -> bool {
-        self.used && (self.down.has(note) || self.sustained.has(note))
+        self.used && (self.down.outputs() & (1u128 << (note & 127)) != 0 || self.sustained.has(note))
     }
 
     fn is(&self, port: u8, channel: u8) -> bool {
@@ -266,7 +266,7 @@ impl Owner {
 
     /// Nothing left to remember: the place is free again.
     fn settle(&mut self) {
-        if self.down.is_empty() && self.sustained.is_empty() && !self.pedal {
+        if self.down.outputs() == 0 && self.sustained.is_empty() && !self.pedal {
             *self = Owner::default();
         }
     }
@@ -317,7 +317,8 @@ const MAX_CLIP_OFFS: usize = 16;
 #[derive(Debug)]
 pub(crate) struct LiveNotes {
     owners: [Owner; MAX_OWNERS],
-    audition_pitch: Option<u8>,
+    audition_pitch: Option<(u8, u8)>,
+    pub(crate) shift: i8,
     audition_tail: usize,
     /// Controllers, pitch bend, aftertouch or a program change were passed to the instrument.
     controllers: bool,
@@ -351,6 +352,7 @@ impl Default for LiveNotes {
         LiveNotes {
             owners: [Owner::default(); MAX_OWNERS],
             audition_pitch: None,
+            shift: 0,
             audition_tail: 0,
             controllers: false,
             ctrls: [LiveCtrl::default(); MAX_LIVE_CTRLS],
@@ -520,7 +522,7 @@ impl LiveNotes {
     /// a note of the same pitch: instruments release by pitch, so that note-off would silence
     /// the key that is still down.
     pub(crate) fn holds(&self, note: u8) -> bool {
-        self.audition_pitch == Some(note) || self.owners.iter().any(|o| o.holds(note))
+        self.audition_pitch.is_some_and(|(_, pitch)| pitch == note) || self.owners.iter().any(|o| o.holds(note))
     }
 
     /// Whether a held editor note or its bounded release still needs instrument processing.
@@ -534,23 +536,23 @@ impl LiveNotes {
 
     /// Editor audition has its own note ownership, separate from a device and its sustain pedal.
     pub(crate) fn audition(&mut self, instrument: &mut dyn Plugin, note: u8, velocity: u8, sample_rate: u32) {
-        if velocity == 0 && self.audition_pitch != Some(note) {
+        if velocity == 0 && self.audition_pitch.is_none_or(|(key, _)| key != note) {
             return;
         }
         self.release_audition(instrument);
         if velocity == 0 {
             self.audition_tail = (sample_rate / 4) as usize;
-        } else {
-            let already_sounding = self.sounding(note);
-            self.audition_pitch = Some(note);
+        } else if let Some(pitch) = super::midi_transposer::transpose(note, self.shift) {
+            let already_sounding = self.sounding(pitch);
+            self.audition_pitch = Some((note, pitch));
             if !already_sounding {
-                instrument.note_on(0, note, velocity);
+                instrument.note_on(0, pitch, velocity);
             }
         }
     }
 
     pub(crate) fn release_audition(&mut self, instrument: &mut dyn Plugin) {
-        if let Some(pitch) = self.audition_pitch.take() {
+        if let Some((_, pitch)) = self.audition_pitch.take() {
             self.end_note(instrument, 0, pitch);
         }
         self.audition_tail = 0;
@@ -690,7 +692,8 @@ impl LiveNotes {
     fn drop_owners(&mut self, inst: &mut dyn Plugin, at: usize, which: impl Fn(&Owner) -> bool) {
         let mut freed = NoteSet::default();
         for o in self.owners.iter_mut().filter(|o| o.used && which(o)) {
-            freed = freed.union(&o.down).union(&o.sustained);
+            let down = o.down.outputs();
+            freed = freed.union(&NoteSet([down as u64, (down >> 64) as u64])).union(&o.sustained);
             *o = Owner::default();
         }
         for note in freed.notes() {
@@ -742,23 +745,23 @@ impl LiveNotes {
             match e.status & 0xF0 {
                 0x90 if d2 > 0 => {
                     let Some(o) = self.place(e.port, channel).and_then(|i| self.owners.get_mut(i)) else { continue };
-                    o.down.set(d1, true);
-                    o.sustained.set(d1, false);
-                    self.press_settles_clip_offs(inst, at, d1);
-                    inst.note_on(at, d1, d2);
+                    let Some(pitch) = o.down.press(d1, self.shift) else {
+                        o.settle();
+                        continue;
+                    };
+                    o.sustained.set(pitch, false);
+                    self.press_settles_clip_offs(inst, at, pitch);
+                    inst.note_on(at, pitch, d2);
                 }
                 0x80 | 0x90 => {
                     let Some(o) = self.find(e.port, channel).and_then(|i| self.owners.get_mut(i)) else { continue };
-                    if !o.down.has(d1) {
-                        continue;
-                    }
-                    o.down.set(d1, false);
+                    let Some(pitch) = o.down.release(d1) else { continue };
                     if o.pedal {
-                        o.sustained.set(d1, true);
+                        o.sustained.set(pitch, true);
                         continue;
                     }
                     o.settle();
-                    self.end_note(inst, at, d1);
+                    self.end_note(inst, at, pitch);
                 }
                 // Sustain pedal down: the owner needs a place to keep it.
                 0xB0 if d1 == 64 && d2 >= 64 => {
@@ -783,17 +786,25 @@ impl LiveNotes {
                         self.drop_owners(inst, at, |o| if shared { o.shared } else { o.is(e.port, channel) });
                     }
                 }
-                // Other controllers, aftertouch, program change and pitch bend: passed on.
+                0xA0 => {
+                    let pitch = self
+                        .find(e.port, channel)
+                        .and_then(|i| self.owners.get(i))
+                        .and_then(|owner| owner.down.get(d1))
+                        .or_else(|| super::midi_transposer::transpose(d1, self.shift));
+                    if let Some(pitch) = pitch {
+                        inst.midi(at, [0xA0, pitch, d2]);
+                        self.controllers = true;
+                    }
+                }
+                // Other controllers, channel aftertouch, program change and pitch bend: passed on.
                 // Channel mode messages (120 and up) are not; the two that matter are above.
-                status @ (0xA0 | 0xB0 | 0xC0 | 0xD0 | 0xE0) if status != 0xB0 || d1 < 120 => {
+                status @ (0xB0 | 0xC0 | 0xD0 | 0xE0) if status != 0xB0 || d1 < 120 => {
                     // Program change and channel pressure have one data byte.
                     let d2 = if matches!(status, 0xC0 | 0xD0) { 0 } else { d2 };
                     inst.midi(at, [status, d1, d2]);
                     self.controllers = true;
-                    // Poly aftertouch belongs to a key and is not kept.
-                    if status != 0xA0 {
-                        self.keep_controller(e, d1, d2);
-                    }
+                    self.keep_controller(e, d1, d2);
                 }
                 _ => {}
             }

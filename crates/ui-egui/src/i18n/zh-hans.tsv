@@ -2328,3 +2328,7 @@ automation	trim	微调
 	Retain tails in selection	保留选区内的效果尾音
 	Show timecode subframes	显示时间码子帧
 	External timecode span	外部时间码范围
+	MIDI Transposer	MIDI 移调器
+	Add MIDI Transposer	添加 MIDI 移调器
+	Bypass MIDI Transposer	旁路 MIDI 移调器
+	Remove MIDI Transposer	移除 MIDI 移调器

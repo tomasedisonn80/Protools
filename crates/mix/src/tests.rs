@@ -703,7 +703,7 @@ fn playback_quantization_snaps_the_sounding_attack_and_bypass_restores_it() {
             &mut inst,
             &mut Vec::new(),
             &mut LiveNotes::default(),
-            NotePlayback { chase: false, onsets_from: None, expression: None },
+            NotePlayback { chase: false, onsets_from: None, expression: None, shift: 0 },
         );
         assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offset, 62)]);
         let ClipContent::Midi { sequence } = &session.find_clip(id).unwrap().1.content else { panic!("MIDI clip required") };
@@ -814,7 +814,7 @@ fn fixed_midi_delay_stays_twenty_milliseconds_across_a_tempo_change() {
                 &mut inst,
                 &mut Vec::new(),
                 &mut live,
-                NotePlayback { chase: false, onsets_from: None, expression: None },
+                NotePlayback { chase: false, onsets_from: None, expression: None, shift: 0 },
             );
         }
         assert_eq!(std::mem::take(&mut *timed.lock().unwrap()), [(offsets[0] as usize, 65), (offsets[1] as usize, 67)]);
@@ -3675,4 +3675,75 @@ fn deactivated_insert_retires_live_and_waiting_processors_and_reuses_saved_setti
         wet = render_block(&mut mixer, &session, block * 512);
     }
     assert!((wet / dry - db_to_gain(-6.0)).abs() < 0.01);
+}
+
+#[test]
+fn midi_transposer_matches_pcm_of_explicitly_shifted_clip_notes_and_live_releases() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_time::TICKS_PER_QUARTER;
+
+    let mut dry = synth_session(-6.0);
+    let track = dry.tracks[0].id;
+    let notes = [
+        Note { pitch: 60, velocity: 110, release_velocity: 64, channel: 0, start: 0, length: TICKS_PER_QUARTER },
+        Note { pitch: 64, velocity: 100, release_velocity: 64, channel: 0, start: TICKS_PER_QUARTER / 2, length: TICKS_PER_QUARTER },
+    ];
+    let clip = dry.tracks[0].playlist_mut().unwrap().clips.first_mut().unwrap();
+    clip.length = 48_000;
+    clip.content = ClipContent::Midi { sequence: Sequence { notes: notes.to_vec(), ..Default::default() } };
+    dry.tracks[0].mixer.record_arm = true;
+    let mut wet = dry.clone();
+    wet.edit.values.insert(format!("{MIDI_TRANSPOSER_PREFIX}{}", track.0), 12.0);
+    let mut bypassed = wet.clone();
+    bypassed.edit.set_flag(&format!("{MIDI_TRANSPOSER_BYPASS_PREFIX}{}", track.0), true);
+
+    let mut pitched_reference = dry.clone();
+    let clip = pitched_reference.tracks[0].playlist_mut().unwrap().clips.first_mut().unwrap();
+    let ClipContent::Midi { sequence } = &mut clip.content else { panic!("generated MIDI clip") };
+    for note in &mut sequence.notes {
+        note.pitch += 12;
+    }
+    let range = Range::new(0, 64_000);
+    let original = render_range(&dry, range, 256);
+    let shifted = render_range(&wet, range, 256);
+    assert!(peak(&shifted[0][12_000..24_000]) > 0.01);
+    assert_ne!(shifted, original, "the real synthesizer yields different audio at the new pitches");
+    assert_eq!(shifted, render_range(&pitched_reference, range, 256));
+    assert_eq!(original, render_range(&bypassed, range, 256));
+    let event = |port, status, key, velocity| LiveMidi { offset: 107, port, status, data1: key, data2: velocity };
+    let render_live = |processed: bool| {
+        let mut engine = MixEngine::new(dry.sample_rate.hz() as f32, 512);
+        engine.monitor_only = true;
+        let mut output = vec![vec![0.0; 512]; 2];
+        let mut pcm = Vec::new();
+        for block in 0..200 {
+            let session = if !processed {
+                &dry
+            } else if block < 12 {
+                &wet
+            } else {
+                &bypassed
+            };
+            engine.midi.clear();
+            let original_key = |key| if processed { key } else { key + 12 };
+            match block {
+                0 => engine.midi.push(event(0, 0x90, original_key(60), 110)),
+                6 => engine.midi.push(event(1, 0x91, original_key(67), 100)),
+                // Bypass now affects new input. The two held keys still need their old Note Off.
+                12 => engine.midi.push(event(2, 0x92, 60, 95)),
+                18 => engine.midi.push(event(0, 0x80, original_key(60), 0)),
+                30 => engine.midi.push(event(1, 0x91, original_key(67), 0)),
+                40 => engine.midi.push(event(2, 0x82, 60, 0)),
+                _ => {}
+            }
+            engine.render(session, 0, 512, &mut output);
+            pcm.extend_from_slice(&output[0]);
+        }
+        pcm
+    };
+    let acted = render_live(true);
+    assert_eq!(acted, render_live(false), "onsets and releases follow the manually voiced reference, including across bypass");
+    assert!(peak(&acted[8 * 512..18 * 512]) > 0.01, "overlapping instrument voices sound before the first release");
+    assert!(peak(&acted[34 * 512..39 * 512]) > 0.01, "releasing other owners leaves the bypassed note sounding");
+    assert!(peak(&acted[195 * 512..]) < 0.001, "all released notes decay");
 }
