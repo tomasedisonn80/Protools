@@ -309,6 +309,7 @@ pub fn tree() -> Vec<MenuNode> {
     insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
     insert_path(&mut roots, "Edit > Clear Front Layer");
+    insert_path(&mut roots, "Clip > Link MIDI Clips");
     insert_path(&mut roots, "Edit > Nudge Clip Content Left");
     insert_path(&mut roots, "Edit > Nudge Clip Content Right");
     insert_path(&mut roots, "Edit > Selection > Shrink Edit Start to Next Edit Point");

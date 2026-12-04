@@ -849,6 +849,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Light" => "浅色",
         "Linear" => "线性",
         "Linear..." => "线性...",
+        "Link MIDI Clips" => "链接 MIDI 片段",
         "Link Same-Type Tracks" => "链接同类型轨道",
         "Link Timeline and Edit Selection" => "链接时间线与编辑选区",
         "Link Track and Edit Selection" => "链接轨道与编辑选区",

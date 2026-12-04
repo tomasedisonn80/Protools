@@ -77,6 +77,43 @@ fn roll_harness(pitches: &[u8]) -> (Harness<'static, SoundApp>, serde_json::Valu
 }
 
 #[test]
+fn mirrored_midi_edits_only_linked_copies_when_enabled() {
+    use soundcraft_ui_egui::menus;
+
+    let (mut h, original) = roll_harness(&[60]);
+    let app = h.state_mut();
+    for at in [0, 96_000] {
+        app.run("edit.duplicate", json!({"track":"Test MIDI","start":at,"end":at + 96_000})).unwrap();
+    }
+    let clips = app.engine.session().track_by_name("Test MIDI").unwrap().clips();
+    let (linked, independent) = (clips[1].id, clips[2].id);
+    app.run("edit.select", json!({"clips":[original,linked.0]})).unwrap();
+    let path = "Clip > Link MIDI Clips";
+    let command = menus::command_for_path(path, &menus::ui_aliases()).unwrap();
+    menus::invoke_menu(app, &command, path);
+    app.run("edit.select", json!({"clips":[original]})).unwrap();
+    app.run("options.mirrored_midi", json!({"value":true})).unwrap();
+    let notes = |app: &mut SoundApp, id| app.run("midi.notes", json!({"clip":id})).unwrap();
+    let before = notes(app, original.as_u64().unwrap());
+    h.run_steps(4);
+    let rect = drawn_note(&h, "C3").rect;
+    click_roll(&mut h, rect.center(), egui::Modifiers::NONE);
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    let moved = notes(h.state_mut(), original.as_u64().unwrap());
+    assert_ne!(moved, before);
+    assert_eq!(notes(h.state_mut(), linked.0), moved);
+    assert_eq!(notes(h.state_mut(), independent.0), before);
+
+    h.state_mut().run("options.mirrored_midi", json!({"value":false})).unwrap();
+    h.key_press(egui::Key::ArrowRight);
+    h.run_steps(2);
+    assert_ne!(notes(h.state_mut(), original.as_u64().unwrap()), moved);
+    assert_eq!(notes(h.state_mut(), linked.0), moved);
+    assert_eq!(notes(h.state_mut(), independent.0), before);
+}
+
+#[test]
 fn spelling_switch_renames_black_keys_without_editing_midi() {
     let (mut h, clip) = roll_harness(&[61]);
     let original_notes = h.state_mut().run("midi.notes", json!({"clip": clip})).unwrap();

@@ -1467,6 +1467,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Meters and Faders" => "Medidores e faders",
         "Mic Preamps" => "Pré-amplificadores de microfone",
         "Min:Secs" => "Minutos:segundos",
+        "Link MIDI Clips" => "Vincular clipes MIDI",
         "Mirrored MIDI Editing" => "Edição MIDI espelhada",
         "Mix" => "Mixagem",
         "Mix Window Views" => "Visualizações da janela de mixagem",
