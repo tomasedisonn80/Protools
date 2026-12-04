@@ -11,6 +11,10 @@ pub struct Services {
     pub pick_save: Option<Box<dyn Fn(&str, &Path) -> Option<PathBuf>>>,
     /// The folder to start in.
     pub pick_folder: Option<Box<dyn Fn(&Path) -> Option<PathBuf>>>,
+    /// Pick an application explicitly for notation handoff.
+    pub pick_notation_companion: Option<Box<dyn Fn() -> Option<PathBuf>>>,
+    /// Open an existing score in the chosen application.
+    pub launch_notation_companion: Option<NotationLaunchFn>,
     /// Write a fresh archive of the desktop application's own diagnostic logs.
     pub save_logs: Option<SaveLogsFn>,
     /// Desktop profile storage for browser waveform data. Source files are only read.
@@ -30,6 +34,9 @@ pub(crate) type MmcOutputFixture = Box<dyn Fn(&str, &[u8; 6]) -> Result<(), Stri
 
 /// Runs once when the app leaves ([`Services::at_exit`]).
 pub type AtExitFn = Box<dyn FnOnce()>;
+
+/// Start the selected application with one MusicXML path.
+pub type NotationLaunchFn = Box<dyn Fn(&Path, &Path) -> Result<(), String>>;
 
 /// Save logs to the requested local file and return how many logs were included.
 pub type SaveLogsFn = Box<dyn Fn(&Path) -> Result<usize, String>>;

@@ -1,7 +1,8 @@
 use crate::scrub::mix_frames;
+use soundcraft_time::Samples;
 use std::sync::{
     Mutex, PoisonError,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicI64, AtomicU32, Ordering},
 };
 
 #[derive(Default)]
@@ -9,6 +10,7 @@ struct Frames {
     samples: Vec<[f32; 2]>,
     cursor: usize,
     looped: bool,
+    downbeat: Option<Samples>,
     peaks: Option<[f32; 2]>,
     applied_gain: f32,
 }
@@ -17,11 +19,12 @@ struct Frames {
 pub(crate) struct FilePreview {
     frames: Mutex<Frames>,
     target_gain: AtomicU32,
+    downbeat: AtomicI64,
 }
 
 impl Default for FilePreview {
     fn default() -> Self {
-        Self { frames: Mutex::new(Frames::default()), target_gain: AtomicU32::new(1.0_f32.to_bits()) }
+        Self { frames: Mutex::new(Frames::default()), target_gain: AtomicU32::new(1.0_f32.to_bits()), downbeat: AtomicI64::new(-1) }
     }
 }
 
@@ -37,14 +40,17 @@ impl FilePreview {
         f32::from_bits(self.target_gain.load(Ordering::Relaxed))
     }
 
-    pub(crate) fn replace(&self, samples: Vec<[f32; 2]>, loop_start: Option<usize>) {
+    pub(crate) fn replace(&self, samples: Vec<[f32; 2]>, loop_start: Option<usize>, downbeat: Option<Samples>) {
         let mut frames = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
         let cursor = loop_start.unwrap_or(0).min(samples.len().saturating_sub(1));
-        *frames = Frames { samples, cursor, looped: loop_start.is_some(), peaks: None, applied_gain: self.target_gain() };
+        *frames = Frames { samples, cursor, looped: loop_start.is_some(), downbeat, peaks: None, applied_gain: self.target_gain() };
+        self.downbeat.store(downbeat.unwrap_or(-1), Ordering::Release);
     }
 
     pub(crate) fn clear(&self) {
-        *self.frames.lock().unwrap_or_else(PoisonError::into_inner) = Frames::default();
+        let mut frames = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
+        *frames = Frames::default();
+        self.downbeat.store(-1, Ordering::Release);
     }
 
     pub(crate) fn active(&self) -> bool {
@@ -56,14 +62,26 @@ impl FilePreview {
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).peaks.take()
     }
 
-    pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize) {
+    pub(crate) fn scheduled_downbeat(&self) -> Option<Samples> {
+        let sample = self.downbeat.load(Ordering::Acquire);
+        (sample >= 0).then_some(sample)
+    }
+
+    pub(crate) fn mix_into(&self, out: &mut [f32], channels: usize, downbeat: Option<(Samples, usize)>) {
         let Ok(mut frames) = self.frames.try_lock() else { return };
+        let mut output = out;
+        if let Some(expected) = frames.downbeat {
+            let Some((_, offset)) = downbeat.filter(|(sample, _)| *sample == expected) else { return };
+            output = &mut output[offset * channels.max(1)..];
+            frames.downbeat = None;
+            self.downbeat.store(-1, Ordering::Release);
+        }
         let target = self.target_gain();
-        let Frames { samples, cursor, looped, peaks, applied_gain } = &mut *frames;
+        let Frames { samples, cursor, looped, peaks, applied_gain, .. } = &mut *frames;
         // Smooth live gain changes over a short ramp to avoid a step in the device signal.
         let from = *applied_gain;
         let mut progress = 0.0_f32;
-        mix_frames(out, channels, || {
+        mix_frames(output, channels, || {
             let input = *samples.get(*cursor)?;
             *cursor += 1;
             if *looped && *cursor == samples.len() {

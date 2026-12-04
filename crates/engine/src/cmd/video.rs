@@ -191,6 +191,32 @@ fn configure_picture_preview_quality(e: &mut Engine, p: &Value) -> Result<Value>
     Ok(json!({"quality":picture_preview_quality(e.session())}))
 }
 
+const START_BUFFER: &str = "video.start_buffer.frames";
+pub const MAX_PICTURE_START_BUFFER: u8 = 12;
+
+pub fn picture_start_buffer(session: &Session) -> u8 {
+    session.edit.value(START_BUFFER, 0.0).clamp(0.0, f64::from(MAX_PICTURE_START_BUFFER)) as u8
+}
+
+fn configure_picture_start_buffer(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "video.start_buffer";
+    if let Some(value) = p.get("frames") {
+        let frames = value
+            .as_u64()
+            .filter(|&frames| frames <= u64::from(MAX_PICTURE_START_BUFFER))
+            .ok_or_else(|| bad(ID, "choose a start buffer from 0 to 12 picture frames"))? as u8;
+        if frames != picture_start_buffer(e.session()) {
+            let s = e.session_mut();
+            if frames == 0 {
+                s.edit.values.remove(START_BUFFER);
+            } else {
+                s.edit.values.insert(START_BUFFER.to_owned(), f64::from(frames));
+            }
+        }
+    }
+    Ok(json!({"frames":picture_start_buffer(e.session())}))
+}
+
 /// The explicitly selected picture track, if it still exists in this session.
 pub fn main_video_track(s: &Session) -> Option<TrackId> {
     s.edit
@@ -325,6 +351,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{quality?: full | draft} — draft converts a half-width, half-height preview from the same source frame",
             always,
             configure_picture_preview_quality
+        ),
+        cmd!(
+            "video.start_buffer",
+            "Picture Start Buffer",
+            [],
+            None,
+            "{frames?: 0–12} — prepare picture frames before local playback with the Video window open",
+            always,
+            configure_picture_start_buffer
         ),
         cmd!(query "video.list", "Movies", [], None, "{} — lists session movies with media details, clip counts, `file_found`, and any recorded `offline` reason. \
              The top-level `online` flag reports the Video Track Online setting.", always, |e, _| {

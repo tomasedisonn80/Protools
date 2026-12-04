@@ -342,10 +342,16 @@ impl Default for CheckpointPreferences {
 }
 
 /// Values edited in the window before the user applies or cancels them.
+fn default_track_elastic(app: &SoundApp) -> &'static str {
+    soundcraft_engine::feature_names::ELASTIC_ALGORITHMS.into_iter().find(|id| *id == app.ui.new_audio_tracks_elastic).unwrap_or("none")
+}
+
 #[derive(Debug, Clone, Copy)]
 struct PreferencesDraft {
     can_save_logs: bool,
     save_logs_requested: bool,
+    can_choose_cache_folder: bool,
+    choose_cache_requested: bool,
     theme: ThemeMode,
     reduce_visual_effects: ReduceVisualEffects,
     tooltips: crate::widgets::TooltipSettings,
@@ -360,7 +366,9 @@ struct PreferencesDraft {
     midi_controller_pencil_ms: u16,
     midi_merge_release: MidiMergeRelease,
     global_midi_playback_offset: i64,
+    clip_auto_fade_ms: f64,
     new_tracks_tick_timebase: bool,
+    new_audio_tracks_elastic: &'static str,
     new_playlists_at_top: bool,
     show_target_playlists_after_send: bool,
     auto_click_track: bool,
@@ -370,6 +378,7 @@ struct PreferencesDraft {
     english_automatic_names: bool,
     edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
+    show_send_assignment_meter: bool,
     plugin_menu_organization: PluginMenuOrganization,
     default_eq: Option<&'static str>,
     default_dynamics: Option<&'static str>,
@@ -377,6 +386,7 @@ struct PreferencesDraft {
     delay_time_mode: DelayTimeMode,
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
+    pinned_area_auto_fit: bool,
     release_input_on_disarm: bool,
     record_locks: RecordLocks,
     after_write: AfterWrite,
@@ -408,7 +418,9 @@ struct PreferencesDraft {
     midi_controller_pencil_ms_edited: bool,
     midi_merge_release_edited: bool,
     global_midi_playback_offset_edited: bool,
+    clip_auto_fade_edited: bool,
     new_tracks_tick_timebase_edited: bool,
+    new_audio_tracks_elastic_edited: bool,
     new_playlists_at_top_edited: bool,
     show_target_playlists_after_send_edited: bool,
     auto_click_track_edited: bool,
@@ -418,6 +430,7 @@ struct PreferencesDraft {
     english_automatic_names_edited: bool,
     edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
+    send_assignment_meter_edited: bool,
     plugin_menu_organization_edited: bool,
     default_eq_edited: bool,
     default_dynamics_edited: bool,
@@ -429,6 +442,7 @@ struct PreferencesDraft {
     separate_zoom_grid_edited: bool,
     follow_zoom_selection_edited: bool,
     edit_length_edited: bool,
+    pinned_area_auto_fit_edited: bool,
     release_input_edited: bool,
     record_locks_edited: bool,
     after_write_edited: bool,
@@ -453,6 +467,8 @@ impl PreferencesDraft {
         Self {
             can_save_logs: app.services.save_logs.is_some() && app.services.pick_save.is_some(),
             save_logs_requested: false,
+            can_choose_cache_folder: !cfg!(target_arch = "wasm32") && app.services.pick_folder.is_some(),
+            choose_cache_requested: false,
             theme: app.ui.theme,
             reduce_visual_effects: app.ui.reduce_visual_effects,
             tooltips: app.ui.tooltips,
@@ -467,7 +483,9 @@ impl PreferencesDraft {
             midi_controller_pencil_ms: app.ui.midi_controller_pencil_ms,
             midi_merge_release: MidiMergeRelease::of(&app.engine.session().edit),
             global_midi_playback_offset: soundcraft_mix::global_midi_playback_offset(app.engine.session()),
+            clip_auto_fade_ms: soundcraft_mix::automatic_clip_fade_ms(app.engine.session()),
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
+            new_audio_tracks_elastic: default_track_elastic(app),
             new_playlists_at_top: app.ui.new_playlists_at_top,
             show_target_playlists_after_send: app.ui.show_target_playlists_after_send,
             auto_click_track: app.ui.auto_click_track,
@@ -477,6 +495,7 @@ impl PreferencesDraft {
             english_automatic_names: app.ui.english_automatic_names,
             edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
+            show_send_assignment_meter: app.ui.show_send_assignment_meter,
             plugin_menu_organization: app.ui.plugin_menu_organization,
             default_eq: default_effect(app.ui.default_eq.as_deref(), soundcraft_dsp::Category::Eq).map(|effect| effect.id),
             default_dynamics: default_effect(app.ui.default_dynamics.as_deref(), soundcraft_dsp::Category::Dynamics).map(|effect| effect.id),
@@ -484,6 +503,7 @@ impl PreferencesDraft {
             delay_time_mode: app.ui.delay_time_mode,
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
+            pinned_area_auto_fit: app.ui.pinned_area_auto_fit,
             release_input_on_disarm: app.ui.release_input_on_disarm,
             record_locks: RecordLocks::of(&app.engine.session().edit),
             after_write: app.ui.after_write,
@@ -515,7 +535,9 @@ impl PreferencesDraft {
             midi_controller_pencil_ms_edited: false,
             midi_merge_release_edited: false,
             global_midi_playback_offset_edited: false,
+            clip_auto_fade_edited: false,
             new_tracks_tick_timebase_edited: false,
+            new_audio_tracks_elastic_edited: false,
             new_playlists_at_top_edited: false,
             show_target_playlists_after_send_edited: false,
             auto_click_track_edited: false,
@@ -525,6 +547,7 @@ impl PreferencesDraft {
             english_automatic_names_edited: false,
             edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
+            send_assignment_meter_edited: false,
             plugin_menu_organization_edited: false,
             default_eq_edited: false,
             default_dynamics_edited: false,
@@ -536,6 +559,7 @@ impl PreferencesDraft {
             separate_zoom_grid_edited: false,
             follow_zoom_selection_edited: false,
             edit_length_edited: false,
+            pinned_area_auto_fit_edited: false,
             release_input_edited: false,
             record_locks_edited: false,
             after_write_edited: false,
@@ -593,6 +617,9 @@ impl PreferencesDraft {
         if !self.midi_controller_pencil_ms_edited {
             self.midi_controller_pencil_ms = app.ui.midi_controller_pencil_ms;
         }
+        if !self.clip_auto_fade_edited {
+            self.clip_auto_fade_ms = soundcraft_mix::automatic_clip_fade_ms(app.engine.session());
+        }
         if !self.global_midi_playback_offset_edited {
             self.global_midi_playback_offset = soundcraft_mix::global_midi_playback_offset(app.engine.session());
         }
@@ -604,6 +631,9 @@ impl PreferencesDraft {
         }
         if !self.new_tracks_tick_timebase_edited {
             self.new_tracks_tick_timebase = app.ui.new_tracks_tick_timebase;
+        }
+        if !self.new_audio_tracks_elastic_edited {
+            self.new_audio_tracks_elastic = default_track_elastic(app);
         }
         if !self.new_playlists_at_top_edited {
             self.new_playlists_at_top = app.ui.new_playlists_at_top;
@@ -656,6 +686,9 @@ impl PreferencesDraft {
         if !self.sends_default_edited {
             self.sends_default = live.sends_default;
         }
+        if !self.send_assignment_meter_edited {
+            self.show_send_assignment_meter = live.show_send_assignment_meter;
+        }
     }
 
     fn sync_unedited_edit_view(&mut self, live: &crate::UiState) {
@@ -676,6 +709,9 @@ impl PreferencesDraft {
         }
         if !self.edit_length_edited {
             self.edit_length_seconds = live.edit_length_seconds;
+        }
+        if !self.pinned_area_auto_fit_edited {
+            self.pinned_area_auto_fit = live.pinned_area_auto_fit;
         }
     }
 
@@ -743,9 +779,11 @@ impl PreferencesDraft {
         self.audio_clip_double_click_edited |= self.audio_clip_double_click != before.audio_clip_double_click;
         self.midi_controller_pencil_ms_edited |= self.midi_controller_pencil_ms != before.midi_controller_pencil_ms;
         self.global_midi_playback_offset_edited |= self.global_midi_playback_offset != before.global_midi_playback_offset;
+        self.clip_auto_fade_edited |= self.clip_auto_fade_ms != before.clip_auto_fade_ms;
         self.midi_merge_release_edited |= self.midi_merge_release != before.midi_merge_release;
         self.midi_clip_double_click_separate_edited |= self.midi_clip_double_click_separate != before.midi_clip_double_click_separate;
         self.new_tracks_tick_timebase_edited |= self.new_tracks_tick_timebase != before.new_tracks_tick_timebase;
+        self.new_audio_tracks_elastic_edited |= self.new_audio_tracks_elastic != before.new_audio_tracks_elastic;
         self.new_playlists_at_top_edited |= self.new_playlists_at_top != before.new_playlists_at_top;
         self.show_target_playlists_after_send_edited |= self.show_target_playlists_after_send != before.show_target_playlists_after_send;
         self.auto_click_track_edited |= self.auto_click_track != before.auto_click_track;
@@ -757,6 +795,7 @@ impl PreferencesDraft {
         self.absolute_group_pan_edited |= self.absolute_group_pan != before.absolute_group_pan;
         self.delay_time_mode_edited |= self.delay_time_mode != before.delay_time_mode;
         self.sends_default_edited |= self.sends_default != before.sends_default;
+        self.send_assignment_meter_edited |= self.show_send_assignment_meter != before.show_send_assignment_meter;
         self.plugin_menu_organization_edited |= self.plugin_menu_organization != before.plugin_menu_organization;
         self.default_eq_edited |= self.default_eq != before.default_eq;
         self.default_dynamics_edited |= self.default_dynamics != before.default_dynamics;
@@ -766,6 +805,7 @@ impl PreferencesDraft {
         self.separate_zoom_grid_edited |= self.zoom_toggle.separate_grid != before.zoom_toggle.separate_grid;
         self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
+        self.pinned_area_auto_fit_edited |= self.pinned_area_auto_fit != before.pinned_area_auto_fit;
         self.noise_burst_protection_edited |= self.noise_burst_protection != before.noise_burst_protection;
         self.mute_armed_while_stopped_edited |= self.mute_armed_while_stopped != before.mute_armed_while_stopped;
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
@@ -806,6 +846,8 @@ pub struct PreferencesState {
     search: String,
     draft: Option<PreferencesDraft>,
     popup_open: bool,
+    cache_folder: Option<String>,
+    cache_error: Option<String>,
 }
 
 pub(crate) const MAX_CONTROLLER_PENCIL_MS: u16 = 1000;
@@ -818,6 +860,8 @@ impl PreferencesState {
         self.draft = None;
         self.search.clear();
         self.popup_open = false;
+        self.cache_folder = None;
+        self.cache_error = None;
     }
 }
 
@@ -841,12 +885,14 @@ enum Control {
     AutoNameMemoryLocations,
     AutoMarkerColor,
     ClipGainNudge,
+    ClipAutoFade,
     AudioClipDoubleClick,
     MidiClipDoubleClick,
     ControllerPencilResolution,
     MidiMergeRelease,
     GlobalMidiPlaybackOffset,
     NewTracksTickTimebase,
+    NewAudioTracksElastic,
     NewPlaylistsAtTop,
     ShowTargetPlaylistsAfterSend,
     AutoClickTrack,
@@ -855,6 +901,7 @@ enum Control {
     ConvertImportedWavToBwf,
     EditFollowsClipList,
     SendsDefault,
+    SendAssignmentMeter,
     PluginMenuOrganization,
     DefaultEq,
     DefaultDynamics,
@@ -866,6 +913,7 @@ enum Control {
     SeparateZoomGrid,
     FollowZoomSelection,
     EditLength,
+    PinnedAreaAutoFit,
     ReleaseInputOnDisarm,
     AudioTrackRecordLock,
     TransportRecordLock,
@@ -877,6 +925,7 @@ enum Control {
     EnableAutomationInRecord,
     ConsoleMonitorIndicators,
     SaveLogs,
+    ProjectCacheLocation,
     MuteArmedWhileStopped,
     NoiseBurstProtection,
     ThinAutomationAfterPass,
@@ -912,6 +961,7 @@ impl Control {
             Self::EnglishAutomaticNames => "Default Automatic Naming to English",
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
+            Self::ClipAutoFade => "Clip Auto Fade In/Out Length",
             Self::ClipGainNudge => "Clip Gain Nudge Value",
             Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
             Self::MidiClipDoubleClick => "Double-Clicking a MIDI Clip Opens",
@@ -919,6 +969,7 @@ impl Control {
             Self::MidiMergeRelease => "MIDI Merge Release Mode",
             Self::GlobalMidiPlaybackOffset => "Global MIDI Playback Offset",
             Self::NewTracksTickTimebase => "New Tracks Default to Tick Timebase",
+            Self::NewAudioTracksElastic => "Elastic Audio for New Audio Tracks",
             Self::NewPlaylistsAtTop => "Add New Playlists",
             Self::ShowTargetPlaylistsAfterSend => "Show Target Playlists after Sending a Clip Selection",
             Self::AutoClickTrack => "Create a click track in new sessions",
@@ -927,6 +978,7 @@ impl Control {
             Self::HiddenTrackNumbers => HIDDEN_TRACK_NUMBERS_LABEL,
             Self::EditFollowsClipList => EDIT_FOLLOWS_CLIP_LIST_LABEL,
             Self::SendsDefault => "Sends Default to",
+            Self::SendAssignmentMeter => "Show Send Assignment Level Meter",
             Self::AbsoluteGroupPan => "Use Absolute Pan Linking",
             Self::DelayTimeMode => "Time Mode",
             Self::ZoomHorizontal => "Horizontal Zoom",
@@ -935,6 +987,7 @@ impl Control {
             Self::SeparateZoomGrid => "Separate Grid Settings when Zoomed In",
             Self::FollowZoomSelection => "Zoom Toggle Follows Edit Selection",
             Self::EditLength => "Edit Window Default Length",
+            Self::PinnedAreaAutoFit => "Auto-Adjust Pinned Area for Tracks",
             Self::AudioTrackRecordLock => "Audio Track Record Lock",
             Self::TransportRecordLock => "Transport Record Lock",
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
@@ -946,6 +999,7 @@ impl Control {
             Self::EnableAutomationInRecord => "Enable Automation in Record",
             Self::ConsoleMonitorIndicators => "Console-Style Input Monitoring Indicators",
             Self::SaveLogs => "Save Logs",
+            Self::ProjectCacheLocation => "Change Project Media Cache Location",
             Self::MuteArmedWhileStopped => "Mute Record-Armed Tracks While Stopped",
             Self::NoiseBurstProtection => "Noise Burst Peak Protection",
             Self::ThinAutomationAfterPass => "Thin Automation After Pass",
@@ -1065,7 +1119,7 @@ const DISPLAY: &[Section] = &[
     Section {
         title: "Pinned Tracks",
         controls: &[
-            Control::Check("Auto-Adjust Pinned Area for Tracks"),
+            Control::PinnedAreaAutoFit,
             Control::Check("Adjusting Pinned Area Resizes Tracks"),
             Control::Choice("Original Track Height While Pinned", "Small"),
         ],
@@ -1117,7 +1171,7 @@ const OPERATION: &[Section] = &[
         title: "Miscellaneous",
         controls: &[
             Control::Check("Mouse Wheel Scrolling Snaps to Track"),
-            Control::Value("Clip Auto Fade In/Out Length", "0 ms"),
+            Control::ClipAutoFade,
             Control::Value("Local Waveform Cache Versions", "0"),
         ],
     },
@@ -1125,7 +1179,7 @@ const OPERATION: &[Section] = &[
         title: "User Media and Settings Location",
         controls: &[
             Control::Button("Change Documentation and Settings Location"),
-            Control::Button("Change Project Media Cache Location"),
+            Control::ProjectCacheLocation,
             Control::Button("Change Sound Libraries Location"),
             Control::Check("Show Sound Libraries in Workspace Locations"),
         ],
@@ -1182,6 +1236,7 @@ const EDITING: &[Section] = &[
         title: "Tracks",
         controls: &[
             Control::NewTracksTickTimebase,
+            Control::NewAudioTracksElastic,
             Control::Check("Suppress Name Dialog when Creating New Playlists"),
             Control::ShowTargetPlaylistsAfterSend,
             Control::NewPlaylistsAtTop,
@@ -1333,7 +1388,7 @@ const METERING: &[Section] = &[
     Section {
         title: "Display",
         controls: &[
-            Control::Check("Show Send Assignment Level Meter"),
+            Control::SendAssignmentMeter,
             Control::Check("Show Insert Assignment Gain Reduction Meter"),
             Control::Check("Show Track Gain Reduction Meter"),
             Control::Radios(
@@ -1527,6 +1582,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         window = window.default_pos(egui::pos2(x, y));
     }
 
+    let cache_location = app.preferences.cache_folder.as_deref().or(app.ui.shared_project_cache_root.as_deref());
+    let cache_error = app.preferences.cache_error.as_deref();
     let shown = window.show(ctx, |ui| {
         ui.horizontal(|ui| {
             let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
@@ -1555,9 +1612,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 .max_height(body_height)
                 .min_scrolled_height(body_height)
                 .auto_shrink([false, false])
-                .show(ui, |ui| page_body(ui, page, &search, &mut draft));
+                .show(ui, |ui| page_body(ui, page, &search, &mut draft, cache_location, cache_error));
         } else {
-            page_body(ui, page, &search, &mut draft);
+            page_body(ui, page, &search, &mut draft, cache_location, cache_error);
         }
         let used_height = ui.cursor().top() - body_top;
         ui.add_space((body_height - used_height).max(0.0));
@@ -1583,6 +1640,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if std::mem::take(&mut draft.save_logs_requested) {
         let _ = app.run("ui.save_logs", json!({}));
     }
+    if std::mem::take(&mut draft.choose_cache_requested) {
+        choose_shared_project_cache(app);
+    }
     app.preferences.popup_open = ctx.any_popup_open();
 
     if crate::framework::escape_pressed(ctx) && !popup_was_open {
@@ -1593,6 +1653,20 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
 
     if !open && action.is_none() {
         action = Some(Action::Cancel);
+    }
+    if matches!(action, Some(Action::Apply))
+        && let Some(path) = app.preferences.cache_folder.clone()
+    {
+        match validate_shared_project_cache(app, &path) {
+            Ok(valid) => {
+                app.recent_changed |= app.ui.shared_project_cache_root.as_ref() != Some(&valid);
+                app.ui.shared_project_cache_root = Some(valid);
+            }
+            Err(error) => {
+                app.preferences.cache_error = Some(error);
+                action = None;
+            }
+        }
     }
     match action {
         Some(Action::Apply) => {
@@ -1619,6 +1693,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 app.recent_changed = true;
             }
             let _ = app.run("ui.new_tracks_tick_timebase", json!({"value": draft.new_tracks_tick_timebase}));
+            let _ = app.run("ui.new_audio_tracks_elastic", json!({"algorithm": draft.new_audio_tracks_elastic}));
             let _ = app.run("ui.new_playlists_at_top", json!({"value": draft.new_playlists_at_top}));
             if app.ui.show_target_playlists_after_send != draft.show_target_playlists_after_send {
                 app.ui.show_target_playlists_after_send = draft.show_target_playlists_after_send;
@@ -1651,12 +1726,14 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "after_write": draft.after_write,
                     "trim_coalesce": draft.trim_coalesce,
                     "include_sends_in_trim": draft.include_sends_in_trim,
+                    "show_send_assignment_meter": draft.show_send_assignment_meter,
                     "absolute_group_pan": draft.absolute_group_pan,
                     "delay_time_mode": draft.delay_time_mode,
                     "clear_range_on_musical_editor_open": draft.clear_range_on_musical_editor_open,
                     "midi_controller_pencil_ms": draft.midi_controller_pencil_ms,
                     "automation_match_ms": draft.automation_match_ms,
                     "edit_length_seconds": draft.edit_length_seconds,
+                    "pinned_area_auto_fit": draft.pinned_area_auto_fit,
                     "release_input_on_disarm": draft.release_input_on_disarm,
                     "allow_latch_prime_in_stop": draft.allow_latch_prime_in_stop,
                     "enable_automation_in_record": draft.enable_automation_in_record,
@@ -1681,6 +1758,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     TransportStep::QuarterNotes(notes) => json!({"quarter_notes": notes}),
                 };
                 let _ = app.run("transport.step", params);
+            }
+            if draft.clip_auto_fade_edited {
+                let _ = app.run("setup.clip_auto_fade", json!({"ms": draft.clip_auto_fade_ms}));
             }
             if draft.global_midi_playback_offset_edited {
                 let _ = app.run("setup.midi_playback_offset", json!({"samples": draft.global_midi_playback_offset}));
@@ -1733,8 +1813,34 @@ fn tabs(ui: &mut egui::Ui, page: &mut PreferencesPage, search: &str) {
     });
 }
 
+fn validate_shared_project_cache(app: &mut SoundApp, path: &str) -> Result<String, String> {
+    let result = app.run("shared_project.validate_cache_root", json!({"cache_root": path}))?;
+    result["cache_root"].as_str().map(str::to_owned).ok_or_else(|| crate::localization::text("The cache folder is unavailable.").into())
+}
+
+fn choose_shared_project_cache(app: &mut SoundApp) {
+    let Some(pick) = &app.services.pick_folder else { return };
+    let path = app.preferences.cache_folder.as_deref().or(app.ui.shared_project_cache_root.as_deref()).unwrap_or(".");
+    let Some(chosen) = pick(std::path::Path::new(path)) else { return };
+    let result = crate::dialogs::unicode(&chosen).map_err(|error| error.to_string()).and_then(|path| validate_shared_project_cache(app, path));
+    match result {
+        Ok(path) => {
+            app.preferences.cache_folder = Some(path);
+            app.preferences.cache_error = None;
+        }
+        Err(error) => app.preferences.cache_error = Some(error),
+    }
+}
+
 /// Draws one page using its standard two-column section layout.
-fn page_body(ui: &mut egui::Ui, page: PreferencesPage, search: &str, draft: &mut PreferencesDraft) {
+fn page_body(
+    ui: &mut egui::Ui,
+    page: PreferencesPage,
+    search: &str,
+    draft: &mut PreferencesDraft,
+    cache_location: Option<&str>,
+    cache_error: Option<&str>,
+) {
     if page == PreferencesPage::Mixing {
         mixing_page_body(ui, search, draft);
         return;
@@ -1744,8 +1850,19 @@ fn page_body(ui: &mut egui::Ui, page: PreferencesPage, search: &str, draft: &mut
     ui.columns(2, |columns| {
         for (index, section) in sections.iter().enumerate() {
             let column = index % 2;
-            section_ui(&mut columns[column], page, *section, search, draft);
-            columns[column].add_space(6.0);
+            let ui = &mut columns[column];
+            section_ui(ui, page, *section, search, draft);
+            if section.controls.iter().any(|control| matches!(control, Control::ProjectCacheLocation)) {
+                if let Some(path) = cache_location {
+                    ui.add(egui::Label::new(path).truncate()).on_hover_text(path);
+                }
+                if let Some(error) = cache_error {
+                    let message = crate::localized_format!("Cache location unavailable: {error}", error = crate::localization::error_text(error));
+                    let response = ui.label(message);
+                    ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                }
+            }
+            ui.add_space(6.0);
         }
     });
 }
@@ -1861,6 +1978,18 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::AutoMarkerColor => {
             ui.checkbox(&mut draft.auto_marker_color, label(control.label()));
         }
+        Control::ClipAutoFade => {
+            ui.horizontal(|ui| {
+                let field = ui.label(label(control.label()));
+                ui.add(
+                    egui::DragValue::new(&mut draft.clip_auto_fade_ms)
+                        .range(0.0..=soundcraft_mix::MAX_AUTO_CLIP_FADE_MS)
+                        .suffix(label(" ms"))
+                        .max_decimals(2),
+                )
+                .labelled_by(field.id);
+            });
+        }
         Control::ClipGainNudge => {
             egui::ComboBox::new(id, label(control.label())).selected_text(format!("{} dB", draft.clip_gain_nudge_db)).show_ui(ui, |ui| {
                 for db in CLIP_GAIN_NUDGE_STEPS {
@@ -1907,6 +2036,14 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::NewTracksTickTimebase => {
             ui.checkbox(&mut draft.new_tracks_tick_timebase, label(control.label()));
         }
+        Control::NewAudioTracksElastic => {
+            use soundcraft_engine::feature_names::{ELASTIC_ALGORITHMS, elastic_label};
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(elastic_label(draft.new_audio_tracks_elastic))).show_ui(ui, |ui| {
+                for algorithm in ELASTIC_ALGORITHMS {
+                    ui.selectable_value(&mut draft.new_audio_tracks_elastic, algorithm, label(elastic_label(algorithm)));
+                }
+            });
+        }
         Control::NewPlaylistsAtTop => {
             let current = if draft.new_playlists_at_top { "At Top" } else { "At Bottom" };
             egui::ComboBox::new(id, label(control.label())).selected_text(label(current)).show_ui(ui, |ui| {
@@ -1934,17 +2071,18 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
             });
         }
         Control::PluginMenuOrganization => {
-            egui::ComboBox::new(id, label(control.label()))
-                .selected_text(label(draft.plugin_menu_organization.label()))
-                .show_ui(ui, |ui| {
-                    for mode in PluginMenuOrganization::ALL {
-                        ui.selectable_value(&mut draft.plugin_menu_organization, mode, label(mode.label()));
-                    }
-                });
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.plugin_menu_organization.label())).show_ui(ui, |ui| {
+                for mode in PluginMenuOrganization::ALL {
+                    ui.selectable_value(&mut draft.plugin_menu_organization, mode, label(mode.label()));
+                }
+            });
         }
         Control::DefaultEq => effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Eq, &mut draft.default_eq),
         Control::DefaultDynamics => {
             effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Dynamics, &mut draft.default_dynamics);
+        }
+        Control::SendAssignmentMeter => {
+            ui.checkbox(&mut draft.show_send_assignment_meter, label(control.label()));
         }
         Control::SendsDefault => {
             egui::ComboBox::new(id, label("Sends Default to")).selected_text(crate::localization::text(draft.sends_default.label())).show_ui(
@@ -1979,6 +2117,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::FollowZoomSelection => {
             ui.checkbox(&mut draft.zoom_toggle.follow_selection, label(control.label()));
+        }
+        Control::PinnedAreaAutoFit => {
+            ui.checkbox(&mut draft.pinned_area_auto_fit, label("Auto-Adjust Pinned Area for Tracks"));
         }
         Control::EditLength => {
             ui.horizontal(|ui| {
@@ -2017,6 +2158,10 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::MuteArmedWhileStopped => {
             ui.checkbox(&mut draft.mute_armed_while_stopped, label(control.label()));
+        }
+        Control::ProjectCacheLocation => {
+            draft.choose_cache_requested |=
+                ui.add_enabled(draft.can_choose_cache_folder, egui::Button::new(label("Change Project Media Cache Location"))).clicked();
         }
         Control::SaveLogs => {
             draft.save_logs_requested |= ui.add_enabled(draft.can_save_logs, egui::Button::new(label(control.label()))).clicked();
@@ -2064,16 +2209,17 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::SessionBackupRetention => {
             ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(label(control.label()));
-                    ui.add(egui::DragValue::new(&mut draft.checkpoints.keep_backups).range(1..=soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT));
+                    let label = ui.label(label(control.label()));
+                    ui.add(egui::DragValue::new(&mut draft.checkpoints.keep_backups).range(1..=soundcraft_engine::io::MAX_SESSION_BACKUP_LIMIT))
+                        .labelled_by(label.id);
                 });
             });
         }
         Control::CheckpointMinutes => {
             ui.add_enabled_ui(!cfg!(target_arch = "wasm32"), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(label(control.label()));
-                    ui.add(egui::DragValue::new(&mut draft.checkpoints.minutes).range(1..=CheckpointPreferences::MAX_MINUTES));
+                    let label = ui.label(label(control.label()));
+                    ui.add(egui::DragValue::new(&mut draft.checkpoints.minutes).range(1..=CheckpointPreferences::MAX_MINUTES)).labelled_by(label.id);
                     ui.label(crate::localization::text("Minutes"));
                 });
             });

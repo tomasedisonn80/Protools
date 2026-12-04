@@ -25,3 +25,16 @@ impl DragCapture {
         if self.midi { kind.is_midi() } else { kind == soundcraft_model::TrackKind::Audio }
     }
 }
+
+pub(crate) struct PendingPictureStart {
+    pub from: soundcraft_time::Samples,
+    pub end: Option<soundcraft_time::Samples>,
+    pub looped: Option<soundcraft_time::Range>,
+    pub deadline: f64,
+}
+
+pub(crate) struct PendingOnlineRecord {
+    pub source: String,
+    pub mode: soundcraft_engine::cmd::OnlineRecordPolicy,
+    pub range: Option<soundcraft_time::Range>,
+}

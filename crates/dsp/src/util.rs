@@ -2,6 +2,10 @@
 
 use std::f32::consts::TAU;
 
+/// A cycle’s length in quarter notes for each musical subdivision.
+pub const MUSICAL_DIVISIONS: &[&str] = &["1/1", "1/2", "1/4", "1/8", "1/8 triplet", "1/16", "1/16 triplet"];
+pub(crate) const MUSICAL_QUARTERS: [f64; 7] = [4.0, 2.0, 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0];
+
 /// Default sample rate used when a host passes something unusable.
 pub(crate) const FALLBACK_SR: f32 = 48_000.0;
 
@@ -237,6 +241,10 @@ impl Lfo {
 
     pub(crate) fn reset(&mut self) {
         self.phase = 0.0;
+    }
+
+    pub(crate) fn set_phase(&mut self, phase: f32) {
+        self.phase = if phase.is_finite() { phase.rem_euclid(1.0) } else { 0.0 };
     }
 
     /// Advances by `inc` cycles and returns sin at `offset` cycles ahead (for stereo spread).

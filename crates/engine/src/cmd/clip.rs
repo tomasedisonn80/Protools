@@ -191,6 +191,29 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             elastic
         ),
+        cmd!("clip.analyze_elastic_events", "Analyze Elastic Events", ["Clip"], None, "{clip?}", has_selection, super::clip_analysis::analyze),
+        cmd!(
+            "clip.edit_elastic_event",
+            "Edit Elastic Event",
+            [],
+            None,
+            "{clip?, source?: source sample to remove, at?: timeline position to add}",
+            always,
+            super::clip_analysis::edit
+        ),
+        cmd!(
+            "clip.elastic_event_confidence",
+            "Set Elastic Event Confidence",
+            [],
+            None,
+            "{clip?, threshold: 0..1}",
+            always,
+            super::clip_analysis::threshold
+        ),
+        cmd!(
+            query "clip.elastic_events", "Read Elastic Events", [], None, "{clip?}", always,
+            super::clip_analysis::query
+        ),
         cmd!(
             query "clip.source_tempo", "Estimate Source Tempo", [], None,
             "{clip?} — estimate quarter-note BPM and group source pulses using the declared source meter",
@@ -238,7 +261,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Move Exterior Transient",
             [],
             None,
-            "{clip?, source: sample offset within original clip, target: timeline position, input_db?: -60..0}",
+            "{clip?, source: sample offset within original clip, target: timeline position, input_db?: -60..0} — moves matching clips on active Edit group members by the same offset",
             has_selection,
             super::clip_warp::move_exterior
         ),

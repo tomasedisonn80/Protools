@@ -96,6 +96,10 @@ fn strip_buttons(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
     let ink = shade(strip, -0.8);
     let round = at(2.0, 2.0, 10.0, 10.0);
     let rresp = ui.interact(round, ui.scope_id().with(("options", id.0)), Sense::click());
+    if app.edit_layout.focus_options_for == Some(id) && ui.clip_rect().contains_rect(round) {
+        rresp.request_focus();
+        app.edit_layout.focus_options_for = None;
+    }
     ui.painter().circle_filled(round.center(), 5.0, shade(strip, if rresp.hovered() || rresp.has_focus() { 0.6 } else { 0.45 }));
     arrow(ui.painter(), round.center(), !track.is_folder() || track.folder_open, ink);
     if track.is_folder() {
@@ -116,6 +120,8 @@ fn strip_buttons(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
         }
         rresp.context_menu(|ui| track_context_menu(app, ui, id));
     } else {
+        let label = crate::localized_format!("Track options for {}", track.name);
+        rresp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &label));
         egui::Popup::menu(&rresp.function_tip(crate::localization::text("Track options"))).show(|ui| track_context_menu(app, ui, id));
     }
     if h >= 40.0 && track.kind.has_playlist() {
@@ -529,7 +535,7 @@ fn field_row(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, head_bg
                     ui.painter().with_clip_rect(field).text(
                         pos2(field.min.x + 14.0, field.center().y),
                         Align2::LEFT_CENTER,
-                        soundcraft_engine::feature_names::display_label(alg),
+                        crate::localization::text(soundcraft_engine::feature_names::elastic_label(alg)),
                         bold(10.0),
                         t.text,
                     );
@@ -541,9 +547,9 @@ fn field_row(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect, head_bg
 }
 
 fn elastic_menu(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
-    for alg in ["none", "polyphonic", "rhythmic", "monophonic", "varispeed", "x-form"] {
+    for alg in soundcraft_engine::feature_names::ELASTIC_ALGORITHMS {
         let current = track.elastic.as_deref().unwrap_or("none") == alg;
-        if ui.selectable_label(current, soundcraft_engine::feature_names::display_label(alg)).clicked() {
+        if ui.selectable_label(current, crate::localization::text(soundcraft_engine::feature_names::elastic_label(alg))).clicked() {
             if alg == "none" && soundcraft_engine::edit::track_needs_elastic_resolution(app.engine.session(), track) {
                 app.dialogs.open_disable_elastic(track.id);
             } else {

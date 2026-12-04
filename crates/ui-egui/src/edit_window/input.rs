@@ -1,5 +1,5 @@
 use super::automation::{auto_value, automation_id, breakpoint_at, lane_range, plugin_range, shown_automation, update_pencil_pattern};
-use super::clips::fade_control_position;
+use super::clips::linked_fade_control_position;
 use super::drag::{drag_snap, fade_curve_drag_value, fade_drag_range, spot_or_run};
 use super::layout::{sample_at, x_of};
 use super::{
@@ -30,7 +30,13 @@ fn fade_handle_at(s: &Session, tl: Rect, lane: Rect, clip: &Clip, p: Pos2) -> Op
         .filter(|(_, fade)| fade.len > 0)
         .filter_map(|(fade_in, fade)| {
             let len = fade.len.min(clip.length);
-            let at = if fade_in { clip.start.saturating_add(len).min(clip.end()) } else { clip.end().saturating_sub(len).max(clip.start) };
+            let at = if fade_in {
+                clip.start.saturating_add(len).min(clip.end())
+            } else {
+                let follower = soundcraft_model::fade_link::follower(s, clip, false).is_some();
+                let offset = if follower { 0 } else { soundcraft_model::clip_gain::fade_offset(&s.edit, clip, false) };
+                clip.end().saturating_sub(len).saturating_add(offset).max(clip.start)
+            };
             let head = pos2(x_of(s, tl, at), y);
             let delta = p - head;
             (lane.contains(head) && delta.x.abs() <= 8.0 && delta.y.abs() <= 8.0).then_some((fade_in, delta.length_sq()))
@@ -45,18 +51,25 @@ pub(super) fn near_fade_midpoint(p: Pos2, midpoint: Pos2) -> bool {
 }
 
 pub(super) fn fade_midpoint(s: &Session, tl: Rect, lane: Rect, clip: &Clip, fade_in: bool) -> Option<Pos2> {
-    let fade = if fade_in { clip.fade_in } else { clip.fade_out };
+    let mut fade = if fade_in { clip.fade_in } else { clip.fade_out };
     if fade.len <= 0 || clip.length <= 0 {
         return None;
     }
     let len = fade.len.min(clip.length);
-    let (a, b) = if fade_in { (clip.start, clip.start.saturating_add(len)) } else { (clip.end().saturating_sub(len), clip.end()) };
+    let follower = soundcraft_model::fade_link::follower(s, clip, fade_in).is_some();
+    let offset = if follower { 0 } else { soundcraft_model::clip_gain::fade_offset(&s.edit, clip, fade_in).min(len - 1) };
+    let (a, b) = if fade_in {
+        (clip.start.saturating_add(offset), clip.start.saturating_add(len))
+    } else {
+        (clip.end().saturating_sub(len).saturating_add(offset), clip.end())
+    };
+    fade.len = len - offset;
     let (a, b) = (x_of(s, tl, a), x_of(s, tl, b));
     if b - a < 32.0 {
         return None;
     }
     let body = Rect::from_min_max(pos2(a, lane.min.y + 1.0), pos2(b, lane.max.y - 1.0));
-    let p = fade_control_position(fade, a, b, body);
+    let p = linked_fade_control_position(s, clip, fade, fade_in, (a, b), body);
     lane.contains(p).then_some(p)
 }
 
@@ -146,6 +159,12 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
     // The clip may have been removed or moved since the right-click; only use it if it still exists.
     let menu_clip = ui.ctx().data(|d| d.get_temp::<Option<ClipId>>(menu_clip_id)).flatten().filter(|c| track.clips().iter().any(|x| x.id == *c));
     resp.context_menu(|ui| {
+        if track.view == soundcraft_engine::cmd::ELASTIC_ANALYSIS_VIEW
+            && let (Some(clip), Some(at)) = (menu_clip, ui.ctx().data(|d| d.get_temp::<Option<Samples>>(menu_position_id)).flatten())
+        {
+            super::elastic_analysis::menu(app, ui, clip, tl, at);
+            ui.separator();
+        }
         clip_context_menu(app, ui, menu_clip);
         ui.separator();
         if ui.button(crate::localization::text("Add Track Marker")).clicked() {
@@ -533,6 +552,9 @@ pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, l
         zoom_pointer(app, ui, &resp, lane, tl);
         return;
     }
+    if track.view == soundcraft_engine::cmd::ELASTIC_ANALYSIS_VIEW && super::elastic_analysis::handle_drag(app, ui, &resp, track, (tl, lane)) {
+        return;
+    }
     let s = app.engine.session_arc();
     let tool = s.edit.tool;
     let mods = ui.input(|i| i.modifiers);
@@ -744,6 +766,7 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
         }
     }
     ui.separator();
+    matching_playlist_menu(app, ui, c);
     if ui.button(crate::localization::text("Rename...")).clicked() {
         let name = app.engine.session().find_clip(c).map(|(_, x)| x.name.clone()).unwrap_or_default();
         app.dialogs.open_rename_clip(c, &name);
@@ -774,6 +797,23 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
             let _ = app.run("edit.clear", json!({}));
         }
     }
+}
+
+fn matching_playlist_menu(app: &mut SoundApp, ui: &mut Ui, clip: ClipId) {
+    let session = app.engine.session_arc();
+    let candidates = soundcraft_engine::cmd::matching_playlist_takes(&session, clip);
+    if candidates.is_empty() {
+        return;
+    }
+    ui.menu_button(crate::localization::text("Matching Alternate Takes"), |ui| {
+        for (playlist, take) in candidates {
+            let label = crate::localized_format!("{} — {} (rating {}/5)", playlist, take.name, take.rating.min(5));
+            if ui.button(label).clicked() {
+                let _ = app.run("track.playlist_replace_with_match", json!({"clip": clip, "take": take.id}));
+                ui.close();
+            }
+        }
+    });
 }
 
 /// Whether `c` is part of the edit selection: one of the selected clips or, when no clip is selected, a clip on a

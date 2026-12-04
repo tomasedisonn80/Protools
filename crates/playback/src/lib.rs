@@ -30,8 +30,10 @@ pub fn loops(range: Range) -> bool {
 
 pub mod beat_clock;
 pub mod devices;
+mod external_monitor;
 pub mod midi;
 mod midi_output;
+mod program_output;
 pub use midi_output::MachineControlPacket;
 pub mod record;
 pub mod timecode_output;
@@ -40,6 +42,7 @@ pub use devices::AudioConfig;
 
 use soundcraft_dsp::{Plugin, PluginEditor, PluginStateReader};
 use soundcraft_mix::{MAX_CHANNELS, MixEngine, PreparedInstance, StripMeter, itu_stereo_fold, main_channels};
+use soundcraft_model::audio_pull::AudioPull;
 use soundcraft_model::{BusId, Session, SourceId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -148,7 +151,7 @@ pub type EditorEdit = (TrackId, usize, String, f32);
 
 enum Cmd {
     /// A new snapshot plus the third-party instances it needs (created on the UI thread).
-    Session(Arc<Session>, Vec<PreparedInstance>),
+    Session(Arc<Session>, Vec<PreparedInstance>, program_output::Timeline, Option<external_monitor::Route>),
     /// Where the callback sends the snapshots it replaces (freeing one takes thousands of frees).
     OldSessions(SyncSender<Arc<Session>>),
     ScrubOutput(Arc<scrub::ScrubOutput>),
@@ -164,12 +167,21 @@ enum Cmd {
         end: Option<Samples>,
         looped: Option<Range>,
     },
+    PlayLocal(PlaySpan, AudioPull, u32),
+    PlayWithMonitorFade(PlaySpan, u32),
     PlayOnMidi(PlaySpan),
     Stop,
     Audition(Option<(SourceId, usize)>),
     Locate(Samples),
     /// Tracks the latest session no longer has (worked out on the UI thread): their meters go.
     Forget(Vec<TrackId>),
+}
+
+#[cfg(test)]
+impl Cmd {
+    fn fixture_session(session: Arc<Session>, instances: Vec<PreparedInstance>) -> Self {
+        Self::Session(session, instances, program_output::Timeline::default(), None)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -181,6 +193,8 @@ struct PlaySpan {
 
 struct Shared {
     position: AtomicI64,
+    /// Nominal picture position during a pulled pass. The sentinel means the usual playhead.
+    picture_position: AtomicI64,
     playing: AtomicBool,
     waiting_for_midi_note: AtomicBool,
     mute_armed_while_stopped: AtomicBool,
@@ -201,6 +215,7 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             position: AtomicI64::new(0),
+            picture_position: AtomicI64::new(i64::MIN),
             playing: AtomicBool::new(false),
             waiting_for_midi_note: AtomicBool::new(false),
             mute_armed_while_stopped: AtomicBool::new(false),
@@ -514,20 +529,22 @@ impl Player {
     /// Sends a new session snapshot to the audio thread, with freshly created (state-restored,
     /// prepared) instances of plugins that require off-thread setup. Call on the UI thread.
     pub fn update_session(&self, s: Arc<Session>) {
-        let (instances, gone) = {
+        let (instances, gone, programs, monitor) = {
             let mut side = self.side();
             let (enabled, destination, offset) = beat_clock::settings(&s);
             let destination = destination.filter(|_| enabled);
-            if let Err(error) = side.beat_clock.set(&self.shared.beat_clock, destination, offset, Some(0xFC)) {
+            if let Err(error) = side.beat_clock.set(&self.shared.beat_clock, destination, offset, Some(midi_output::Message::single(0xFC))) {
                 log::warn!("MIDI Beat Clock output: {error}");
             }
             let output = timecode_output::destination(&s).filter(|_| timecode_output::supported(s.frame_rate));
             if let Err(error) = side.timecode_output.set(&self.shared.timecode_output, output, 0, None) {
                 log::warn!("MIDI Timecode output: {error}");
             }
-            (side.prepare(&s), side.gone_tracks(&s))
+            let programs = side.program_output.prepare(&s);
+            let monitor = side.external_monitor.prepare(&soundcraft_model::midi_external_monitor(&s));
+            (side.prepare(&s), side.gone_tracks(&s), programs, monitor)
         };
-        let _ = self.tx.send(Cmd::Session(s, instances));
+        let _ = self.tx.send(Cmd::Session(s, instances, programs, monitor));
         if !gone.is_empty() {
             let _ = self.tx.send(Cmd::Forget(gone));
         }
@@ -618,12 +635,76 @@ impl Player {
         self.side().timecode_output.error.clone()
     }
 
+    /// A failure to open the current external MIDI monitor destination.
+    pub fn external_midi_monitor_error(&self) -> Option<String> {
+        self.side().external_monitor.error()
+    }
+
+    /// Attach a virtual receiver through the same registration and callback queue as the native port.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn external_midi_monitor_fixture(&self, destination: &str) -> impl FnMut() -> Vec<Vec<u8>> + use<> {
+        let output = self.side().external_monitor.fixture(destination);
+        move || {
+            std::iter::from_fn(|| output.next())
+                .filter(|packet| output.selected() == Some(packet.generation))
+                .map(|packet| packet.message.bytes().to_vec())
+                .collect()
+        }
+    }
+
+    /// A failure to open the track's selected MIDI program destination, if any.
+    pub fn midi_program_output_error(&self, destination: &str) -> Option<String> {
+        self.side().program_output.error(destination)
+    }
+
+    /// Register a manually drained destination on the normal callback path in desktop tests.
+    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[doc(hidden)]
+    pub fn program_receiver_fixture(&self, destination: &str) -> impl FnMut() -> Vec<Vec<u8>> + use<> {
+        let output = self.side().program_output.fixture(destination);
+        move || {
+            std::iter::from_fn(|| output.next())
+                .filter(|packet| output.selected() == Some(packet.generation) && output.scheduled(packet))
+                .map(|packet| packet.message.bytes().to_vec())
+                .collect()
+        }
+    }
+
     /// Start playback at `from`, stopping at `end`, or looping `looped`.
     pub fn play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.start_play(from, end, looped, None, 0);
+    }
+
+    /// Start a local monitoring pass with the session clock override and supplied audio-only pull.
+    pub fn play_with_audio_pull(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: AudioPull) {
+        self.play_local_with_monitor_fade(from, end, looped, pull, 0);
+    }
+
+    /// Start the local clock and optionally ramp up the device monitor output.
+    pub fn play_local_with_monitor_fade(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: AudioPull, milliseconds: u32) {
+        self.start_play(from, end, looped, Some(pull), milliseconds);
+    }
+
+    /// Start playback at its nominal clock rate with a device monitor fade.
+    pub fn play_with_monitor_fade(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, milliseconds: u32) {
+        self.start_play(from, end, looped, None, milliseconds);
+    }
+
+    fn start_play(&self, from: Samples, end: Option<Samples>, looped: Option<Range>, local: Option<AudioPull>, milliseconds: u32) {
+        let frames = u32::try_from(u64::from(self.device_rate) * u64::from(milliseconds) / 1_000).unwrap_or(u32::MAX);
         self.stop_scrub();
         self.shared.position.store(from, Ordering::Relaxed);
+        let picture_position = if local.is_some_and(|pull| pull != AudioPull::Nominal) { from } else { i64::MIN };
+        self.shared.picture_position.store(picture_position, Ordering::Relaxed);
         self.shared.playing.store(true, Ordering::Relaxed);
-        let _ = self.tx.send(Cmd::Play { from, end, looped });
+        let span = PlaySpan { from, end, looped };
+        let command = match local {
+            Some(pull) => Cmd::PlayLocal(span, pull, frames),
+            None if frames > 0 => Cmd::PlayWithMonitorFade(span, frames),
+            None => Cmd::Play { from, end, looped },
+        };
+        let _ = self.tx.send(command);
     }
 
     /// Arm a stopped MIDI record pass at `from` and start it on the first accepted note.
@@ -657,19 +738,24 @@ impl Player {
 
     /// Play prepared Workspace audio without moving or starting the project transport.
     pub fn play_file_preview(&self, frames: Vec<[f32; 2]>) -> bool {
-        self.start_file_preview(frames, None)
+        self.start_file_preview(frames, None, None)
     }
 
     /// Repeat the complete prepared file, beginning the first pass at the waveform cue.
     pub fn loop_file_preview(&self, frames: Vec<[f32; 2]>, start: usize) -> bool {
-        self.start_file_preview(frames, Some(start))
+        self.start_file_preview(frames, Some(start), None)
     }
 
-    fn start_file_preview(&self, frames: Vec<[f32; 2]>, loop_start: Option<usize>) -> bool {
+    /// Start a tempo-matched audition from its downbeat at the specified project sample.
+    pub fn play_file_preview_on_downbeat(&self, frames: Vec<[f32; 2]>, repeat: bool, downbeat: Samples) -> bool {
+        self.start_file_preview(frames, repeat.then_some(0), Some(downbeat.max(0)))
+    }
+
+    fn start_file_preview(&self, frames: Vec<[f32; 2]>, loop_start: Option<usize>, downbeat: Option<Samples>) -> bool {
         if self.silent || frames.is_empty() {
             return false;
         }
-        self.shared.file_preview.replace(frames, loop_start);
+        self.shared.file_preview.replace(frames, loop_start, downbeat);
         true
     }
 
@@ -680,6 +766,10 @@ impl Player {
 
     pub fn file_preview_active(&self) -> bool {
         self.shared.file_preview.active()
+    }
+
+    pub fn file_preview_waiting_for_downbeat(&self) -> bool {
+        self.shared.file_preview.scheduled_downbeat().is_some()
     }
 
     /// Monitor an offline render without changing the project transport.
@@ -784,6 +874,9 @@ impl Player {
     pub fn locate(&self, at: Samples) {
         self.stop_scrub();
         self.shared.position.store(at, Ordering::Relaxed);
+        if self.picture_position().is_some() {
+            self.shared.picture_position.store(at, Ordering::Relaxed);
+        }
         let _ = self.tx.send(Cmd::Locate(at));
     }
 
@@ -838,6 +931,12 @@ impl Player {
 
     pub fn position(&self) -> Samples {
         self.shared.position.load(Ordering::Relaxed)
+    }
+
+    /// Picture position carried by the nominal device clock during audio pull.
+    pub fn picture_position(&self) -> Option<Samples> {
+        let position = self.shared.picture_position.load(Ordering::Relaxed);
+        (position != i64::MIN).then_some(position)
     }
 
     pub fn is_playing(&self) -> bool {

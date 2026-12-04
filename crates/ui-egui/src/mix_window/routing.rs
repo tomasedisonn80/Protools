@@ -508,4 +508,80 @@ mod bus_master_tests {
             }
         }
     }
+
+    #[test]
+    fn duplicate_master_starts_inactive_and_can_control_a_different_bus_independently() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let alternate = session.add_bus("Independent Master Path", ChannelFormat::Stereo);
+        let master = session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Main Master"));
+        let settings = &mut session.track_mut(master).unwrap().mixer;
+        settings.volume_db = -6.0206;
+        let mut insert = soundcraft_model::Insert::new("compressor");
+        insert.params.insert("threshold".into(), -12.0);
+        insert.bypass = true;
+        settings.inserts[0] = Some(insert);
+        for (name, route, pcm) in [("Direct tone", Route::Main, [0.3, 0.2]), ("Alternate tone", Route::Bus(alternate), [0.16, 0.12])] {
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+            session.track_mut(track).unwrap().mixer.output = route;
+            let source = soundcraft_engine::io::add_source(
+                &mut session,
+                name,
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm.map(|sample| vec![sample; 1024]).into() },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 1024);
+            soundcraft_engine::edit::place_clip(&mut session, track, clip);
+        }
+        let render = |session: &Session| {
+            let span = Range::new(0, 256);
+            let main = soundcraft_mix::render_range(session, span, 128);
+            let bus = soundcraft_mix::render_bus(session, alternate, span, 128);
+            [[main[0][64], main[1][64]], [bus[0][64], bus[1][64]]]
+        };
+        let reference = render(&session);
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+        app.dialogs.open_duplicate_tracks(vec![master]);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .build_ui_state(
+                |ui, app: &mut SoundApp| {
+                    super::super::content(app, ui);
+                    crate::dialogs::show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::Button, "Duplicate").click();
+        h.run_steps(3);
+        let session = h.state().engine.session();
+        let duplicate = session.track_by_name("Main Master.dup").unwrap();
+        let second = duplicate.id;
+        assert_eq!(duplicate.mixer, session.track(master).unwrap().mixer);
+        assert!(session.edit.flag(&soundcraft_model::inactive_output_flag(second)));
+        assert_eq!(render(session), reference);
+        assert!(h.state_mut().run("track.output_active", json!({"track": second, "active": true})).is_err());
+
+        let selector = h.get_by_role_and_label(egui::Role::ComboBox, "Output for Main Master.dup");
+        assert!(selector.value().is_some_and(|name| name.ends_with(" (inactive)")));
+        selector.click();
+        h.run_steps(3);
+        h.get_by_label("Independent Master Path").click();
+        h.run_steps(3);
+        let session = h.state().engine.session();
+        assert_eq!(session.track(second).unwrap().mixer.output, Route::Bus(alternate));
+        assert!(!session.edit.flag(&soundcraft_model::inactive_output_flag(second)));
+        let [main, bus] = render(session);
+        assert_eq!(main, reference[0]);
+        for (measured, unattenuated) in bus.into_iter().zip(reference[1]) {
+            assert!((measured - unattenuated * 0.5).abs() < 1e-5);
+        }
+        assert!(h.state_mut().engine.undo());
+        assert_eq!(render(h.state().engine.session()), reference);
+    }
 }

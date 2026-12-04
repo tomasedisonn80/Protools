@@ -227,7 +227,7 @@ fn build_preview(s: &Session, shape: FadeShape, adjust_existing: bool) -> std::r
         outgoing.end().saturating_sub(outgoing.fade_out.len).min(incoming.start),
         outgoing.end().max(incoming.start.saturating_add(incoming.fade_in.len)),
     );
-    let columns = waveform_columns(&outgoing, &incoming, a, b, fade_range, track.channels());
+    let columns = waveform_columns(s, (&outgoing, &incoming), (a, b), fade_range, track.channels());
     let level = columns.iter().flatten().fold(1.0f32, |level, span| level.max(span.low.abs()).max(span.high.abs()));
     Ok(Preview { outgoing: outgoing.name, incoming: incoming.name, columns, level })
 }
@@ -248,20 +248,21 @@ fn grouped_preview(
     let members: Vec<_> = plan
         .members
         .iter()
-        .filter_map(|clip| source(clip).map(|audio| (clip, audio, soundcraft_model::clip_group::gains(s, clip.group).collect::<Vec<_>>())))
+        .filter_map(|clip| source(clip).map(|audio| (clip, audio, fade_offsets(s, clip), soundcraft_model::clip_group::gains(s, clip.group).collect::<Vec<_>>())))
         .collect();
     if members.is_empty() {
         return Err("Both audio sources must be online to preview the crossfade.");
     }
+    let neighbor_offsets = fade_offsets(s, &plan.neighbor);
     let columns = sampled_columns(plan.curve.range, channels, |at, channel| {
         let group = members
             .iter()
-            .map(|(clip, audio, envelopes)| {
-                envelopes.iter().fold(faded_sample(clip, audio, at, channel), |sample, envelope| sample * envelope.gain(at))
+            .map(|(clip, audio, offsets, envelopes)| {
+                envelopes.iter().fold(faded_sample(clip, audio, at, channel, *offsets), |sample, envelope| sample * envelope.gain(at))
             })
             .sum::<f32>()
             * plan.curve.gain(at);
-        let other = faded_sample(&plan.neighbor, neighbor, at, channel);
+        let other = faded_sample(&plan.neighbor, neighbor, at, channel, neighbor_offsets);
         if plan.curve.incoming { (other, group) } else { (group, other) }
     });
     let level = columns.iter().flatten().fold(1.0f32, |level, span| level.max(span.low.abs()).max(span.high.abs()));
@@ -271,8 +272,21 @@ fn grouped_preview(
     Ok(Preview { outgoing, incoming, columns, level })
 }
 
-fn waveform_columns(a: &Clip, b: &Clip, a_audio: &SourceAudio, b_audio: &SourceAudio, range: Range, channels: usize) -> Vec<[Span; 3]> {
-    sampled_columns(range, channels, |at, channel| (faded_sample(a, a_audio, at, channel), faded_sample(b, b_audio, at, channel)))
+fn fade_offsets(s: &Session, clip: &Clip) -> (Samples, Samples) {
+    (soundcraft_model::clip_gain::fade_offset(&s.edit, clip, true), soundcraft_model::clip_gain::fade_offset(&s.edit, clip, false))
+}
+
+fn waveform_columns(
+    s: &Session,
+    (a, b): (&Clip, &Clip),
+    (a_audio, b_audio): (&SourceAudio, &SourceAudio),
+    range: Range,
+    channels: usize,
+) -> Vec<[Span; 3]> {
+    let (a_offsets, b_offsets) = (fade_offsets(s, a), fade_offsets(s, b));
+    sampled_columns(range, channels, |at, channel| {
+        (faded_sample(a, a_audio, at, channel, a_offsets), faded_sample(b, b_audio, at, channel, b_offsets))
+    })
 }
 
 fn sampled_columns(range: Range, channels: usize, read: impl Fn(Samples, usize) -> (f32, f32)) -> Vec<[Span; 3]> {
@@ -304,7 +318,7 @@ fn sampled_columns(range: Range, channels: usize, read: impl Fn(Samples, usize) 
         .collect()
 }
 
-fn faded_sample(clip: &Clip, audio: &SourceAudio, at: Samples, channel: usize) -> f32 {
+fn faded_sample(clip: &Clip, audio: &SourceAudio, at: Samples, channel: usize, offsets: (Samples, Samples)) -> f32 {
     if clip.muted || !clip.range().contains(at) {
         return 0.0;
     }
@@ -315,7 +329,7 @@ fn faded_sample(clip: &Clip, audio: &SourceAudio, at: Samples, channel: usize) -
     let src = |i: f64| if i >= 0.0 { channel.get(i as usize).copied().unwrap_or(0.0) } else { 0.0 };
     let left = index.floor();
     let value = src(left) + (src(left + 1.0) - src(left)) * (index - left) as f32;
-    let faded = value * clip.gain_at(rel);
+    let faded = value * soundcraft_model::clip_gain::at_with_fade_offsets(clip, rel, (clip.fade_in, clip.fade_out), offsets, false);
     if faded.is_finite() { faded } else { 0.0 }
 }
 

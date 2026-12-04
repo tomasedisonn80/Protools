@@ -9,7 +9,7 @@ use super::synth::{EventKind, EventQueue, MAX_EVENTS};
 use crate::biquad::{Biquad, FilterType};
 use crate::params::{Params, lin, log, param_plumbing};
 use crate::util::{Rng, Smoother, frames_in, ms_to_samples, sane_channels, sane_sr};
-use crate::{Category, PadSample, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
+use crate::{Category, PadSample, ParamInfo, Plugin, PluginAuxOutput, PluginInfo, Unit, db_to_gain};
 
 mod delay;
 mod samples;
@@ -370,7 +370,7 @@ impl DrumSynth {
     }
 
     #[inline]
-    fn render(&mut self) -> (f32, VoiceMix) {
+    fn render(&mut self, mut route: impl FnMut(u8, usize, f32) -> bool) -> (f32, VoiceMix) {
         let sr = self.sr;
         let clap_gap = ms_to_samples(11.0, sr).max(1.0) as usize;
         let mut centered = 0.0;
@@ -389,10 +389,16 @@ impl DrumSynth {
             if self.audible_pads & (1 << v.pad) != 0 {
                 let sample = y * v.vel;
                 let send = f32::from(self.delay_sends[usize::from(v.note)]) * 0.01;
+                let mut main = true;
                 for (channel, balance) in v.pan.into_iter().enumerate() {
-                    stereo.add(channel, sample * balance, send);
+                    let sample = sample * balance;
+                    if route(v.note, channel, sample * 0.5) {
+                        main = false;
+                    } else {
+                        stereo.add(channel, sample, send);
+                    }
                 }
-                if v.pan == [1.0; 2] {
+                if main && v.pan == [1.0; 2] {
                     centered += sample;
                 }
             }
@@ -424,42 +430,11 @@ impl Plugin for DrumSynth {
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
-        let ch = self.ch.min(io.len());
-        let frames = frames_in(io, frames, ch);
-        let mut evs = [(0usize, EventKind::AllOff); MAX_EVENTS];
-        let count = {
-            let sorted = self.events.sorted();
-            for (d, s) in evs.iter_mut().zip(sorted) {
-                *d = (s.offset, s.kind);
-            }
-            sorted.len().min(MAX_EVENTS)
-        };
-        self.events.clear();
-        let mut next = 0;
-        for n in 0..frames {
-            while next < count {
-                let Some(&(off, kind)) = evs.get(next) else { break };
-                if off > n && n + 1 < frames {
-                    break;
-                }
-                self.apply(kind);
-                next += 1;
-            }
-            let (centered, synth) = self.render();
-            let (mask, solo_active) = (self.audible_pads, self.solo_active);
-            let samples = self.samples.render(&self.delay_sends, |note| note_audible(note, mask, solo_active));
-            let wet = self.delay.process(std::array::from_fn(|channel| synth.send[channel] * 0.5 + samples.send[channel]));
-            let gain = self.level.next();
-            for (channel, b) in io.iter_mut().take(ch).enumerate() {
-                if let Some(x) = b.get_mut(n) {
-                    let dry = synth.dry.get(channel).copied().unwrap_or(centered) * 0.5 + samples.dry.get(channel).copied().unwrap_or(0.0);
-                    *x = (dry + wet.get(channel).copied().unwrap_or(0.0)) * gain;
-                }
-            }
-        }
-        for &(_, kind) in evs.iter().take(count).skip(next) {
-            self.apply(kind);
-        }
+        self.render_outputs(io, frames, &mut []);
+    }
+
+    fn process_with_aux(&mut self, io: &mut [Vec<f32>], frames: usize, aux: &mut [PluginAuxOutput]) {
+        self.render_outputs(io, frames, aux);
     }
 
     fn tail_samples(&self) -> usize {
@@ -495,6 +470,63 @@ impl Plugin for DrumSynth {
 }
 
 impl DrumSynth {
+    fn render_outputs(&mut self, io: &mut [Vec<f32>], frames: usize, outputs: &mut [PluginAuxOutput]) {
+        let ch = self.ch.min(io.len());
+        let frames = frames_in(io, frames, ch);
+        let mut ports = [None; 128];
+        for (index, output) in outputs.iter_mut().enumerate() {
+            if output.audio.len() == 2
+                && let Some(port) = ports.get_mut(output.port as usize)
+            {
+                *port = Some(index);
+                for channel in &mut output.audio {
+                    channel.iter_mut().take(frames).for_each(|sample| *sample = 0.0);
+                }
+            }
+        }
+        let mut evs = [(0usize, EventKind::AllOff); MAX_EVENTS];
+        let count = {
+            let sorted = self.events.sorted();
+            for (d, s) in evs.iter_mut().zip(sorted) {
+                *d = (s.offset, s.kind);
+            }
+            sorted.len().min(MAX_EVENTS)
+        };
+        self.events.clear();
+        let mut next = 0;
+        for n in 0..frames {
+            while next < count {
+                let Some(&(off, kind)) = evs.get(next) else { break };
+                if off > n && n + 1 < frames {
+                    break;
+                }
+                self.apply(kind);
+                next += 1;
+            }
+            let gain = self.level.next();
+            let mut route = |note: u8, channel: usize, sample: f32| {
+                let Some(index) = ports[usize::from(note)] else { return false };
+                if let Some(destination) = outputs[index].audio.get_mut(channel).and_then(|audio| audio.get_mut(n)) {
+                    *destination += sample * gain;
+                }
+                true
+            };
+            let (centered, synth) = self.render(&mut route);
+            let (mask, solo_active) = (self.audible_pads, self.solo_active);
+            let samples = self.samples.render(&self.delay_sends, |note| note_audible(note, mask, solo_active), route);
+            let wet = self.delay.process(std::array::from_fn(|channel| synth.send[channel] * 0.5 + samples.send[channel]));
+            for (channel, b) in io.iter_mut().take(ch).enumerate() {
+                if let Some(x) = b.get_mut(n) {
+                    let dry = synth.dry.get(channel).copied().unwrap_or(centered) * 0.5 + samples.dry.get(channel).copied().unwrap_or(0.0);
+                    *x = (dry + wet.get(channel).copied().unwrap_or(0.0)) * gain;
+                }
+            }
+        }
+        for &(_, kind) in evs.iter().take(count).skip(next) {
+            self.apply(kind);
+        }
+    }
+
     fn apply(&mut self, kind: EventKind) {
         match kind {
             EventKind::On(n, v) => self.trigger(n, v, 0, 0),

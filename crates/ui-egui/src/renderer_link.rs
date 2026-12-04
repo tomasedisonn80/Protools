@@ -94,7 +94,6 @@ impl Client {
 
     pub(crate) fn show(&mut self, ui: &mut Ui, session: &Session, playing: bool) -> Actions {
         let mut import = None;
-        let mut accept_motion = false;
         let text = crate::localization::text;
         if let Some(events) = &self.events {
             for state in events.try_iter() {
@@ -123,7 +122,6 @@ impl Client {
             State::Connected(limits) => {
                 ui.label(text("Renderer Connected"));
                 let compatible = limits.show(ui, session);
-                accept_motion = compatible && playing && self.record_motion;
                 ui.add_enabled(compatible, egui::Checkbox::new(&mut self.record_motion, text("Record Renderer Motion")));
 
                 if !limits.inputs.is_empty() && ui.add_enabled(compatible, egui::Button::new(text("Import Renderer Inputs"))).clicked() {
@@ -140,20 +138,20 @@ impl Client {
                 ui.label(crate::localized_format!("Skipped renderer input {name} because its name or address is already used", name = name));
             }
         }
-        let positions = self
-            .motion
-            .as_ref()
-            .map(|events| {
-                let incoming = events.try_iter().flatten();
-                if accept_motion && self.record_motion {
-                    incoming.collect()
-                } else {
-                    incoming.for_each(drop);
-                    Vec::new()
-                }
-            })
-            .unwrap_or_default();
+        let positions = self.drain_positions(session, playing);
         Actions { import, positions }
+    }
+
+    pub(crate) fn drain_positions(&self, session: &Session, playing: bool) -> Vec<PositionUpdate> {
+        let accept = playing && self.record_motion && matches!(&self.state, State::Connected(limits) if limits.supports(session));
+        let Some(events) = &self.motion else { return Vec::new() };
+        let pending = events.try_iter().flatten();
+        if accept {
+            pending.collect()
+        } else {
+            pending.for_each(drop);
+            Vec::new()
+        }
     }
 
     pub(crate) fn disarm_motion(&mut self) {
@@ -207,13 +205,23 @@ impl TimecodeRate {
 }
 
 impl RateLimits {
+    fn support_by_rate(&self, session: &Session) -> (bool, bool) {
+        let sample_rate = self.sample_rates.is_empty() || self.sample_rates.contains(&session.sample_rate.hz());
+        let timecode = self.timecode_rates.is_empty() || self.timecode_rates.iter().any(|capability| capability.allows(session.frame_rate));
+        (sample_rate, timecode)
+    }
+
+    fn supports(&self, session: &Session) -> bool {
+        let (sample_rate, timecode) = self.support_by_rate(session);
+        sample_rate && timecode
+    }
+
     fn show(&self, ui: &mut Ui, session: &Session) -> bool {
         if self.sample_rates.is_empty() && self.timecode_rates.is_empty() {
             return true;
         }
         let rate = session.sample_rate.hz();
-        let valid_sample_rate = self.sample_rates.is_empty() || self.sample_rates.contains(&rate);
-        let valid_timecode = self.timecode_rates.is_empty() || self.timecode_rates.iter().any(|capability| capability.allows(session.frame_rate));
+        let (valid_sample_rate, valid_timecode) = self.support_by_rate(session);
         if !valid_sample_rate {
             ui.label(crate::localized_format!("Renderer does not support the session sample rate of {rate} Hz", rate = rate));
         }

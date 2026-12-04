@@ -85,8 +85,9 @@ pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
 use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at};
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
-    CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, CLIP_FX_STAGE_ORDER, ClipDynamics, ClipEffectOrder, ClipEffectStage,
-    ClipEffectsStatus, clip_effects_status, render_clip_scrub_span, render_clip_source_channel, render_clip_source_span, render_scrub_span,
+    AUTO_CLIP_FADE_KEY, CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, CLIP_FX_STAGE_ORDER, ClipDynamics, ClipEffectOrder,
+    ClipEffectStage, ClipEffectsStatus, MAX_AUTO_CLIP_FADE_MS, automatic_clip_fade_ms, clip_effects_status, render_clip_scrub_span,
+    render_clip_source_channel, render_clip_source_span, render_scrub_span,
 };
 pub use instances::{INSTRUMENT_SLOT, InstanceSpec, NewInstance, PluginFailures, PreparedInstance, create_instance, instance_specs, is_third_party};
 use live_midi::MidiThru;
@@ -96,7 +97,7 @@ use midi::sync_sample;
 pub use midi::{
     MIDI_CLIP_RTP_PREFIX, MIDI_GLOBAL_PLAYBACK_OFFSET_KEY, MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS,
     MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, global_midi_playback_offset, midi_clip_rtp, midi_note_chase_enabled,
-    midi_rtp_delay_ms, midi_rtp_quantize,
+    midi_patch_changes, midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use midi_transposer::{MIDI_TRANSPOSER_BYPASS_PREFIX, MIDI_TRANSPOSER_PREFIX, MidiTransposer, midi_transposer};
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
@@ -106,7 +107,7 @@ pub use offline::{
     render_track_pre_fader_with_tail, render_track_selection, source_channels, track_insert_tail_end,
 };
 pub use pan::itu_stereo_fold;
-use pan::{PanSpec, apply_matrix, apply_matrix_span, build_matrix};
+use pan::{PanSpec, apply_matrix_span, build_matrix};
 pub use routing::solo_mutes;
 use routing::{RouteSettings, any_solo, processing_order, structure_fingerprint};
 use strip::{Block, BusBuf, LiveInput, SlotCtx, Strip, StripWidths, apply_params, contain_failure, note_insert_latency, process_strip, strip_format};
@@ -436,11 +437,21 @@ impl MixEngine {
                 strip.buf = vec![vec![0.0; mb]; ch];
                 strip.console_tone.clear();
             }
+            if t.kind == TrackKind::Master
+                && self.route_settings.output(t.id)
+                && let Some(meter) = self.meters.get_mut(&t.id)
+            {
+                meter.peak.fill(0.0);
+                meter.peaks.fill(0.0);
+                meter.gain_reduction_db = 0.0;
+                meter.delay = None;
+            }
             if t.inactive {
                 strip.console_tone.clear();
                 strip.clear_key_alignment();
                 if let Some(meter) = self.meters.get_mut(&t.id) {
                     meter.console_activity = None;
+                    meter.send_peaks.fill(0.0);
                 }
             }
             let frozen = instances::frozen_input(s, t, &widths);
@@ -608,7 +619,9 @@ impl MixEngine {
         let (mut tracks, mut masters) = (0, 0_usize);
         let pdc = s.edit.delay_compensation;
         let bus_monitor = self.bus_monitor();
-        for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
+        for track in s.tracks.iter().filter(|track| {
+            !track.inactive && track.kind != TrackKind::Vca && (track.kind != TrackKind::Master || !self.route_settings.output(track.id))
+        }) {
             let Some(strip) = self.strips.get_mut(&track.id) else { continue };
             note_insert_latency(track, strip, blk, &s.edit);
             if track.kind == TrackKind::Master {
@@ -623,7 +636,9 @@ impl MixEngine {
         let returns = self.aux_latency_floor(s, bus_monitor);
         self.note_aux_bus_outputs(s);
         self.meters.values_mut().for_each(|meter| meter.delay = None);
-        for track in s.tracks.iter().filter(|track| !track.inactive && track.kind != TrackKind::Vca) {
+        for track in s.tracks.iter().filter(|track| {
+            !track.inactive && track.kind != TrackKind::Vca && (track.kind != TrackKind::Master || !self.route_settings.output(track.id))
+        }) {
             let master_delay = self.input_master_delay(track);
             let Some(strip) = self.strips.get(&track.id) else { continue };
             let compensation = if !pdc || track.kind == TrackKind::Master {
@@ -827,7 +842,7 @@ impl MixEngine {
         // mix's too (the faders run one after the other: it adds up).
         let mut lmax_m = 0usize;
         if pdc {
-            for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive) {
+            for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive && !self.route_settings.output(t.id)) {
                 if let Some(st) = self.strips.get_mut(&t.id) {
                     note_insert_latency(t, st, blk, &s.edit);
                     if !matches!(t.mixer.output, Route::Bus(_)) {
@@ -920,7 +935,11 @@ impl MixEngine {
         for path in self.busses.values_mut() {
             finish_bus(s, path, &mut self.strips, &mut self.meters, &transport, block);
         }
-        for t in s.tracks.iter().filter(|t| t.kind == TrackKind::Master && !t.inactive && !matches!(t.mixer.output, Route::Bus(_))) {
+        for t in s
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Master && !t.inactive && !self.route_settings.output(t.id) && !matches!(t.mixer.output, Route::Bus(_)))
+        {
             if let Some(strip) = self.strips.get_mut(&t.id) {
                 process_master_path(s, t, strip, &mut self.main, self.meters.entry(t.id).or_default(), &transport, block);
             }
@@ -1015,6 +1034,7 @@ impl MixEngine {
         let Block { pos, frames, automation_suspended, .. } = blk;
         let m = self.meters.entry(t.id).or_default();
         m.measure(&strip.buf, frames, strip.gr);
+        m.send_peaks.fill(0.0);
         m.console_activity = strip.console_activity;
         if let Some(activity) = strip.console_activity {
             let aggregate = &mut self.main_meter.console_activity;
@@ -1041,6 +1061,7 @@ impl MixEngine {
             });
         for (i, snd) in t.mixer.sends.iter().enumerate() {
             let Some(snd) = snd else { continue };
+            let Some(peak) = m.send_peaks.get_mut(i) else { continue };
             if strip.muted || inactive_sends.get(i).copied().unwrap_or_default() {
                 continue;
             }
@@ -1064,7 +1085,7 @@ impl MixEngine {
                 .then(|| send_automation::Reader::for_send(t, AutoParam::SendPan, i, clock.at(0), edit))
                 .flatten();
             if let Some(pan) = pan {
-                send_automation::apply_mono_stereo(src, frames, &mut dst.buf, gain, law, clock, pan, mute);
+                *peak = send_automation::apply_mono_stereo(src, frames, &mut dst.buf, gain, law, clock, pan, mute);
                 continue;
             }
             // Mono sends use the send's own pan; stereo sends go straight to L/R.
@@ -1083,9 +1104,9 @@ impl MixEngine {
                 pan::side_mix(&mut m, dst.fmt, side, None);
             }
             if let Some(mute) = mute {
-                send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
+                *peak = send_automation::apply_gated(src, frames, &mut dst.buf, &m, gain, clock, mute);
             } else {
-                apply_matrix(src, frames, &mut dst.buf, &m, gain);
+                *peak = pan::apply_send_matrix(src, frames, &mut dst.buf, &m, gain);
             }
         }
         let src: &[Vec<f32>] = match &t.mixer.output {
@@ -1219,10 +1240,11 @@ fn process_master_path(
     block: Block,
 ) {
     let Block { pos, frames, .. } = block;
-    for (dst, src) in strip.buf.iter_mut().zip(path.iter()) {
-        if let (Some(d), Some(sr)) = (dst.get_mut(..frames), src.get(..frames)) {
-            d.copy_from_slice(sr);
-        }
+    // Master inserts process the signal after the path fader, on both main and bus paths.
+    let fader = FaderAutomation::new(track, &session.edit);
+    copy_with_gain(&fader.levels, pos, frames, fader.max_db, path, &mut strip.buf);
+    for channel in strip.buf.iter_mut().skip(path.len()) {
+        channel.iter_mut().take(frames).for_each(|sample| *sample = 0.0);
     }
     let mut reported = 0_usize;
     for (i, (insert, slot)) in track.mixer.inserts.iter().zip(&mut strip.plugins).enumerate() {
@@ -1241,8 +1263,11 @@ fn process_master_path(
             }
         }
     }
-    let fader = FaderAutomation::new(track, &session.edit);
-    copy_with_gain(&fader.levels, pos, frames, fader.max_db, &strip.buf, path);
+    for (destination, processed) in path.iter_mut().zip(&strip.buf) {
+        if let (Some(destination), Some(processed)) = (destination.get_mut(..frames), processed.get(..frames)) {
+            destination.copy_from_slice(processed);
+        }
+    }
     meter.measure(path, frames, 0.0);
     meter.plugin_failures = strip.failures;
     meter.delay = Some(StripDelay { reported, compensation: 0 });

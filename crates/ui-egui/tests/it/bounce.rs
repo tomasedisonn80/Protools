@@ -775,3 +775,70 @@ fn bounce_dialog_packs_stereo_and_surround_stems_in_the_named_channel_order() {
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn mp3_bounce_dialog_writes_the_selected_cbr_and_resolves_the_quality_preset() {
+    use egui::accesskit::Role;
+    use soundcraft_engine::cmd::Mp3BounceRate;
+    let dir = scratch("mp3-rate-control");
+    let mut h = harness();
+    h.state_mut().engine = soundcraft_engine::Engine::default();
+    let session = h.state_mut().engine.session_mut();
+    let frames = 48_000usize;
+    let generated: [Vec<f32>; 2] =
+        [440.0, 880.0].map(|hz| (0..frames).map(|frame| (frame as f32 * hz * std::f32::consts::TAU / 48_000.0).sin() * 0.25).collect());
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Generated MP3 reference"));
+    let input = craft_audio::AudioBuffer { sample_rate: 48_000, channels: generated.into() };
+    let source = soundcraft_engine::io::add_source(session, "Generated input", input, None, FileFormat::Wav);
+    let clip = Clip::audio(session.new_clip_id(), "Generated input", source, 0, 0, frames as i64);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    session.edit.selection = soundcraft_time::Range::new(0, frames as i64);
+    let mpeg1_bitrates = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+    for (name, selection, expected) in [
+        ("Constant 96", Mp3BounceRate::Constant { kbps: 96 }, 96),
+        ("Constant 192", Mp3BounceRate::Constant { kbps: 192 }, 192),
+        ("Quality 85", Mp3BounceRate::Quality { percent: 85 }, 224),
+    ] {
+        let path = dir.join(format!("{name}.mp3"));
+        let picked = path.clone();
+        let app = h.state_mut();
+        app.services.pick_save = Some(Box::new(move |_, _| Some(picked.clone())));
+        assert!(app.dialogs.open_for_command(&app.engine, "file.bounce_mix"));
+        h.run_steps(3);
+        h.get_by_label("Browse…").click();
+        h.run_steps(2);
+        h.get_by_label("MP3 Rate Control").click();
+        h.run_steps(3);
+        if let Mp3BounceRate::Constant { kbps } = selection {
+            h.get_by_label("Constant bitrate").click();
+            h.run_steps(3);
+            h.get_by_label("MP3 Bitrate").click();
+            h.run_steps(3);
+            h.get_by_label(&format!("{kbps} kbit/s")).click_accesskit();
+        } else {
+            h.get_by_label("Quality preset").click();
+            h.run_steps(3);
+            h.get_by_role_and_label(Role::Slider, "MP3 Quality").set_value_accesskit(85.0);
+        }
+        h.run_steps(3);
+        assert!(matches!(h.state().dialogs.open, Some(Dialog::Bounce { mp3_rate, .. }) if mp3_rate == selection));
+        h.get_by_label("Bounce").click();
+        h.run_steps(3);
+        finish_bounce(&mut h);
+        let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{error}: {}", h.state().ui.status));
+        let mut frame = 0;
+        while frame < bytes.len() {
+            let header = &bytes[frame..frame + 4];
+            assert_eq!((header[0], header[1] & 0xfe, header[2] & 0x0c), (0xff, 0xfa, 0x04));
+            let bitrate = mpeg1_bitrates[usize::from(header[2] >> 4)];
+            assert_eq!(bitrate, expected, "{name}, frame offset {frame}");
+            frame += 144_000 * bitrate / 48_000 + usize::from(header[2] & 0b10 != 0);
+        }
+        assert_eq!(frame, bytes.len());
+        let (info, decoded) = craft_audio::decode(&bytes, Some("mp3")).unwrap();
+        assert_eq!((info.sample_rate, info.channels), (48_000, 2));
+        assert!(decoded.frames().abs_diff(frames) <= 3 * 1152);
+        assert!(decoded.peak() > 0.1);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub(crate) mod adm_link;
 mod audio_relink;
 mod bounce_output;
 mod bounce_stems;
@@ -43,6 +44,7 @@ pub(crate) use pcm_depth::CommitPrecision;
 pub(crate) mod picture_copy;
 mod range_copy;
 mod record;
+mod recorded_motion;
 mod recording_time;
 mod render;
 mod session;
@@ -89,12 +91,13 @@ pub use movie_delivery::{
     MoviePictureCodec,
 };
 pub(crate) use range_copy::{exported_range, splice_automation};
-pub use record::{Recording, Take, add_recording, live_span, place_recording, take_file_samples, take_part};
+pub use record::{Recording, Take, add_recording, live_span, place_recording, place_recording_with_motion, take_file_samples, take_part};
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options, commit_with_plugin_returns};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
 pub(crate) use session::{
-    DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, save_portable_session,
+    DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, open_transfer_session,
+    save_portable_session,
 };
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub(crate) use strip::transients_in_band;
@@ -106,11 +109,12 @@ pub use workspace::parse_catalog_tags;
 pub use workspace::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, CatalogTagQuery, WorkspaceAudioFilter, WorkspaceAudioInspection,
     WorkspaceCatalog, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField,
-    WorkspaceMetadataOperator, WorkspaceSearchFilters, WorkspaceTextMatch, can_preview_split_stereo, collect_workspace_catalog,
-    create_workspace_catalog, decode_workspace_preview, decode_workspace_preview_loop, decode_workspace_split_preview, edit_workspace_catalog,
-    inspect_cached_workspace_waveform, inspect_workspace_audio, is_workspace_media, open_workspace_catalog, place_catalog_placeholder,
-    refresh_workspace_index, search_track_presets, search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered,
-    search_workspace_indexed, search_workspace_library, search_workspace_media,
+    WorkspaceMetadataOperator, WorkspaceProductionCandidate, WorkspaceProductionMatches, WorkspaceSearchFilters, WorkspaceTextMatch,
+    can_preview_split_stereo, collect_workspace_catalog, create_workspace_catalog, decode_workspace_preview, decode_workspace_preview_at_tempo,
+    decode_workspace_preview_loop, decode_workspace_split_preview, edit_workspace_catalog, inspect_cached_workspace_waveform,
+    inspect_workspace_audio, is_workspace_media, open_workspace_catalog, place_catalog_placeholder, refresh_workspace_index, search_track_presets,
+    search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed,
+    search_workspace_library, search_workspace_media, search_workspace_production_channels,
 };
 pub(crate) use workspace::{edit_workspace_file_comment, read_workspace_file_comment, workspace_file_comment_edit};
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
@@ -307,7 +311,7 @@ fn has_multiple_file_links(metadata: &std::fs::Metadata) -> bool {
 }
 
 /// Open a regular file inside the read scope and verify its identity where the host allows it.
-fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
+pub(crate) fn open_checked_file(path: &Path) -> Result<(std::fs::File, PathBuf)> {
     open_checked_file_with(path, false)
 }
 
@@ -495,6 +499,12 @@ fn probe_audio_file(path: &Path) -> Result<(craft_audio::AudioInfo, bool)> {
     Ok((decoder.info().clone(), decoder.length_known()))
 }
 
+/// Read ADM metadata and, when requested, PCM through the same checked file handle.
+pub(crate) fn read_adm_master(path: &Path, decode_audio: bool) -> Result<crate::adm::Master> {
+    let (file, _) = open_checked_file(path)?;
+    crate::adm::read(file, decode_audio).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))
+}
+
 /// Read a short mono or stereo impulse response without buffering arbitrary encoded or decoded data.
 pub(crate) fn decode_impulse_response(path: &Path, rate: u32) -> Result<(FileFormat, AudioBuffer)> {
     use soundcraft_dsp::plugins::convolution::max_response_frames;
@@ -562,6 +572,43 @@ pub(crate) fn make_dir(dir: impl AsRef<Path>) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(|err| EngineError::Io(format!("{}: {err}", dir.display())))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PathKind {
+    File,
+    Directory,
+    Other,
+}
+
+/// Inspect an authorized entry without following its final symlink.
+pub(crate) fn path_kind(path: &Path) -> io::Result<PathKind> {
+    crate::file_access::check_read(path).map_err(io::Error::other)?;
+    let kind = std::fs::symlink_metadata(path)?.file_type();
+    Ok(if kind.is_file() {
+        PathKind::File
+    } else if kind.is_dir() {
+        PathKind::Directory
+    } else {
+        PathKind::Other
+    })
+}
+
+pub(crate) fn read_dir_checked(path: &Path) -> io::Result<std::fs::ReadDir> {
+    crate::file_access::check_read(path).map_err(io::Error::other)?;
+    std::fs::read_dir(path)
+}
+
+/// Claim one directory exclusively within the permitted write scope.
+pub(crate) fn create_dir_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::create_dir(path)
+}
+
+/// Remove an owned directory and its contents within the permitted write scope.
+pub(crate) fn remove_tree_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::remove_dir_all(path)
+}
+
 fn checked_read_metadata(path: &Path) -> Result<Metadata> {
     crate::file_access::check_read(path).map_err(EngineError::Io)?;
     std::fs::metadata(path).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))
@@ -603,7 +650,13 @@ fn file_identity(info: &Metadata) -> (u64, u64, i64, i64) {
     (info.dev(), info.ino(), info.ctime(), info.ctime_nsec())
 }
 
-fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
+/// Release an individually owned empty directory inside the write scope.
+pub(crate) fn remove_dir_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::remove_dir(path)
+}
+
+pub(crate) fn with_exclusive_file<T>(path: &Path, write: impl FnOnce() -> Result<T>) -> Result<T> {
     crate::file_access::check_write(path).map_err(EngineError::Io)?;
     let fail = |error: io::Error| EngineError::Io(format!("{}: {error}", path.display()));
     let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(fail)?;
@@ -1679,6 +1732,18 @@ pub(crate) fn write_linked_audio_export(
     Ok(published)
 }
 
+/// Commit all the new re-renders and their ADM master, removing this job's files on failure.
+pub(crate) fn write_adm_delivery(path: &Path, wave: &[u8], renders: Vec<(PathBuf, Vec<u8>, usize)>) -> Result<()> {
+    let mut created = MediaWrites::default();
+    for (path, bytes, _) in renders {
+        write_new_session_file(&path, &bytes)?;
+        created.files.push(path);
+    }
+    write_new_session_file(path, wave)?;
+    created.commit();
+    Ok(())
+}
+
 /// A file can stay put for all the sources that name it, unless their audio differs.
 fn divergent_source_paths(session: &Session) -> Vec<bool> {
     use std::collections::{HashMap, HashSet};
@@ -1772,8 +1837,9 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         let folder = folders.get(&src.id).map(PathBuf::as_path).unwrap_or(Path::new(""));
         let recovery_stem = options.recovery_stems.get(&src.id).map(String::as_str);
         let stem = || recovery_stem.map_or_else(|| copy_stem(&src.name, options.preserve_folders), str::to_owned);
+        let adm = adm_link::stored(session, src.id).is_some();
         let external = native.contains_key(&src.id) && native_source::is_external_link(session, src.id);
-        if retain_links && external {
+        if retain_links && (external || adm) {
             stored_path(&src.path, &p).map_err(|why| EngineError::Io(format!("{}: {why}", src.path)))?;
             continue;
         }
@@ -1813,15 +1879,20 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         }
         let exists_rel = same_dir && !Path::new(&src.path).is_absolute() && file_found(dir.join(&src.path));
         let shared = shared_paths.get(i).copied().unwrap_or(false);
-        if !options.complete_audio && exists_rel && !src.unsaved && !shared {
+        if !adm && !options.complete_audio && exists_rel && !src.unsaved && !shared {
             continue;
         }
         let in_folder = Path::new(&src.path).strip_prefix(&audio_dir).ok().and_then(Path::to_str).map(str::to_string);
-        if let Some(f) = in_folder.filter(|_| !options.complete_audio && !src.unsaved && file_found(&src.path)) {
+        if let Some(f) = in_folder.filter(|_| !adm && !options.complete_audio && !src.unsaved && file_found(&src.path)) {
             src.path = format!("Audio Files/{f}");
             continue;
         }
-        let Some(audio) = s.pool.get(src.id) else { continue };
+        let Some(audio) = s.pool.get(src.id) else {
+            if adm {
+                return Err(EngineError::Io(format!("Restore the original ADM master before collecting {}", src.name)));
+            }
+            continue;
+        };
         let encode_format = source_encode_format(src, encoding.format, convert);
         let extension = encode_format.extension();
         let format = if encode_format == EncodeFormat::Aiff { FileFormat::Aiff } else { FileFormat::Wav };
@@ -1910,6 +1981,13 @@ fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> R
         for &index in &item.sources {
             let source = s.sources[index].id;
             pcm_depth::set(&mut s, source, pcm_depth::for_encoding(depth));
+        }
+    }
+    if !retain_links {
+        for source in &session.sources {
+            if adm_link::stored(session, source.id).is_some() && s.pool.contains(source.id) {
+                adm_link::remove(&mut s, source.id);
+            }
         }
     }
     let picture_links = picture_copy::copy_pictures(&mut s, &dir, options.pictures, options.exclusive, &mut media)?;
@@ -2179,7 +2257,7 @@ fn managed_audio_path(path: &Path, audio_dir: &Path) -> Option<String> {
 
 /// Portable writes may share a directory with other projects. Claim a fresh temporary name
 /// rather than deleting an existing entry to make room for it.
-fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn replace_with_owned_temp(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
     replace_with_owned_temp_using(path, |file| file.write_all(bytes), || Ok(()))
 }
@@ -2188,6 +2266,15 @@ fn replace_with_owned_temp_using(
     path: &Path,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     verify: impl FnOnce() -> std::io::Result<()>,
+) -> Result<()> {
+    publish_from_owned_temp(path, write, verify, replace_with)
+}
+
+fn publish_from_owned_temp(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+    verify: impl FnOnce() -> std::io::Result<()>,
+    publish: impl FnOnce(&Path, &Path, std::io::Result<()>) -> Result<()>,
 ) -> Result<()> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -2200,7 +2287,7 @@ fn replace_with_owned_temp_using(
             Ok(mut file) => {
                 let result = write(&mut file).and_then(|()| file.sync_all());
                 drop(file);
-                return replace_with(&tmp, path, result.and_then(|()| verify()));
+                return publish(&tmp, path, result.and_then(|()| verify()));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(EngineError::Io(format!("{}: {err}", path.display()))),
@@ -2353,9 +2440,12 @@ pub fn replaces(e: &Engine, command: &str, file: &Path) -> bool {
         "session.save" | "session.save_as" | "session.save_copy" => {
             file.exists() && !e.path.as_deref().is_some_and(|own| same_path(Path::new(own), file))
         }
-        "session.save_template" | "file.export_selected_tracks_as_session" | "file.export_session_text" | "file.bounce_movie" | "track.bounce" => {
-            file.exists()
-        }
+        "session.save_template"
+        | "file.export_selected_tracks_as_session"
+        | "file.export_session_text"
+        | "file.bounce_movie"
+        | "track.bounce"
+        | "clip.save_effects_preset" => file.exists(),
         _ => false,
     }
 }
@@ -2414,6 +2504,25 @@ static DELIVER: std::sync::OnceLock<DeliverHook> = std::sync::OnceLock::new();
 /// Install the delivery hook (once, at start-up of the web app).
 pub fn set_deliver(h: DeliverHook) {
     let _ = DELIVER.set(h);
+}
+
+/// Publish a new preset without replacing an existing entry unless requested.
+pub(crate) fn write_preset_file(path: &str, bytes: &[u8], replace: bool) -> Result<()> {
+    if cfg!(target_arch = "wasm32") || replace {
+        return write_file(path, bytes);
+    }
+    use std::io::Write;
+    let target = Path::new(path);
+    let publish = |temp: &Path, destination: &Path, written: io::Result<()>| {
+        let result = written
+            .map_err(|error| EngineError::Io(format!("{path}: {error}")))
+            .and_then(|()| move_file_new(temp, destination)?.map_err(|error| EngineError::Io(format!("{path}: {error}"))));
+        if result.is_err() {
+            discard_bounce_part(temp);
+        }
+        result
+    };
+    publish_from_owned_temp(target, |file| file.write_all(bytes), || Ok(()), publish)
 }
 
 /// Write one output file: to `path` natively; in the browser, delivered under its file name.

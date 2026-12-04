@@ -84,6 +84,75 @@ fn send_machine_control(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"destination": destination,"device_id":device,"action":p["action"],"queued":true}))
 }
 
+#[derive(Clone, Copy)]
+enum SelectionPreview {
+    LeadIn,
+    Tail,
+    Start,
+    End,
+}
+
+impl SelectionPreview {
+    fn span(self, engine: &Engine) -> std::result::Result<Range, String> {
+        if engine.transport.playing || engine.transport.recording {
+            return Err("Stop transport before auditioning a selection margin".into());
+        }
+        let edit = &engine.session().edit;
+        let selected = edit.selection;
+        let before = edit.pre_roll.max(0);
+        let after = edit.post_roll.max(0);
+        let span = match self {
+            Self::LeadIn => Range::new(selected.start.saturating_sub(before).max(0), selected.start),
+            Self::Tail => Range::new(selected.end, selected.end.saturating_add(after).min(MAX_POSITION)),
+            Self::Start => Range::new(selected.start, selected.start.saturating_add(after).min(selected.end)),
+            Self::End => Range::new(selected.end.saturating_sub(before).max(selected.start), selected.end),
+        };
+        if selected.is_empty() || span.is_empty() {
+            return Err("Set a selection and a positive preview length".into());
+        }
+        Ok(span)
+    }
+
+    fn queue(self, engine: &mut Engine, command: &str) -> Result<Value> {
+        let span = self.span(engine).map_err(|reason| bad(command, reason))?;
+        engine.transport_requests.push(TransportRequest::AuditionSelectionRange(span));
+        Ok(json!({"start": span.start, "end": span.end}))
+    }
+}
+
+const MONITOR_START_FADE_KEY: &str = "transport.monitor_start_fade_ms";
+pub const MAX_MONITOR_START_FADE_MS: u32 = 10_000;
+
+pub fn monitor_start_fade_ms(session: &Session) -> u32 {
+    session
+        .edit
+        .values
+        .get(MONITOR_START_FADE_KEY)
+        .copied()
+        .filter(|value| value.is_finite())
+        .unwrap_or_default()
+        .clamp(0.0, f64::from(MAX_MONITOR_START_FADE_MS)) as u32
+}
+
+fn monitor_start_fade(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const COMMAND: &str = "transport.monitor_start_fade";
+    if let Some(value) = params.get("milliseconds") {
+        let milliseconds = value
+            .as_u64()
+            .filter(|&value| value <= u64::from(MAX_MONITOR_START_FADE_MS))
+            .ok_or_else(|| bad(COMMAND, "enter a whole number of milliseconds from 0 to 10,000"))? as u32;
+        if milliseconds != monitor_start_fade_ms(engine.session()) {
+            let values = &mut engine.session_mut().edit.values;
+            if milliseconds == 0 {
+                values.remove(MONITOR_START_FADE_KEY);
+            } else {
+                values.insert(MONITOR_START_FADE_KEY.into(), f64::from(milliseconds));
+            }
+        }
+    }
+    Ok(json!({"milliseconds": monitor_start_fade_ms(engine.session())}))
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "setup.external_machine_endpoints", "External Machine Endpoints", [], None,
@@ -109,8 +178,18 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.pause", "Pause", [], None, "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Pause); Ok(json!({})) }),
         cmd!(noundo "transport.half_speed", "Half-Speed Playback", [], Some("Shift+Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::HalfSpeed); Ok(json!({})) }),
         cmd!(noundo "transport.play_selection", "Play Edit", ["Edit", "Selection"], Some("Alt+["), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::PlaySelection); Ok(json!({})) }),
+        cmd!(noundo "transport.audition_lead_in", "Audition Selection Lead-In", ["Edit", "Selection"], None, "{}",
+            |e| SelectionPreview::LeadIn.span(e).map(drop), |e, _| SelectionPreview::LeadIn.queue(e, "transport.audition_lead_in")),
+        cmd!(noundo "transport.audition_tail", "Audition Selection Tail", ["Edit", "Selection"], None, "{}",
+            |e| SelectionPreview::Tail.span(e).map(drop), |e, _| SelectionPreview::Tail.queue(e, "transport.audition_tail")),
+        cmd!(noundo "transport.audition_selection_start", "Audition Selection Start", ["Edit", "Selection"], None, "{}",
+            |e| SelectionPreview::Start.span(e).map(drop), |e, _| SelectionPreview::Start.queue(e, "transport.audition_selection_start")),
+        cmd!(noundo "transport.audition_selection_end", "Audition Selection End", ["Edit", "Selection"], None, "{}",
+            |e| SelectionPreview::End.span(e).map(drop), |e, _| SelectionPreview::End.queue(e, "transport.audition_selection_end")),
         cmd!(noundo "transport.rtz", "Return to Zero", [], Some("Home"), "{}", always, |e, _| locate(e, 0)),
         cmd!(noundo "transport.go_to_end", "Go to End", [], Some("End"), "{}", always, |e, _| { let end = e.session().content_end(); locate(e, end) }),
+        cmd!(noundo "transport.monitor_start_fade", "Transport Start Fade", [], None, "{milliseconds?: int} — set the monitor ramp or 0 to disable",
+            always, monitor_start_fade),
         cmd!(noundo "transport.step", "Back/Forward Amount", [], None, "{seconds? | bars? | quarter_notes?} — get or set the saved transport step", always, transport_step),
         cmd!(noundo "transport.rewind", "Rewind", [], None, "{seconds? | bars? | quarter_notes?} — defaults to the saved transport step", always, |e, p| {
             jump(e, p, "transport.rewind", -1)

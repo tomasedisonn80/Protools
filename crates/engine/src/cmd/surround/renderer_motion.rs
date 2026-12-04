@@ -7,7 +7,6 @@ use soundcraft_model::{
     renderer_inputs::{self, PositionUpdate},
     surround_automation::SurroundLane,
 };
-use soundcraft_time::MAX_POSITION;
 
 const ID: &str = "automation.record_renderer_motion";
 
@@ -40,12 +39,7 @@ fn run(engine: &mut Engine, args: &Value) -> Result<Value> {
 
     let mut pending = Vec::new();
     for update in updates {
-        if !(0..=MAX_POSITION).contains(&update.sample)
-            || update.position.into_iter().zip(fields).any(|(value, field)| {
-                let (min, max) = field.range();
-                !(min..=max).contains(&value)
-            })
-        {
+        if !update.is_valid() {
             return Err(bad(ID, "invalid renderer point time or normalized coordinates"));
         }
         let Some(track) =

@@ -6,6 +6,8 @@ use super::{
 use soundcraft_mix::{AuditionEvent, LiveMidi, has_midi_thru, midi_port_bit};
 use soundcraft_model::{
     MidiInput, Speaker,
+    audio_pull::AudioPull,
+    clock_override::ClockOverride,
     renderer_monitor::{Downmix, Profile},
 };
 
@@ -198,6 +200,8 @@ pub(crate) struct AudioState {
     pub(crate) session: Arc<Session>,
     pub(crate) mix: MixEngine,
     pos: Samples,
+    local_playback: Option<AudioPull>,
+    picture_pos: f64,
     playing: bool,
     end: Option<Samples>,
     looped: Option<Range>,
@@ -215,6 +219,9 @@ pub(crate) struct AudioState {
     scrub: Option<Arc<super::scrub::ScrubOutput>>,
     note_audition: NoteAudition,
     midi: Option<Arc<midi::MidiFeed>>,
+    programs: crate::program_output::Timeline,
+    external_monitor: Option<crate::external_monitor::Route>,
+    initial_programs: bool,
     /// A stopped record pass whose first accepted note will start playback.
     waiting_for_midi_note: Option<WaitingForMidi>,
     /// The head of the MIDI queue popped just as the first-note wait request was sent.
@@ -272,6 +279,8 @@ pub(crate) struct AudioState {
     /// their peaks reach it with the next block instead of being lost.
     pub(crate) unsent: MeterSnapshot,
     loudness: super::loudness::Measurement,
+    /// Session playback monitor ramp as remaining and total device frames.
+    monitor_start_fade: (u32, u32),
     /// Deleted tracks still to drop from the shared snapshot (it was locked when they went).
     forget_shared: Vec<TrackId>,
 }
@@ -314,6 +323,8 @@ impl AudioState {
             loudness: super::loudness::Measurement::new(sr, session.main_format()),
             session,
             pos: 0,
+            local_playback: None,
+            picture_pos: 0.0,
             playing: false,
             end: None,
             looped: None,
@@ -328,6 +339,9 @@ impl AudioState {
             scrub: None,
             note_audition: NoteAudition::default(),
             midi: None,
+            programs: Default::default(),
+            external_monitor: None,
+            initial_programs: false,
             waiting_for_midi_note: None,
             midi_before_wait: None,
             midi_pending: Vec::with_capacity(MIDI_EVENTS),
@@ -348,6 +362,7 @@ impl AudioState {
             #[cfg(test)]
             before_capture: None,
             unsent: MeterSnapshot::default(),
+            monitor_start_fade: (0, 0),
             forget_shared: Vec::new(),
         }
     }
@@ -390,6 +405,9 @@ impl AudioState {
                 }
                 Cmd::Recording(r, pass) => {
                     self.recording = r;
+                    if r {
+                        self.local_playback = None;
+                    }
                     if !r {
                         self.cancel_midi_wait();
                     }
@@ -407,8 +425,10 @@ impl AudioState {
                         self.midi_ended = Some(self.midi_ended.map_or(pass, |p| p.max(pass)));
                     }
                 }
-                Cmd::Session(s, instances) => {
+                Cmd::Session(s, instances, programs, monitor) => {
                     changed = true;
+                    self.programs = programs;
+                    self.replace_external_monitor(monitor);
                     self.loudness.configure(s.sample_rate.as_f64() as f32, s.main_format());
                     if self.audition.as_ref().is_some_and(|audition| !audition.survives(&self.session, &s)) {
                         self.audition = None;
@@ -437,7 +457,16 @@ impl AudioState {
                 }
                 Cmd::OldSessions(tx) => self.old_sessions = Some(tx),
                 Cmd::Play { from, end, looped } => {
-                    self.start_play(PlaySpan { from, end, looped });
+                    self.start_play(PlaySpan { from, end, looped }, 0);
+                    self.cancel_midi_wait();
+                }
+                Cmd::PlayWithMonitorFade(span, frames) => {
+                    self.start_play(span, frames);
+                    self.cancel_midi_wait();
+                }
+                Cmd::PlayLocal(span, pull, frames) => {
+                    self.start_play(span, frames);
+                    self.local_playback = Some(pull);
                     self.cancel_midi_wait();
                 }
                 Cmd::PlayOnMidi(span) => {
@@ -452,10 +481,12 @@ impl AudioState {
                     }
                 }
                 Cmd::Stop => {
+                    self.programs.cancel();
                     reset_position_or_processing = true;
                     self.cancel_midi_wait();
                     self.midi_stopped = (self.playing && self.recording).then(|| self.midi.as_ref().map_or(i64::MAX, |f| f.clock()));
                     self.playing = false;
+                    self.monitor_start_fade = (0, 0);
                     self.end = None;
                     self.looped = None;
                     self.audition = None;
@@ -464,10 +495,12 @@ impl AudioState {
                 }
                 Cmd::Audition(target) => self.audition = target.map(|(source, channel)| Audition::new(source, channel)),
                 Cmd::Locate(at) => {
+                    self.programs.cancel();
                     self.timecode_output = Default::default();
                     reset_position_or_processing = true;
                     self.midi_stopped = None;
                     self.pos = at;
+                    self.picture_pos = at as f64;
                     self.pending_len = 0;
                     self.read = 0.0;
                     self.mix.reset();
@@ -502,9 +535,14 @@ impl AudioState {
         }
     }
 
-    fn start_play(&mut self, span: PlaySpan) {
+    fn start_play(&mut self, span: PlaySpan, monitor_fade_frames: u32) {
+        self.programs.cancel();
+        self.initial_programs = true;
+        self.monitor_start_fade = (monitor_fade_frames, monitor_fade_frames);
         self.timecode_output = Default::default();
         self.pos = span.from;
+        self.picture_pos = span.from as f64;
+        self.local_playback = None;
         self.end = span.end;
         self.looped = span.looped.filter(|r| super::loops(*r));
         self.midi_wraps = 0;
@@ -516,6 +554,16 @@ impl AudioState {
         self.note_audition = NoteAudition::default();
     }
 
+    fn replace_external_monitor(&mut self, route: Option<crate::external_monitor::Route>) {
+        if let Some(current) = &mut self.external_monitor {
+            if route.as_ref().is_some_and(|route| current.matches(route)) {
+                return;
+            }
+            current.release();
+        }
+        self.external_monitor = route;
+    }
+
     /// Events of the ports in `lost` ([`midi_port_bit`]) will not be played, and any of them may
     /// have been a note-off or a pedal release. What is still queued from those ports goes too,
     /// so that no note-on from before the loss is played after the release, and the engine lets
@@ -523,6 +571,9 @@ impl AudioState {
     fn midi_lost(&mut self, lost: u64) {
         if lost == 0 {
             return;
+        }
+        if let Some(monitor) = &mut self.external_monitor {
+            monitor.release();
         }
         self.midi_pending.retain(|(_, e)| lost & midi_port_bit(e.port) == 0);
         self.midi_lost |= lost;
@@ -581,6 +632,9 @@ impl AudioState {
     /// is later than that (the port overflowed, played on and was then closed), that later loss
     /// keeps its own mark.
     fn capture_midi(&mut self, callback: i64, speed: f64, pass: Pass) {
+        if let Some(monitor) = &mut self.external_monitor {
+            monitor.flush_release();
+        }
         let Some(feed) = &self.midi else { return };
         // The loss flags first, then the time they stand for: see `MidiFeed::take_lost`.
         let mut input_lost = feed.take_lost();
@@ -622,6 +676,9 @@ impl AudioState {
         let take_frames = |since: i64| (take_now.saturating_sub(since).max(0) as f64 * per_us) as i64;
         self.midi_delay = callback;
         if input_lost != 0 {
+            if let Some(monitor) = &mut self.external_monitor {
+                monitor.release();
+            }
             // What is already waiting from those ports came before the loss.
             self.midi_pending.retain(|(_, e)| input_lost & midi_port_bit(e.port) == 0);
             self.midi_lost |= input_lost;
@@ -683,6 +740,9 @@ impl AudioState {
                     }
                     take.lost(stamp, take_age, bit);
                 }
+                if !told && let Some(monitor) = &mut self.external_monitor {
+                    monitor.release();
+                }
                 self.midi_pending.retain(|(_, p)| bit & midi_port_bit(p.port) == 0);
                 self.midi_lost |= bit;
                 if let Some(seen) = self.midi_loss_seen.get_mut(place) {
@@ -719,6 +779,9 @@ impl AudioState {
             if input_lost & midi_port_bit(e.port) != 0 && stamp <= feed.lost_at(e.port) {
                 continue;
             }
+            if let Some(monitor) = &mut self.external_monitor {
+                monitor.forward(e);
+            }
             if self.midi_pending.len() < self.midi_pending.capacity() {
                 // Due a callback after it arrived, and not before what arrived ahead of it: the
                 // list is in order of arrival, so its last entry is the latest due.
@@ -748,7 +811,7 @@ impl AudioState {
         }
         self.midi_lost(unplayed);
         if let Some(span) = trigger {
-            self.start_play(span);
+            self.start_play(span, 0);
             self.shared.playing.store(true, Ordering::Relaxed);
             self.cancel_midi_wait();
         }
@@ -788,7 +851,7 @@ impl AudioState {
     }
 
     /// Render the next block at the session rate into `pending`.
-    fn render_next(&mut self, quantum: usize, sync: [Option<Timing>; 2], micros_per_sample: f64) {
+    fn render_next(&mut self, quantum: usize, sync: [Option<Timing>; 2], delay: u64, micros_per_sample: f64) {
         let mut n = quantum.clamp(1, BLOCK);
         if let Some(l) = self.looped
             && self.pos >= l.end
@@ -840,6 +903,10 @@ impl AudioState {
             }
             self.pending_len = BLOCK;
             return;
+        }
+        if self.playing {
+            let initial = std::mem::take(&mut self.initial_programs);
+            self.programs.schedule(self.pos, n, initial, self.clock_playback_delay.saturating_add(delay), micros_per_sample);
         }
         if let Some(ring) = &self.input {
             let ch = ring.channels.load(Ordering::Relaxed).max(1);
@@ -901,24 +968,24 @@ impl AudioState {
     /// Fill an interleaved device buffer.
     pub(crate) fn fill(&mut self, out: &mut [f32], channels: usize) {
         self.loudness.sync_reset(self.shared.loudness_reset.load(Ordering::Relaxed));
-        self.fill_session(out, channels);
+        let scheduled = self.shared.file_preview.scheduled_downbeat();
+        let onset = self.fill_session(out, channels, scheduled);
         self.loudness.publish(&self.shared);
         if self.audition.as_mut().is_some_and(|audition| !audition.mix(&self.session, self.device_rate, out, channels)) {
             self.audition = None;
         }
-        self.shared.file_preview.mix_into(out, channels);
+        self.shared.file_preview.mix_into(out, channels, scheduled.zip(onset));
         self.shared.offline_preview.monitor(out, channels);
     }
 
-    fn fill_session(&mut self, out: &mut [f32], channels: usize) {
+    fn fill_session(&mut self, out: &mut [f32], channels: usize, scheduled: Option<Samples>) -> Option<usize> {
         let channels = channels.max(1);
         let callback_frames = out.len() / channels;
-        // The speed is read once: the callback renders at the speed it keeps for the ages of
-        // the events the next one takes.
+        // The earliest MIDI events belong to the previous block, before changing the pass.
         let speed = self.speed();
-        let step = self.step(speed);
+        let age_speed = self.midi_speed;
+        let step = self.step(age_speed);
         let callback = ((callback_frames as f64 * step).ceil() as i64).max(0);
-        let age_speed = std::mem::replace(&mut self.midi_speed, speed);
         // A pass runs while playing and recording, and on through a transport stop until the
         // command that ends it. One the UI has begun during playback counts from when it began,
         // though the command that starts it is only read below.
@@ -967,9 +1034,17 @@ impl AudioState {
             drop(quiet);
         }
         self.midi_started = false;
-        // A command may have installed a session at another sample rate: the audio is rendered
-        // at the rate that is there now, at the same speed.
+        // Explicit half-speed or recording keeps the usual common transport clock.
+        let local = self.local_playback.filter(|_| self.playing && !self.recording && speed == 1.0);
+        let pull = local.unwrap_or_default();
+        let clock_speed = local.map_or(speed, |_| ClockOverride::of(&self.session.edit).playback_ratio());
+        let (num, den) = pull.ratio();
+        let speed = clock_speed * f64::from(num) / f64::from(den);
+        self.midi_speed = speed;
         let step = self.step(speed);
+        if pull == AudioPull::Nominal {
+            self.shared.picture_position.store(i64::MIN, Ordering::Relaxed);
+        }
         let timestamp = |output: &crate::midi_output::Output| {
             let generation = output.selected()?;
             Some(Timing { generation, due: output.now().saturating_add(self.clock_playback_delay) })
@@ -1008,34 +1083,53 @@ impl AudioState {
                 }
             }
             self.mix_scrub(out, channels);
-            return;
+            return scheduled.map(|_| 0);
         }
         let quantum = ((callback_frames as f64 * step).ceil() as usize).clamp(1, BLOCK);
         if !midi_live {
             self.drop_midi();
         }
         let protect = self.shared.noise_burst_protection.load(Ordering::Relaxed);
+        let mut pending_onset = scheduled;
+        let mut onset = None;
+        let mut picture_frames = 0;
         for (index, frame) in out.chunks_mut(channels).enumerate() {
             while self.read >= self.pending_len as f64 {
                 self.read -= self.pending_len as f64;
                 if !self.playing && !monitoring {
                     break;
                 }
+                let delay = (index as f64 * 1_000_000.0 / self.device_rate) as u64;
                 let sync = [clock, timecode].map(|timing| {
                     timing.map(|mut timing| {
-                        let delay = (index as f64 * 1_000_000.0 / self.device_rate) as u64;
                         timing.due = timing.due.saturating_add(delay);
                         timing
                     })
                 });
-                self.render_next(quantum, sync, 1_000_000.0 / (self.device_rate * step));
+                self.render_next(quantum, sync, delay, 1_000_000.0 / (self.device_rate * step));
                 if self.pending_len == 0 {
                     break;
+                }
+            }
+            if let Some(sample) = pending_onset {
+                // The project position published to the UI is the end of this rendered block.
+                let playing_at = self.pos.saturating_sub(self.pending_len as i64) as f64 + self.read;
+                if !self.playing || playing_at >= sample as f64 {
+                    onset = Some(index);
+                    pending_onset = None;
                 }
             }
             let i0 = self.read.floor() as usize;
             let fr = (self.read - i0 as f64) as f32;
             let sounding = self.playing || monitoring;
+            let (remaining, total) = &mut self.monitor_start_fade;
+            let fade_gain = if self.playing && *remaining > 0 {
+                let gain = (*total - *remaining) as f32 / *total as f32;
+                *remaining -= 1;
+                gain
+            } else {
+                1.0
+            };
             let monitor_output = self.monitor.bus.and_then(|bus| self.mix.bus_audio(bus)).unwrap_or(&self.pending);
             let nch = monitor_output.len();
             let sample = |c: usize| {
@@ -1043,12 +1137,27 @@ impl AudioState {
                 let a = ch.and_then(|v| v.get(i0)).copied().unwrap_or(0.0);
                 // `pending` is BLOCK long; only `pending_len` frames are valid. Hold the last one at the edge.
                 let b = if i0 + 1 < self.pending_len { ch.and_then(|v| v.get(i0 + 1)).copied().unwrap_or(a) } else { a };
-                a * (1.0 - fr) + b * fr
+                (a * (1.0 - fr) + b * fr) * fade_gain
             };
             write_frame(frame, channels, nch, sounding, protect, &self.monitor, sample);
             self.read += step;
+            if pull != AudioPull::Nominal && self.playing {
+                picture_frames += 1;
+            }
+        }
+        if pull != AudioPull::Nominal {
+            // Only physical device frames move picture. Audio resampling and the size of
+            // the next prefetched audio block do not affect this clock.
+            self.picture_pos += picture_frames as f64 * self.step(clock_speed);
+            if let Some(range) = self.looped
+                && self.picture_pos >= range.end as f64
+            {
+                self.picture_pos = range.start as f64 + (self.picture_pos - range.end as f64) % range.len() as f64;
+            }
+            self.shared.picture_position.store(self.picture_pos.round() as Samples, Ordering::Relaxed);
         }
         self.mix_scrub(out, channels);
+        onset
     }
 
     fn mix_scrub(&self, out: &mut [f32], channels: usize) {
@@ -1284,6 +1393,8 @@ pub(crate) struct Side {
     tracks: HashSet<TrackId>,
     pub(crate) beat_clock: crate::midi_output::Device,
     pub(crate) timecode_output: crate::midi_output::Device,
+    pub(crate) program_output: crate::program_output::Connections,
+    pub(crate) external_monitor: crate::external_monitor::Connection,
 }
 
 impl Side {
@@ -1299,6 +1410,8 @@ impl Side {
             tracks: HashSet::new(),
             beat_clock: Default::default(),
             timecode_output: Default::default(),
+            program_output: Default::default(),
+            external_monitor: Default::default(),
         }
     }
 

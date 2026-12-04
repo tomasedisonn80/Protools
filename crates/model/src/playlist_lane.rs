@@ -29,6 +29,7 @@ pub fn set_height(edit: &mut EditState, track: TrackId, index: usize, value: f32
 }
 
 pub fn reindex(edit: &mut EditState, track: TrackId, remap: impl Fn(usize) -> Option<usize>) {
+    crate::playlist_generation::reindex(edit, track, &remap);
     let prefix = format!("playlist.lane_height.{track}.");
     let entries: Vec<_> = edit
         .values

@@ -33,6 +33,7 @@ fn session_bundle_within(session: &Session, limits: BundleLimits) -> Result<(Vec
     let mut bundled = session.clone();
     super::split_source::clear(&mut bundled);
     super::native_source::clear(&mut bundled);
+    super::adm_link::clear(&mut bundled);
     craft_scraft_format::write_bundle(&bundled, shared).map_err(|error| EngineError::Io(error.to_string()))
 }
 

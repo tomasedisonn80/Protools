@@ -23,7 +23,9 @@ impl SoundApp {
     /// Run a command; errors go to the status line. Returns the result.
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         let _language = crate::localization::enter(self.ui.language);
-        if matches!(id, "session.new" | "session.open" | "session.close" | "session.revert") && bounce::refuses_session_switch(self) {
+        let shared = soundcraft_engine::shared_project::replaces_session(id);
+        let replacing = shared || matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
+        if replacing && bounce::refuses_session_switch(self) {
             return Err(self.ui.status.clone());
         }
         if let Some(r) = menus::run_ui_command(self, id, &params) {
@@ -49,6 +51,7 @@ impl SoundApp {
         }
         if id.starts_with("session.save")
             || id.starts_with("file.bounce")
+            || id == "shared_project.save_revision"
             || matches!(id, "track.save_preset" | "mix.insert_move" | "mix.insert_copy")
         {
             // Third-party plugins keep state the session can't see: store it first.
@@ -80,7 +83,6 @@ impl SoundApp {
         if id == "mix.automation_mode" {
             self.apply_trim_mode_change(&mut params);
         }
-        let replacing = matches!(id, "session.new" | "session.open" | "session.close" | "session.revert");
         // Capture the preference in the command so recovery uses the naming policy from the edit.
         if id == "edit.separate"
             && self.ui.auto_name_separated_clips
@@ -108,8 +110,11 @@ impl SoundApp {
                     // Note indices and gestures belong to the old session's clips (#443).
                     self.document_replaced();
                 }
-                if id == "session.open" {
+                if id == "session.open" || shared {
                     self.after_open(&v);
+                }
+                if shared {
+                    crate::dialogs::shared_projects::report(self, &v);
                 }
                 if replacing || (id.starts_with("session.save") && !self.engine.is_dirty()) {
                     self.release_autosave(false);
@@ -189,13 +194,11 @@ impl SoundApp {
     fn apply_waveform_reference(&self, params: &mut Value) {
         let Some(params) = params.as_object_mut().filter(|params| !params.contains_key("track")) else { return };
         let session = self.engine.session();
-        let [_, top, _, bottom] = self.edit_layout.timeline;
-        let reference = self.edit_layout.rows.iter().find(|(id, [_, from, _, to])| {
-            *from < bottom
-                && *to > top
+        let reference = self.edit_layout.rows.iter().enumerate().find(|(index, (id, row))| {
+            self.edit_layout.visible_row(*index, *row).is_some()
                 && session.track(TrackId(*id)).is_some_and(|track| track.kind == soundcraft_model::TrackKind::Audio && session.track_shown(track))
         });
-        if let Some((track, _)) = reference {
+        if let Some((_, (track, _))) = reference {
             params.insert("track".into(), Value::from(*track));
         }
     }
@@ -216,6 +219,9 @@ impl SoundApp {
         // An explicit open counts even when it reopens the current path.
         self.recent_seen = None;
         self.note_recent_session();
+        if let Some(path) = result["transfer_copy"].as_str() {
+            self.ui.status = crate::localized_format!("Copied and opened the session at {path}.", path = path);
+        }
         let plugins = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(result["missing_plugins"].clone()).unwrap_or_default();
         if let Some(path) = result["recovery"]["path"].as_str() {
             let rows = result["recovery"]["audio"]
@@ -291,8 +297,8 @@ impl SoundApp {
                 params.entry("create_click_track").or_insert(Value::Bool(true));
             }
         }
-        if id == "track.new" && self.ui.new_tracks_tick_timebase {
-            apply_track_timebase_defaults(params);
+        if matches!(id, "track.new" | "track.new_from_last") && (self.ui.new_tracks_tick_timebase || self.ui.new_audio_tracks_elastic != "none") {
+            apply_track_defaults(params, id == "track.new" && self.ui.new_tracks_tick_timebase, &self.ui.new_audio_tracks_elastic);
         }
         if matches!(id, "track.playlist_new" | "track.playlist_duplicate")
             && self.ui.new_playlists_at_top
@@ -311,25 +317,29 @@ impl SoundApp {
     }
 }
 
-fn apply_track_timebase_defaults(params: &mut Value) {
+fn apply_track_defaults(params: &mut Value, ticks: bool, elastic: &str) {
     if params.is_null() {
         *params = serde_json::json!({});
     }
     if let Some(rows) = params.get_mut("rows") {
         if let Some(rows) = rows.as_array_mut() {
             for row in rows {
-                default_track_row_timebase(row);
+                default_track_row(row, ticks, elastic);
             }
         }
     } else {
-        default_track_row_timebase(params);
+        default_track_row(params, ticks, elastic);
     }
 }
 
-fn default_track_row_timebase(row: &mut Value) {
-    if let Some(params) = row.as_object_mut()
-        && params.get("kind").and_then(Value::as_str).and_then(soundcraft_model::TrackKind::from_id) != Some(soundcraft_model::TrackKind::Video)
-    {
+fn default_track_row(row: &mut Value, ticks: bool, elastic: &str) {
+    use soundcraft_model::TrackKind;
+    let Some(params) = row.as_object_mut() else { return };
+    let kind = params.get("kind").and_then(Value::as_str).and_then(TrackKind::from_id).unwrap_or(TrackKind::Audio);
+    if ticks && kind != TrackKind::Video {
         params.entry("timebase").or_insert_with(|| Value::from("ticks"));
+    }
+    if kind == TrackKind::Audio && elastic != "none" && soundcraft_engine::feature_names::ELASTIC_ALGORITHMS.contains(&elastic) {
+        params.entry("elastic").or_insert_with(|| Value::from(elastic));
     }
 }

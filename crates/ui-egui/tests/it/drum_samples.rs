@@ -849,3 +849,52 @@ fn internal_delay_send_echoes_one_pad_while_the_other_remains_dry() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn drum_pad_aux_output_routes_isolated_pcm_through_the_return_mixer() {
+    let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-drum-aux").unwrap();
+    let (mut harness, track) = pattern_kit(&root);
+    let engine = &mut harness.state_mut().engine;
+    engine.execute("mix.new_bus", &json!({"name":"Kick Isolation","format":"stereo"})).unwrap();
+    let bus = engine.session().busses.iter().find(|entry| entry.name == "Kick Isolation").unwrap().id;
+    engine.execute("track.new", &json!({"kind":"aux","format":"stereo","name":"Kick Return"})).unwrap();
+    let aux = engine.session().track_by_name("Kick Return").unwrap().id;
+    engine.execute("track.input", &json!({"track":aux,"input":"Kick Isolation"})).unwrap();
+    engine.execute("mix.insert", &json!({"track":aux,"slot":0,"plugin":"gain","params":{"gain":-6.0}})).unwrap();
+    harness.run_steps(2);
+
+    for (note, step) in [(36, 3), (38, 1)] {
+        harness.get_by_role_and_label(Role::Button, &format!("Step {step} for Pad {note}")).click();
+        harness.run_steps(2);
+    }
+    harness.get_by_role_and_label(Role::CheckBox, "Play Step Pattern").click();
+    harness.run_steps(2);
+    let span = soundcraft_time::Range::new(0, 24_000);
+    let baseline = soundcraft_mix::render_range(harness.state().engine.session(), span, 127);
+    assert!(baseline[0][12_000] > 0.2 && baseline[1][0] > 0.2);
+
+    harness.get_by_role_and_label(Role::ComboBox, "Pad Output").click();
+    harness.run_steps(2);
+    harness.get_by_label("Kick Isolation").click();
+    harness.run_steps(2);
+    let path = root.join("Routed kit.scraft");
+    harness.state_mut().engine.execute("session.save_as", &json!({"path":path})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":path})).unwrap();
+
+    for block in [127, 997] {
+        let combined = soundcraft_mix::render_range(reopened.session(), span, block);
+        let isolated = soundcraft_mix::render_bus(reopened.session(), bus, span, block);
+        assert!((isolated[0][12_000] - baseline[0][12_000]).abs() < 0.000_01);
+        assert!(isolated[1].iter().all(|x| x.abs() < 0.000_01));
+        assert!((combined[0][12_000] / baseline[0][12_000] - 10.0f32.powf(-6.0 / 20.0)).abs() < 0.000_2);
+        assert_eq!(combined[1], baseline[1]);
+    }
+    reopened.execute("mix.mute", &json!({"track":aux,"value":true})).unwrap();
+    let main = soundcraft_mix::render_range(reopened.session(), span, 127);
+    assert!(main[0].iter().all(|x| x.abs() < 0.000_01));
+    assert_eq!(main[1], baseline[1]);
+    let route = soundcraft_model::plugin_aux::routes(&reopened.session().edit).find(|route| route.track == track).unwrap();
+    assert_eq!((route.port, route.bus), (36, bus));
+    std::fs::remove_dir_all(root).unwrap();
+}

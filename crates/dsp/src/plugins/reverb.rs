@@ -1,10 +1,11 @@
 //! Room Reverb and Plate Reverb: early reflection taps and an independently mixed late tail.
 //! The tail uses allpass input diffusion and an 8-line feedback delay network.
 
+use super::dynamics::compress_gr;
 use crate::biquad::{Biquad, FilterType};
-use crate::params::{Params, lin, log};
-use crate::util::{DelayLine, Smoother, flush, frames_in, ms_to_samples, sane_channels, sane_sr};
-use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit};
+use crate::params::{Params, choice, lin, log};
+use crate::util::{DelayLine, Smoother, flush, frames_in, ms_to_samples, sane_channels, sane_sr, time_coef};
+use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain, gain_to_db};
 
 const LINES: usize = 8;
 const DIFFUSERS: usize = 4;
@@ -12,6 +13,14 @@ const MAX_PREDELAY_MS: f32 = 250.0;
 const SIZE_MIN: f32 = 0.35;
 const SIZE_MAX: f32 = 1.6;
 const LAST_REFLECTION_MS: f32 = 19.4;
+const DECAY_THRESHOLD: usize = 10;
+const DECAY_RATIO: usize = 11;
+const WET_EQ: usize = 12;
+const WET_LOW: usize = 13;
+const WET_MID: usize = 14;
+const WET_MID_FREQUENCY: usize = 15;
+const WET_HIGH: usize = 16;
+const WET_EQ_MODES: &[&str] = &["EQ Bypass", "EQ On"];
 // Left and right arrival times and relative amplitudes for four nearby surfaces.
 const REFLECTIONS: [(f32, f32, f32); 4] = [(5.9, 7.1, 0.30), (8.3, 11.3, 0.22), (12.9, 14.5, 0.17), (17.7, LAST_REFLECTION_MS, 0.12)];
 
@@ -45,12 +54,19 @@ macro_rules! reverb_params {
             log("low_cut", "Low Cut", 20.0, 1000.0, 20.0, Unit::Hz),
             lin("early_reflections", "Early Reflections", 0.0, 100.0, 0.0, Unit::Percent),
             lin("late_tail", "Late Tail", 0.0, 100.0, 100.0, Unit::Percent),
+            lin("decay_threshold", "Decay Threshold", -60.0, 0.0, -24.0, Unit::Db),
+            log("decay_ratio", "Decay Ratio", 1.0, 12.0, 1.0, Unit::Ratio),
+            choice("wet_eq", "Wet EQ", WET_EQ_MODES, 0),
+            lin("wet_low_gain", "Wet Low Gain", -18.0, 18.0, 0.0, Unit::Db),
+            lin("wet_mid_gain", "Wet Mid Gain", -18.0, 18.0, 0.0, Unit::Db),
+            log("wet_mid_frequency", "Wet Mid Frequency", 180.0, 6000.0, 1000.0, Unit::Hz),
+            lin("wet_high_gain", "Wet High Gain", -18.0, 18.0, 0.0, Unit::Db),
         ]
     };
 }
 
-static ROOM_PARAMS: [ParamInfo; 10] = reverb_params!(25.0, 10.0, 1.2, 6000.0, 70.0);
-static PLATE_PARAMS: [ParamInfo; 10] = reverb_params!(30.0, 20.0, 2.5, 10000.0, 85.0);
+static ROOM_PARAMS: [ParamInfo; WET_HIGH + 1] = reverb_params!(25.0, 10.0, 1.2, 6000.0, 70.0);
+static PLATE_PARAMS: [ParamInfo; WET_HIGH + 1] = reverb_params!(30.0, 20.0, 2.5, 10000.0, 85.0);
 
 pub static ROOM_INFO: PluginInfo = PluginInfo {
     id: "room_reverb",
@@ -119,6 +135,98 @@ fn hadamard8(v: &mut [f32; LINES]) {
     v.iter_mut().for_each(|x| *x *= s);
 }
 
+/// Peak follower on the dry input. Hold some of a burst’s gain reduction through its tail,
+/// letting the decay return to its base setting as the follower releases.
+struct DecayDynamics {
+    threshold: f32,
+    ratio: f32,
+    release: f32,
+    peak: f32,
+    scale: f32,
+    remaining: u8,
+}
+
+impl DecayDynamics {
+    fn new() -> Self {
+        Self { threshold: -24.0, ratio: 1.0, release: 0.0, peak: 0.0, scale: 1.0, remaining: 0 }
+    }
+
+    fn configure(&mut self, threshold: f32, ratio: f32, decay: f32, sr: f32) {
+        self.threshold = threshold;
+        self.ratio = ratio;
+        self.release = time_coef(decay * 1000.0, sr);
+        if ratio <= 1.0 {
+            self.reset();
+        } else {
+            self.scale = self.calculate();
+        }
+    }
+
+    fn reset(&mut self) {
+        self.peak = 0.0;
+        self.scale = 1.0;
+        self.remaining = 0;
+    }
+
+    fn calculate(&self) -> f32 {
+        db_to_gain(-compress_gr(gain_to_db(self.peak), self.threshold, self.ratio, 0.0))
+    }
+
+    #[inline]
+    fn observe(&mut self, level: f32) -> bool {
+        self.peak = level.max(flush(self.peak * self.release));
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            return false;
+        }
+        // Recalculate the FDN feedback at a fixed control rate, independent of block splits.
+        self.remaining = 63;
+        let scale = self.calculate();
+        let changed = scale != self.scale;
+        self.scale = scale;
+        changed
+    }
+}
+
+#[derive(Default)]
+struct WetEq {
+    filters: [[Biquad; 3]; 2],
+    active: bool,
+}
+
+impl WetEq {
+    fn update(&mut self, p: &Params, sr: f32) {
+        let gains = [p.v(WET_LOW), p.v(WET_MID), p.v(WET_HIGH)];
+        let active = p.on(WET_EQ) && gains != [0.0; 3];
+        if self.active != active {
+            self.reset();
+            self.active = active;
+        }
+        if active {
+            let q = std::f32::consts::FRAC_1_SQRT_2;
+            for [low, mid, high] in &mut self.filters {
+                low.set(FilterType::LowShelf, 180.0, q, gains[0], sr);
+                mid.set(FilterType::Peak, p.v(WET_MID_FREQUENCY), 1.0, gains[1], sr);
+                high.set(FilterType::HighShelf, 6000.0, q, gains[2], sr);
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.filters.iter_mut().flatten().for_each(Biquad::reset);
+    }
+
+    #[inline]
+    fn process(&mut self, mut stereo: [f32; 2]) -> [f32; 3] {
+        for (sample, bank) in stereo.iter_mut().zip(&mut self.filters) {
+            for band in bank {
+                *sample = band.process_sample(*sample);
+            }
+        }
+        [0.5 * (stereo[0] + stereo[1]), stereo[0], stereo[1]]
+    }
+}
+
 /// FDN reverb shared by the room and plate models.
 pub struct Reverb {
     info: &'static PluginInfo,
@@ -139,6 +247,8 @@ pub struct Reverb {
     width: Smoother,
     early: Smoother,
     late: Smoother,
+    dynamics: DecayDynamics,
+    wet_eq: WetEq,
     lfo: f32,
 }
 
@@ -171,6 +281,8 @@ impl Reverb {
             width: Smoother::new(1.0),
             early: Smoother::new(0.0),
             late: Smoother::new(1.0),
+            dynamics: DecayDynamics::new(),
+            wet_eq: WetEq::default(),
             lfo: 0.0,
         };
         r.update();
@@ -198,12 +310,14 @@ impl Reverb {
             b.set(FilterType::HighPass, lc, std::f32::consts::FRAC_1_SQRT_2, 0.0, sr);
         }
         self.damp = (-std::f32::consts::TAU * self.p.v(4) / sr).exp();
+        self.dynamics.configure(self.p.v(DECAY_THRESHOLD), self.p.v(DECAY_RATIO), self.p.v(2), sr);
+        self.wet_eq.update(&self.p, sr);
         self.update_gains();
     }
 
     /// Per-line feedback gain for the target RT60 at the current (smoothed) size.
     fn update_gains(&mut self) {
-        let rt60 = self.p.v(2).max(0.05);
+        let rt60 = (self.p.v(2) * self.dynamics.scale).max(0.05);
         let size = self.size.value();
         for (g, ms) in self.gains.iter_mut().zip(self.cfg.delays_ms) {
             let secs = ms * size * 0.001;
@@ -308,6 +422,8 @@ impl Plugin for Reverb {
         self.width.snap();
         self.early.snap();
         self.late.snap();
+        self.dynamics.reset();
+        self.wet_eq.reset();
         self.update_gains();
         self.lfo = 0.0;
     }
@@ -323,6 +439,7 @@ impl Plugin for Reverb {
         let mod_depth = ms_to_samples(self.cfg.mod_ms, sr);
         let lfo_inc = self.cfg.mod_hz / sr;
         let damp = self.damp;
+        let dynamics = self.dynamics.ratio > 1.0;
         if self.size.settling() {
             self.size.advance(frames);
             self.update_gains();
@@ -332,6 +449,9 @@ impl Plugin for Reverb {
         let base: [f32; LINES] = self.cfg.delays_ms.map(|ms| ms_to_samples(ms * size, sr));
         for n in 0..frames {
             let (xl, xr) = input_pair(io, ch, n);
+            if dynamics && self.dynamics.observe(xl.abs().max(xr.abs())) {
+                self.update_gains();
+            }
             let pre = ms_to_samples(self.pre_ms.next(), sr);
             let mut ins = [xl, xr];
             for (side, x) in ins.iter_mut().enumerate() {
@@ -376,8 +496,10 @@ impl Plugin for Reverb {
             let mid = 0.5 * (wl + wr);
             let side = 0.5 * (wl - wr) * w;
             let (wl, wr) = (mid + side, mid - side);
+            // EQ both the reflections and the tail, before either is blended with the dry input.
+            let wet = if self.wet_eq.active { self.wet_eq.process([wl, wr]) } else { [mid, wl, wr] };
             let m = self.mix.next();
-            mix_out(io, ch, n, [mid, wl, wr], m);
+            mix_out(io, ch, n, wet, m);
         }
     }
 

@@ -487,9 +487,19 @@ pub(crate) fn apply_matrix(src: &[Vec<f32>], frames: usize, dst: &mut [Vec<f32>]
     apply_matrix_span(src, 0..frames, dst, m, gain);
 }
 
+/// Apply the matrix and return this source's peak contribution before the destination sum.
+pub(super) fn apply_send_matrix(src: &[Vec<f32>], frames: usize, dst: &mut [Vec<f32>], m: &Matrix, gain: f32) -> f32 {
+    apply_matrix_span_impl::<true>(src, 0..frames, dst, m, gain)
+}
+
 /// [`apply_matrix`] over the frames in `span` only.
 pub(crate) fn apply_matrix_span(src: &[Vec<f32>], span: std::ops::Range<usize>, dst: &mut [Vec<f32>], m: &Matrix, gain: f32) {
+    apply_matrix_span_impl::<false>(src, span, dst, m, gain);
+}
+
+fn apply_matrix_span_impl<const METER: bool>(src: &[Vec<f32>], span: std::ops::Range<usize>, dst: &mut [Vec<f32>], m: &Matrix, gain: f32) -> f32 {
     let ns = src.len().min(MAX_CHANNELS);
+    let mut peak = 0.0;
     for (d, out) in dst.iter_mut().enumerate().take(MAX_CHANNELS) {
         let mut idx = [(0usize, 0.0f32); MAX_CHANNELS];
         let mut k = 0;
@@ -516,6 +526,9 @@ pub(crate) fn apply_matrix_span(src: &[Vec<f32>], span: std::ops::Range<usize>, 
                         let mut acc = 0.0f32;
                         acc += a * gain * g0;
                         *o += acc;
+                        if METER {
+                            peak = super::meter::finite_peak(peak, acc);
+                        }
                     }
                     continue;
                 }
@@ -527,6 +540,9 @@ pub(crate) fn apply_matrix_span(src: &[Vec<f32>], span: std::ops::Range<usize>, 
                         acc += a * gain * g0;
                         acc += b * gain * g1;
                         *o += acc;
+                        if METER {
+                            peak = super::meter::finite_peak(peak, acc);
+                        }
                     }
                     continue;
                 }
@@ -539,6 +555,10 @@ pub(crate) fn apply_matrix_span(src: &[Vec<f32>], span: std::ops::Range<usize>, 
                 acc += src.get(s).and_then(|c| c.get(i)).copied().unwrap_or(0.0) * gain * g;
             }
             *o += acc;
+            if METER {
+                peak = super::meter::finite_peak(peak, acc);
+            }
         }
     }
+    peak
 }

@@ -1,8 +1,10 @@
 //! Delay and modulation effects: Mod Delay, Chorus, Flanger, Phaser, Ring Modulator.
 
 use crate::params::{Params, choice, lin, log, param_plumbing};
-use crate::util::{DelayLine, Lfo, Rng, Smoother, flush, frames_in, ms_to_samples, sane_channels, sane_sr, time_coef};
-use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit};
+use crate::util::{
+    DelayLine, Lfo, MUSICAL_DIVISIONS, MUSICAL_QUARTERS, Rng, Smoother, flush, frames_in, ms_to_samples, sane_channels, sane_sr, time_coef,
+};
+use crate::{Category, ParamInfo, Plugin, PluginInfo, Transport, Unit};
 
 /// Per-channel LFO phase offset for stereo movement (channel 1 is offset by `spread` cycles).
 #[inline]
@@ -14,9 +16,13 @@ fn channel_phase(phase: f32, c: usize, spread: f32) -> f32 {
 // ---------------------------------------------------------------------------------------------
 
 const MAX_DELAY_MS: f32 = 2000.0;
+const MAX_SYNC_DELAY_MS: f32 = 12_000.0;
 const MOD_DELAY_DEPTH_MS: f32 = 5.0;
+const DELAY_MODES: &[&str] = &["Milliseconds", "Tempo Sync"];
+const SYNC: usize = 7;
+const DIVISION: usize = 8;
 
-static DELAY_PARAMS: [ParamInfo; 7] = [
+static DELAY_PARAMS: [ParamInfo; 9] = [
     log("time", "Time", 1.0, MAX_DELAY_MS, 250.0, Unit::Ms),
     lin("feedback", "Feedback", -99.0, 99.0, 30.0, Unit::Percent),
     lin("mix", "Mix", 0.0, 100.0, 30.0, Unit::Percent),
@@ -24,6 +30,8 @@ static DELAY_PARAMS: [ParamInfo; 7] = [
     lin("mod_depth", "Mod Depth", 0.0, 100.0, 0.0, Unit::Percent),
     log("lpf", "LPF", 500.0, 20000.0, 12000.0, Unit::Hz),
     lin("crossfeed", "Stereo Crossfeed", 0.0, 100.0, 0.0, Unit::Percent),
+    choice("tempo_sync", "Delay Time Mode", DELAY_MODES, 0),
+    choice("division", "Delay Subdivision", MUSICAL_DIVISIONS, 3),
 ];
 
 pub static DELAY_INFO: PluginInfo = PluginInfo {
@@ -49,6 +57,8 @@ pub struct ModDelay {
     depth: Smoother,
     crossfeed: Smoother,
     lp_coef: f32,
+    tempo: Option<f64>,
+    max_time_ms: f32,
 }
 
 impl Default for ModDelay {
@@ -71,19 +81,50 @@ impl ModDelay {
             depth: Smoother::new(0.0),
             crossfeed: Smoother::new(0.0),
             lp_coef: 0.0,
+            tempo: None,
+            max_time_ms: MAX_SYNC_DELAY_MS,
         };
         d.update();
         d
     }
 
     fn update(&mut self) {
-        self.time.set(self.p.v(0));
+        self.time.set(self.delay_time().min(self.max_time_ms));
         self.fb.set(self.p.v(1) / 100.0);
         self.mix.set(self.p.v(2) / 100.0);
         self.depth.set(self.p.v(4) / 100.0 * MOD_DELAY_DEPTH_MS);
         self.crossfeed.set(self.p.v(6) / 100.0);
         self.lp_coef = (-std::f32::consts::TAU * self.p.v(5) / self.sr).exp();
     }
+    fn delay_time(&self) -> f32 {
+        if !self.p.on(SYNC) {
+            return self.p.v(0);
+        }
+        tempo_delay_ms(self.tempo.unwrap_or(120.0), self.p.choice(DIVISION))
+    }
+}
+
+/// Requested delay interval at a session tempo, before hardware-dependent buffer limits.
+pub fn tempo_delay_ms(bpm: f64, division: usize) -> f32 {
+    let bpm = if (5.0..=1_000.0).contains(&bpm) { bpm } else { 120.0 };
+    let quarters = MUSICAL_QUARTERS.get(division).copied().unwrap_or(0.5);
+    (60_000.0 * quarters / bpm) as f32
+}
+
+fn delay_capacity(rate: f32, channels: usize) -> usize {
+    // Keep the existing manual delay capacity. Bound the extra history on very wide buses
+    // or extreme host sample rates, including the modulation sweep and interpolator.
+    let headroom = 2.0 * MOD_DELAY_DEPTH_MS;
+    let manual = ms_to_samples(MAX_DELAY_MS + headroom, rate).ceil() as usize + 8;
+    let sync = ms_to_samples(MAX_SYNC_DELAY_MS + headroom, rate).ceil() as usize + 8;
+    manual.max(sync.min((1 << 22) / sane_channels(channels).max(1)))
+}
+
+/// Longest base delay available for an insert’s channel count and sample rate.
+pub fn tempo_delay_limit_ms(rate: f32, channels: usize) -> f32 {
+    let rate = sane_sr(rate);
+    let capacity = delay_capacity(rate, channels);
+    (capacity.saturating_sub(8) as f32 * 1000.0 / rate - 2.0 * MOD_DELAY_DEPTH_MS).min(MAX_SYNC_DELAY_MS)
 }
 
 impl Plugin for ModDelay {
@@ -91,8 +132,11 @@ impl Plugin for ModDelay {
 
     fn prepare(&mut self, sample_rate: f32, _max_block: usize, channels: usize) {
         self.sr = sane_sr(sample_rate);
-        let max = ms_to_samples(MAX_DELAY_MS + 2.0 * MOD_DELAY_DEPTH_MS, self.sr) as usize + 8;
-        self.lines = (0..sane_channels(channels))
+        let channels = sane_channels(channels);
+        let max = delay_capacity(self.sr, channels);
+        self.max_time_ms = tempo_delay_limit_ms(self.sr, channels);
+        self.tempo = None;
+        self.lines = (0..channels)
             .map(|_| {
                 let mut d = DelayLine::default();
                 d.allocate(max);
@@ -117,14 +161,38 @@ impl Plugin for ModDelay {
         }
     }
 
+    fn set_transport(&mut self, transport: &Transport) {
+        let tempo = transport.tempo;
+        if !tempo.is_finite() || !(5.0..=1_000.0).contains(&tempo) || self.tempo == Some(tempo) {
+            return;
+        }
+        let first = self.tempo.replace(tempo).is_none();
+        if self.p.on(SYNC) {
+            self.time.set(self.delay_time().min(self.max_time_ms));
+            if first {
+                self.time.snap();
+            }
+        }
+    }
+
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         let ch = self.lines.len().min(io.len());
         let frames = frames_in(io, frames, ch);
         let inc = self.p.v(3) / self.sr;
         let a = self.lp_coef;
+        let sync = self.p.on(SYNC);
         for n in 0..frames {
             let phase = self.lfo.tick(inc);
-            let t = self.time.next();
+            let t = if sync {
+                let before = self.time.value();
+                if self.time.next() == before && self.time.settling() {
+                    // A per-sample f32 smoother can stop changing a few frames short of the tap.
+                    self.time.snap();
+                }
+                self.time.value()
+            } else {
+                self.time.next()
+            };
             let fb = self.fb.next();
             let m = self.mix.next();
             let depth = self.depth.next();
@@ -156,7 +224,7 @@ impl Plugin for ModDelay {
         // Time for feedback to fall by 60 dB.
         let fb = (self.p.v(1).abs() / 100.0).clamp(0.0, 0.99);
         let repeats = if fb < 1e-3 { 1.0 } else { (-60.0 / (20.0 * fb.log10())).min(500.0) + 1.0 };
-        ms_to_samples(self.p.v(0) * repeats, self.sr) as usize
+        ms_to_samples(self.delay_time().min(self.max_time_ms) * repeats, self.sr) as usize
     }
 }
 

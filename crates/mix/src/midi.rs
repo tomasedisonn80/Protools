@@ -500,3 +500,27 @@ pub(crate) fn sync_sample(strip: &mut Strip, want: Option<&soundcraft_model::Ins
     }
     strip.sample = audio.cloned();
 }
+
+/// Clip bank and program events for a track's external patch destination. Controller timing
+/// follows the same clip boundaries, tempo and real-time playback offset as instrument playback.
+pub fn midi_patch_changes(s: &Session, track: &Track) -> impl Iterator<Item = (Samples, [u8; 3])> {
+    let (offset, delay) = rtp_offset(s, track);
+    let rate = s.sample_rate;
+    track
+        .clips()
+        .iter()
+        .filter(|clip| !clip.muted)
+        .flat_map(move |clip| {
+            let ClipContent::Midi { sequence } = &clip.content else { return None };
+            let base = s.tempo.samples_to_ticks(clip.start, rate);
+            Some(sequence.ctrls.iter().filter_map(move |event| {
+                if event.tick < 0 || !matches!(event.kind, CtrlKind::Program | CtrlKind::Cc(0 | 32)) {
+                    return None;
+                }
+                let tick = base.saturating_add(event.tick.saturating_add(delay).max(0));
+                let at = s.tempo.tick_to_samples(tick, rate);
+                (at < clip.end()).then(|| (at.saturating_add(offset), ctrl_message(event.kind, event.value, 0)))
+            }))
+        })
+        .flatten()
+}

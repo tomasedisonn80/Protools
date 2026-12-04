@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 mod midi_studio;
 pub use midi_studio::{MidiStudioProfile, midi_studio_input_alias, midi_studio_profiles};
 mod aaf;
+mod adm;
 mod audio_midi;
 mod audiosuite;
 mod auto_rename;
@@ -20,6 +21,9 @@ mod bounce_presets;
 mod bounce_sources;
 mod clap;
 mod clip;
+mod clip_effect_presets;
+mod clip_gain_nudge;
+mod clip_analysis;
 mod clip_groups;
 mod clip_list;
 mod clip_more;
@@ -36,6 +40,8 @@ mod edit_more;
 mod elastic_transfer;
 mod event;
 mod event_more;
+mod fade_link;
+mod fade_offset;
 mod field_recorder;
 mod file;
 mod groove;
@@ -43,6 +49,7 @@ mod health;
 mod instrument;
 mod marker_batch;
 mod midi;
+mod midi_patch;
 mod mix;
 mod more_util;
 mod options;
@@ -54,8 +61,9 @@ pub(crate) mod sampler;
 pub mod sampler_macro;
 mod setup_more;
 pub use setup_more::{
-    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, RecordLocks, external_timecode_span, midi_machine_control, midi_machine_control_output,
-    midi_surface, midi_surface_parameter, midi_timecode_lock_frames, midi_timecode_source,
+    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, MidiTimecodeFreewheel, MidiTimecodeLoss, OnlineRecordPolicy, RecordLocks,
+    external_timecode_offset, external_timecode_span, midi_machine_control, midi_machine_control_output, midi_surface, midi_surface_parameter,
+    midi_timecode_freewheel, midi_timecode_lock_frames, midi_timecode_source, online_record_policy,
 };
 mod strip_silence;
 mod surround;
@@ -65,6 +73,8 @@ mod track_bounce;
 mod track_more;
 mod transcript;
 mod transport;
+pub(crate) use surround::set_main_format;
+pub use transport::{MAX_MONITOR_START_FADE_MS, monitor_start_fade_ms};
 pub use transport::{dynamic_playback_range, dynamic_playback_start, midi_machine_control_online, serial_deck_online};
 mod video;
 mod video_frames;
@@ -80,8 +90,10 @@ pub(crate) use clip::loop_resize::convert_copy_rate as convert_loop_copy_rate;
 pub(crate) use clip::loop_resize::original as loop_template_source;
 pub use clip::loop_resize::{is_loop_period_edge, is_loop_resize_edge, loop_move_clips};
 pub(crate) use clip::{prepare_elastic_clip, warp_original};
+pub use clip_gain_nudge::point_selected as clip_gain_point_selected;
 pub(crate) use clip_groups::composite_span as clip_group_span;
 pub use clip_groups::gain::{ClipGroupGain, selected as selected_clip_group_gain};
+pub use clip_analysis::{ELASTIC_ANALYSIS_VIEW, ElasticEvent, elastic_event_threshold, elastic_events};
 pub use clip_groups::members as clip_group_members;
 pub use clip_groups::trim::is_member as is_clip_group_trim_member;
 pub(crate) use clip_groups::trim::retained_sources as trimmed_group_sources;
@@ -96,17 +108,22 @@ pub use clip_warp::{ExteriorWarpPreview, ExteriorWarpSegment, WarpAnchor, WarpMa
 pub use event::{marker_has_zoom_layout, marker_is_musical, marker_recall_tracks_enabled};
 pub(crate) use event::{project_musical_markers, set_marker_ticks};
 pub use event_more::{BeatTrigger, BeatTriggerCollection, MidiChordTrigger, beat_trigger_collection_names, held_chord_name, input_quantize_options};
+pub use fade_offset::offset as selected_crossfade_curve_offset;
 pub use groove::{GrooveInfo, GrooveSettings, MAX_GROOVE_COMMENT, groove_infos, groove_names};
 pub use marker_batch::{MarkerRename, plan_marker_numbering, ruler_markers_in_range};
 pub use midi::{MAX_MIDI_KEY_NAME, midi_key_names, trim_note_end_delta, trim_note_start_delta};
+pub use midi_patch::{
+    Definition as MidiPatchDefinition, NamedBank as MidiNamedBank, Selection as MidiPatchSelection, midi_patch_definitions, midi_patch_selection,
+    midi_patch_track,
+};
 pub(crate) use video::establish_picture_import_rate;
 pub(crate) use video::locked_picture_edit;
 pub use video::{
-    PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_preview_quality, picture_pull, picture_raster,
-    picture_viewing_space, video_edit_locked,
+    MAX_PICTURE_START_BUFFER, PicturePull, main_video_track, matches_picture_import_rate, picture_import_rate, picture_preview_quality, picture_pull,
+    picture_raster, picture_start_buffer, picture_viewing_space, video_edit_locked,
 };
 pub use view::{secondary_timecode_rate, timecode_at_rate};
-pub use view_more::{marker_ruler_name, track_marker_visibility};
+pub use view_more::{marker_ruler_name, pinned_tracks_visible, track_marker_visibility};
 
 #[cfg(test)]
 mod panic_probe {
@@ -132,7 +149,7 @@ mod panic_probe {
 pub use audiosuite::{audio_process_supports_handles, audio_process_supports_reverse};
 pub use automation_pattern::{AutomationPattern, automation_pattern_points};
 pub use bounce_destination::{bounce_folder, project_bounce_path};
-pub use bounce_presets::{AacBounceRate, BouncePreset, bounce_preset_names};
+pub use bounce_presets::{AacBounceRate, BouncePreset, Mp3BounceRate, bounce_preset_names};
 pub use bounce_sources::{
     BounceBatch, BounceFileOutcome, BounceFileReport, MAX_BOUNCE_SOURCES, NamedBounceSource, bounce_batch_job, delivery_reports,
     supports_companion_mp3, usable_bounce_source_names,
@@ -147,6 +164,7 @@ pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;
 pub use tab::{MidiTabLane, tab_stop_ahead};
 pub use track_more::PresetRecall;
+pub use track_more::matching_playlist_takes;
 pub use track_more::playlist_assignment_compatible;
 
 pub type Run = fn(&mut Engine, &Value) -> Result<Value>;
@@ -214,8 +232,10 @@ pub fn command_specs() -> &'static [CommandSpec] {
     SPECS.get_or_init(|| {
         let mut v = Vec::new();
         v.extend(file::specs());
+        v.extend(crate::shared_project::specs());
         v.extend(bounce_presets::specs());
         v.extend(aaf::specs());
+        v.extend(adm::specs());
         v.extend(edit::specs());
         v.extend(edit_more::specs());
         v.extend(view::specs());
@@ -233,6 +253,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(audiosuite::specs());
         v.extend(audio_midi::specs());
         v.extend(midi::specs());
+        v.extend(midi_patch::specs());
         v.extend(view_more::specs());
         v.extend(track_more::specs());
         v.extend(clip_more::specs());

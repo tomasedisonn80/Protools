@@ -728,6 +728,18 @@ pub fn signal_generator(kind: Waveform, freq: f32, level_db: f32, sample_rate: f
 /// the analysed audio starts. Each is placed where its attack starts. `sensitivity` 0..1 (higher finds
 /// more). Returns sample positions, ascending.
 pub fn detect_transients(ch: &[Vec<f32>], sample_rate: f32, sensitivity: f32) -> Vec<usize> {
+    detect_transient_events(ch, sample_rate, sensitivity).into_iter().map(|event| event.sample).collect()
+}
+
+#[derive(Clone, Copy)]
+pub struct TransientEvent {
+    pub sample: usize,
+    /// Strength of the attack's spectral rise above its local background, in 0..1.
+    pub confidence: f32,
+}
+
+/// Detect the same events as `detect_transients`, including their local novelty scores.
+pub fn detect_transient_events(ch: &[Vec<f32>], sample_rate: f32, sensitivity: f32) -> Vec<TransientEvent> {
     let len = max_len(ch);
     let sr = sane_sr(sample_rate);
     let sens = if sensitivity.is_finite() { sensitivity.clamp(0.0, 1.0) } else { 0.5 };
@@ -775,7 +787,7 @@ pub fn detect_transients(ch: &[Vec<f32>], sample_rate: f32, sensitivity: f32) ->
     let frames_of = |secs: f32| ((secs * sr) as usize / hop).max(1);
     let (near, before, after, gap) = (frames_of(0.03), frames_of(0.1), frames_of(0.07), frames_of(0.03));
     let delta = 2.5 * 2f32.powf((0.5 - sens) * 4.0);
-    let mut out: Vec<usize> = Vec::new();
+    let mut out: Vec<TransientEvent> = Vec::new();
     let mut last: Option<usize> = None;
     for (m, &cur) in flux.iter().enumerate() {
         let span = |a: usize, b: usize| flux.get(m.saturating_sub(a)..(m + b + 1).min(frames)).unwrap_or(&[]);
@@ -794,8 +806,10 @@ pub fn detect_transients(ch: &[Vec<f32>], sample_rate: f32, sensitivity: f32) ->
             continue;
         }
         last = Some(m);
-        if out.last().is_none_or(|&p| at > p) {
-            out.push(at);
+        if out.last().is_none_or(|event| at > event.sample) {
+            let novelty = (cur - mean).max(0.0);
+            let confidence = novelty / (novelty + 20.0);
+            out.push(TransientEvent { sample: at, confidence });
         }
     }
     out

@@ -174,6 +174,43 @@ fn spike_session(spike_at: usize, amplitude: f32) -> (Arc<Shared>, AudioState, s
 }
 
 #[test]
+fn internal_clock_override_scales_pcm_and_emitted_midi_pulses_until_bypassed() {
+    use soundcraft_model::{audio_pull::AudioPull, clock_override::ClockOverride};
+    let (shared, mut state, commands, _) = spike_session(24_000, 0.8);
+    let mut session = (*state.session).clone();
+    let generation = shared.beat_clock.configure(true, 0);
+    let ratio = 1.03125;
+    for (enabled, effective) in [(true, ratio), (false, 1.0)] {
+        ClockOverride { enabled, ratio }.apply(&mut session.edit);
+        commands.send(Cmd::fixture_session(Arc::new(session.clone()), Vec::new())).unwrap();
+        if enabled {
+            commands.send(Cmd::PlayLocal(PlaySpan { from: 0, end: None, looped: None }, AudioPull::Nominal, 0)).unwrap();
+        } else {
+            // Apply bypass through the session update during the same local pass.
+            commands.send(Cmd::Locate(0)).unwrap();
+        }
+        let mut audio = vec![0.0; 30_000 * 2];
+        state.fill(&mut audio, 2);
+        let cue = audio.chunks_exact(2).position(|frame| frame[0].abs() > 0.25).unwrap();
+        assert!((cue as f64 - 24_000.0 / effective).abs() <= 2.0);
+        let mut pulses = Vec::new();
+        while let Some(packet) = shared.beat_clock.next() {
+            if packet.generation == generation && packet.message.bytes() == [0xF8] {
+                pulses.push((packet.at, packet.due));
+            }
+        }
+        assert!(pulses.len() >= 24);
+        let (first, last) = (pulses[0], pulses[23]);
+        let elapsed = (last.0 - first.0) as f64 * 1_000_000.0 / (48_000.0 * effective);
+        let scheduled = last.1 - first.1;
+        // Render boundaries fall on integer device frames, then deadlines are rounded to µs.
+        let device_quantum = 1_000_000.0 / 48_000.0;
+        assert!((elapsed - scheduled as f64).abs() <= device_quantum + 2.0, "{scheduled} µs for ratio {effective}");
+        eprintln!("Effective ratio {effective}: PCM marker at device sample {cue}, 23 MIDI Clock intervals in {scheduled} µs");
+    }
+}
+
+#[test]
 fn playback_mutes_only_overrange_frames_when_peak_protection_is_enabled() {
     let (shared, mut ordinary, _, _) = spike_session(100, 24.0);
     let mut before = [0.0; 512];
@@ -269,7 +306,7 @@ fn source_audition_isolates_channels_and_keeps_transport_still() {
     let mut replacement = soundcraft_model::Session::default();
     let different_audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.9; 128]] };
     replacement.pool.insert(source, Arc::new(SourceAudio::new(different_audio)));
-    tx.send(Cmd::Session(Arc::new(replacement), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(replacement), Vec::new())).unwrap();
     state.fill(&mut out, 4);
     assert_eq!(out, [0.0; 64]);
 }
@@ -326,7 +363,7 @@ fn strip_delay_snapshot_distinguishes_reported_insert_delay_from_compensation() 
     assert_eq!(read(&mut state, &mut out, &mut ui), (reported, compensated));
 
     s.edit.delay_compensation = false;
-    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s), Vec::new())).unwrap();
     let (reported, compensated) = read(&mut state, &mut out, &mut ui);
     assert_eq!((reported.reported, reported.compensation), (delay, 0));
     assert_eq!((compensated.reported, compensated.compensation), (0, 0));
@@ -359,7 +396,7 @@ fn total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal(
 
     s.track_mut(track).unwrap().mixer.inserts[0] = Some(Insert::new("maximizer"));
     s.track_mut(aux).unwrap().mixer.inserts[0] = Some(Insert::new("maximizer"));
-    tx.send(Cmd::Session(Arc::new(s.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s.clone()), Vec::new())).unwrap();
     assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay * 2));
     assert!(!shared.playing.load(Ordering::Relaxed));
 
@@ -367,12 +404,12 @@ fn total_mix_delay_reports_track_and_return_inserts_and_refreshes_after_removal(
     assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay * 2));
     assert_eq!(state.mix.latency, delay * 2);
     s.track_mut(aux).unwrap().mixer.inserts[0] = None;
-    tx.send(Cmd::Session(Arc::new(s.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s.clone()), Vec::new())).unwrap();
     assert_eq!(read(&mut state, &mut out, &mut ui), Some(delay));
 
     tx.send(Cmd::Stop).unwrap();
     s.track_mut(track).unwrap().mixer.inserts[0] = None;
-    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s), Vec::new())).unwrap();
     assert_eq!(read(&mut state, &mut out, &mut ui), Some(0));
 }
 
@@ -415,7 +452,7 @@ fn bus_destination_meter_reports_the_sum_and_drops_a_muted_contribution() {
 
     s.track_mut(tracks[1]).unwrap().mixer.mute = true;
     s.busses.retain(|b| b.id != unrelated_bus);
-    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s), Vec::new())).unwrap();
     state.fill(&mut output, 2);
     assert!(take_meter_snapshot(&mut shared.meters.lock().unwrap(), &mut ui));
     assert!((ui.busses[&bus].peaks[0] - 0.125 * center_gain).abs() < 1e-6, "{:?}", ui.busses[&bus]);
@@ -457,7 +494,7 @@ fn stopping_zeroes_meters_in_place_and_removed_tracks_are_pruned() {
     let empty = soundcraft_model::Session::default();
     let gone = side.gone_tracks(&empty);
     assert_eq!(gone, vec![t]);
-    tx.send(Cmd::Session(Arc::new(empty), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(empty), Vec::new())).unwrap();
     tx.send(Cmd::Forget(gone)).unwrap();
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
     st.fill(&mut out, 2);
@@ -806,16 +843,16 @@ fn instances_arrive_with_the_session_and_leave_through_the_return_channel() {
     let (gtx, grx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::new(soundcraft_model::Session::default()), 48_000.0, gtx);
     let plugin = soundcraft_dsp::create("gain").unwrap();
-    tx.send(Cmd::Session(Arc::clone(&s), vec![PreparedInstance { track: t, slot: 1, id: "clap:test.fake".into(), ch: 2, plugin }])).unwrap();
+    tx.send(Cmd::fixture_session(Arc::clone(&s), vec![PreparedInstance { track: t, slot: 1, id: "clap:test.fake".into(), ch: 2, plugin }])).unwrap();
     let mut out = vec![0.0f32; 256];
     st.fill(&mut out, 2);
     assert!(grx.try_recv().is_err(), "nothing retired yet");
     // A session without the insert retires the instance to the return channel.
-    tx.send(Cmd::Session(Arc::new(soundcraft_model::Session::default()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(soundcraft_model::Session::default()), Vec::new())).unwrap();
     st.fill(&mut out, 2);
     assert_eq!(grx.try_recv().unwrap().len(), 1);
     // A sample-rate change rebuilds the engine without dropping plugins on this thread.
-    tx.send(Cmd::Session(
+    tx.send(Cmd::fixture_session(
         Arc::clone(&s),
         vec![PreparedInstance { track: t, slot: 1, id: "clap:test.fake".into(), ch: 2, plugin: soundcraft_dsp::create("gain").unwrap() }],
     ))
@@ -823,7 +860,7 @@ fn instances_arrive_with_the_session_and_leave_through_the_return_channel() {
     st.fill(&mut out, 2);
     let mut s44 = (*s).clone();
     s44.sample_rate = soundcraft_time::SampleRate::new(44_100).unwrap();
-    tx.send(Cmd::Session(Arc::new(s44), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s44), Vec::new())).unwrap();
     st.fill(&mut out, 2);
     assert_eq!(grx.try_recv().unwrap().len(), 1);
 }
@@ -986,7 +1023,7 @@ fn replaced_sessions_are_freed_on_the_ui_thread() {
         let s = Arc::new(soundcraft_model::Session::default());
         watched.push(Arc::downgrade(&s));
         side.collect_garbage();
-        tx.send(Cmd::Session(s, Vec::new())).unwrap();
+        tx.send(Cmd::fixture_session(s, Vec::new())).unwrap();
         st.fill(&mut out, 2);
         let replaced = watched.len().checked_sub(2).and_then(|i| watched.get(i));
         assert!(replaced.is_none_or(|w| w.strong_count() == 1), "freed on the audio thread");
@@ -1105,12 +1142,12 @@ fn stopped_midi_monitoring_can_follow_unarmed_instrument_selection() {
         track.mixer.input = MidiInput { device: Some("Virtual Keyboard"), channel: Some(0) }.route();
     }
     session.edit.selected_tracks = vec![first];
-    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session.clone()), Vec::new())).unwrap();
     feed.receive(port, &[0x90, 60, 100]);
     assert!(!heard(&mut state, 4), "selecting a track is silent with selection monitoring disabled");
 
     session.edit.set_flag("options.midi_follow_selection", true);
-    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session.clone()), Vec::new())).unwrap();
     assert!(!heard(&mut state, 4), "an event discarded while disabled is not replayed");
     feed.receive(port, &[0x90, 60, 100]);
     assert!(heard(&mut state, 4));
@@ -1118,14 +1155,14 @@ fn stopped_midi_monitoring_can_follow_unarmed_instrument_selection() {
     assert!(peak(&state, first) > 0.003 && peak(&state, second) < 1e-4);
 
     session.edit.selected_tracks = vec![second];
-    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session.clone()), Vec::new())).unwrap();
     feed.receive(port, &[0x90, 64, 100]);
     assert!(heard(&mut state, 100));
     assert!(peak(&state, second) > 0.003 && peak(&state, first) < 1e-4, "the old target releases its held note");
     assert!(state.session.tracks.iter().all(|track| !track.mixer.record_arm));
 
     session.edit.selected_tracks.clear();
-    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session), Vec::new())).unwrap();
     assert!(!heard(&mut state, 4), "clearing focus ends monitoring");
     assert!(!state.mix.has_pending_live_midi(&state.session));
 }
@@ -1140,7 +1177,7 @@ fn virtual_audition_sounds_only_on_its_target_while_transport_is_stopped() {
     session.track_mut(target).unwrap().mixer.record_arm = false;
     let other = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, None);
     session.track_mut(other).unwrap().instrument = Some(Insert::new("subtractive_synth"));
-    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session), Vec::new())).unwrap();
     assert!(!heard(&mut st, 2));
     tx.send(Cmd::NoteAudition(Some(AuditionEvent { track: target, pitch: 64, velocity: 90 }))).unwrap();
     assert!(heard(&mut st, 3));
@@ -1169,11 +1206,11 @@ fn a_midi_keyboard_plays_and_records_through_a_record_enabled_instrument() {
     feed.set_clock(1);
     // Not record-enabled: the engine stays idle and the key press is not kept for later.
     s.track_mut(t).unwrap().mixer.record_arm = false;
-    tx.send(Cmd::Session(Arc::new(s.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s.clone()), Vec::new())).unwrap();
     feed.receive(0, &[0x90, 60, 100]);
     assert!(!heard(&mut st, 4));
     s.track_mut(t).unwrap().mixer.record_arm = true;
-    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s), Vec::new())).unwrap();
     assert!(!heard(&mut st, 4), "the earlier key press is gone");
     feed.receive(0, &[0x90, 60, 100]);
     assert!(heard(&mut st, 4), "stopped, a record-enabled instrument plays the keyboard");
@@ -1213,12 +1250,12 @@ fn disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_cl
     instrument.playlist_mut().unwrap().clips.push(Clip::midi(clip_id, "Timeline note", 24_000, 24_000, sequence));
     session.edit.selected_tracks = vec![track];
     session.edit.set_flag("options.midi_follow_selection", true);
-    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session.clone()), Vec::new())).unwrap();
     feed.receive(0, &[0x90, 67, 100]);
     assert!(heard(&mut state, 4), "the armed instrument initially monitors the held key");
 
     set_midi_thru_enabled(&mut session.edit, false);
-    tx.send(Cmd::Session(Arc::new(session.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session.clone()), Vec::new())).unwrap();
     assert!(!heard(&mut state, 40), "the previously monitored key releases without a note-off");
     feed.receive(0, &[0x90, 71, 100]);
     assert!(!heard(&mut state, 4), "arm, input monitor and selection cannot override MIDI Thru off");
@@ -1240,7 +1277,7 @@ fn disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_cl
     tx.send(Cmd::Stop).unwrap();
     tx.send(Cmd::Recording(false, 0)).unwrap();
     set_midi_thru_enabled(&mut session.edit, true);
-    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session), Vec::new())).unwrap();
     assert!(!heard(&mut state, 4), "re-enabling does not revive notes discarded while off");
     feed.receive(0, &[0x90, 71, 100]);
     assert!(heard(&mut state, 4), "new live input can be heard again");
@@ -1254,7 +1291,7 @@ fn the_first_accepted_note_starts_a_stopped_take_at_its_armed_position() {
     let keys = feed.ports().assign("Fixture keys");
     let other = feed.ports().assign("Fixture pads");
     session.track_mut(track).unwrap().mixer.input = MidiInput { device: Some("Fixture keys"), channel: Some(1) }.route();
-    tx.send(Cmd::Session(Arc::new(session), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(session), Vec::new())).unwrap();
     assert!(!heard(&mut state, 1));
     feed.set_clock(1);
     // Original synthetic input: a valid note from before arming, then non-triggering events.
@@ -1386,12 +1423,12 @@ fn keys_held_while_nothing_listens_or_the_port_closes_do_not_stay_on() {
     assert!(heard(&mut st, 4));
     // The track leaves record with the key down; its note-off comes while nothing listens.
     s.track_mut(t).unwrap().mixer.record_arm = false;
-    tx.send(Cmd::Session(Arc::new(s.clone()), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s.clone()), Vec::new())).unwrap();
     heard(&mut st, 2);
     feed.receive(0, &[0x80, 60, 0]);
     heard(&mut st, 2);
     s.track_mut(t).unwrap().mixer.record_arm = true;
-    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s), Vec::new())).unwrap();
     assert!(!heard(&mut st, 60), "the note does not come back");
     // The device is unplugged with a key down: no note-off will come.
     feed.receive(0, &[0x90, 62, 100]);
@@ -2118,7 +2155,7 @@ fn a_session_at_another_sample_rate_is_rendered_at_that_rate_from_the_callback_t
     st.fill(&mut out, 2);
     // The device runs at 48 kHz. A 96 kHz session takes two session frames to a device frame.
     let s = soundcraft_model::Session::new("t", soundcraft_time::SampleRate::new(96_000).unwrap());
-    tx.send(Cmd::Session(Arc::new(s), Vec::new())).unwrap();
+    tx.send(Cmd::fixture_session(Arc::new(s), Vec::new())).unwrap();
     tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
     st.fill(&mut out, 2);
     assert_eq!(st.shared.position.load(Ordering::Relaxed), 2048, "1024 device frames");

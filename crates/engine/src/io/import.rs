@@ -308,7 +308,7 @@ fn decode_managed_import(path: &Path, preserve_native: bool) -> Result<Option<Au
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LoopTiming {
     pub bpm: f64,
-    ticks: i64,
+    pub(super) ticks: i64,
 }
 
 // The documented ACID metadata chunk describes a WAV loop and its original tempo.
@@ -316,7 +316,10 @@ fn declared_wave_loop_timing(bytes: &[u8]) -> Option<LoopTiming> {
     if !matches!(bytes.get(..4), Some(b"RIFF" | b"RF64")) || bytes.get(8..12)? != b"WAVE" {
         return None;
     }
-    let data = super::pcm_depth::descriptor(bytes, b"acid", u32::from_le_bytes)?;
+    wave_loop_descriptor(super::pcm_depth::descriptor(bytes, b"acid", u32::from_le_bytes)?)
+}
+
+pub(super) fn wave_loop_descriptor(data: &[u8]) -> Option<LoopTiming> {
     let flags = u32::from_le_bytes(data.get(..4)?.try_into().ok()?);
     let beats = u32::from_le_bytes(data.get(12..16)?.try_into().ok()?);
     let denominator = u16::from_le_bytes(data.get(16..18)?.try_into().ok()?);

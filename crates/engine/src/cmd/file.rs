@@ -15,8 +15,18 @@ use std::sync::Arc;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), location?: existing parent folder, create_click_track?: false, renderer_monitor_default?: profile}", always, new_session),
-        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, recover_to?: new folder for safe media copies and rename report}", always, |e, p| {
+        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, playback_root?: parent folder for a new playback copy, recover_to?: new folder for safe media copies and rename report}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
+            if let Some(root) = p.get("playback_root") {
+                if p.get("recover_to").is_some() {
+                    return Err(bad("session.open", "Choose either playback transfer or name recovery."));
+                }
+                let root = root.as_str().filter(|value| !value.trim().is_empty())
+                    .ok_or_else(|| bad("session.open", "`playback_root` must be a folder path"))?;
+                let copied = crate::io::open_transfer_session(e, Path::new(&path), Path::new(root))?;
+                let missing_plugins = crate::io::missing_plugins(e.session());
+                return Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": [], "missing_plugins": missing_plugins, "transfer_copy": copied}));
+            }
             if let Some(folder) = p.get("recover_to") {
                 let folder = folder.as_str().ok_or_else(|| bad("session.open", "`recover_to` must be a new folder path"))?;
                 let recovery = crate::io::recovery_names::open(e, Path::new(&path), Path::new(folder))?;
@@ -242,7 +252,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (replaces source), interleave_stems?: false (pack named mixes into one Broadcast Wave), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, mp3_rate?: same shape (CBR or quality preset), bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (replaces source), interleave_stems?: false (pack named mixes into one Broadcast Wave), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
             "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, picture_codec?: mjpeg|h264, picture_bitrate?: kbit/s (H.264 target), color_space?: rec709_limited|rec709_full, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
@@ -352,6 +362,9 @@ pub fn specs() -> Vec<CommandSpec> {
             let mut tmp = crate::Engine::new(s);
             crate::io::save_session(&mut tmp, &path)?;
             Ok(json!({"path": path}))
+        }),
+        cmd!(noundo "file.prepare_score_handoff", "Prepare MusicXML for Handoff", [], None, "{path, tracks?}", always, |e, p| {
+            write_score(e, p, "file.prepare_score_handoff", false)
         }),
         cmd!(noundo "file.export_sibelius", "MusicXML...", ["File", "Export"], None, "{path, tracks?} — MIDI tracks as MusicXML (.musicxml)", always, |e, p| {
             write_score(e, p, "file.export_sibelius", false)
@@ -1185,6 +1198,10 @@ pub(super) fn plan_bounce(e: &Engine, p: &Value) -> Result<(BouncePlan, super::b
         let rate: super::AacBounceRate = serde_json::from_value(value.clone()).map_err(|error| bad("file.bounce_mix", error.to_string()))?;
         opts.rate_control = rate.options("file.bounce_mix", format)?;
     }
+    if let Some(value) = p.get("mp3_rate") {
+        let setting: super::Mp3BounceRate = serde_json::from_value(value.clone()).map_err(|error| bad("file.bounce_mix", error.to_string()))?;
+        opts.rate_control = setting.mp3_options("file.bounce_mix", format, rate.hz())?.or(opts.rate_control);
+    }
     let normalize = bool_or(p, "normalize", false);
     let fold = match fold_down_param(p, "file.bounce_mix")? {
         crate::io::BounceFoldDown::None if is_mp3 => crate::io::BounceFoldDown::Stereo,
@@ -1388,9 +1405,14 @@ fn write_score(e: &mut Engine, p: &Value, id: &str, svg: bool) -> Result<Value> 
     };
     let path = match str_param(p, "path") {
         Some(p) => p.to_string(),
+        None if id == "file.prepare_score_handoff" => return Err(bad(id, "`path` is required")),
         None => std::env::temp_dir().join(format!("{}.{ext}", crate::io::sanitize_name(&setup.title))).to_string_lossy().to_string(),
     };
-    crate::io::write_file(&path, text.as_bytes())?;
+    if id == "file.prepare_score_handoff" && !cfg!(target_arch = "wasm32") {
+        crate::io::write_new_session_file(std::path::Path::new(&path), text.as_bytes())?;
+    } else {
+        crate::io::write_file(&path, text.as_bytes())?;
+    }
     let measures = parts.iter().map(|p| p.measures.len()).max().unwrap_or(0);
     Ok(json!({"path": path, "parts": parts.len(), "measures": measures}))
 }

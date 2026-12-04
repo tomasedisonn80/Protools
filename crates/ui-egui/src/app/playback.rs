@@ -3,14 +3,24 @@ use super::plugins::failed_plugin_status;
 use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId, TransportRequest, json};
 use soundcraft_engine::io::{RecordingFallback, TakePlanError};
 use soundcraft_model::{
-    AutomationLaneAccess::Write, VOLUME_TRIM_PARAM_ID, automation_lane_enabled, automation_volume_reads, automation_write_safe, volume_trim_fader,
-    volume_trim_lane, volume_trim_writes,
+    AutomationLaneAccess::Write, VOLUME_TRIM_PARAM_ID, audio_pull::AudioPull, automation_lane_enabled, automation_volume_reads,
+    automation_write_safe, volume_trim_fader, volume_trim_lane, volume_trim_writes,
 };
 use std::path::{Path, PathBuf};
 
 mod latch_resume;
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod renderer_punch_tests;
+
 const AUTOMATION_PASS: &str = "automation_pass";
+
+#[derive(Clone, Copy)]
+enum RecordStart {
+    Local,
+    AtTimecode(Samples),
+    Bounded(Range),
+}
 
 fn arm_capture(
     recorder: &mut soundcraft_playback::record::Recorder,
@@ -112,12 +122,111 @@ impl SoundApp {
         }
     }
 
+    pub(crate) fn picture_position(&self) -> Samples {
+        if self.engine.transport.playing
+            && let Some(at) = self.player.as_ref().and_then(crate::Player::picture_position)
+        {
+            return at;
+        }
+        self.position()
+    }
+
+    fn local_audio_pull(&self) -> Option<AudioPull> {
+        let session = self.engine.session();
+        if self.engine.transport.recording
+            || self.online_timecode_source().is_some()
+            || self.deck_rehearsal
+            || matches!(self.engine.deck_remote_status(), soundcraft_engine::deck::RemoteStatus::Following)
+            || self.player.as_ref().is_some_and(|player| player.speed() != 1.0)
+        {
+            return None;
+        }
+        Some(AudioPull::configured(session))
+    }
+
+    fn start_local_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        let session = self.engine.session();
+        if !self.is_playing()
+            && self.ui.show_video
+            && crate::video_track::online(session)
+            && soundcraft_engine::cmd::picture_start_buffer(session) > 0
+            && self.online_timecode_source().is_none()
+            && !matches!(self.engine.deck_remote_status(), soundcraft_engine::deck::RemoteStatus::Following)
+            && crate::video_track::picture_at(session, from).is_some_and(|picture| picture.path.is_ok())
+        {
+            self.cancel_picture_start();
+            self.pending_picture_start = Some(crate::state::PendingPictureStart { from, end, looped, deadline: self.uptime + 2.0 });
+            self.ui.status = crate::localization::text("Preparing picture playback").into();
+        } else {
+            self.start_play_with_audio_pull(from, end, looped, self.local_audio_pull());
+        }
+    }
+
+    fn cancel_picture_start(&mut self) {
+        if self.pending_picture_start.take().is_some() {
+            self.video.cancel_prime();
+            if self.ui.status == crate::localization::text("Preparing picture playback") {
+                self.ui.status = crate::localization::text("Picture preparation canceled").into();
+            }
+        }
+    }
+
+    pub(super) fn advance_picture_start(&mut self, ctx: &egui::Context) {
+        let Some(pending) = &self.pending_picture_start else { return };
+        self.video.poll(ctx);
+        let session = self.engine.session_arc();
+        let frames = soundcraft_engine::cmd::picture_start_buffer(&session);
+        let result = if let Some(result) = self.video.take_prime() {
+            Some(result)
+        } else if self.uptime >= pending.deadline || !self.ui.show_video || !crate::video_track::online(&session) || frames == 0 {
+            Some(Err("picture preparation unavailable".to_owned()))
+        } else if self.video.is_priming() {
+            None
+        } else {
+            let preview = crate::video_track::PreviewOptions {
+                raster: soundcraft_engine::cmd::picture_raster(&session),
+                space: soundcraft_engine::cmd::picture_viewing_space(&session),
+                quality: soundcraft_engine::cmd::picture_preview_quality(&session),
+            };
+            if crate::video_track::picture_at(&session, pending.from)
+                .is_some_and(|picture| self.video.begin_prime(ctx, &picture, picture.target.secs_at(pending.from), frames, preview))
+            {
+                None
+            } else {
+                Some(Err("picture could not be prepared".to_owned()))
+            }
+        };
+        if let Some(result) = result
+            && let Some(pending) = self.pending_picture_start.take()
+        {
+            self.video.cancel_prime();
+            self.start_play_with_audio_pull(pending.from, pending.end, pending.looped, self.local_audio_pull());
+            self.ui.status = match result {
+                Ok(count) => crate::localized_format!("Prepared picture frames: {count}", count = count),
+                Err(_) => crate::localization::text("Playback started without a picture buffer").into(),
+            };
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn start_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
+        self.start_play_with_audio_pull(from, end, looped, None);
+    }
+
+    fn start_play_with_audio_pull(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: Option<AudioPull>) {
+        self.cancel_picture_start();
         self.cancel_scrub();
         self.video.reset_presentation();
+        self.last_pulled_picture_position = None;
         if let Some(p) = &self.player {
             p.update_session(self.playback_session());
-            p.play(from, end, looped);
+            let fade = soundcraft_engine::cmd::monitor_start_fade_ms(self.engine.session());
+            if let Some(pull) = pull {
+                p.play_local_with_monitor_fade(from, end, looped, pull, fade);
+            } else {
+                p.play_with_monitor_fade(from, end, looped, fade);
+            }
         } else {
             self.sim = Some((from, end, looped));
         }
@@ -142,10 +251,16 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        self.cancel_picture_start();
+        self.cancel_online_recording();
+        self.midi_chase_clock = None;
+        self.midi_freewheeling = false;
         if self.is_playing() {
             self.remember_resumable_latch();
         }
-        self.video.finish_presentation_span(self.engine.transport.position);
+        let end = self.player.as_ref().and_then(crate::Player::picture_position).unwrap_or(self.engine.transport.position);
+        self.video.finish_presentation_span(end);
+        self.last_pulled_picture_position = None;
         self.waiting_for_midi_note = false;
         let write_final_point = self.automation_recording_allowed();
         let restore_playlist = self.engine.cancel_playlist_range_preview();
@@ -182,13 +297,14 @@ impl SoundApp {
         self.coalesce_completed_trim();
         let stop_at = self.engine.transport.position;
         let rehearsing = std::mem::take(&mut self.deck_rehearsal);
+        let selection_preview = std::mem::take(&mut self.selection_preview);
         // Snapshot the session flags first: `session_mut` below needs a
         // mutable borrow, so no session borrow may span it.
         let (follow_insertion, after_playback) = {
             let s = self.engine.session();
             (s.edit.insertion_follows_playback, s.edit.scrolling == "after_playback")
         };
-        if follow_insertion && !rehearsing {
+        if follow_insertion && !rehearsing && !selection_preview {
             let pos = self.engine.transport.position;
             self.engine.session_mut().edit.selection = Range::point(pos);
         }
@@ -229,6 +345,10 @@ impl SoundApp {
     }
 
     fn toggle_recording(&mut self) {
+        if self.cancel_online_recording() {
+            self.ui.status = crate::localization::text("Online recording canceled").into();
+            return;
+        }
         let playing = self.is_playing();
         if self.engine.transport.recording {
             if playing {
@@ -246,10 +366,41 @@ impl SoundApp {
     }
 
     fn start_recording(&mut self, fallback: Option<RecordingFallback<'_>>) -> bool {
-        self.start_recording_in(fallback, None)
+        use soundcraft_engine::cmd::{OnlineRecordPolicy, online_record_policy};
+        let session = self.engine.session();
+        let mode = online_record_policy(session);
+        if fallback.is_some() || mode == OnlineRecordPolicy::Manual || !session.edit.flag("options.transport_online") {
+            return self.start_recording_in(fallback, RecordStart::Local);
+        }
+        let Some(source) = self.online_timecode_source() else {
+            self.ui.status = crate::localization::text("Choose a MIDI Timecode source before starting online recording").into();
+            return false;
+        };
+        if !soundcraft_engine::io::records_audio(&self.engine) && !soundcraft_engine::io::records_midi(&self.engine) {
+            self.ui.status = crate::localization::text("Record-enable a track before starting online recording").into();
+            return false;
+        }
+        let range = (mode == OnlineRecordPolicy::SelectedRange).then_some(session.edit.selection);
+        if range.is_some_and(|range| range.is_empty() || range.start < 0 || range.end > soundcraft_time::MAX_POSITION) {
+            self.ui.status = crate::localization::text("Select a non-empty timeline range for online recording").into();
+            return false;
+        }
+        self.pending_online_record = Some(crate::state::PendingOnlineRecord { source: source.to_owned(), mode, range });
+        self.engine.transport.record_ready = true;
+        self.ui.status = crate::localization::text("Waiting for moving MIDI Timecode to start recording").into();
+        true
     }
 
-    fn start_recording_in(&mut self, fallback: Option<RecordingFallback<'_>>, remote: Option<Range>) -> bool {
+    fn cancel_online_recording(&mut self) -> bool {
+        if self.pending_online_record.take().is_none() {
+            return false;
+        }
+        self.engine.transport.record_ready = false;
+        true
+    }
+
+    fn start_recording_in(&mut self, fallback: Option<RecordingFallback<'_>>, start: RecordStart) -> bool {
+        self.cancel_picture_start();
         if fallback.is_none() && matches!(self.dialogs.open, Some(crate::dialogs::Dialog::RecoverRecording(_))) {
             return false;
         }
@@ -270,7 +421,8 @@ impl SoundApp {
         let audio_tracks = soundcraft_engine::io::records_audio(&self.engine);
         let midi_tracks = soundcraft_engine::io::records_midi(&self.engine);
         let midi_ready = midi_tracks && self.midi_connected();
-        let wait_for_note = remote.is_none() && !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
+        let local = matches!(start, RecordStart::Local);
+        let wait_for_note = local && !self.is_playing() && midi_tracks && self.engine.session().edit.flag("options.midi_wait_for_note");
         if wait_for_note {
             if audio_tracks {
                 self.ui.status =
@@ -295,9 +447,10 @@ impl SoundApp {
         let takes = if audio_tracks {
             // An audio track is record-enabled: its audio has to be recordable. A pass that would
             // quietly record only the MIDI tracks is refused, with the reason.
-            match self.arm_recorder(fallback, remote.map(|range| range.len())) {
+            let duration = if let RecordStart::Bounded(range) = start { Some(range.len()) } else { None };
+            match self.arm_recorder(fallback, duration) {
                 Ok(takes) => takes,
-                Err(TakePlanError::Unavailable(failures)) if remote.is_none() => {
+                Err(TakePlanError::Unavailable(failures)) if local => {
                     let directory = self.suggest_recording_fallback();
                     self.dialogs.open_recording_recovery(self.doc_epoch, failures, directory);
                     return false;
@@ -315,12 +468,13 @@ impl SoundApp {
                 crate::localization::text("Cannot record: no MIDI input device is connected (Setup > Playback Engine lists them)").into();
             return false;
         };
-        self.begin_recording(takes, wait_for_note, remote);
+        self.begin_recording(takes, wait_for_note, start);
         true
     }
 
-    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool, remote: Option<Range>) {
+    fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool, start: RecordStart) {
         self.lost_shown = 0;
+        self.renderer_punch.clear();
         self.begin_midi_take(wait_for_note);
         if !wait_for_note && let Some(p) = &self.player {
             p.set_recording(true);
@@ -334,10 +488,17 @@ impl SoundApp {
         if !self.automation_recording_allowed() {
             self.reset_record_automation_span();
         }
-        if let Some(range) = remote {
-            self.record_start = range.start;
-            self.punch = Some(range);
-            self.start_record_transport(range.start, Some(range.end), None, false);
+        if let Some((from, range)) = match start {
+            RecordStart::Local => None,
+            RecordStart::AtTimecode(at) => Some((at, None)),
+            RecordStart::Bounded(range) => Some((range.start, Some(range))),
+        } {
+            self.record_start = from;
+            self.punch = range;
+            if let Some(player) = &self.player {
+                player.set_speed(1.0);
+            }
+            self.start_record_transport(from, range.map(|range| range.end), None, false);
             self.plan_recording(takes, None);
             return;
         }
@@ -504,7 +665,30 @@ impl SoundApp {
 
     /// Ends recording, clears the punch state and places the recorded takes
     /// (from the recorder or the take plan when the recorder is already gone).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn receive_renderer_positions(&mut self, positions: Vec<soundcraft_model::renderer_inputs::PositionUpdate>) {
+        use soundcraft_model::AUTOMATION_SUSPENDED;
+        if self.engine.session().edit.flag(AUTOMATION_SUSPENDED) {
+            return;
+        }
+        if self.engine.transport.recording
+            && let Some(span) = self.take_plan.as_ref().and_then(|plan| plan.punch)
+        {
+            self.renderer_punch
+                .extend(positions.into_iter().filter(|point| point.is_valid() && span.start <= point.sample && point.sample < span.end));
+            return;
+        }
+        for points in positions.chunks(256) {
+            let _ = self.engine.execute_merged("automation.record_renderer_motion", &json!({"positions":points}), "renderer-motion");
+        }
+    }
+
     fn finish_recording(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.take_plan.as_ref().is_some_and(|plan| plan.punch.is_some()) {
+            let positions = self.renderer_link.drain_positions(self.engine.session(), self.engine.transport.playing);
+            self.receive_renderer_positions(positions);
+        }
         if !self.automation_recording_allowed() {
             self.reset_record_automation_span();
             self.clamp_latch_punch_to_playhead(self.engine.transport.position);
@@ -550,7 +734,8 @@ impl SoundApp {
             takes: Vec::new(),
         });
         let before = self.engine.messages.last().cloned();
-        let ids = soundcraft_engine::io::place_recording(&mut self.engine, &plan, takes);
+        let motion = std::mem::take(&mut self.renderer_punch);
+        let ids = soundcraft_engine::io::place_recording_with_motion(&mut self.engine, &plan, takes, &motion);
         let take_problem = self.engine.messages.last().filter(|message| Some(*message) != before.as_ref()).cloned();
         // The audio engine may have confirmed the pass while the audio takes were finished: the
         // stop position and what the user is told go by one answer.
@@ -1334,7 +1519,7 @@ impl SoundApp {
     }
 
     pub(crate) fn automation_recording_allowed(&self) -> bool {
-        !self.deck_rehearsal && (self.ui.enable_automation_in_record || !self.engine.transport.recording)
+        !self.deck_rehearsal && !self.selection_preview && (self.ui.enable_automation_in_record || !self.engine.transport.recording)
     }
 
     pub(crate) fn live_automation_writes_allowed(&self) -> bool {
@@ -2035,18 +2220,18 @@ impl SoundApp {
         if s.edit.flag("options.dynamic_transport") {
             let from = soundcraft_engine::cmd::dynamic_playback_start(s);
             let (end, looped) = self.dynamic_playback_span(from);
-            self.start_play(from, end, looped);
+            self.start_local_play(from, end, looped);
             return;
         }
         let sel = s.edit.selection;
         let preroll = if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 };
         let postroll = if s.edit.pre_post_roll { s.edit.post_roll } else { 0 };
         if s.edit.loop_playback && !sel.is_empty() {
-            self.start_play(sel.start, None, Some(sel));
+            self.start_local_play(sel.start, None, Some(sel));
         } else if !sel.is_empty() {
-            self.start_play((sel.start - preroll).max(0), Some(sel.end + postroll), None);
+            self.start_local_play((sel.start - preroll).max(0), Some(sel.end + postroll), None);
         } else {
-            self.start_play((sel.start - preroll).max(0), None, None);
+            self.start_local_play((sel.start - preroll).max(0), None, None);
         }
     }
 
@@ -2088,7 +2273,7 @@ impl SoundApp {
         } else {
             position.rate.samples_at_frame(position.frame, session.sample_rate).saturating_sub(session.timecode_start)
         };
-        let offset = session.edit.value("sync.external_offset", 0.0) as i64;
+        let offset = soundcraft_engine::cmd::external_timecode_offset(session);
         Some(at.saturating_add(offset))
     }
 
@@ -2100,8 +2285,22 @@ impl SoundApp {
     }
 
     pub(crate) fn receive_midi_timecode(&mut self) {
-        let Some(inputs) = &self.midi_inputs else { return };
+        if self.pending_online_record.as_ref().is_some_and(|request| {
+            self.online_timecode_source() != Some(request.source.as_str())
+                || soundcraft_engine::cmd::online_record_policy(self.engine.session()) != request.mode
+        }) {
+            self.cancel_online_recording();
+            self.ui.status = crate::localization::text("Online recording canceled because its timecode settings changed").into();
+        }
         let online = self.online_timecode_source().is_some();
+        let policy = soundcraft_engine::cmd::midi_timecode_freewheel(self.engine.session());
+        let monitor_clock = online && policy.frames > 0 && !self.engine.transport.recording;
+        let Some(inputs) = &self.midi_inputs else {
+            if monitor_clock {
+                self.advance_midi_freewheel(policy);
+            }
+            return;
+        };
         let observe = online || self.engine.session().edit.flag("options.auto_spot_clips");
         let source = observe.then(|| self.connected_timecode_port(inputs)).flatten();
         let lock = online.then(|| soundcraft_engine::cmd::midi_timecode_lock_frames(self.engine.session()));
@@ -2110,8 +2309,21 @@ impl SoundApp {
             self.midi_chase_lock_frames = lock;
         }
         let (changed, position) = inputs.feed().timecode_with_stability(source);
-        if changed || !online || source.is_none() {
+        if !online || (changed && source.is_some()) || (source.is_none() && !monitor_clock) {
             self.midi_chase_started = false;
+            self.midi_chase_clock = None;
+            self.midi_freewheeling = false;
+        }
+        if !monitor_clock {
+            self.midi_chase_clock = None;
+            self.midi_freewheeling = false;
+        } else if self.midi_chase_started
+            && self.is_playing()
+            && let Some((position, _)) = position.filter(|(position, _)| !position.locate)
+        {
+            self.observe_midi_chase_clock(position.rate);
+        } else if self.advance_midi_freewheel(policy) {
+            return;
         }
         if !online {
             return;
@@ -2119,10 +2331,14 @@ impl SoundApp {
         let Some((position, stable)) = position else { return };
         let session = self.engine.session();
         let span = soundcraft_engine::cmd::external_timecode_span(session);
-        if self.engine.transport.recording || (self.midi_chase_started && (span.is_none() || !position.locate)) {
+        let waiting_to_record = self.pending_online_record.is_some();
+        if self.engine.transport.recording
+            || (waiting_to_record && position.locate)
+            || (!waiting_to_record && self.midi_chase_started && (span.is_none() || !position.locate))
+        {
             return;
         }
-        if let Some(required) = lock.filter(|&required| !self.midi_chase_started && stable < required) {
+        if let Some(required) = lock.filter(|&required| (waiting_to_record || !self.midi_chase_started) && stable < required) {
             self.ui.status =
                 crate::localized_format!("Waiting for stable MIDI Timecode ({stable}/{required} frames)", stable = stable, required = required);
             return;
@@ -2137,6 +2353,31 @@ impl SoundApp {
             }
             return;
         }
+        if let Some(request) = &self.pending_online_record {
+            let start = if let Some(range) = request.range {
+                if at < range.start {
+                    self.ui.status = crate::localization::text("Locked to MIDI Timecode. Waiting for the selected record start.").into();
+                    return;
+                }
+                // A moving MTC address is decoded every two frames. Accept the first update
+                // at the boundary, and require a new record request after a late start or seek.
+                let update = position.rate.samples_at_frame(2, session.sample_rate).max(1);
+                if at >= range.end || at - range.start >= update {
+                    self.cancel_online_recording();
+                    self.ui.status = crate::localization::text("MIDI Timecode passed the selected record start").into();
+                    return;
+                }
+                RecordStart::Bounded(range)
+            } else {
+                RecordStart::AtTimecode(at)
+            };
+            self.cancel_online_recording();
+            if self.start_recording_in(None, start) {
+                self.midi_chase_started = true;
+                self.ui.status = crate::localization::text("Recording in sync with MIDI Timecode").into();
+            }
+            return;
+        }
         if self.midi_chase_started {
             self.engine.transport_requests.push(TransportRequest::Locate(at));
             self.ui.status = crate::localization::text("Located to incoming MIDI Timecode").into();
@@ -2144,7 +2385,51 @@ impl SoundApp {
         }
         self.midi_chase_started = true;
         self.start_play(at, None, None);
+        if monitor_clock && !position.locate {
+            self.observe_midi_chase_clock(position.rate);
+        }
         self.ui.status = crate::localization::text("MIDI Timecode synchronized").into();
+    }
+
+    fn observe_midi_chase_clock(&mut self, rate: soundcraft_time::FrameRate) {
+        self.midi_chase_clock = Some((self.uptime, rate));
+        if std::mem::take(&mut self.midi_freewheeling) {
+            self.ui.status = crate::localization::text("MIDI Timecode synchronized").into();
+        }
+    }
+
+    fn advance_midi_freewheel(&mut self, policy: soundcraft_engine::cmd::MidiTimecodeFreewheel) -> bool {
+        let Some((last, rate)) = self.midi_chase_clock.filter(|_| self.midi_chase_started && self.is_playing()) else { return false };
+        let (n, d) = rate.rational();
+        let frame = d as f64 / n as f64;
+        let elapsed = (self.uptime - last).max(0.0);
+        // The decoder produces a complete moving address every two transmitted frames.
+        if elapsed > (2.0 + f64::from(policy.frames)) * frame {
+            self.midi_chase_clock = None;
+            self.midi_chase_started = false;
+            self.midi_freewheeling = false;
+            if let Some(inputs) = &self.midi_inputs {
+                inputs.feed().reset_timecode_stability();
+            }
+            use soundcraft_engine::cmd::MidiTimecodeLoss;
+            self.ui.status = match policy.on_loss {
+                MidiTimecodeLoss::Stop => {
+                    self.stop_play();
+                    crate::localization::text("MIDI Timecode lost. Playback stopped.").into()
+                }
+                MidiTimecodeLoss::Disengage => {
+                    let _ = self.run("options.transport_online", json!({"value":false}));
+                    crate::localization::text("MIDI Timecode lost. Playback continues locally.").into()
+                }
+            };
+            true
+        } else {
+            if elapsed > 2.0 * frame && !self.midi_freewheeling {
+                self.midi_freewheeling = true;
+                self.ui.status = crate::localization::text("MIDI Timecode freewheel").into();
+            }
+            false
+        }
     }
 
     fn send_midi_machine_control(&mut self, destination: &str, device: u8, play: bool) {
@@ -2181,17 +2466,30 @@ impl SoundApp {
                     TransportRequest::Play
                         | TransportRequest::PlayFrom(_)
                         | TransportRequest::PlaySelection
+                        | TransportRequest::AuditionSelectionRange(_)
                         | TransportRequest::HalfSpeed
                         | TransportRequest::Locate(_)
                 )
             {
                 self.stop_play();
             }
+            if self.selection_preview
+                && matches!(
+                    r,
+                    TransportRequest::PlayFrom(_) | TransportRequest::PlaySelection | TransportRequest::HalfSpeed | TransportRequest::Locate(_)
+                )
+            {
+                self.stop_play();
+            }
             match r {
                 TransportRequest::ResetSession => {
+                    self.cancel_picture_start();
+                    self.cancel_online_recording();
                     self.video.reset_presentation();
+                    self.last_pulled_picture_position = None;
                     self.waiting_for_midi_note = false;
                     self.deck_rehearsal = false;
+                    self.selection_preview = false;
                     if let Some(p) = &self.player {
                         p.stop();
                         p.reset_loudness();
@@ -2218,7 +2516,11 @@ impl SoundApp {
                     self.main_meter = MeterDisplay::default();
                 }
                 TransportRequest::Play => {
-                    if !self.is_playing() && !self.waiting_for_midi_note {
+                    if !self.is_playing()
+                        && !self.waiting_for_midi_note
+                        && self.pending_online_record.is_none()
+                        && self.pending_picture_start.is_none()
+                    {
                         self.play_with_record_lock();
                     }
                 }
@@ -2226,8 +2528,13 @@ impl SoundApp {
                     let (end, looped) = self.dynamic_playback_span(at);
                     if self.is_playing() {
                         self.video.reset_presentation();
+                        self.last_pulled_picture_position = None;
                         if let Some(p) = &self.player {
-                            p.play(at, end, looped);
+                            if let Some(pull) = self.local_audio_pull() {
+                                p.play_with_audio_pull(at, end, looped, pull);
+                            } else {
+                                p.play(at, end, looped);
+                            }
                         }
                         if let Some(sim) = &mut self.sim {
                             *sim = (at, end, looped);
@@ -2238,7 +2545,7 @@ impl SoundApp {
                         self.clamp_latch_punch_to_playhead(at);
                         self.engine.transport.position = at;
                     } else {
-                        self.start_play(at, end, looped);
+                        self.start_local_play(at, end, looped);
                     }
                 }
                 TransportRequest::Stop | TransportRequest::Pause => {
@@ -2246,7 +2553,8 @@ impl SoundApp {
                     self.stop_play();
                 }
                 TransportRequest::TogglePlay => {
-                    if self.is_playing() || self.waiting_for_midi_note {
+                    if self.is_playing() || self.waiting_for_midi_note || self.pending_online_record.is_some() || self.pending_picture_start.is_some()
+                    {
                         self.stop_play();
                     } else {
                         self.play_with_record_lock();
@@ -2255,9 +2563,14 @@ impl SoundApp {
                 TransportRequest::Record if self.deck_rehearsal => {
                     self.ui.status = crate::localization::text("Recording is unavailable during a deck rehearsal").into();
                 }
+                TransportRequest::Record if self.selection_preview => {
+                    self.ui.status = crate::localization::text("Recording is unavailable during a selection preview").into();
+                }
                 TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::Locate(at) => {
+                    self.cancel_picture_start();
                     self.video.break_presentation_span();
+                    self.last_pulled_picture_position = None;
                     let playing = self.is_playing();
                     if let Some(p) = &self.player
                         && (playing || soundcraft_playback::timecode_output::destination(self.engine.session()).is_some())
@@ -2288,7 +2601,13 @@ impl SoundApp {
                 TransportRequest::RemoteAutoEdit { range, policy } => self.perform_remote_auto_edit(range, policy),
                 TransportRequest::PlaySelection => {
                     let sel = self.engine.session().edit.selection;
-                    self.start_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
+                    self.start_local_play(sel.start, Some(sel.end.max(sel.start + 1)), None);
+                }
+                TransportRequest::AuditionSelectionRange(span) => {
+                    if !self.is_playing() && !self.engine.transport.recording {
+                        self.selection_preview = true;
+                        self.start_play(span.start, Some(span.end), None);
+                    }
                 }
                 TransportRequest::HalfSpeed => {
                     if let Some(p) = &self.player {
@@ -2350,7 +2669,7 @@ impl SoundApp {
             && !self.waiting_for_midi_note
             && !self.deck_rehearsal
             && !self.quit_requested
-            && self.start_recording_in(None, Some(range))
+            && self.start_recording_in(None, RecordStart::Bounded(range))
         {
             self.ui.status = crate::localization::text("Recording the remote Auto Edit range").into();
         }
@@ -2372,9 +2691,13 @@ impl SoundApp {
             }
             if self.engine.transport.playing {
                 let position = p.position();
-                if position < self.engine.transport.position
-                    && let Some(looped) = self.play_loop
-                {
+                let picture = p.picture_position();
+                let wrapped = match picture {
+                    Some(at) => self.last_pulled_picture_position.is_some_and(|previous| at < previous),
+                    None => position < self.engine.transport.position,
+                };
+                self.last_pulled_picture_position = picture;
+                if wrapped && let Some(looped) = self.play_loop {
                     self.video.finish_presentation_span(looped.end);
                 }
                 self.engine.transport.position = position;
@@ -2412,7 +2735,7 @@ impl SoundApp {
             }
             self.engine.transport.position = *pos;
             if let Some(end) = end.filter(|&end| *pos >= end) {
-                if self.deck_rehearsal {
+                if self.deck_rehearsal || self.selection_preview {
                     self.engine.transport.position = end;
                 }
                 self.video.finish_presentation_span(end);
@@ -2430,6 +2753,9 @@ impl SoundApp {
 
 #[cfg(all(test, target_os = "linux"))]
 mod remote_auto_edit_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod online_record_tests;
 
 #[cfg(test)]
 mod tests {
@@ -2906,6 +3232,169 @@ mod tests {
         assert!(app.is_playing());
         assert!(audio.iter().any(|sample| sample.abs() > 0.003));
         assert_eq!(feed.activity(), (0, None));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn external_timecode_offset_rebases_the_same_incoming_frame_in_both_directions() {
+        use soundcraft_model::Session;
+        use soundcraft_playback::midi::MidiInputs;
+        use soundcraft_time::FrameRate;
+
+        // Original MTC full-frame message for 00:00:03:10 at 25 fps.
+        let full_frame = [0xF0, 0x7E, 0x7F, 0x01, 0x01, 0x20, 0, 3, 10, 0xF7];
+        for (setting, correction) in [(json!({}), 0), (json!({"samples":960}), 960), (json!({"frames":-2}), -3840)] {
+            let session = Session { timecode_start: 48_000, frame_rate: FrameRate::Fps25, ..Session::default() };
+            let engine = crate::Engine::new(session);
+            let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Generated timecode".into()]);
+            let feed = inputs.feed().clone();
+            let port = feed.ports().assign("Generated timecode");
+            app.midi_inputs = Some(inputs);
+            let result = app.run("setup.external_timecode_offset", setting).unwrap();
+            assert_eq!(result["samples"].as_f64(), Some(correction as f64));
+            app.run("setup.midi_timecode_input", json!({"source":"Generated timecode"})).unwrap();
+            app.run("options.transport_online", json!({"value":true})).unwrap();
+            app.receive_midi_timecode();
+            feed.receive(port, &full_frame);
+            app.receive_midi_timecode();
+            app.handle_transport(0.0);
+            let expected = 85 * 1920 - 48_000 + correction;
+            assert_eq!(app.engine.transport.position, expected);
+            assert_eq!(app.external_spot_position(), Some(expected));
+            let source = feed.stationary_timecode(port).unwrap();
+            assert_eq!((source.frame, source.rate), (85, FrameRate::Fps25));
+            callback(&mut [0.0; 128]);
+            assert!(app.is_playing());
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_delayed_picture_buffer_prepares_frames_before_aligned_audio_starts() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+
+        struct Fixture(std::path::PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = Fixture(std::env::temp_dir().join(format!("sc-picture-prime-{}.mp4", std::process::id())));
+        // Original individually identifiable frames from the in-tree generator.
+        std::fs::write(&file.0, soundcraft_video::synth::h264_mp4(12, 1).unwrap()).unwrap();
+        let cue = 24_000;
+        for frames in [1, 7] {
+            let mut engine = crate::Engine::default();
+            engine.execute("file.import_video", &json!({"path":file.0,"at":20_000,"import_audio":false})).unwrap();
+            let session = engine.session_mut();
+            let audio = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Audio cue"));
+            let source = soundcraft_engine::io::add_source(
+                session,
+                "Cue",
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.3; 64]] },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = session.new_clip_id();
+            soundcraft_engine::edit::place_clip(session, audio, Clip::audio(clip, "Cue", source, 0, cue, 64));
+            engine.execute("edit.select", &json!({"start":cue})).unwrap();
+            engine.execute("video.start_buffer", &json!({"frames":frames})).unwrap();
+
+            let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            app.ui.show_video = true;
+            app.video.hold_prime_for_test();
+            let ctx = egui::Context::default();
+            app.run("transport.play", json!({})).unwrap();
+            app.handle_transport(0.0);
+            app.advance_picture_start(&ctx);
+            app.uptime = 0.1;
+            app.advance_picture_start(&ctx);
+            let mut sound = vec![0.0; 1024];
+            callback(&mut sound);
+            assert!(!app.is_playing());
+            assert!(sound.iter().all(|v| v.abs() < 0.001));
+            let (prepared, index, secs) = app.video.deliver_prime_for_test(&ctx);
+            assert_eq!((prepared, index), (frames, 2));
+            assert!((secs - 2.0 / 24.0).abs() < 1e-9);
+            app.advance_picture_start(&ctx);
+            assert!(app.is_playing());
+            assert_eq!(app.engine.transport.position, cue);
+            assert_eq!(app.engine.session().track(audio).unwrap().clips()[0].start, cue);
+            callback(&mut sound);
+            assert!(sound.iter().any(|v| v.abs() > 0.01));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn midi_timecode_freewheels_through_a_short_gap_and_follows_its_loss_policy() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+        use soundcraft_time::{FrameRate, Timecode};
+
+        for (loss, stops) in [("stop", true), ("disengage", false)] {
+            let mut engine = crate::Engine::default();
+            let session = engine.session_mut();
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Freewheel reference"));
+            // Original continuous audio makes any premature transport stop audible.
+            let source = soundcraft_engine::io::add_source(
+                session,
+                "Reference",
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.15; 48_000]] },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = session.new_clip_id();
+            soundcraft_engine::edit::place_clip(session, track, Clip::audio(clip, "Reference", source, 0, 0, 48_000));
+            let (player, mut audio_callback) = crate::Player::callback_fixture(engine.session_arc());
+            let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
+            let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Generated clock".into()]);
+            let feed = inputs.feed().clone();
+            let port = feed.ports().assign("Generated clock");
+            app.midi_inputs = Some(inputs);
+            app.run("setup.midi_timecode_input", json!({"source":"Generated clock"})).unwrap();
+            app.run("setup.midi_timecode_freewheel", json!({"frames":6,"on_loss":loss})).unwrap();
+            app.run("options.transport_online", json!({"value":true})).unwrap();
+            app.receive_midi_timecode();
+
+            let send = |frame| {
+                let tc = Timecode::from_frames(frame, FrameRate::Fps24);
+                let components = [tc.frames as u8, tc.seconds as u8, tc.minutes as u8, tc.hours as u8];
+                for (i, component) in components.into_iter().enumerate() {
+                    feed.receive(port, &[0xF1, ((2 * i) as u8) << 4 | (component & 0x0F)]);
+                    feed.receive(port, &[0xF1, ((2 * i + 1) as u8) << 4 | (component >> 4)]);
+                }
+            };
+            send(0);
+            app.receive_midi_timecode();
+            assert!(app.is_playing());
+            let mut audio = vec![0.0; 1024];
+            audio_callback(&mut audio);
+            audio_callback(&mut audio);
+            let before = app.engine.transport.position;
+            app.uptime = 0.15; // More than one address interval, inside the six-frame allowance.
+            app.receive_midi_timecode();
+            audio_callback(&mut audio);
+            app.handle_transport(0.0);
+            assert!(app.is_playing() && app.midi_freewheeling);
+            assert!(app.engine.transport.position > before);
+            assert!(audio.iter().any(|sample| sample.abs() > 0.01));
+
+            send(4);
+            app.uptime = 0.20;
+            let before_recovery = app.engine.transport.position;
+            app.receive_midi_timecode();
+            assert!(app.is_playing() && !app.midi_freewheeling);
+            assert_eq!(app.engine.transport.position, before_recovery);
+            app.uptime = 0.60;
+            app.receive_midi_timecode();
+            assert!(!app.midi_chase_started && !app.midi_freewheeling);
+            assert_eq!(app.is_playing(), !stops);
+            assert_eq!(app.online_timecode_source().is_some(), stops);
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]

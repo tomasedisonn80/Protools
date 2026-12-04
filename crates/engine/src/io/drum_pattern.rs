@@ -21,6 +21,7 @@ pub(crate) fn bounce_lanes(session: &Session, track: TrackId, dir: &str, range: 
     }
     let mut pattern = session.clone();
     pattern.tracks.retain(|strip| strip.id == track);
+    soundcraft_model::plugin_aux::clear_slot(&mut pattern.edit, track, None);
     pattern.outputs = vec![OutputPath { name: "Pattern".into(), first_channel: 0, format: ChannelFormat::Stereo }];
     soundcraft_model::freeze::set_cache(&mut pattern, track, None);
     soundcraft_model::set_manual_delay(&mut pattern.edit, track, 0, true);

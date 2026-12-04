@@ -3,6 +3,8 @@ use soundcraft_model::{EditState, TimelineAxis, TimelineScale, playlist_lane};
 
 pub const HEADER_W: f32 = 136.0;
 
+pub(crate) const PINNED_AREA_HEIGHTS: std::ops::RangeInclusive<f32> = 16.0..=4_096.0;
+
 pub const COLUMN_W: f32 = 112.0;
 
 /// Insert, send and instrument columns: Pro Tools' narrow stacks of slots.
@@ -72,6 +74,11 @@ pub struct EditLayout {
     pub rows: Vec<(u64, [f32; 4])>,
     pub scroll_y: f32,
     pub content_h: f32,
+    pub pinned_rows: usize,
+    pub pinned_bottom: f32,
+    pub pinned_scroll_y: f32,
+    #[serde(skip)]
+    pub(super) focus_options_for: Option<TrackId>,
     pub(crate) zoom_once: bool,
     #[serde(skip)]
     pub(super) zoom_drag: Option<super::zoom_drag::ZoomDrag>,
@@ -108,11 +115,45 @@ impl EditLayout {
         self.scroll_y = (self.scroll_y + dy).clamp(0.0, (self.content_h - view_h + 40.0).max(0.0));
     }
 
+    pub(super) fn scrolling_timeline(&self) -> Rect {
+        let timeline = rect(self.timeline);
+        timeline.with_min_y(self.pinned_bottom.max(timeline.top()))
+    }
+
+    pub(super) fn row_region(&self, index: usize, full: Rect) -> Rect {
+        if index < self.pinned_rows { full.with_max_y(self.pinned_bottom) } else { full.with_min_y(self.pinned_bottom.max(full.top())) }
+    }
+
+    pub(crate) fn visible_row(&self, index: usize, bounds: [f32; 4]) -> Option<Rect> {
+        let row = rect(bounds);
+        let region = self.row_region(index, rect(self.timeline).with_min_x(row.left()));
+        let visible = row.intersect(region);
+        visible.is_positive().then_some(visible)
+    }
+
+    pub(super) fn nearest_track(&self, y: f32) -> Option<TrackId> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (id, row))| self.visible_row(index, *row).map(|visible| (TrackId(*id), visible)))
+            .min_by(|(_, a), (_, b)| vertical_gap(*a, y).total_cmp(&vertical_gap(*b, y)))
+            .map(|(id, _)| id)
+    }
+
+    pub(super) fn track_visible_row(&self, track: TrackId) -> Option<Rect> {
+        let (index, (_, row)) = self.rows.iter().enumerate().find(|(_, (id, _))| *id == track.0)?;
+        self.visible_row(index, *row)
+    }
+
     /// Clears the vertical scroll position Zoom Toggle would restore, so Cancel Zoom Toggle keeps the current scroll.
     pub(crate) fn forget_zoom_back(&mut self) {
         self.zoom_back = None;
         self.zoom_tracks.clear();
     }
+}
+
+fn vertical_gap(rect: Rect, y: f32) -> f32 {
+    (rect.top() - y).max(y - rect.bottom()).max(0.0)
 }
 
 pub fn rect([x0, y0, x1, y1]: [f32; 4]) -> Rect {

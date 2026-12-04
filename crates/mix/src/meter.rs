@@ -24,6 +24,8 @@ pub struct StripMeter {
     pub peak: [f32; 2],
     /// Every channel of the strip (or of the main mix).
     pub peaks: Vec<f32>,
+    /// Actual routed signal peak for each send, independent of the destination bus sum.
+    pub send_peaks: [f32; soundcraft_model::SEND_SLOTS],
     /// Gain reduction of the first dynamics insert, dB.
     pub gain_reduction_db: f32,
     /// Peak saturation change in full-scale units, or absent when the stage is inactive.
@@ -37,6 +39,7 @@ impl StripMeter {
     pub fn copy_from(&mut self, o: &StripMeter) {
         self.peak = o.peak;
         self.peaks.clone_from(&o.peaks);
+        self.send_peaks = o.send_peaks;
         self.gain_reduction_db = o.gain_reduction_db;
         self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
@@ -59,6 +62,9 @@ impl StripMeter {
                 *p = max_level(*p, q);
             }
         }
+        for (peak, sample) in self.send_peaks.iter_mut().zip(o.send_peaks) {
+            *peak = finite_peak(*peak, sample);
+        }
         self.gain_reduction_db = max_level(self.gain_reduction_db, o.gain_reduction_db);
         // Reflect the same block for tracks and the aggregate, including any bypass changes.
         self.console_activity = o.console_activity;
@@ -71,6 +77,7 @@ impl StripMeter {
     pub fn reset_levels(&mut self) {
         self.peak = [0.0; 2];
         self.peaks.iter_mut().for_each(|p| *p = 0.0);
+        self.send_peaks.fill(0.0);
         self.gain_reduction_db = 0.0;
         self.console_activity = None;
     }
@@ -86,6 +93,11 @@ impl StripMeter {
         self.peak = [self.peaks.first().copied().unwrap_or(0.0), self.peaks.get(1.min(last)).copied().unwrap_or(0.0)];
         self.gain_reduction_db = gr;
     }
+}
+
+#[inline]
+pub(super) fn finite_peak(peak: f32, sample: f32) -> f32 {
+    if sample.is_finite() { peak.max(sample.abs()) } else { peak }
 }
 
 /// The larger of two meter levels; a NaN (from a misbehaving plugin) never wins or sticks.

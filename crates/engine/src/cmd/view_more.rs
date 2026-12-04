@@ -55,6 +55,28 @@ const SENDS: [&str; 10] = [
     "expanded_send.j",
 ];
 
+const PINNED_TRACKS_VIEW: &str = "edit_view.pinned_tracks";
+
+/// References stay pinned unless the operator explicitly hides the separate region.
+pub fn pinned_tracks_visible(s: &Session) -> bool {
+    s.edit.values.get(PINNED_TRACKS_VIEW).is_none_or(|value| *value != 0.0)
+}
+
+fn set_pinned_tracks_view(e: &mut Engine, show: bool) {
+    let edit = &mut e.session_mut().edit;
+    edit.set_flag(PINNED_TRACKS_VIEW, show);
+    edit.values.insert(PINNED_TRACKS_VIEW.to_owned(), if show { 1.0 } else { 0.0 });
+}
+
+fn pinned_tracks_view(e: &mut Engine, p: &Value) -> Result<Value> {
+    let show = p
+        .get("value")
+        .map_or(Some(!pinned_tracks_visible(e.session())), Value::as_bool)
+        .ok_or_else(|| bad("view.edit_pinned_tracks", "`value` must be true or false"))?;
+    set_pinned_tracks_view(e, show);
+    Ok(json!({"value": show}))
+}
+
 /// Every ruler id, in display order (the first ten are also served by `view.ruler`).
 pub const RULERS: [&str; 15] = [
     "bars_beats",
@@ -132,9 +154,9 @@ pub fn specs() -> Vec<CommandSpec> {
         flag!("view.edit_realtime_properties", "Real-Time Properties", ["View", "Edit Window Views"], "edit_view.realtime_properties"),
         flag!("view.edit_track_color", "Track Color", ["View", "Edit Window Views"], "edit_view.track_color"),
         flag!("view.edit_marker_controls", "Marker Controls", ["View", "Edit Window Views"], "edit_view.marker_controls"),
-        flag!("view.edit_pinned_tracks", "Pinned Tracks", ["View", "Edit Window Views"], "edit_view.pinned_tracks"),
-        cmd!(noundo "view.edit_all", "All", ["View", "Edit Window Views"], None, "{} — shows every Edit window column", always, |e, _| Ok(set_flags(e, &EDIT_VIEWS, true))),
-        cmd!(noundo "view.edit_minimal", "Minimal", ["View", "Edit Window Views"], None, "{} — hides every optional Edit window column", always, |e, _| Ok(set_flags(e, &EDIT_VIEWS, false))),
+        cmd!(noundo "view.edit_pinned_tracks", "Pinned Tracks", ["View", "Edit Window Views"], None, "{value?: bool} (toggles when omitted)", always, pinned_tracks_view),
+        cmd!(noundo "view.edit_all", "All", ["View", "Edit Window Views"], None, "{} — shows every Edit window column", always, |e, _| { set_pinned_tracks_view(e, true); Ok(set_flags(e, &EDIT_VIEWS, true)) }),
+        cmd!(noundo "view.edit_minimal", "Minimal", ["View", "Edit Window Views"], None, "{} — hides every optional Edit window column", always, |e, _| { set_pinned_tracks_view(e, false); Ok(set_flags(e, &EDIT_VIEWS, false)) }),
         // Rulers.
         cmd!(noundo "view.ruler_timecode2", "Timecode 2", ["View", "Rulers"], None, "{visible?: bool}", always, |e, p| toggle_ruler(e, p, "timecode2")),
         cmd!(noundo "view.ruler_markers2", "Markers 2", ["View", "Rulers"], None, "{visible?: bool}", always, |e, p| toggle_ruler(e, p, "markers2")),

@@ -34,6 +34,7 @@ pub mod extra_windows;
 pub mod midi_editor;
 pub mod sampler_window;
 pub mod score_editor;
+mod synth_modulation;
 pub mod video_window;
 pub mod windows;
 

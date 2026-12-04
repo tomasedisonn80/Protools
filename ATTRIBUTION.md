@@ -40,10 +40,15 @@ uses an intentionally truncated fixture for a file whose header cannot be read.
 Workspace file operation tests also generate their disposable WAV fixtures from constant samples.
 Metadata search fixtures use the same generated samples and encode original author and description
 values in Broadcast Wave headers.
+The Workspace column-view fixture in `crates/ui-egui/src/panels/windows/workspace/column_views.rs` generates original PCM at two sample rates (SoundCraft contributors, MIT OR Apache-2.0). Its directory pagination fixture generates original constant-sample PCM.
+The Workspace tempo audition fixture in `crates/ui-egui/src/panels/windows/workspace/preview.rs` generates original tone bursts, a constant project mix, and declared WAV loop timing (SoundCraft contributors, MIT OR Apache-2.0).
+The Workspace production channel search fixture in `crates/ui-egui/src/panels/windows/workspace/production.rs` generates original Broadcast Wave PCM, scene and take tags, and recorded-channel labels (SoundCraft contributors, MIT OR Apache-2.0).
+The shared-project revision note fixture in `crates/ui-egui/tests/it/shared_project_versions.rs` generates an original PCM dialogue signal (SoundCraft contributors, MIT OR Apache-2.0).
+The shared-project cache preference fixture in `crates/ui-egui/tests/it/shared_project_cache.rs` generates an original short PCM dialogue signal (SoundCraft contributors, MIT OR Apache-2.0).
 The multi-key sorting fixture varies source sample rate and length, with one truncated header.
 The two-catalog comment fixture generates one Broadcast Wave recording and changes its description between reads.
 The catalog tagging, bulk comment, and portable collection fixtures generate original PCM takes from constant samples.
-The Workspace transfer-only folder fixture in `crates/ui-egui/src/panels/windows/workspace/transfer_folders.rs` generates two original PCM takes (SoundCraft contributors, MIT OR Apache-2.0).
+The Workspace transfer-only audio and session fixtures in `crates/ui-egui/src/panels/windows/workspace/transfer_folders.rs` generates two original PCM takes (SoundCraft contributors, MIT OR Apache-2.0).
 The saved search catalog fixture in `crates/ui-egui/src/panels/windows/workspace/catalog.rs` generates original PCM takes in two directory levels (SoundCraft contributors, MIT OR Apache-2.0).
 The embedded comment editor fixture generates Broadcast Wave PCM, originator data, and an unrelated private RIFF chunk.
 The catalog reference, virtual folder, relink, offline placement, and asset favorite fixtures use generated WAV files in disposable library folders.

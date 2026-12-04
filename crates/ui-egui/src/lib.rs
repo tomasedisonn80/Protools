@@ -37,6 +37,7 @@ pub mod os_window;
 pub mod palette;
 
 pub mod panels;
+pub use panels::windows::WorkspaceColumnViews;
 pub mod preferences;
 mod regular_windows;
 #[cfg(not(target_arch = "wasm32"))]
@@ -228,6 +229,7 @@ pub struct UiState {
     pub midi_clip_double_click_separate: bool,
     pub midi_controller_pencil_ms: u16,
     pub new_tracks_tick_timebase: bool,
+    pub new_audio_tracks_elastic: String,
     pub new_playlists_at_top: bool,
     pub show_target_playlists_after_send: bool,
     /// Create a routed Click track when starting a session (Preferences › MIDI).
@@ -241,12 +243,17 @@ pub struct UiState {
     pub convert_imported_wav_to_bwf: bool,
     /// The level a send made in the Mix window starts at (Preferences › Mixing).
     pub sends_default: preferences::SendsDefault,
+    /// Show the metered signal on each assigned send slot.
+    pub show_send_assignment_meter: bool,
     /// Set linked panners to the adjusted value instead of moving them by the same amount.
     pub absolute_group_pan: bool,
     /// Display and entry units for delay compensation.
     pub delay_time_mode: preferences::DelayTimeMode,
     pub zoom_toggle: preferences::ZoomToggleSettings,
     pub edit_length_seconds: u32,
+    /// Match the pinned track region to its contents instead of keeping the chosen height.
+    pub pinned_area_auto_fit: bool,
+    pub pinned_area_fixed_height: f32,
     pub release_input_on_disarm: bool,
     pub after_write: preferences::AfterWrite,
     pub trim_coalesce: preferences::TrimCoalesce,
@@ -306,8 +313,13 @@ pub struct UiState {
     pub workspace_asset_ratings: WorkspaceAssetRatings,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub workspace_library_roots: BTreeSet<std::path::PathBuf>,
+    /// Default desktop storage for synchronized shared-project snapshots.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared_project_cache_root: Option<String>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub workspace_transfer_only_roots: BTreeSet<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "WorkspaceColumnViews::is_empty")]
+    pub workspace_column_views: WorkspaceColumnViews,
     pub configurations: Vec<(String, Value)>,
     /// Interface language (`ui.language`).
     pub language: localization::Language,
@@ -394,6 +406,7 @@ impl Default for UiState {
             midi_clip_double_click_separate: false,
             midi_controller_pencil_ms: 30,
             new_tracks_tick_timebase: false,
+            new_audio_tracks_elastic: "none".into(),
             new_playlists_at_top: false,
             show_target_playlists_after_send: false,
             auto_click_track: false,
@@ -402,10 +415,13 @@ impl Default for UiState {
             edit_selection_follows_clip_list: true,
             convert_imported_wav_to_bwf: false,
             sends_default: preferences::SendsDefault::default(),
+            show_send_assignment_meter: false,
             absolute_group_pan: false,
             delay_time_mode: Default::default(),
             zoom_toggle: preferences::ZoomToggleSettings::default(),
             edit_length_seconds: 30,
+            pinned_area_auto_fit: true,
+            pinned_area_fixed_height: 120.0,
             release_input_on_disarm: false,
             after_write: preferences::AfterWrite::default(),
             trim_coalesce: preferences::TrimCoalesce::default(),
@@ -448,7 +464,9 @@ impl Default for UiState {
             workspace_asset_favorites: WorkspaceAssetFavorites::default(),
             workspace_asset_ratings: WorkspaceAssetRatings::default(),
             workspace_library_roots: BTreeSet::new(),
+            shared_project_cache_root: None,
             workspace_transfer_only_roots: BTreeSet::new(),
+            workspace_column_views: WorkspaceColumnViews::default(),
             configurations: Vec::new(),
             language: localization::Language::default(),
             english_automatic_names: true,
@@ -685,12 +703,17 @@ pub struct SoundApp {
     routed_recorder: Option<soundcraft_playback::record::Recorder>,
     record_start: Samples,
     waiting_for_midi_note: bool,
+    pending_online_record: Option<crate::state::PendingOnlineRecord>,
     deck_rehearsal: bool,
+    selection_preview: bool,
     /// Punch range to trim the take to (pre/post-roll recordings).
     punch: Option<Range>,
+    /// Timed renderer positions awaiting the placement of their bounded audio take.
+    renderer_punch: Vec<soundcraft_model::renderer_inputs::PositionUpdate>,
     recorder_failed: bool,
     /// MIDI device input, opened on the first frame of an app that has an audio engine.
     pub midi_inputs: Option<soundcraft_playback::midi::MidiInputs>,
+    notation_companion: Option<std::path::PathBuf>,
     midi_activity: app::MidiActivity,
     computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).
@@ -698,6 +721,9 @@ pub struct SoundApp {
     midi_chase_started: bool,
     pub(crate) midi_step: app::LiveStepInput,
     midi_chase_lock_frames: Option<u16>,
+    midi_chase_clock: Option<(f64, soundcraft_time::FrameRate)>,
+    pending_picture_start: Option<crate::state::PendingPictureStart>,
+    midi_freewheeling: bool,
     /// MIDI played during the current record pass.
     midi_take: Vec<soundcraft_playback::midi::RecordedMidi>,
     /// Recorded MIDI events of the current pass that were dropped before they got here.
@@ -707,6 +733,7 @@ pub struct SoundApp {
     midi_take_inputs: Vec<(TrackId, soundcraft_model::Route)>,
     /// The loop the transport is playing round, when it was started with one.
     play_loop: Option<Range>,
+    last_pulled_picture_position: Option<Samples>,
     /// Input this take lost to a slow disk, as last reported (ms).
     lost_shown: u64,
     /// Where the takes being recorded go, autosaved with the session so a crash can't lose them.
