@@ -484,7 +484,10 @@ mod bus_master_tests {
         let mut h = Harness::builder()
             .with_context_setup(crate::framework::install_headless)
             .with_size(egui::vec2(1_600.0, 1_000.0))
-            .build_ui_state(|ui, app| super::super::content(app, ui), app);
+            .build_ui_state(|ui, app| {
+                app.logic(ui.ctx());
+                super::super::content(app, ui);
+            }, app);
         h.run_steps(4);
         h.get_by_role_and_label(egui::Role::ComboBox, "Output for Bus Control").click();
         h.run_steps(3);
