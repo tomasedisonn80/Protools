@@ -1780,23 +1780,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::BounceResults(files) => keep = !bounce_sources::show_results(ui, files, enter),
                 Dialog::BounceMovie { path, timecode, audio } => {
-                    use soundcraft_engine::io::MovieAudioCodec;
-                    let name = |codec| {
-                        crate::localization::text(match codec {
-                            MovieAudioCodec::Pcm => "PCM (16-bit)",
-                            MovieAudioCodec::Aac => "AAC",
-                        })
-                    };
-                    egui::ComboBox::from_label(crate::localization::text("Movie audio codec")).selected_text(name(*audio)).show_ui(ui, |ui| {
-                        ui.selectable_value(audio, MovieAudioCodec::Pcm, name(MovieAudioCodec::Pcm));
-                        ui.selectable_value(audio, MovieAudioCodec::Aac, name(MovieAudioCodec::Aac));
-                    });
-                    ui.checkbox(timecode, crate::localization::text("Include timecode track"));
-                    action = path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
-                        params["timecode"] = json!(timecode);
-                        params["audio"] = json!(audio.id());
-                        (cmd, params)
-                    });
+                    action = movie_bounce_form(app, ui, path, timecode, audio, enter);
                 }
                 Dialog::ExportClips { path, format, sample_rate } => {
                     action = export_clips_form(app, ui, path, format, sample_rate, enter).map(|params| ("file.export_clips".into(), params));
@@ -2886,6 +2870,33 @@ fn save_session_copy_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Di
             params["bit_depth"] = json!(session_depth_arg(*bit_depth));
             params["dither"] = json!(*bit_depth != BitDepthSetting::Float32 && *dither);
         }
+        (cmd, params)
+    })
+}
+
+fn movie_bounce_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    path: &mut String,
+    timecode: &mut bool,
+    audio: &mut soundcraft_engine::io::MovieAudioCodec,
+    enter: bool,
+) -> Option<(String, Value)> {
+    use soundcraft_engine::io::MovieAudioCodec;
+    let name = |codec| {
+        crate::localization::text(match codec {
+            MovieAudioCodec::Pcm => "PCM (16-bit)",
+            MovieAudioCodec::Aac => "AAC",
+        })
+    };
+    egui::ComboBox::from_label(crate::localization::text("Movie audio codec")).selected_text(name(*audio)).show_ui(ui, |ui| {
+        ui.selectable_value(audio, MovieAudioCodec::Pcm, name(MovieAudioCodec::Pcm));
+        ui.selectable_value(audio, MovieAudioCodec::Aac, name(MovieAudioCodec::Aac));
+    });
+    ui.checkbox(timecode, crate::localization::text("Include timecode track"));
+    path_prompt_form(app, ui, "file.bounce_movie", path, "path", enter).map(|(cmd, mut params)| {
+        params["timecode"] = json!(timecode);
+        params["audio"] = json!(audio.id());
         (cmd, params)
     })
 }

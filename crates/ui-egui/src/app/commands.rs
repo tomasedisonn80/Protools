@@ -35,15 +35,8 @@ impl SoundApp {
         {
             params.entry("release_input_on_disarm").or_insert(Value::Bool(true));
         }
-        if matches!(id, "view.zoom_fit" | "view.zoom_fit_all")
-            && let Some(params) = params.as_object_mut()
-        {
-            let [left, _, right, _] = self.edit_layout.timeline;
-            let width = right - left;
-            if width.is_finite() && width > 0.0 {
-                params.entry("width_px").or_insert_with(|| Value::from(width));
-            }
-            params.entry("min_duration_seconds").or_insert_with(|| Value::from(self.ui.edit_length_seconds));
+        if matches!(id, "view.zoom_fit" | "view.zoom_fit_all") {
+            self.apply_zoom_fit_parameters(&mut params);
         }
         if id == "view.waveform_match" {
             self.apply_waveform_reference(&mut params);
@@ -170,6 +163,16 @@ impl SoundApp {
         if params["coalesce_trim_on_exit"] == true {
             self.finish_trim_before_mode_change(params);
         }
+    }
+
+    fn apply_zoom_fit_parameters(&self, params: &mut Value) {
+        let Some(params) = params.as_object_mut() else { return };
+        let [left, _, right, _] = self.edit_layout.timeline;
+        let width = right - left;
+        if width.is_finite() && width > 0.0 {
+            params.entry("width_px").or_insert_with(|| Value::from(width));
+        }
+        params.entry("min_duration_seconds").or_insert_with(|| Value::from(self.ui.edit_length_seconds));
     }
 
     fn apply_waveform_reference(&self, params: &mut Value) {
