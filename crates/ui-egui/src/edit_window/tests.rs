@@ -4290,6 +4290,50 @@ fn zooming_from_a_timebase_ruler_anchors_the_click_and_fits_the_drag() {
 }
 
 #[test]
+fn one_shot_zoom_fits_the_range_and_the_next_drag_trims_the_clip() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+    let mut session = soundcraft_model::Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Zoom fixture"));
+    let pcm = craft_audio::AudioBuffer { sample_rate: session.sample_rate.hz(), channels: vec![vec![0.25; 75_000]] };
+    let source = soundcraft_engine::io::add_source(&mut session, "Zoom fixture", pcm, None, FileFormat::Wav);
+    let id = session.new_clip_id();
+    let original = Clip::audio(id, "Zoom fixture", source, 0, 12_000, 50_000);
+    ops::place_clip(&mut session, track, original.clone());
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("edit.tool", &json!({"tool": "trim"})).unwrap();
+    engine.execute("edit.mode", &json!({"mode": "slip"})).unwrap();
+    engine.execute("view.zoom_set", &json!({"samples_per_px": 80})).unwrap();
+    let mut h = harness_with(engine);
+    let undo = h.state().engine.undo_history().len();
+    crate::menus::invoke_menu(h.state_mut(), "view.zoom_once", "View > Zoom Once");
+    assert!(h.state().edit_layout.zoom_once);
+    let tl = timeline(&h);
+    let y = row(&h, 0).center().y;
+    let before = h.state().engine.session_arc();
+    drag(&mut h, pos2(x_of(&before, tl, 8_000), y), pos2(x_of(&before, tl, 68_000), y));
+    h.run_steps(2);
+
+    let after = h.state().engine.session_arc();
+    assert!(!h.state().edit_layout.zoom_once);
+    assert_eq!(after.edit.tool, soundcraft_model::Tool::Trim);
+    assert_eq!(after.find_clip(id).unwrap().1, &original);
+    assert_eq!(h.state().engine.undo_history().len(), undo);
+    let tl = timeline(&h);
+    assert!((sample_at(&after, tl, tl.left()) - 8_000).abs() <= 1);
+    assert!((sample_at(&after, tl, tl.right()) - 68_000).abs() <= 1);
+
+    let y = row(&h, 0).center().y;
+    drag(&mut h, pos2(x_of(&after, tl, original.end()) - 2.0, y), pos2(x_of(&after, tl, 50_000), y));
+    h.run_steps(2);
+    let edited = h.state().engine.session();
+    assert_eq!(edited.edit.zoom, after.edit.zoom);
+    let clip = edited.find_clip(id).unwrap().1;
+    assert_eq!(clip.start, original.start);
+    assert!((clip.end() - 50_000).abs() <= 1);
+    assert_eq!(h.state().engine.undo_history().len(), undo + 1);
+}
+
+#[test]
 fn short_track_name_is_centered_and_long_name_is_left_aligned() {
     let mut h = harness(2);
     let s = h.state().engine.session_arc();

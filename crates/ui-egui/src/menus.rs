@@ -27,6 +27,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.track_list", "Track List", "View > Other Displays > Track List", None),
     ("window.clip_list_view", "Clip List", "View > Other Displays > Clip List", None),
     ("window.narrow_mix", "Narrow Mix", "View > Narrow Mix", Some("Cmd+Alt+M")),
+    ("view.zoom_once", "Zoom Once", "View > Zoom Once", Some("Shift+F5")),
     ("window.session_info", "Session Info", "", None),
     ("window.audio_health", "Session Audio Health", "", None),
     ("window.loudness", "Loudness Meter", "", None),
@@ -871,6 +872,14 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({"window": app.ui.window})
         }
         "window.transport" => toggle(&mut app.ui.show_transport),
+        "view.zoom_once" => {
+            if p["value"].as_bool().unwrap_or(!app.edit_layout.zoom_once) {
+                app.edit_layout.zoom_once = true;
+            } else {
+                app.cancel_zoom_once();
+            }
+            json!({"value": app.edit_layout.zoom_once})
+        }
         "window.big_counter" => toggle(&mut app.ui.show_big_counter),
         "window.memory_locations" => toggle(&mut app.ui.show_memory_locations),
         "window.undo_history" => toggle(&mut app.ui.show_undo_history),

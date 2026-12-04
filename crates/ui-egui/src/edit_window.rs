@@ -68,8 +68,19 @@ pub(crate) use tracks::{
 use tracks::{in_edit_window, track_row};
 use universe::universe;
 
+impl SoundApp {
+    pub(crate) fn cancel_zoom_once(&mut self) {
+        if std::mem::take(&mut self.edit_layout.zoom_once) && matches!(self.gesture, Some(Gesture::ZoomBox { .. })) {
+            self.gesture = None;
+        }
+    }
+}
+
 pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
+    if ui.input(|i| !i.focused || i.key_pressed(egui::Key::Escape)) {
+        app.cancel_zoom_once();
+    }
     drive_drag(app, ui.ctx());
     egui::Panel::top("edit_toolbar").exact_size(toolbar::HEIGHT).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| toolbar::show(app, ui));
     egui::Panel::bottom("edit_status").exact_size(22.0).frame(egui::Frame::NONE.fill(t.toolbar_bg)).show(ui, |ui| status_bar(app, ui));

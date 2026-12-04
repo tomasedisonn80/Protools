@@ -393,6 +393,7 @@ fn finish_drag(app: &mut SoundApp, s: &Session, tl: Rect, p: Option<Pos2>, flip:
             let b = sample_at(s, tl, start.max(p.x)).max(0);
             if b > a {
                 let _ = app.run("view.zoom_to_range", json!({"start": a, "end": b, "width_px": tl.width()}));
+                app.edit_layout.zoom_once = false;
             }
         }
         _ => {}

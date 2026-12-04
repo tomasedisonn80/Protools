@@ -10,6 +10,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Main picture track" => "Faixa de vídeo principal",
         "Reset missed frames" => "Zerar quadros perdidos",
         "Missed video frames: {count}" => "Quadros de vídeo perdidos: {count}",
+        "Zoom Once" => "Zoom temporário",
         "Nudge Clip Edge" => "Deslocar borda do clipe",
         "Start Earlier" => "Antecipar início",
         "Start Later" => "Atrasar início",

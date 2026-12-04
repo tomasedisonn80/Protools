@@ -1875,6 +1875,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Zeros" => "位数",
         "Zoom By" => "缩放倍数",
         "Zoom In" => "放大",
+        "Zoom Once" => "单次缩放",
         "Zoom Out" => "缩小",
         "Zoom Preset" => "缩放预设",
         "Zoom Toggle" => "缩放切换",

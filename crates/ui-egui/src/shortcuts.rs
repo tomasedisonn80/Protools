@@ -274,6 +274,10 @@ fn fixed(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
             cycle_edit_mode(app);
             true
         }
+        Key::F5 if mods_match(Modifiers::SHIFT, m, mac) => {
+            let _ = app.run("view.zoom_once", json!({}));
+            true
+        }
         Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 if plain => {
             let _ = app.run("edit.tool", json!({"tool": tool_key(app, key)}));
             true

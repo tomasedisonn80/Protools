@@ -127,6 +127,9 @@ struct LaneCtx<'a> {
 fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rect, tl: Rect) -> egui::Response {
     let id = ui.scope_id().with(("lane", track.id.0));
     let resp = ui.interact(lane, id, Sense::click_and_drag());
+    if app.edit_layout.zoom_once {
+        return resp;
+    }
     // The clip menu is attached before the early return below: once the menu is open the pointer
     // is over the popup, the lane has no hover position, and the rest of this function bails out.
     // The clip is remembered at the right-click so the menu keeps its target while it is used.
@@ -492,6 +495,10 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
 /// trim, fade, automation and clip editing.
 pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rect, tl: Rect) {
     let resp = lane_menu_and_drops(app, ui, track, lane, tl);
+    if app.edit_layout.zoom_once {
+        zoom_pointer(app, ui, &resp, lane, tl);
+        return;
+    }
     let s = app.engine.session_arc();
     let tool = s.edit.tool;
     let mods = ui.input(|i| i.modifiers);
@@ -555,6 +562,30 @@ pub(super) fn lane_interaction(app: &mut SoundApp, ui: &mut Ui, track: &Track, l
     if command_point && resp.hovered() && !resp.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         resp.on_hover_text("Click to add an automation point");
+    }
+}
+
+pub(super) fn zoom_pointer(app: &mut SoundApp, ui: &Ui, response: &egui::Response, area: Rect, tl: Rect) {
+    let out = ui.input(|i| i.modifiers.alt);
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(if out { egui::CursorIcon::ZoomOut } else { egui::CursorIcon::ZoomIn });
+    }
+    let Some(pointer) = response.interact_pointer_pos() else { return };
+    let primary = egui::PointerButton::Primary;
+    if response.clicked_by(primary) {
+        let _ = app.run("view.zoom_by", json!({"factor": if out { 0.5 } else { 2.0 }, "x": pointer.x - tl.min.x}));
+        app.edit_layout.zoom_once = false;
+    } else if response.dragged_by(primary) {
+        if response.drag_started_by(primary)
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            app.gesture = Some(Gesture::ZoomBox { start: origin.x });
+        }
+        if let Some(Gesture::ZoomBox { start }) = app.gesture {
+            let span = Rect::from_min_max(pos2(start.min(pointer.x), area.min.y), pos2(start.max(pointer.x), area.max.y));
+            let tokens = Tokens::current();
+            ui.painter().rect(span.intersect(area), 0.0, tokens.selection, Stroke::new(1.0, tokens.accent), StrokeKind::Inside);
+        }
     }
 }
 

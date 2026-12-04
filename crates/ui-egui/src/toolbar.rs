@@ -193,7 +193,7 @@ fn zoom_group(app: &mut SoundApp, ui: &mut Ui) {
 /// The tool selector, including Smart-tool membership and Zoom Toggle.
 fn tools(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
-    let cur = app.engine.session().edit.tool;
+    let cur = if app.edit_layout.zoom_once { Tool::Zoom } else { app.engine.session().edit.tool };
     let pencil = cur == Tool::Pencil;
     group(ui, 268.0 + 38.0 + if pencil { 125.0 } else { 0.0 }, 52.0, |ui, r| {
         ui.vertical(|ui| {

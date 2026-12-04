@@ -476,7 +476,7 @@ fn draw_ruler_selection(ui: &Ui, painter: &egui::Painter, s: &Session, place: &R
 fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &Session, place: &RulerRow, id: &str, main: bool) {
     let RulerRow { tl, row, .. } = *place;
     let resp = ui.interact(row, ui.scope_id().with(("ruler", id)), Sense::click_and_drag());
-    if TimeFormat::from_id(id) == Some(TimeFormat::BarsBeats) {
+    if TimeFormat::from_id(id) == Some(TimeFormat::BarsBeats) && !app.edit_layout.zoom_once {
         beat_anchor_ruler(app, ui, painter, s, tl, row, &resp);
     }
     let middle = egui::PointerButton::Middle;
@@ -492,57 +492,39 @@ fn timebase_input(app: &mut SoundApp, ui: &mut Ui, painter: &egui::Painter, s: &
         }
         return;
     }
-    let zoom = s.edit.tool == Tool::Zoom;
-    if !zoom && s.edit.link_timeline_edit && resp.double_clicked_by(egui::PointerButton::Primary) {
+    if app.edit_layout.zoom_once || s.edit.tool == Tool::Zoom {
+        super::input::zoom_pointer(app, ui, &resp, row, tl);
+        return;
+    }
+    if s.edit.link_timeline_edit && resp.double_clicked_by(egui::PointerButton::Primary) {
         let _ = app.run("edit.select_visible_material", json!({}));
         return;
     }
-    if id == "timecode2" && s.edit.link_timeline_edit && !zoom {
+    if id == "timecode2" && s.edit.link_timeline_edit {
         return;
-    }
-    let zoom_out = ui.input(|i| i.modifiers.alt);
-    if zoom && resp.hovered() {
-        ui.ctx().set_cursor_icon(if zoom_out { egui::CursorIcon::ZoomOut } else { egui::CursorIcon::ZoomIn });
     }
     let Some(p) = resp.interact_pointer_pos() else { return };
     let primary = egui::PointerButton::Primary;
-    if !zoom {
-        if !s.edit.link_timeline_edit && !app.is_playing() && !app.engine.transport.recording {
-            let selection = s.edit.timeline_selection;
-            let at = sample_at(s, tl, p.x).clamp(0, soundcraft_time::MAX_POSITION);
-            if main && selection.start < at && at < selection.end && resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-            }
-            if resp.drag_started_by(primary)
-                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-            {
-                let anchor = sample_at(s, tl, origin.x).clamp(0, soundcraft_time::MAX_POSITION);
-                let original = (main && selection.start < anchor && anchor < selection.end).then_some(selection);
-                app.gesture = Some(Gesture::TimelineRange { anchor, original, preview: timeline_range(original, anchor, at) });
-            }
-            if resp.dragged_by(primary) {
-                return;
-            }
+    if !s.edit.link_timeline_edit && !app.is_playing() && !app.engine.transport.recording {
+        let selection = s.edit.timeline_selection;
+        let at = sample_at(s, tl, p.x).clamp(0, soundcraft_time::MAX_POSITION);
+        if main && selection.start < at && at < selection.end && resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         }
-        if resp.clicked() || resp.dragged_by(primary) {
-            let at = sample_at(s, tl, p.x).max(0);
-            let _ = app.run("transport.locate", json!({"at": at}));
-        }
-        return;
-    }
-    if resp.clicked() {
-        let _ = app.run("view.zoom_by", json!({"factor": if zoom_out { 0.5 } else { 2.0 }, "x": p.x - tl.min.x}));
-    } else if resp.dragged_by(primary) {
         if resp.drag_started_by(primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
         {
-            app.gesture = Some(Gesture::ZoomBox { start: origin.x });
+            let anchor = sample_at(s, tl, origin.x).clamp(0, soundcraft_time::MAX_POSITION);
+            let original = (main && selection.start < anchor && anchor < selection.end).then_some(selection);
+            app.gesture = Some(Gesture::TimelineRange { anchor, original, preview: timeline_range(original, anchor, at) });
         }
-        if let Some(Gesture::ZoomBox { start }) = app.gesture {
-            let span = Rect::from_min_max(pos2(start.min(p.x), row.min.y), pos2(start.max(p.x), row.max.y));
-            let t = Tokens::current();
-            painter.rect(span, 0.0, t.selection, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+        if resp.dragged_by(primary) {
+            return;
         }
+    }
+    if resp.clicked() || resp.dragged_by(primary) {
+        let at = sample_at(s, tl, p.x).max(0);
+        let _ = app.run("transport.locate", json!({"at": at}));
     }
 }
 

@@ -47,6 +47,7 @@ pub struct EditLayout {
     pub rows: Vec<(u64, [f32; 4])>,
     pub scroll_y: f32,
     pub content_h: f32,
+    pub(crate) zoom_once: bool,
     /// While Zoom Toggle is on: the vertical scroll to go back to.
     pub(super) zoom_back: Option<f32>,
     /// Fitted tracks on the previous frame.

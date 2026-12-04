@@ -137,6 +137,7 @@ impl SoundApp {
     }
     fn update_after_command(&mut self, id: &str, result: &Value) {
         match id {
+            "edit.tool" => self.cancel_zoom_once(),
             "track.playlist_cycle_range" | "track.playlist_audition" => self.refresh_playback_monitor(),
             "automation.track_safe" if result["changed"].as_u64().unwrap_or(0) > 0 => self.discard_safe_automation_gestures(),
             "edit.paste" => {
