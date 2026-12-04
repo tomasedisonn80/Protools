@@ -497,12 +497,12 @@ mod linked_warp_tests {
         app.run("clip.warp_anchors", json!({"clip": clips[0].1, "anchors": [2_000]})).unwrap();
         assert!(app.dialogs.open_for_command(&app.engine, "clip.elastic_properties"));
         let mut h = Harness::builder()
-            .with_context_setup(|ctx| {
-                crate::framework::install_headless(ctx);
-                crate::fonts::install(ctx, false);
-            })
+            .with_context_setup(crate::framework::install_headless)
             .with_size(egui::vec2(900.0, 700.0))
-            .build_ui_state(|ui, app| crate::dialogs::show(app, ui.ctx()), app);
+            .build_ui_state(|ui, app| {
+                app.logic(ui.ctx());
+                crate::dialogs::show(app, ui.ctx());
+            }, app);
         let peaks = |session: &Session| {
             buses.map(|bus| {
                 let pcm = soundcraft_mix::render_bus(session, bus, Range::new(0, 8_000), 131);
