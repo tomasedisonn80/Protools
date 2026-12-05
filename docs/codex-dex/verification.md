@@ -1,9 +1,9 @@
 # Codex-Dex Linux verification
 
-Candidate `065e9de7`, the I/O path batch and the meter-profile batch have Linux regression evidence for **842** of the [1,000 inventoried workflows](parity.md).
-**158** inventory entries remain open.
+Candidate `065e9de7`, the I/O path batch and the meter-profile batch have Linux regression evidence for **838** of the [1,000 inventoried workflows](parity.md).
+**162** inventory entries remain open.
 
-This batch passed 27 native Linux tests covering 15 additional workflows. Tests exercised half-speed recording and separate rolling takes, session recovery with plug-ins disabled, MIDI editing and instrument controls, saved I/O maps and project cache settings, and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
+This pass adds native Linux UI evidence for eight workflows: score extra bars, numbered pages and straight swing; matching-bus creation and output-path reset; monitor routing; playback-engine I/O recall; matching-take splitting; and per-editor MIDI part visibility. Earlier evidence covers half-speed recording and separate rolling takes, session recovery with plug-ins disabled, MIDI editing and instrument controls, saved I/O maps and project cache settings, and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
 
 The full native Linux desktop and CLI build at `219238c2` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -409,7 +409,6 @@ that made Windows checkouts of every build fail.
 | DX-458 | Configure automatic clearing of clip indications | `clip_indication_can_expire_stay_or_be_disabled` |
 | DX-462 | Reorder I/O paths without changing track assignments | `reordering_paths_keeps_routes_and_survives_reopen` |
 | DX-463 | Create an output path with a matching internal mixer bus automatically | `matching_bus_output_and_reset_keep_unrelated_state` |
-| DX-464 | Bind one physical output pair to multiple hardware destinations in setup | `sharing_channels_makes_two_destinations_on_one_pair` |
 | DX-465 | Restore session-specific I/O configuration without replacing all application settings | `saved_session_output_map_restores_compatible_channels_and_reports_unavailable_ports` |
 | DX-466 | Identify width conversion at an output path before playback | `diagnostics_follow_the_audio_path_and_clear_when_widths_match` · `conversion_notes_follow_the_engine_report_and_clear_when_matching` · `io_setup_shows_and_clears_a_live_width_conversion_note` |
 | DX-468 | Route newly created audio paths to a chosen default bus | `defaults_drive_new_paths_and_new_track_routing` |
@@ -468,8 +467,6 @@ that made Windows checkouts of every build fail.
 | DX-544 | Preserve editable clip gain in a delivered AAF | `linked_aaf_preserves_editable_mono_and_stereo_gain_with_unattenuated_sidecars` |
 | DX-545 | Render fades into linked AAF handoff media | `linked_aaf_renders_only_the_crossfade_and_keeps_original_surrounding_media` |
 | DX-546 | Export selected track edit lists and a plugin inventory in a configurable session report | `export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults` · `session_report_exports_two_checked_edit_lists_and_inserts_without_markers` |
-| DX-547 | Remap a session's designated monitor path to the local system's monitor path | `monitor_remap_moves_only_the_master_and_restores_it` |
-| DX-549 | Create paths with automatic assignments starting at available hardware channels | `automatic_outputs_follow_the_last_assigned_pair` |
 | DX-552 | Restore a named path category to hardware defaults | `matching_bus_output_and_reset_keep_unrelated_state` |
 | DX-553 | Recall distinct I/O settings when switching playback engines | `playback_engine_maps_recall_through_the_panel` |
 | DX-554 | Organize track route menus by type, channel width or both | `route_menus_order_by_kind_width_or_both` · `output_menu_organizes_destinations_by_width_from_the_ui` |
@@ -490,7 +487,6 @@ that made Windows checkouts of every build fail.
 | DX-571 | Link send level gestures by slot across a mix group | `mix_groups_link_send_level_changes_by_slot_and_preserve_offsets` |
 | DX-572 | Detect partially overlapping hardware output assignments at setup time | `crossing_ranges_are_refused_while_contained_subpaths_are_allowed` |
 | DX-573 | Inherit a color from a related route until explicitly overridden | `a_bus_inherits_its_aux_outputs_color_until_an_explicit_bus_color_overrides_it` |
-| DX-578 | Expand matching recorded takes into aligned playlists or tracks | `track_context_menu_splits_and_expands_matching_takes` · `expanding_matching_takes_adds_aligned_playlists_and_one_undo_removes_them` |
 | DX-579 | Quantize MIDI input during an ordinary recording pass | `ordinary_midi_recording_quantizes_only_when_input_quantize_is_enabled` · `input_quantize_dialog_controls_the_ordinary_midi_recording_path` |
 | DX-580 | Set how MIDI controllers release during merge recording | `a_latched_desktop_controller_take_keeps_the_physical_pedal_up_and_stops_overwriting_at_stop` · `midi_controller_overdub_preserves_the_performed_release_and_schedules_the_selected_policy` |
 | DX-581 | Fit newly recorded MIDI clips to bar boundaries without shifting notes | `bar_fitted_midi_takes_preserve_the_performance_across_a_meter_change` · `fitting_does_not_overwrite_material_before_the_recording_pass` · `fit_midi_recordings_to_bars_is_a_checked_session_option` |

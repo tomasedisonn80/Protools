@@ -75,6 +75,7 @@ pub(super) fn split_matching(engine: &mut Engine, params: &Value) -> Result<Valu
         }
         let Some(track) = engine.session().track(track_id) else { continue };
         let content = discriminant(&active.content);
+        let active_range = active.range();
         let playlists: Vec<(usize, Vec<Clip>)> = track
             .playlists
             .iter()
@@ -83,7 +84,13 @@ pub(super) fn split_matching(engine: &mut Engine, params: &Value) -> Result<Valu
                 let clips: Vec<Clip> = playlist
                     .clips
                     .iter()
-                    .filter(|clip| discriminant(&clip.content) == content && clip.start < at && at < clip.end())
+                    .filter(|clip| {
+                        discriminant(&clip.content) == content
+                            && clip.start <= active_range.start
+                            && clip.end() >= active_range.end
+                            && clip.start < at
+                            && at < clip.end()
+                    })
                     .cloned()
                     .collect();
                 (index, clips)
@@ -158,7 +165,8 @@ mod tests {
         s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(active);
         let mut alternate = Playlist::new("Take 2");
         alternate.clips.push(Clip::audio(s.new_clip_id(), "Take 2", SourceId(2), 250, 900, 1_400));
-        alternate.clips.push(Clip::audio(s.new_clip_id(), "Unrelated", SourceId(3), 0, 4_000, 100));
+        // Covers the split point but not the selected take's whole range.
+        alternate.clips.push(Clip::audio(s.new_clip_id(), "Unrelated", SourceId(3), 0, 500, 1_200));
         s.track_mut(track).unwrap().playlists.push(alternate);
         s.edit.selected_clips.push(active_id);
         s.edit.selection = Range::new(1_500, 1_500);
@@ -173,7 +181,8 @@ mod tests {
         assert_eq!(report["split"].as_array().unwrap().len(), 2);
         let track = engine.session().track_by_name("Dialogue").unwrap();
         assert_eq!(track.playlists[track.active_playlist].clips.len(), 2);
-        assert_eq!(track.playlists[1].clips.len(), 3, "the covering alternate splits, the unrelated clip stays whole");
+        assert_eq!(track.playlists[1].clips.len(), 3, "the matching alternate splits, the shorter unrelated clip stays whole");
+        assert!(track.playlists[1].clips.iter().any(|clip| clip.name == "Unrelated" && clip.start == 500 && clip.end() == 1_700));
         assert!(engine.undo());
         assert_eq!(engine.session().track_by_name("Dialogue").unwrap().playlists, before);
         assert!(engine.session().find_clip(active).is_some());

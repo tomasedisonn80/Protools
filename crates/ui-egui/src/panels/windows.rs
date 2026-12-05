@@ -2830,7 +2830,9 @@ mod io_setup_tests {
 
     #[test]
     fn playback_engine_maps_recall_through_the_panel() {
-        let mut h = harness(session_with(&[("Core 1-2", 0, ChannelFormat::Stereo), ("Core 3-4", 2, ChannelFormat::Stereo)]));
+        let mut session = session_with(&[("Core 1-2", 0, ChannelFormat::Stereo), ("Core 3-4", 2, ChannelFormat::Stereo)]);
+        session.busses.push(soundcraft_model::Bus { id: soundcraft_model::BusId(1), name: "Cue".into(), format: ChannelFormat::Stereo });
+        let mut h = harness(session);
         h.run_steps(4);
         h.get_by_label("Recall Engine I/O").click();
         h.run_steps(2);
@@ -2858,6 +2860,7 @@ mod io_setup_tests {
         h.get_by_label("Recall Engine I/O").click();
         h.run_steps(2);
         assert!(h.state().engine.session().outputs.iter().any(|path| path.name == "Asio 1-2"), "the ASIO edit returns on the next switch");
+        assert_eq!(h.state().engine.session().busses.iter().map(|bus| bus.name.as_str()).collect::<Vec<_>>(), ["Cue"]);
     }
 }
 
