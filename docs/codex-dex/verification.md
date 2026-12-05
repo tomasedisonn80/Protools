@@ -1,9 +1,9 @@
 # Codex-Dex Linux verification
 
-Candidate `065e9de7`, the I/O path batch and the meter-profile batch have Linux regression evidence for **837** of the [1,000 inventoried workflows](parity.md).
-**163** inventory entries remain open.
+Candidate `065e9de7`, the I/O path batch and the meter-profile batch have Linux regression evidence for **835** of the [1,000 inventoried workflows](parity.md).
+**165** inventory entries remain open.
 
-This pass adds native Linux UI evidence for eight workflows: score extra bars, numbered pages and straight swing; matching-bus creation and output-path reset; monitor routing; playback-engine I/O recall; matching-take splitting; and per-editor MIDI part visibility. Earlier evidence covers half-speed recording and separate rolling takes, session recovery with plug-ins disabled, MIDI editing and instrument controls, saved I/O maps and project cache settings, and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
+This pass adds native Linux UI evidence for five workflows: score extra bars, numbered pages and straight swing; playback-engine I/O recall; and matching-take splitting. Earlier evidence covers half-speed recording and separate rolling takes, session recovery with plug-ins disabled, MIDI editing and instrument controls, saved I/O maps and project cache settings, and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
 
 The full native Linux desktop and CLI build at `219238c2` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -466,7 +466,6 @@ that made Windows checkouts of every build fail.
 | DX-544 | Preserve editable clip gain in a delivered AAF | `linked_aaf_preserves_editable_mono_and_stereo_gain_with_unattenuated_sidecars` |
 | DX-545 | Render fades into linked AAF handoff media | `linked_aaf_renders_only_the_crossfade_and_keeps_original_surrounding_media` |
 | DX-546 | Export selected track edit lists and a plugin inventory in a configurable session report | `export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults` · `session_report_exports_two_checked_edit_lists_and_inserts_without_markers` |
-| DX-552 | Restore a named path category to hardware defaults | `matching_bus_output_and_reset_keep_unrelated_state` |
 | DX-553 | Recall distinct I/O settings when switching playback engines | `playback_engine_maps_recall_through_the_panel` |
 | DX-554 | Organize track route menus by type, channel width or both | `route_menus_order_by_kind_width_or_both` · `output_menu_organizes_destinations_by_width_from_the_ui` |
 | DX-557 | Color-code routing paths consistently across track and send controls | `route_colors_follow_bus_identity_in_track_and_send_controls_after_rename_and_reopen` |
@@ -775,7 +774,6 @@ that made Windows checkouts of every build fail.
 | DX-889 | Duplicate each selected track several times in one operation | `duplicate_repeats_each_track_in_one_undoable_operation` |
 | DX-890 | Duplicate the active playlist without alternate playlists | `duplicate_copies_current_and_alternate_playlists_independently` |
 | DX-891 | Duplicate a VCA member into an independent track with its effective automation | `independent_vca_duplicate_keeps_rendered_volume_and_mute` |
-| DX-892 | Hide a MIDI part in one editor without hiding the track elsewhere | `hiding_a_part_changes_only_this_midi_editor` |
 | DX-894 | Hold a palette swatch while selecting other tracks and clips | `a_held_swatch_can_be_reused_for_new_track_and_clip_selections` |
 | DX-895 | Adjust the tint of Edit and Mix strips without changing their assigned colors | `brightness_and_saturation_repaint_both_windows_and_keep_the_track_color` |
 | DX-896 | Open or close sibling and nested folders in one action | `folder_disclosure_can_scope_to_siblings_or_a_subtree` |
