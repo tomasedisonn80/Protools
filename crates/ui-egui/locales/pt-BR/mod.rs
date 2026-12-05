@@ -18,7 +18,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Bypass Virtualization" => "Ignorar virtualização",
         "Virtualize" => "Virtualizar",
         "Renderer Default" => "Padrão do renderizador",
-        "Stop the transport before starting a recording at a different speed." => "Pare o transporte antes de iniciar uma gravação em outra velocidade.",
+        "Stop the transport before starting a recording at a different speed." => {
+            "Pare o transporte antes de iniciar uma gravação em outra velocidade."
+        }
         "Half-speed recording needs the local audio transport." => "A gravação em meia velocidade exige o transporte de áudio local.",
         "Enable recording on an audio input track for half-speed recording." => "Arme uma faixa de entrada de áudio para gravar em meia velocidade.",
         "Half-speed recording requires audio device inputs." => "A gravação em meia velocidade exige entradas do dispositivo de áudio.",
@@ -26,10 +28,14 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Stop the half-speed recording before moving the transport." => "Pare a gravação em meia velocidade antes de mover o transporte.",
         "Stop recording before changing the transport speed." => "Pare a gravação antes de alterar a velocidade do transporte.",
         "Move a MIDI control" => "Mova um controle MIDI",
-        "An instrument return kept its recorded timing because its delay changed or could not be measured." => "O retorno do instrumento manteve o tempo gravado porque seu atraso mudou ou não pôde ser medido.",
+        "An instrument return kept its recorded timing because its delay changed or could not be measured." => {
+            "O retorno do instrumento manteve o tempo gravado porque seu atraso mudou ou não pôde ser medido."
+        }
         "Elastic Audio for {}" => "Áudio elástico para {}",
         "Audio Imports" => "Importações de áudio",
-        "Some saved audio imports could not resume. Reopen the session when the files are available." => "Não foi possível retomar algumas importações de áudio salvas. Reabra a sessão quando os arquivos estiverem disponíveis.",
+        "Some saved audio imports could not resume. Reopen the session when the files are available." => {
+            "Não foi possível retomar algumas importações de áudio salvas. Reabra a sessão quando os arquivos estiverem disponíveis."
+        }
         "The audio import needs a valid absolute path." => "A importação de áudio precisa de um caminho absoluto válido.",
         "Copy Object Position Automation" => "Copiar automação da posição do objeto",
         "Left–Right" => "Esquerda–direita",
@@ -166,7 +172,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Remove automatic checkpoint {}?" => "Remover ponto de controle automático {}?",
         "Remove Checkpoint" => "Remover ponto de controle",
         "Checkpoint removed." => "Ponto de controle removido.",
-        "Checkpoint removed. Some local files could not be reclaimed." => "Ponto de controle removido. Alguns arquivos locais não puderam ser liberados.",
+        "Checkpoint removed. Some local files could not be reclaimed." => {
+            "Ponto de controle removido. Alguns arquivos locais não puderam ser liberados."
+        }
         "Shared Project Versions" => "Versões do projeto compartilhado",
         "Shared Project Versions..." => "Versões do projeto compartilhado...",
         "Open a shared project to manage its versions." => "Abra um projeto compartilhado para gerenciar as versões.",
@@ -2200,6 +2208,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Parabolic..." => "Parabólico...",
         "Paste Special" => "Colar especial",
         "Peak" => "Pico",
+        "Integrating" => "Integrador",
         "Peripherals..." => "Periféricos...",
         "Pinned Tracks" => "Faixas fixadas",
         "Pitch II" => "Pitch II",
@@ -3960,4 +3969,10 @@ error_templates! {
     "{name} (video): {why}" => "{name} (vídeo): {why}",
     "{path} already exists: pass `replace: true` to replace it" => "{path} já existe: passe `replace: true` para substituí-lo",
     "“{name}” would need {reps} loops to fill that; a clip loops at most {max} times" => "“{name}” precisaria de {reps} repetições para preencher isso; um clipe repete no máximo {max} vezes",
+    "Destinations" => "Destinos",
+    "Organize by" => "Organizar por",
+    "{} to {} for {} track(s)" => "{} para {} em {} faixa(s)",
+    "Meter Settings" => "Configurações dos medidores",
+    "Track and Master Meter Types, Advanced Settings and Peak / Clip" => "Tipos de medidor de pista e master, configurações avançadas e pico / clip",
+    "Elastic Audio for New Audio Tracks" => "Áudio elástico para novas faixas de áudio",
 }

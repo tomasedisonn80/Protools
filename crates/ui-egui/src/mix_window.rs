@@ -4,7 +4,7 @@ use crate::SoundApp;
 use crate::preferences::DelayTimeMode;
 use crate::theme::{Tokens, bold, regular, rgb};
 use crate::widgets::{
-    PannerAccess, PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader_slot, groove, inset, meter, meter_scale, multi_meter, pan_knob, pan_text,
+    PannerAccess, PannerEdit, PannerSpeaker, SelectorLabels, db_text, fader_slot, groove, inset, meter_scale, multi_meter, pan_knob, pan_text,
     raised_key, rec_toggle, selector_box_named, shade, surround_panner, text_toggle, track_fader, vgradient,
 };
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
@@ -987,6 +987,7 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
         _ => track.format,
     };
     let wide_meter = strip_fmt.channels() > 2;
+    let profile = soundcraft_model::metering::MeterConfig::from_edit(&session.edit).for_track(Some(track.kind));
     let fr = Rect::from_min_size(pos2(x0, y), vec2(inner_w * if wide_meter { 0.45 } else { 0.6 }, fh));
     if let Some((db, ignore_groups)) =
         track_fader(ui, fr, app.displayed_volume(track), ui.scope_id().with(("fader", id.0)), &format!("{} level", track.name))
@@ -997,7 +998,7 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
     let slot = fader_slot(fr);
     let mr = Rect::from_min_max(pos2(fr.max.x + 4.0, slot.min.y - 5.0), pos2(x0 + inner_w - 2.0, slot.max.y + if wide_meter { 17.0 } else { 1.0 }));
     if !narrow && !wide_meter {
-        meter_scale(ui.painter(), mr, mr.min.x - 1.0);
+        meter_scale(ui.painter(), mr, mr.min.x - 1.0, profile.reference_dbfs);
     }
     let all_chans = strip_fmt.channels().min(soundcraft_mix::MAX_CHANNELS);
     let chans = strip_fmt.channels().min(2);
@@ -1006,13 +1007,20 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
         let labels: Vec<String> = (0..all_chans).map(|c| strip_fmt.channel_label(c)).collect();
         let level = md.level.get(..all_chans).unwrap_or_default();
         let hold = md.hold.get(..all_chans).unwrap_or_default();
-        multi_meter(ui, mr, level, hold, &labels, md.clip);
+        multi_meter(ui, mr, level, hold, &labels, md.clip, &profile);
     } else if chans >= 2 {
         let mw = mr.width() / 2.0 - 1.0;
-        meter(ui, Rect::from_min_size(mr.min, vec2(mw, mr.height())), md.level[0], md.hold[0], md.clip);
-        meter(ui, Rect::from_min_size(pos2(mr.min.x + mw + 2.0, mr.min.y), vec2(mw, mr.height())), md.level[1], md.hold[1], md.clip);
+        crate::widgets::meter_with(ui, Rect::from_min_size(mr.min, vec2(mw, mr.height())), md.level[0], md.hold[0], md.clip, &profile);
+        crate::widgets::meter_with(
+            ui,
+            Rect::from_min_size(pos2(mr.min.x + mw + 2.0, mr.min.y), vec2(mw, mr.height())),
+            md.level[1],
+            md.hold[1],
+            md.clip,
+            &profile,
+        );
     } else {
-        meter(ui, mr, md.level[0], md.hold[0], md.clip);
+        crate::widgets::meter_with(ui, mr, md.level[0], md.hold[0], md.clip, &profile);
     }
     if md.gr > 0.1 {
         ui.painter().text(pos2(mr.center().x, mr.min.y - 3.0), Align2::CENTER_BOTTOM, format!("-{:.0}", md.gr), regular(8.0), t.meter_yellow);

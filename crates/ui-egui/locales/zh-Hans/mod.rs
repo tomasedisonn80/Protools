@@ -1699,6 +1699,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Pause" => "暂停",
         "Pause media copies and Workspace indexing while the session plays or records." => "会话播放或录制时暂停媒体复制和工作区索引。",
         "Peak" => "峰值",
+        "Integrating" => "积分",
         "Peak dB" => "峰值 dB",
         "Peak signal change from saturation, shown as a percentage of full scale" => "饱和引起的信号峰值变化，以满量程百分比表示",
         "Peak {db:.1} dBTP at {time:.2} s" => "真峰值 {db:.1} dBTP，位于 {time:.2} 秒",
@@ -3051,6 +3052,12 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "⬆" => "⬆",
         "📁 {}" => "📁 {}",
         "🔍 Find clips" => "🔍 搜索片段",
+        "Destinations" => "目标",
+        "Organize by" => "排序方式",
+        "{} to {} for {} track(s)" => "{} 至 {}，共 {} 条轨道",
+        "Meter Settings" => "电平表设置",
+        "Track and Master Meter Types, Advanced Settings and Peak / Clip" => "轨道与主控电平表类型、高级设置与峰值/削波",
+        "Elastic Audio for New Audio Tracks" => "新音频轨道的弹性音频",
         _ => return None,
     })
 }

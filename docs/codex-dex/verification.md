@@ -14,7 +14,7 @@ synchronized all 129 incoming `main` commits. Tests use generated audio, video, 
 timing and input tests use simulated devices.
 [Main branch synchronization](https://github.com/tomasedisonn80/Protools/pull/1)
 
-This batch added ten native Linux regressions and the preference/panel surfaces behind them.
+This batch added fourteen native Linux tests covering ten workflows and the preference/panel surfaces behind them.
 Track and master meters now have independent peak or integrating types with a persisted link,
 shapeable release and integration windows, a calibration reference, configurable colour breaks,
 and finite/infinite/disabled peak-hold and clip indications. The Preferences > Metering page edits
@@ -397,7 +397,7 @@ that made Windows checkouts of every build fail.
 | DX-449 | Set the default external bank and program for a MIDI track | `saved_track_program_sends_bank_bytes_before_default_and_later_clip_program` |
 | DX-450 | Monitor incoming MIDI through a fixed external target independently of track selection | `fixed_external_midi_monitor_forwards_once_without_armed_tracks_and_stops_when_disabled` |
 | DX-451 | Give track and master meters independent ballistics | `peak_and_integrating_meters_respond_differently_to_a_transient_and_a_sustained_tone` |
-| DX-452 | Link meter type selection across tracks and master | `linking_follows_the_track_meter_and_unlinking_allows_independent_types` |
+| DX-452 | Link meter type selection across tracks and master | `linking_follows_the_track_meter_and_unlinking_allows_independent_types` · `meter_profile_preferences_apply_linked_and_independent_types` · `idle_master_meter_keeps_the_independent_master_profile` |
 | DX-453 | Adjust the release time of a meter profile | `release_rate_sets_how_fast_a_peak_falls` |
 | DX-454 | Set the meter's reference level for calibrated monitoring | `calibration_reference_puts_a_tone_at_the_nominal_mark` |
 | DX-455 | Choose an integration time for an integrating meter | `integration_window_sets_how_quickly_a_tone_reaches_its_level` |
@@ -406,7 +406,7 @@ that made Windows checkouts of every build fail.
 | DX-458 | Configure automatic clearing of clip indications | `clip_indication_can_expire_stay_or_be_disabled` |
 | DX-462 | Reorder I/O paths without changing track assignments | `reordering_paths_keeps_routes_and_survives_reopen` |
 | DX-465 | Restore session-specific I/O configuration without replacing all application settings | `saved_session_output_map_restores_compatible_channels_and_reports_unavailable_ports` |
-| DX-466 | Identify width conversion at an output path before playback | `diagnostics_follow_the_audio_path_and_clear_when_widths_match` · `conversion_notes_follow_the_engine_report_and_clear_when_matching` |
+| DX-466 | Identify width conversion at an output path before playback | `diagnostics_follow_the_audio_path_and_clear_when_widths_match` · `conversion_notes_follow_the_engine_report_and_clear_when_matching` · `io_setup_shows_and_clears_a_live_width_conversion_note` |
 | DX-468 | Route newly created audio paths to a chosen default bus | `defaults_drive_new_paths_and_new_track_routing` |
 | DX-482 | Correct a recorded channel name without changing the channel index | `workspace_renames_one_recorded_bwf_channel_without_changing_indices_metadata_or_pcm` |
 | DX-483 | Search selected source roots for production-channel candidates without importing them | `workspace_finds_production_channels_only_in_selected_folders_without_importing_media` |
@@ -462,7 +462,7 @@ that made Windows checkouts of every build fail.
 | DX-544 | Preserve editable clip gain in a delivered AAF | `linked_aaf_preserves_editable_mono_and_stereo_gain_with_unattenuated_sidecars` |
 | DX-545 | Render fades into linked AAF handoff media | `linked_aaf_renders_only_the_crossfade_and_keeps_original_surrounding_media` |
 | DX-546 | Export selected track edit lists and a plugin inventory in a configurable session report | `export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults` · `session_report_exports_two_checked_edit_lists_and_inserts_without_markers` |
-| DX-554 | Organize track route menus by type, channel width or both | `route_menus_order_by_kind_width_or_both` |
+| DX-554 | Organize track route menus by type, channel width or both | `route_menus_order_by_kind_width_or_both` · `output_menu_organizes_destinations_by_width_from_the_ui` |
 | DX-557 | Color-code routing paths consistently across track and send controls | `route_colors_follow_bus_identity_in_track_and_send_controls_after_rename_and_reopen` |
 | DX-558 | See whether a group is fully, partly or additionally selected | `groups_panel_distinguishes_partial_full_and_extra_track_selection` |
 | DX-559 | Filter the group list to Edit or Mix groups | `filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships` |

@@ -2059,7 +2059,7 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                     ui.label(crate::localized_format!("{} — {} from channel {}", name, output.format.label(), output.first_channel + 1));
                     for (from, to, tracks) in width_conversion_notes(&diagnostics, name) {
                         ui.label(
-                            egui::RichText::new(crate::localized_format!("{} → {} for {} track(s)", from, to, tracks))
+                            egui::RichText::new(crate::localized_format!("{} to {} for {} track(s)", from, to, tracks))
                                 .color(crate::theme::Tokens::current().meter_yellow)
                                 .small(),
                         );
@@ -2572,7 +2572,10 @@ mod audio_health_tests {
 #[cfg(test)]
 mod conversion_display_tests {
     use super::width_conversion_notes;
+    use crate::SoundApp;
+    use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
+    use soundcraft_model::{ChannelFormat, OutputPath, Route, Session, TrackKind};
 
     #[test]
     fn conversion_notes_follow_the_engine_report_and_clear_when_matching() {
@@ -2585,5 +2588,29 @@ mod conversion_display_tests {
         assert_eq!(width_conversion_notes(&report, "Laptop"), vec![("Stereo".to_string(), "Mono".to_string(), 1)]);
         let matching = json!({"width_conversions": []});
         assert!(width_conversion_notes(&matching, "Out 1-2").is_empty(), "a matching-width assignment shows no note");
+    }
+
+    /// The Setup › I/O panel draws the note the engine reports for a live bus-fed mismatch, and
+    /// clears it once the source width matches the output again.
+    #[test]
+    fn io_setup_shows_and_clears_a_live_width_conversion_note() {
+        let mut session = Session::default();
+        session.outputs = vec![OutputPath { name: "Wide Out".into(), first_channel: 0, format: ChannelFormat::Stereo }];
+        let bus = session.add_bus("Wide Bus", ChannelFormat::Surround51);
+        let wide = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Wide"));
+        let mixer = &mut session.track_mut(wide).unwrap().mixer;
+        mixer.input = Route::Bus(bus);
+        mixer.output = Route::Hardware("Wide Out".into());
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
+        app.ui.show_io_setup = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1_200.0, 800.0))
+            .build_ui_state(|ui, app: &mut SoundApp| super::io_setup(app, ui.ctx()), app);
+        h.run_steps(4);
+        assert!(h.query_by_label("5.1 to Stereo for 1 track(s)").is_some(), "the panel shows the bus-fed conversion note");
+        h.state_mut().engine.session_mut().track_mut(wide).unwrap().mixer.input = Route::Main;
+        h.run_steps(3);
+        assert!(h.query_by_label("5.1 to Stereo for 1 track(s)").is_none(), "matching widths clear the note");
     }
 }

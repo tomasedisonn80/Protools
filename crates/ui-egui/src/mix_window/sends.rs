@@ -610,7 +610,7 @@ fn send_route_menu(
             let picked = search.list_rows(ui, range, n, |ui, i, highlighted| {
                 let is_current = matches!(target, Some(Route::Bus(bus_id)) if *bus_id == visible[i].id);
                 let color = soundcraft_model::route_color::for_route(app.engine.session(), &Route::Bus(visible[i].id));
-                route_menu_row(ui, highlighted || (is_current && !search.typing()), &visible[i].name, color)
+                route_menu_row(ui, highlighted || (is_current && !search.typing()), &visible[i].name, &visible[i].name, color)
             });
             picked.map(|i| {
                 ui.close();

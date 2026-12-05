@@ -364,8 +364,16 @@ impl MenuSearch {
 }
 
 pub(super) fn menu_row(ui: &mut Ui, selected: bool, text: &str) -> bool {
+    menu_row_named(ui, selected, text, text)
+}
+
+/// A menu row whose visible text can carry a secondary detail: the accessible name stays `name`, so
+/// selectors and screen readers identify the row by its route, not its format suffix.
+pub(super) fn menu_row_named(ui: &mut Ui, selected: bool, text: &str, name: &str) -> bool {
     let text = if selected { egui::RichText::new(text).color(Color32::WHITE) } else { egui::RichText::new(text) };
-    ui.add(egui::Button::selectable(selected, text).min_size(vec2(0.0, ui.spacing().interact_size.y))).clicked()
+    let response = ui.add(egui::Button::selectable(selected, text).min_size(vec2(0.0, ui.spacing().interact_size.y)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, ui.is_enabled(), name));
+    response.clicked()
 }
 
 /// The two buttons serve different actions, so favoriting a result leaves the chooser and slot alone.
@@ -562,7 +570,8 @@ mod midi_transposer_tests {
         let _palette = crate::theme::lock_test_palette();
         let mut session = Session::default();
         let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Instrument"));
-        let note = soundcraft_midi::Note { pitch: 57, velocity: 108, release_velocity: 64, muted: false, channel: 0, start: 0, length: TICKS_PER_QUARTER };
+        let note =
+            soundcraft_midi::Note { pitch: 57, velocity: 108, release_velocity: 64, muted: false, channel: 0, start: 0, length: TICKS_PER_QUARTER };
         let cid = session.new_clip_id();
         session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(
             cid,

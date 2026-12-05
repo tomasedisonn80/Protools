@@ -2,9 +2,9 @@ use super::layout::{HEADER_W, METER_W, STRIP_W, meter_channels, meter_width};
 use super::tracks::{click_track, folder_depth, height_targets, in_edit_window, track_context_menu, view_label, view_menu};
 use super::{
     Align2, AutoParam, Clip, Color32, Pos2, Rect, Sense, Shape, SoundApp, Stroke, StrokeKind, Tokens, Track, TrackHeight, TrackId, TrackKind, Ui,
-    bold, groove, json, level_pos, meter_pos, pos2, raised_key, regular, rgb, shade, vec2,
+    bold, groove, json, meter_pos, pos2, raised_key, regular, rgb, shade, vec2,
 };
-use crate::widgets::TooltipResponse;
+use crate::widgets::{TooltipResponse, level_pos_at};
 
 /// Draw one track header: resize edge, selection and context menu, folder/options control, automation-lane toggle,
 /// name and the remaining track controls.
@@ -30,7 +30,8 @@ pub(super) fn track_header(app: &mut SoundApp, ui: &mut Ui, track: &Track, head:
     // Every track's meter starts where a stereo meter would; wider ones run on into the space the
     // header widened by (`track_header_width`).
     let x = head.min.x + HEADER_W - METER_W;
-    header_meter(ui, Rect::from_min_max(pos2(x, head.min.y + 1.0), pos2(x + meter_width(channels), head.max.y - 1.5)), &md, channels);
+    let profile = soundcraft_model::metering::MeterConfig::from_edit(&app.engine.session().edit).for_track(Some(track.kind));
+    header_meter(ui, Rect::from_min_max(pos2(x, head.min.y + 1.0), pos2(x + meter_width(channels), head.max.y - 1.5)), &md, channels, &profile);
 }
 
 /// The colour strip: a click selects the track as the header does, a double click opens the Color
@@ -668,7 +669,7 @@ fn header_toggle(ui: &Ui, r: Rect, track: TrackId, track_name: &str, key: Header
 
 /// The header's level meter: one black-rimmed bar per channel (a mono meter fills the width with
 /// one), dim where unlit, with a clip light on top.
-fn header_meter(ui: &Ui, r: Rect, md: &crate::MeterDisplay, channels: usize) {
+fn header_meter(ui: &Ui, r: Rect, md: &crate::MeterDisplay, channels: usize, profile: &soundcraft_model::metering::MeterProfile) {
     let t = Tokens::current();
     let p = ui.painter();
     p.rect_filled(r, 0.0, Color32::BLACK);
@@ -678,18 +679,18 @@ fn header_meter(ui: &Ui, r: Rect, md: &crate::MeterDisplay, channels: usize) {
     let body = inner.with_min_y(clip.max.y + 1.0);
     let n = channels.clamp(1, md.level.len());
     let w = ((body.width() - (n - 1) as f32) / n as f32).max(1.0);
-    let (amber, red) = (meter_pos(-12.0), meter_pos(-3.0));
+    let (amber, red) = (meter_pos(profile.color_low_db), meter_pos(profile.color_high_db));
     for ch in 0..n {
         let bar = Rect::from_min_size(pos2(body.min.x + ch as f32 * (w + 1.0), body.min.y), vec2(w, body.height()));
         let y = |f: f32| bar.max.y - bar.height() * f;
-        let lv = level_pos(md.level.get(ch).copied().unwrap_or(0.0));
+        let lv = level_pos_at(md.level.get(ch).copied().unwrap_or(0.0), profile.reference_dbfs);
         for (lo, hi, col) in [(0.0, amber, t.meter_green), (amber, red, t.meter_yellow), (red, 1.0, t.meter_red)] {
             p.rect_filled(Rect::from_x_y_ranges(bar.x_range(), y(hi)..=y(lo)), 0.0, col.gamma_multiply(0.18));
             if lv > lo {
                 p.rect_filled(Rect::from_x_y_ranges(bar.x_range(), y(lv.min(hi))..=y(lo)), 0.0, col);
             }
         }
-        let hv = level_pos(md.hold.get(ch).copied().unwrap_or(0.0));
+        let hv = level_pos_at(md.hold.get(ch).copied().unwrap_or(0.0), profile.reference_dbfs);
         if hv > 0.01 {
             p.hline(bar.x_range(), y(hv), Stroke::new(1.0, if hv > red { t.meter_red } else { t.meter_yellow }));
         }

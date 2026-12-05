@@ -466,12 +466,8 @@ fn meter_marks(bar: Rect) -> impl Iterator<Item = (f32, f32)> {
 
 /// Vertical peak meter as Pro Tools draws it: a clip light above a bar that lights green, yellow
 /// and red over dark tints of those zones, ruled at the scale's marks. Values are linear peaks.
-pub fn meter(ui: &Ui, r: Rect, level: f32, hold: f32, clip: bool) {
-    meter_with(ui, r, level, hold, clip, &MeterProfile::default());
-}
-
-/// A [`meter`] drawn with the session's profile: its calibration reference shifts the scale so a
-/// tone at the reference reaches the nominal 0 dB mark, and its colour breaks set the zone edges.
+/// The session profile's calibration reference shifts the scale so a tone at the reference reaches
+/// the nominal 0 dB mark, and its colour breaks set the zone edges.
 pub fn meter_with(ui: &Ui, r: Rect, level: f32, hold: f32, clip: bool, profile: &MeterProfile) {
     let t = Tokens::current();
     let p = ui.painter();
@@ -495,16 +491,17 @@ pub fn meter_with(ui: &Ui, r: Rect, level: f32, hold: f32, clip: bool, profile: 
     }
     let held = level_pos_at(hold, profile.reference_dbfs);
     if held > 0.01 {
-        let color = zones.iter().find(|z| held <= z.1).map_or(t.meter_red, |z| z.2);
+        let color = [t.meter_green, t.meter_yellow, t.meter_red][usize::from(meter_zone(hold, profile))];
         p.rect_filled(Rect::from_x_y_ranges(bar.x_range(), y(held) - 1.0..=y(held) + 1.0), 0.0, color);
     }
 }
 
-/// The dB scale of a [`meter`] drawn in `r`, its numbers ending at `x`.
-pub fn meter_scale(p: &Painter, r: Rect, x: f32) {
+/// The dB scale of a meter drawn in `r`, its numbers ending at `x`. Marks are relative to the
+/// nominal mark; `reference_dbfs` turns them into the dBFS values the meter is calibrated against.
+pub fn meter_scale(p: &Painter, r: Rect, x: f32, reference_dbfs: f32) {
     let t = Tokens::current();
     for (db, y) in meter_marks(meter_bar(r)) {
-        p.text(pos2(x - 3.0, y), Align2::RIGHT_CENTER, format!("{}", db.abs()), regular(8.0), t.text_dim);
+        p.text(pos2(x - 3.0, y), Align2::RIGHT_CENTER, format!("{}", (db + reference_dbfs).abs()), regular(8.0), t.text_dim);
         p.hline(x - 2.0..=x, y, Stroke::new(1.0, t.text_dim.gamma_multiply(0.7)));
     }
 }
@@ -1014,7 +1011,7 @@ fn surround_puck_keys(ui: &Ui, response: &egui::Response, puck: (f32, f32)) -> O
 
 /// A bank of thin vertical peak meters, one per channel with its peak hold (`holds`, matched by
 /// index), labelled underneath (rotated text).
-pub fn multi_meter(ui: &Ui, r: Rect, levels: &[f32], holds: &[f32], labels: &[String], clip: bool) {
+pub fn multi_meter(ui: &Ui, r: Rect, levels: &[f32], holds: &[f32], labels: &[String], clip: bool, profile: &MeterProfile) {
     let n = levels.len().max(1);
     let label_h = 16.0;
     let mr = Rect::from_min_max(r.min, pos2(r.max.x, r.max.y - label_h));
@@ -1023,7 +1020,7 @@ pub fn multi_meter(ui: &Ui, r: Rect, levels: &[f32], holds: &[f32], labels: &[St
     for (i, lv) in levels.iter().enumerate() {
         let x = mr.min.x + i as f32 * (w + gap);
         let br = Rect::from_min_size(pos2(x, mr.min.y), vec2(w, mr.height()));
-        meter(ui, br, *lv, holds.get(i).copied().unwrap_or(*lv), clip);
+        meter_with(ui, br, *lv, holds.get(i).copied().unwrap_or(*lv), clip, profile);
         if let Some(l) = labels.get(i) {
             let galley = ui.painter().layout_no_wrap(l.clone(), regular(7.0), Tokens::current().text_dim);
             let gw = galley.size().x;

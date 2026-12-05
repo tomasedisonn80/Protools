@@ -6,7 +6,7 @@
 use super::{CommandSpec, always, bad};
 use crate::{Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::metering::{ClearMode, GrAggregation, HoldMode, MeterConfig, MeterKind};
+use soundcraft_model::metering::{ClearMode, HoldMode, MeterConfig, MeterKind};
 
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
@@ -14,7 +14,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         "Meter Settings",
         ["Setup"],
         None,
-        "{action?: get|set|reset, linked?, track_kind?, master_kind?, release_db_per_second?, integration_ms?, reference_dbfs?, color_high_db?, color_low_db?, peak_hold?, clip_clear?, gr_aggregation?}",
+        "{action?: get|set|reset, linked?, track_kind?, master_kind?, release_db_per_second?, integration_ms?, reference_dbfs?, color_high_db?, color_low_db?, peak_hold?, clip_clear?}",
         always,
         meter_settings
     )]
@@ -72,12 +72,9 @@ fn meter_settings(e: &mut Engine, p: &Value) -> Result<Value> {
             if let Some(mode) = enum_param::<ClearMode>(ID, p, "clip_clear", ClearMode::from_id)? {
                 config.clip_clear = mode;
             }
-            if let Some(rule) = enum_param::<GrAggregation>(ID, p, "gr_aggregation", GrAggregation::from_id)? {
-                config.gr_aggregation = rule;
-            }
             config.store(&mut e.session_mut().edit);
         }
-        other => return Err(bad(ID, &format!("unknown action `{other}`; use get, set or reset"))),
+        other => return Err(bad(ID, format!("unknown action `{other}`; use get, set or reset"))),
     }
     let config = MeterConfig::from_edit(&e.session().edit);
     Ok(json!({
@@ -91,7 +88,6 @@ fn meter_settings(e: &mut Engine, p: &Value) -> Result<Value> {
         "color_low_db": config.color_low_db,
         "peak_hold": config.peak_hold.id(),
         "clip_clear": config.clip_clear.id(),
-        "gr_aggregation": config.gr_aggregation.id(),
         "track": config.profile(false),
         "master": config.profile(true),
     }))
@@ -99,17 +95,17 @@ fn meter_settings(e: &mut Engine, p: &Value) -> Result<Value> {
 
 fn number_param(id: &str, p: &Value, name: &str, range: (f32, f32)) -> Result<Option<f32>> {
     let Some(value) = p.get(name) else { return Ok(None) };
-    let value = value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(id, &format!("`{name}` must be a finite number")))? as f32;
+    let value = value.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(id, format!("`{name}` must be a finite number")))? as f32;
     if !(range.0..=range.1).contains(&value) {
-        return Err(bad(id, &format!("`{name}` must be between {} and {}", range.0, range.1)));
+        return Err(bad(id, format!("`{name}` must be between {} and {}", range.0, range.1)));
     }
     Ok(Some(value))
 }
 
 fn enum_param<T: Copy>(id: &str, p: &Value, name: &str, from_id: impl Fn(&str) -> Option<T>) -> Result<Option<T>> {
     let Some(value) = p.get(name) else { return Ok(None) };
-    let value = value.as_str().ok_or_else(|| bad(id, &format!("`{name}` must be a string id")))?;
-    from_id(value).map(Some).ok_or_else(|| bad(id, &format!("unknown value `{value}` for `{name}`")))
+    let value = value.as_str().ok_or_else(|| bad(id, format!("`{name}` must be a string id")))?;
+    from_id(value).map(Some).ok_or_else(|| bad(id, format!("unknown value `{value}` for `{name}`")))
 }
 
 #[cfg(test)]

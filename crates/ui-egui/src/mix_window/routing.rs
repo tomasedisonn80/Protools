@@ -1,4 +1,4 @@
-use super::plugin_menu::{MenuSearch, menu_row};
+use super::plugin_menu::{MenuSearch, menu_row_named};
 use super::{Route, SoundApp, Track, TrackId, Ui, json};
 
 pub(crate) fn route_name(app: &SoundApp, r: &Route) -> String {
@@ -17,16 +17,16 @@ pub(crate) fn paint_route_color(app: &SoundApp, ui: &Ui, rect: egui::Rect, route
     }
 }
 
-pub(super) fn route_menu_row(ui: &mut Ui, highlighted: bool, label: &str, color: Option<[u8; 3]>) -> bool {
+pub(super) fn route_menu_row(ui: &mut Ui, highlighted: bool, label: &str, name: &str, color: Option<[u8; 3]>) -> bool {
     if let Some([r, g, b]) = color {
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
             ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
-            menu_row(ui, highlighted, label)
+            menu_row_named(ui, highlighted, label, name)
         })
         .inner
     } else {
-        menu_row(ui, highlighted, label)
+        menu_row_named(ui, highlighted, label, name)
     }
 }
 
@@ -276,13 +276,17 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
     let colors = |route| soundcraft_model::route_color::for_route(session, &route);
     let bus_count = session.busses.len();
     let bus_names: Vec<String> = session.busses.iter().map(|bus| bus.name.clone()).collect();
-    let mut fixed = vec![(crate::localization::text(if input { "no input" } else { "no output" }).to_string(), "none".to_string(), None)];
+    let no_route = crate::localization::text(if input { "no input" } else { "no output" }).to_string();
+    let mut fixed = vec![(no_route.clone(), "none".to_string(), None, no_route)];
     if input {
-        fixed.extend((1..=8).map(|i| (crate::localized_format!("In {}", i), format!("In {i}"), None)));
+        fixed.extend((1..=8).map(|i| {
+            let name = crate::localized_format!("In {}", i);
+            (name.clone(), format!("In {i}"), None, name)
+        }));
     }
     // Output menus list exactly the destinations the engine reports, in the saved organization.
     // Input menus keep their input pairs and busses.
-    let destinations: Vec<(String, String, Option<[u8; 3]>)> = match &menu {
+    let destinations: Vec<(String, String, Option<[u8; 3]>, String)> = match &menu {
         Some(report) => report["destinations"]
             .as_array()
             .map(|list| {
@@ -298,35 +302,35 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
                         };
                         let format = destination["format"].as_str().unwrap_or_default();
                         let label = if format.is_empty() { name.to_string() } else { format!("{name} · {format}") };
-                        Some((label, value, color))
+                        Some((label, value, color, name.to_string()))
                     })
                     .collect()
             })
             .unwrap_or_default(),
-        None => session.busses.iter().map(|bus| (bus.name.clone(), bus.name.clone(), colors(Route::Bus(bus.id)))).collect(),
+        None => session.busses.iter().map(|bus| (bus.name.clone(), bus.name.clone(), colors(Route::Bus(bus.id)), bus.name.clone())).collect(),
     };
     if search.typing() {
-        let visible: Vec<_> = fixed.iter().chain(destinations.iter()).filter(|(label, _, _)| search.matches(label)).collect();
+        let visible: Vec<_> = fixed.iter().chain(destinations.iter()).filter(|(label, _, _, _)| search.matches(label)).collect();
         let picked = search.rows(ui, visible.len(), 420.0, |ui, i, highlighted| {
-            visible.get(i).is_some_and(|(label, _, color)| route_menu_row(ui, highlighted, label, *color))
+            visible.get(i).is_some_and(|(label, _, color, name)| route_menu_row(ui, highlighted, label, name, *color))
         });
-        if let Some((_, value, _)) = picked.and_then(|i| visible.get(i)) {
+        if let Some((_, value, _, _)) = picked.and_then(|i| visible.get(i)) {
             let _ = app.run(cmd, json!({"track": id.0, key: value}));
             ui.close();
         }
         return;
     }
-    for (label, value, color) in &fixed {
-        if route_menu_row(ui, false, label, *color) {
+    for (label, value, color, name) in &fixed {
+        if route_menu_row(ui, false, label, name, *color) {
             let _ = app.run(cmd, json!({"track": id.0, key: value}));
             ui.close();
         }
     }
     ui.separator();
     ui.strong(crate::localization::text("Destinations"));
-    if let Some((_, value, _)) = search
+    if let Some((_, value, _, _)) = search
         .rows(ui, destinations.len(), 420.0, |ui, i, highlighted| {
-            destinations.get(i).is_some_and(|(label, _, color)| route_menu_row(ui, highlighted, label, *color))
+            destinations.get(i).is_some_and(|(label, _, color, name)| route_menu_row(ui, highlighted, label, name, *color))
         })
         .and_then(|i| destinations.get(i))
     {
@@ -537,6 +541,29 @@ mod bus_master_tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use soundcraft_model::{ChannelFormat, Clip, FileFormat, Session, TrackKind};
     use soundcraft_time::Range;
+
+    /// Organize by › Width is a real menu control, not just an engine query.
+    #[test]
+    fn output_menu_organizes_destinations_by_width_from_the_ui() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        session.add_bus("Wide Bus", ChannelFormat::Surround51);
+        session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Order Master"));
+        let app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1_600.0, 1_000.0)).build_ui_state(
+            |ui, app| {
+                app.logic(ui.ctx());
+                super::super::content(app, ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Output for Order Master").click();
+        h.run_steps(3);
+        h.get_by_label("Width").click();
+        h.run_steps(2);
+        assert_eq!(h.state_mut().run("setup.io_route_menu", json!({})).unwrap()["order"], "width");
+    }
 
     #[test]
     fn master_output_selector_controls_only_the_assigned_bus_and_its_return() {

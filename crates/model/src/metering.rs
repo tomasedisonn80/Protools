@@ -3,7 +3,7 @@
 //! The profile is stored with the session (so it travels with a project) as edit values for the
 //! numeric fields and `key=value` flags for the enumerated ones.
 
-use crate::EditState;
+use crate::{EditState, TrackKind};
 use serde::{Deserialize, Serialize};
 
 pub const LINKED: &str = "meter.linked";
@@ -16,7 +16,6 @@ pub const COLOR_HIGH: &str = "meter.color_high_db";
 pub const COLOR_LOW: &str = "meter.color_low_db";
 pub const PEAK_HOLD: &str = "meter.peak_hold";
 pub const CLIP_CLEAR: &str = "meter.clip_clear";
-pub const GR_AGGREGATION: &str = "meter.gr_aggregation";
 
 /// How a meter derives its displayed level from the measured signal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -122,42 +121,6 @@ impl ClearMode {
     }
 }
 
-/// Which dynamics reading a track meter shows when a chain has several processors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GrAggregation {
-    /// The first dynamics insert with a reading.
-    First,
-    /// The largest reduction in the chain.
-    Max,
-    /// Every reduction added together.
-    Sum,
-}
-
-impl GrAggregation {
-    pub const ALL: [Self; 3] = [Self::First, Self::Max, Self::Sum];
-
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::First => "first",
-            Self::Max => "max",
-            Self::Sum => "sum",
-        }
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::First => "Compressor/Limiter Only",
-            Self::Max => "Priority Compressor/Limiter",
-            Self::Sum => "All — Summed",
-        }
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|rule| rule.id() == id)
-    }
-}
-
 /// The meter settings of one session, with separate track and master kinds when unlinked.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct MeterConfig {
@@ -171,7 +134,6 @@ pub struct MeterConfig {
     pub color_low_db: f32,
     pub peak_hold: HoldMode,
     pub clip_clear: ClearMode,
-    pub gr_aggregation: GrAggregation,
 }
 
 impl Default for MeterConfig {
@@ -187,7 +149,6 @@ impl Default for MeterConfig {
             color_low_db: -12.0,
             peak_hold: HoldMode::ThreeSeconds,
             clip_clear: ClearMode::ThreeSeconds,
-            gr_aggregation: GrAggregation::First,
         }
     }
 }
@@ -212,7 +173,6 @@ impl MeterConfig {
             color_low_db: number(edit, COLOR_LOW, defaults.color_low_db, Self::COLOR_RANGE),
             peak_hold: word(edit, PEAK_HOLD).and_then(|id| HoldMode::from_id(&id)).unwrap_or(defaults.peak_hold),
             clip_clear: word(edit, CLIP_CLEAR).and_then(|id| ClearMode::from_id(&id)).unwrap_or(defaults.clip_clear),
-            gr_aggregation: word(edit, GR_AGGREGATION).and_then(|id| GrAggregation::from_id(&id)).unwrap_or(defaults.gr_aggregation),
         };
         if config.color_low_db >= config.color_high_db {
             config.color_low_db = config.color_high_db - 1.0;
@@ -232,7 +192,12 @@ impl MeterConfig {
         set_word(edit, MASTER_KIND, self.master_kind.id());
         set_word(edit, PEAK_HOLD, self.peak_hold.id());
         set_word(edit, CLIP_CLEAR, self.clip_clear.id());
-        set_word(edit, GR_AGGREGATION, self.gr_aggregation.id());
+    }
+
+    /// The profile for a track: Master tracks follow the independent master type and every other
+    /// track follows the track type.
+    pub fn for_track(&self, kind: Option<TrackKind>) -> MeterProfile {
+        self.profile(kind == Some(TrackKind::Master))
     }
 
     /// The profile a track or the master meter draws with.

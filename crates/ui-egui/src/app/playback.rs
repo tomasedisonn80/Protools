@@ -6,6 +6,7 @@ use soundcraft_model::{
     AutomationLaneAccess::Write, VOLUME_TRIM_PARAM_ID, audio_pull::AudioPull, automation_lane_enabled, automation_volume_reads,
     automation_write_safe, metering::MeterConfig, volume_trim_fader, volume_trim_lane, volume_trim_writes,
 };
+
 use std::path::{Path, PathBuf};
 
 mod latch_resume;
@@ -15,6 +16,42 @@ pub(crate) use track_punch::TrackPunch;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod renderer_punch_tests;
+
+#[cfg(test)]
+mod idle_meter_profile_tests {
+    use super::*;
+    use soundcraft_model::{ChannelFormat, TrackKind};
+
+    /// Stopped meters decay with their own profile: the Master strip keeps the integrating
+    /// release even when the session's track meters are peak meters.
+    #[test]
+    fn idle_master_meter_keeps_the_independent_master_profile() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let master = app.engine.session_mut().add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Master"));
+        let audio = app.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Audio"));
+        app.run(
+            "setup.meter",
+            json!({"action": "set", "linked": false, "track_kind": "peak", "master_kind": "integrating", "integration_ms": 2000.0}),
+        )
+        .unwrap();
+        let seeded = || {
+            let mut d = MeterDisplay::default();
+            for channel in 0..2 {
+                d.level[channel] = 0.5;
+                d.hold[channel] = 0.5;
+                d.integration[channel] = 0.25;
+            }
+            d
+        };
+        app.meters.insert(master, seeded());
+        app.meters.insert(audio, seeded());
+        app.handle_transport(0.1);
+        let master_level = app.meters.get(&master).unwrap().level[0];
+        let audio_level = app.meters.get(&audio).unwrap().level[0];
+        assert!(master_level > 0.45, "the Master meter integrates its release: {master_level}");
+        assert!(audio_level < 0.4, "the audio track keeps the fast peak release: {audio_level}");
+    }
+}
 
 const AUTOMATION_PASS: &str = "automation_pass";
 
@@ -2824,11 +2861,11 @@ impl SoundApp {
             }
             let snap = &self.meter_snapshot;
             let meter_config = MeterConfig::from_edit(&self.engine.session().edit);
-            let track_profile = meter_config.profile(false);
-            let master_profile = meter_config.profile(true);
             for (id, m) in &snap.tracks {
+                let kind = self.engine.session().track(*id).map(|track| track.kind);
+                let profile = meter_config.for_track(kind);
                 let d = self.meters.entry(*id).or_default();
-                feed_meter(d, m.peak, &m.peaks, m.gain_reduction_db, dt, &track_profile);
+                feed_meter(d, m.peak, &m.peaks, m.gain_reduction_db, dt, &profile);
                 if m.plugin_failures.count != d.plugin_failures {
                     d.plugin_failures = m.plugin_failures.count;
                     if let Some(msg) = failed_plugin_status(self.engine.session(), *id, m.plugin_failures.last) {
@@ -2836,7 +2873,7 @@ impl SoundApp {
                     }
                 }
             }
-            feed_meter(&mut self.main_meter, snap.main.peak, &snap.main.peaks, 0.0, dt, &master_profile);
+            feed_meter(&mut self.main_meter, snap.main.peak, &snap.main.peaks, 0.0, dt, &meter_config.profile(true));
             if ended {
                 self.stop_play();
             }
@@ -2860,12 +2897,11 @@ impl SoundApp {
         }
         if !self.meters_live() {
             let meter_config = MeterConfig::from_edit(&self.engine.session().edit);
-            let track_profile = meter_config.profile(false);
-            let master_profile = meter_config.profile(true);
-            for d in self.meters.values_mut() {
-                feed_meter(d, [0.0, 0.0], &[], 0.0, dt, &track_profile);
+            for (id, d) in &mut self.meters {
+                let kind = self.engine.session().track(*id).map(|track| track.kind);
+                feed_meter(d, [0.0, 0.0], &[], 0.0, dt, &meter_config.for_track(kind));
             }
-            feed_meter(&mut self.main_meter, [0.0, 0.0], &[], 0.0, dt, &master_profile);
+            feed_meter(&mut self.main_meter, [0.0, 0.0], &[], 0.0, dt, &meter_config.profile(true));
         }
     }
 }

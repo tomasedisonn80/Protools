@@ -592,11 +592,26 @@ impl PreferencesDraft {
         }
     }
 
-    /// Pulls in scripted setting changes while retaining fields edited in this window.
-    fn sync_unedited_from_live(&mut self, app: &SoundApp) {
+    /// Pulls in a scripted meter profile unless this window edited it.
+    fn sync_unedited_meter(&mut self, app: &SoundApp) {
         if !self.meter_edited {
             self.meter = MeterConfig::from_edit(&app.engine.session().edit);
         }
+    }
+
+    /// Startup and history preferences that no other sync group owns.
+    fn sync_unedited_startup(&mut self, app: &SoundApp) {
+        if !self.checkpoints_edited {
+            self.checkpoints = app.ui.historical_checkpoints;
+        }
+        if !self.launcher_at_startup_edited {
+            self.launcher_at_startup = app.ui.launcher_at_startup;
+        }
+    }
+
+    /// Pulls in scripted setting changes while retaining fields edited in this window.
+    fn sync_unedited_from_live(&mut self, app: &SoundApp) {
+        self.sync_unedited_meter(app);
         if !self.theme_edited {
             self.theme = app.ui.theme;
         }
@@ -678,12 +693,7 @@ impl PreferencesDraft {
         self.sync_unedited_mixing(&app.ui);
         self.sync_unedited_edit_view(&app.ui);
         self.sync_unedited_playback(app);
-        if !self.checkpoints_edited {
-            self.checkpoints = app.ui.historical_checkpoints;
-        }
-        if !self.launcher_at_startup_edited {
-            self.launcher_at_startup = app.ui.launcher_at_startup;
-        }
+        self.sync_unedited_startup(app);
         if !self.launcher_after_close_edited {
             self.launcher_after_close = app.ui.launcher_after_close;
         }
@@ -1928,6 +1938,116 @@ fn section_ui_columns(ui: &mut egui::Ui, page: PreferencesPage, section: Section
 }
 
 /// Draws an implemented control or a disabled placeholder for unavailable behavior.
+/// The meter profile controls: linked track/master types, ballistics, calibration, colour breaks,
+/// peak/clip modes and the advanced-settings reset. Everything edits the open draft; Apply sends
+/// one `setup.meter` command.
+fn meter_settings_ui(
+    ui: &mut egui::Ui,
+    page: PreferencesPage,
+    section: &str,
+    index: usize,
+    draft: &mut PreferencesDraft,
+    label: &dyn Fn(&'static str) -> RichText,
+) {
+    let mut cfg = draft.meter;
+    ui.checkbox(&mut cfg.linked, label("Track and Master Meter Types Linked"));
+    ui.horizontal(|ui| {
+        ui.label(label("Meter Type"));
+        egui::ComboBox::new(("preference", page, section, index, "track_meter"), label("Track Meters"))
+            .selected_text(crate::localization::text(cfg.track_kind.label()))
+            .show_ui(ui, |ui| {
+                for kind in MeterKind::ALL {
+                    ui.selectable_value(&mut cfg.track_kind, kind, crate::localization::text(kind.label()));
+                }
+            });
+        ui.add_enabled_ui(!cfg.linked, |ui| {
+            egui::ComboBox::new(("preference", page, section, index, "master_meter"), label("Master Meters"))
+                .selected_text(crate::localization::text(cfg.master_kind.label()))
+                .show_ui(ui, |ui| {
+                    for kind in MeterKind::ALL {
+                        ui.selectable_value(&mut cfg.master_kind, kind, crate::localization::text(kind.label()));
+                    }
+                });
+        });
+    });
+    if cfg.linked {
+        cfg.master_kind = cfg.track_kind;
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        let field = ui.label(label("Decay"));
+        ui.add(
+            egui::DragValue::new(&mut cfg.release_db_per_second)
+                .range(MeterConfig::RELEASE_RANGE.0..=MeterConfig::RELEASE_RANGE.1)
+                .suffix(" dB/s")
+                .speed(0.5),
+        )
+        .labelled_by(field.id);
+    });
+    ui.horizontal(|ui| {
+        let field = ui.label(label("Integration Time"));
+        ui.add(
+            egui::DragValue::new(&mut cfg.integration_ms)
+                .range(MeterConfig::INTEGRATION_RANGE.0..=MeterConfig::INTEGRATION_RANGE.1)
+                .suffix(" ms")
+                .speed(5.0),
+        )
+        .labelled_by(field.id);
+    });
+    ui.horizontal(|ui| {
+        let field = ui.label(label("Color Break High"));
+        ui.add(egui::DragValue::new(&mut cfg.color_high_db).range(MeterConfig::COLOR_RANGE.0..=MeterConfig::COLOR_RANGE.1).suffix(" dB").speed(0.5))
+            .labelled_by(field.id);
+    });
+    ui.horizontal(|ui| {
+        let field = ui.label(label("Color Break Low"));
+        ui.add(egui::DragValue::new(&mut cfg.color_low_db).range(MeterConfig::COLOR_RANGE.0..=MeterConfig::COLOR_RANGE.1).suffix(" dB").speed(0.5))
+            .labelled_by(field.id);
+    });
+    if cfg.color_low_db >= cfg.color_high_db {
+        cfg.color_low_db = cfg.color_high_db - 1.0;
+    }
+    if ui.button(label("Reset Advanced Meter Settings")).clicked() {
+        let defaults = MeterConfig::default();
+        cfg.release_db_per_second = defaults.release_db_per_second;
+        cfg.integration_ms = defaults.integration_ms;
+        cfg.reference_dbfs = defaults.reference_dbfs;
+        cfg.color_high_db = defaults.color_high_db;
+        cfg.color_low_db = defaults.color_low_db;
+        cfg.peak_hold = defaults.peak_hold;
+        cfg.clip_clear = defaults.clip_clear;
+    }
+    ui.separator();
+    egui::ComboBox::new(("preference", page, section, index, "peak_hold"), label("Peak Hold"))
+        .selected_text(crate::localization::text(cfg.peak_hold.label()))
+        .show_ui(ui, |ui| {
+            for mode in HoldMode::ALL {
+                ui.selectable_value(&mut cfg.peak_hold, mode, crate::localization::text(mode.label()));
+            }
+        });
+    egui::ComboBox::new(("preference", page, section, index, "clip_clear"), label("Clip Indication"))
+        .selected_text(crate::localization::text(cfg.clip_clear.label()))
+        .show_ui(ui, |ui| {
+            for mode in ClearMode::ALL {
+                ui.selectable_value(&mut cfg.clip_clear, mode, crate::localization::text(mode.label()));
+            }
+        });
+    ui.horizontal(|ui| {
+        let field = ui.label(label("Calibration Reference Level"));
+        ui.add(
+            egui::DragValue::new(&mut cfg.reference_dbfs)
+                .range(MeterConfig::REFERENCE_RANGE.0..=MeterConfig::REFERENCE_RANGE.1)
+                .suffix(" dB")
+                .speed(0.5),
+        )
+        .labelled_by(field.id);
+    });
+    if cfg != draft.meter {
+        draft.meter = cfg;
+        draft.meter_edited = true;
+    }
+}
+
 fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: usize, control: Control, search: &str, draft: &mut PreferencesDraft) {
     let t = Tokens::current();
     let hit = text_matches(&control.search_text(), search);
@@ -2089,125 +2209,7 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::DefaultDynamics => {
             effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Dynamics, &mut draft.default_dynamics);
         }
-        Control::MeterSettings => {
-            let mut cfg = draft.meter;
-            ui.checkbox(&mut cfg.linked, label("Track and Master Meter Types Linked"));
-            ui.horizontal(|ui| {
-                ui.label(label("Meter Type"));
-                egui::ComboBox::new(("preference", page, section, index, "track_meter"), label("Track Meters"))
-                    .selected_text(crate::localization::text(cfg.track_kind.label()))
-                    .show_ui(ui, |ui| {
-                        for kind in MeterKind::ALL {
-                            ui.selectable_value(&mut cfg.track_kind, kind, crate::localization::text(kind.label()));
-                        }
-                    });
-                ui.add_enabled_ui(!cfg.linked, |ui| {
-                    egui::ComboBox::new(("preference", page, section, index, "master_meter"), label("Master Meters"))
-                        .selected_text(crate::localization::text(cfg.master_kind.label()))
-                        .show_ui(ui, |ui| {
-                            for kind in MeterKind::ALL {
-                                ui.selectable_value(&mut cfg.master_kind, kind, crate::localization::text(kind.label()));
-                            }
-                        });
-                });
-            });
-            if cfg.linked {
-                cfg.master_kind = cfg.track_kind;
-            }
-            ui.separator();
-            ui.horizontal(|ui| {
-                let field = ui.label(label("Decay"));
-                ui.add(
-                    egui::DragValue::new(&mut cfg.release_db_per_second)
-                        .range(MeterConfig::RELEASE_RANGE.0..=MeterConfig::RELEASE_RANGE.1)
-                        .suffix(" dB/s")
-                        .speed(0.5),
-                )
-                .labelled_by(field.id);
-            });
-            ui.horizontal(|ui| {
-                let field = ui.label(label("0 dB Reference"));
-                ui.add(
-                    egui::DragValue::new(&mut cfg.reference_dbfs)
-                        .range(MeterConfig::REFERENCE_RANGE.0..=MeterConfig::REFERENCE_RANGE.1)
-                        .suffix(" dBFS")
-                        .speed(0.5),
-                )
-                .labelled_by(field.id);
-            });
-            ui.horizontal(|ui| {
-                let field = ui.label(label("Integration Time"));
-                ui.add(
-                    egui::DragValue::new(&mut cfg.integration_ms)
-                        .range(MeterConfig::INTEGRATION_RANGE.0..=MeterConfig::INTEGRATION_RANGE.1)
-                        .suffix(" ms")
-                        .speed(5.0),
-                )
-                .labelled_by(field.id);
-            });
-            ui.horizontal(|ui| {
-                let field = ui.label(label("Color Break High"));
-                ui.add(
-                    egui::DragValue::new(&mut cfg.color_high_db)
-                        .range(MeterConfig::COLOR_RANGE.0..=MeterConfig::COLOR_RANGE.1)
-                        .suffix(" dB")
-                        .speed(0.5),
-                )
-                .labelled_by(field.id);
-            });
-            ui.horizontal(|ui| {
-                let field = ui.label(label("Color Break Low"));
-                ui.add(
-                    egui::DragValue::new(&mut cfg.color_low_db)
-                        .range(MeterConfig::COLOR_RANGE.0..=MeterConfig::COLOR_RANGE.1)
-                        .suffix(" dB")
-                        .speed(0.5),
-                )
-                .labelled_by(field.id);
-            });
-            if cfg.color_low_db >= cfg.color_high_db {
-                cfg.color_low_db = cfg.color_high_db - 1.0;
-            }
-            if ui.button(label("Reset Advanced Meter Settings")).clicked() {
-                let defaults = MeterConfig::default();
-                cfg.release_db_per_second = defaults.release_db_per_second;
-                cfg.integration_ms = defaults.integration_ms;
-                cfg.reference_dbfs = defaults.reference_dbfs;
-                cfg.color_high_db = defaults.color_high_db;
-                cfg.color_low_db = defaults.color_low_db;
-                cfg.peak_hold = defaults.peak_hold;
-                cfg.clip_clear = defaults.clip_clear;
-            }
-            ui.separator();
-            egui::ComboBox::new(("preference", page, section, index, "peak_hold"), label("Peak Hold"))
-                .selected_text(crate::localization::text(cfg.peak_hold.label()))
-                .show_ui(ui, |ui| {
-                    for mode in HoldMode::ALL {
-                        ui.selectable_value(&mut cfg.peak_hold, mode, crate::localization::text(mode.label()));
-                    }
-                });
-            egui::ComboBox::new(("preference", page, section, index, "clip_clear"), label("Clip Indication"))
-                .selected_text(crate::localization::text(cfg.clip_clear.label()))
-                .show_ui(ui, |ui| {
-                    for mode in ClearMode::ALL {
-                        ui.selectable_value(&mut cfg.clip_clear, mode, crate::localization::text(mode.label()));
-                    }
-                });
-            ui.horizontal(|ui| {
-                let field = ui.label(label("Calibration Reference Level"));
-                ui.add(
-                    egui::DragValue::new(&mut cfg.reference_dbfs)
-                        .range(MeterConfig::REFERENCE_RANGE.0..=MeterConfig::REFERENCE_RANGE.1)
-                        .suffix(" dB")
-                        .speed(0.5),
-                )
-                .labelled_by(field.id);
-            });
-            if cfg != draft.meter {
-                draft.meter = cfg;
-                draft.meter_edited = true;
-            }
-        }
+        Control::MeterSettings => meter_settings_ui(ui, page, section, index, draft, &label),
         Control::SendAssignmentMeter => {
             ui.checkbox(&mut draft.show_send_assignment_meter, label(control.label()));
         }
@@ -2697,6 +2699,47 @@ mod tests {
         h.get_by_label("OK").click();
         h.run_steps(3);
         assert_eq!(MidiMergeRelease::of(&h.state().engine.session().edit), MidiMergeRelease::Latch);
+    }
+
+    /// The Metering page edits the session profile only on Apply: linked types move together,
+    /// and after unlinking the master type can differ from the track type.
+    #[test]
+    fn meter_profile_preferences_apply_linked_and_independent_types() {
+        let mut h = preferences_harness(egui::vec2(1_280.0, 1_000.0));
+        h.state_mut().ui.preferences_page = PreferencesPage::Metering;
+        h.run_steps(4);
+        assert_eq!(MeterConfig::from_edit(&h.state().engine.session().edit).track_kind, MeterKind::Peak);
+
+        h.get_by_role_and_label(egui::Role::ComboBox, "Track Meters").click();
+        h.run_steps(2);
+        h.get_by_label("Integrating").click();
+        h.run_steps(2);
+        assert_eq!(
+            MeterConfig::from_edit(&h.state().engine.session().edit).track_kind,
+            MeterKind::Peak,
+            "the open draft does not edit the session before Apply"
+        );
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        let linked = MeterConfig::from_edit(&h.state().engine.session().edit);
+        assert_eq!(linked.track_kind, MeterKind::Integrating);
+        assert_eq!(linked.master_kind, MeterKind::Integrating, "linked types follow together");
+
+        h.state_mut().ui.show_preferences = true;
+        h.state_mut().ui.preferences_page = PreferencesPage::Metering;
+        h.run_steps(3);
+        h.get_by_label("Track and Master Meter Types Linked").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Master Meters").click();
+        h.run_steps(2);
+        h.get_by_label("Peak").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        let independent = MeterConfig::from_edit(&h.state().engine.session().edit);
+        assert!(!independent.linked);
+        assert_eq!(independent.track_kind, MeterKind::Integrating, "the track type is unchanged");
+        assert_eq!(independent.master_kind, MeterKind::Peak, "the unlinked master type changed alone");
     }
 
     /// Search includes page, section, control, choice and value text.
