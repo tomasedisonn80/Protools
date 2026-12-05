@@ -1,5 +1,5 @@
-//! I/O setup: path order, physical assignments, monitor and audition paths, per-engine sets,
-//! route-menu order and the routing problems a session can hold before playback starts.
+//! I/O setup: path order, physical assignments, the monitor path, per-engine sets, route-menu order
+//! and the routing problems a session can hold before playback starts.
 //!
 //! Path assignments are names, not indexes: reordering paths never moves a track's route, and a
 //! second output path may share one physical pair on purpose. Diagnostics separate that intended
@@ -10,7 +10,7 @@ use crate::{Engine, Result, cmd};
 use serde::Serialize;
 use serde_json::{Value, json};
 use soundcraft_model::route_color::Path as RoutePath;
-use soundcraft_model::{Bus, ChannelFormat, OutputPath, Route, Session, TrackKind};
+use soundcraft_model::{Bus, ChannelFormat, EditState, OutputPath, Route, Session, TrackKind};
 
 /// A saved preference: how track route menus group their destinations.
 const ROUTE_ORDER: &str = "io.route_menu_order";
@@ -155,26 +155,26 @@ fn find_output<'a>(session: &'a Session, name: &str) -> Option<&'a OutputPath> {
     session.outputs.iter().find(|path| path.name.eq_ignore_ascii_case(name))
 }
 
-fn output_mut<'a>(session: &'a mut Session, name: &str) -> Option<&'a mut OutputPath> {
-    session.outputs.iter_mut().find(|path| path.name.eq_ignore_ascii_case(name))
-}
-
 /// The width a path gets when its command does not name one.
 pub(super) fn default_path_format(session: &Session) -> ChannelFormat {
     text(&session.edit, DEFAULT_FORMAT).and_then(|id| ChannelFormat::from_id(&id)).unwrap_or(ChannelFormat::Stereo)
 }
 
-/// The first `count` hardware channels no output path uses.
-fn next_free_channels(session: &Session, count: usize) -> usize {
+/// The first `count` hardware channels no output path uses, or none when the range would pass the
+/// last channel.
+fn next_free_channels(session: &Session, count: usize) -> Option<usize> {
     let mut start = 0;
     loop {
         let end = start + count;
+        if end > usize::from(MAX_CHANNELS) {
+            return None;
+        }
         let clash = session.outputs.iter().any(|path| {
             let (first, last) = (usize::from(path.first_channel), channel_end(path));
             first < end && start < last
         });
         if !clash {
-            return start;
+            return Some(start);
         }
         start = session
             .outputs
@@ -184,10 +184,35 @@ fn next_free_channels(session: &Session, count: usize) -> usize {
             .max()
             .filter(|next| *next > start)
             .unwrap_or(end);
-        if start + count > usize::from(MAX_CHANNELS) {
-            return usize::from(MAX_CHANNELS).saturating_sub(count);
-        }
     }
+}
+
+/// Two ranges cross when they share channels but neither contains the other. A wholly contained
+/// subpath and an identical range are deliberate arrangements; a crossing pair is not.
+fn straddles(a: (usize, usize), b: (usize, usize)) -> bool {
+    a.0 < b.1 && b.0 < a.1 && !(a.0 <= b.0 && b.1 <= a.1) && !(b.0 <= a.0 && a.1 <= b.1)
+}
+
+fn crossing_path(session: &Session, first: u16, format: ChannelFormat, exclude: Option<&str>) -> Option<String> {
+    let range = (usize::from(first), usize::from(first) + format.channels());
+    session.outputs.iter().find_map(|path| {
+        let other = (usize::from(path.first_channel), channel_end(path));
+        let excluded = exclude.is_some_and(|name| path.name.eq_ignore_ascii_case(name));
+        (!excluded && straddles(range, other)).then(|| path.name.clone())
+    })
+}
+
+fn allocate_channels(session: &Session, command: &str, p: &Value, format: ChannelFormat) -> Result<u16> {
+    match request_channels(p, command, format)? {
+        Some(first) => Ok(first),
+        None => next_free_channels(session, format.channels())
+            .and_then(|first| u16::try_from(first).ok())
+            .ok_or_else(|| bad(command, format!("no free range of {} hardware channels below {MAX_CHANNELS}", format.channels()))),
+    }
+}
+
+fn allow_overlap(p: &Value) -> bool {
+    p.get("allow_overlap").and_then(Value::as_bool).unwrap_or(false)
 }
 
 fn request_channels(p: &Value, command: &str, format: ChannelFormat) -> Result<Option<u16>> {
@@ -226,34 +251,24 @@ fn output_channels(e: &mut Engine, p: &Value) -> Result<Value> {
         .and_then(Value::as_u64)
         .and_then(|first| u16::try_from(first).ok())
         .ok_or_else(|| bad(ID, "`first_channel` must be a whole number from 0 to 1023"))?;
-    let allow_overlap = p.get("allow_overlap").and_then(Value::as_bool).unwrap_or(false);
+    let allow_overlap = allow_overlap(p);
     let s = e.session_mut();
-    let Some(path) = output_mut(s, &name) else {
-        return Err(bad(ID, format!("no output path `{name}`")));
-    };
-    let end = usize::from(first) + path.format.channels();
+    let index = s.outputs.iter().position(|path| path.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(ID, format!("no output path `{name}`")))?;
+    let (path_name, format) = (s.outputs[index].name.clone(), s.outputs[index].format);
+    let end = usize::from(first) + format.channels();
     if end > usize::from(MAX_CHANNELS) {
         return Err(bad(ID, format!("the path would end at channel {end}; outputs stop at {MAX_CHANNELS}")));
     }
-    let range = (usize::from(first), end);
-    let name = path.name.clone();
-    let overlap = s.outputs.iter().find(|other| {
-        let other_range = (usize::from(other.first_channel), channel_end(other));
-        other.name != name && other_range != range && other_range.0 < range.1 && range.0 < other_range.1
-    });
-    if let Some(other) = overlap
+    if let Some(other) = crossing_path(s, first, format, Some(&path_name))
         && !allow_overlap
     {
         return Err(bad(
             ID,
-            format!("channels {}-{} partly overlap `{}`; choose different channels or pass `allow_overlap`", first + 1, end, other.name),
+            format!("channels {}-{} cross `{other}`; choose channels inside or outside it, or pass `allow_overlap`", first + 1, end),
         ));
     }
-    let Some(path) = output_mut(s, &name) else {
-        return Err(bad(ID, format!("no output path `{name}`")));
-    };
-    path.first_channel = first;
-    Ok(path_report(path))
+    s.outputs[index].first_channel = first;
+    Ok(path_report(&s.outputs[index]))
 }
 
 /// Add a second output path on the same physical pair as an existing one.
@@ -282,10 +297,15 @@ fn output_automatic(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(ID, format!("an output path named `{name}` exists")));
     }
     let format = format_param(p, ID)?.unwrap_or_else(|| default_path_format(s));
-    let first = match request_channels(p, ID, format)? {
-        Some(first) => first,
-        None => u16::try_from(next_free_channels(s, format.channels())).map_err(|_| bad(ID, "no free hardware channels"))?,
-    };
+    let first = allocate_channels(s, ID, p, format)?;
+    if let Some(other) = crossing_path(s, first, format, None)
+        && !allow_overlap(p)
+    {
+        return Err(bad(
+            ID,
+            format!("channels {}-{} cross `{other}`; choose other channels or pass `allow_overlap`", first + 1, first + format.channels() as u16),
+        ));
+    }
     let path = push_output(s, name, format, first);
     Ok(path_report(&path))
 }
@@ -298,17 +318,25 @@ fn output_with_bus(e: &mut Engine, p: &Value) -> Result<Value> {
     if find_output(s, &name).is_some() {
         return Err(bad(ID, format!("an output path named `{name}` exists")));
     }
+    let format = format_param(p, ID)?.unwrap_or_else(|| default_path_format(s));
     if let Some(bus) = s.bus_by_name(&name)
-        && Some(bus.format) != format_param(p, ID)?
+        && bus.format != format
     {
         return Err(bad(ID, format!("a bus named `{name}` has another width; choose a matching format")));
     }
-    let format = format_param(p, ID)?.unwrap_or_else(|| default_path_format(s));
-    let first = match request_channels(p, ID, format)? {
-        Some(first) => first,
-        None => u16::try_from(next_free_channels(s, format.channels())).map_err(|_| bad(ID, "no free hardware channels"))?,
+    let first = allocate_channels(s, ID, p, format)?;
+    if let Some(other) = crossing_path(s, first, format, None)
+        && !allow_overlap(p)
+    {
+        return Err(bad(
+            ID,
+            format!("channels {}-{} cross `{other}`; choose other channels or pass `allow_overlap`", first + 1, first + format.channels() as u16),
+        ));
+    }
+    let bus = match s.bus_by_name(&name) {
+        Some(bus) => bus.id,
+        None => s.add_bus(&name, format),
     };
-    let bus = s.add_bus(&name, format);
     let path = push_output(s, name, format, first);
     let bus_name = s.bus(bus).map_or_else(String::new, |bus| bus.name.clone());
     Ok(json!({"path":path_report(&path),"bus":{"id":bus,"name":bus_name,"format":format}}))
@@ -360,15 +388,16 @@ fn paths_reset(e: &mut Engine, p: &Value) -> Result<Value> {
             RoutePath::Output(&path.name).set(&mut s.edit, None);
         }
     }
-    let kept: Vec<String> = s.outputs.iter().filter(|path| path.name.eq_ignore_ascii_case("Out 1-2")).map(|path| path.name.clone()).collect();
-    s.outputs = vec![OutputPath { name: kept.first().cloned().unwrap_or_else(|| "Out 1-2".into()), first_channel: 0, format: ChannelFormat::Stereo }];
+    let kept_names: Vec<String> = s.outputs.iter().filter(|path| path.name.eq_ignore_ascii_case("Out 1-2")).map(|path| path.name.clone()).collect();
+    s.outputs =
+        vec![OutputPath { name: kept_names.first().cloned().unwrap_or_else(|| "Out 1-2".into()), first_channel: 0, format: ChannelFormat::Stereo }];
     let live: std::collections::BTreeSet<String> = s.outputs.iter().map(|path| path.name.to_lowercase()).collect();
-    let mut rerouted = 0;
+    let mut rerouted = Vec::new();
     for track in &mut s.tracks {
         let removed = matches!(&track.mixer.output, Route::Hardware(name) if !live.contains(&name.to_lowercase()));
         if removed {
             track.mixer.output = Route::Main;
-            rerouted += 1;
+            rerouted.push(track.id.0);
         }
         for (slot, send) in track.mixer.sends.iter_mut().enumerate() {
             let removed = send.as_ref().is_some_and(|send| matches!(&send.target, Route::Hardware(name) if !live.contains(&name.to_lowercase())));
@@ -380,7 +409,7 @@ fn paths_reset(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     let outputs: Vec<Value> = s.outputs.iter().map(path_report).collect();
-    Ok(json!({"category":category,"outputs":outputs,"rerouted_tracks":rerouted}))
+    Ok(json!({"category":category,"outputs":outputs,"rerouted_tracks":rerouted.len(),"rerouted":rerouted}))
 }
 
 fn route_text(route: &Route) -> String {
@@ -398,7 +427,8 @@ fn route_from_text(session: &Session, value: &str) -> Option<Route> {
         "none" => Some(Route::None),
         other => {
             if let Some(bus) = other.strip_prefix("bus:") {
-                bus.parse::<u64>().ok().map(|id| Route::Bus(soundcraft_model::BusId(id)))
+                let id = bus.parse::<u64>().ok()?;
+                session.bus(soundcraft_model::BusId(id)).map(|_| Route::Bus(soundcraft_model::BusId(id)))
             } else {
                 other.strip_prefix("hardware:").filter(|name| find_output(session, name).is_some()).map(|name| Route::Hardware(name.into()))
             }
@@ -428,9 +458,12 @@ fn monitor_remap(e: &mut Engine, p: &Value) -> Result<Value> {
     let name = str_param(p, "output").map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(ID, "`output` required"))?;
     let path = find_output(s, name).ok_or_else(|| bad(ID, format!("no output path `{name}`")))?;
     let local = path.name.clone();
+    let target_format = path.format;
+    let master_format = s.track(master).map(|track| track.format).unwrap_or(ChannelFormat::Stereo);
+    let conversion = (master_format != target_format).then(|| json!({"from":master_format.label(),"to":target_format.label()}));
     let previous = s.track(master).map(|track| route_text(&track.mixer.output)).unwrap_or_else(|| "main".into());
     if s.track(master).is_some_and(|track| track.mixer.output == Route::Hardware(local.clone())) {
-        return Ok(json!({"monitor":local,"previous":previous,"restored":false}));
+        return Ok(json!({"monitor":local,"previous":previous,"restored":false,"conversion":conversion}));
     }
     set_text(&mut s.edit, MONITOR_REPLACED, Some(&previous));
     if let Some(track) = s.track_mut(master) {
@@ -438,7 +471,7 @@ fn monitor_remap(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     s.edit.set_flag(&soundcraft_model::inactive_output_flag(master), false);
     set_text(&mut s.edit, MONITOR, Some(local.as_str()));
-    Ok(json!({"monitor":local,"previous":previous,"restored":false}))
+    Ok(json!({"monitor":local,"previous":previous,"restored":false,"conversion":conversion}))
 }
 
 /// Read, or store, the default width for new paths and the bus new audio paths route to.
@@ -483,14 +516,26 @@ fn valid_engine(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Engine snapshots hold a whole path list, so they live in `edit.flags` directly rather than in
+/// the 200-character text settings.
+fn snapshot_prefix(engine: &str) -> String {
+    format!("{ENGINE}{engine}.outputs=")
+}
+
 fn saved_outputs(session: &Session, engine: &str) -> Option<Vec<OutputPath>> {
-    let key = format!("{ENGINE}{engine}.outputs");
-    let json = text(&session.edit, &key)?;
+    let prefix = snapshot_prefix(engine);
+    let json = session.edit.flags.range(prefix.clone()..).next()?.strip_prefix(&prefix)?;
     if json.len() > 128 * 1024 {
         return None;
     }
-    let paths: Vec<OutputPath> = serde_json::from_str(&json).ok()?;
+    let paths: Vec<OutputPath> = serde_json::from_str(json).ok()?;
     (!paths.is_empty() && paths.len() <= 128 && paths.iter().all(|path| channel_end(path) <= usize::from(MAX_CHANNELS))).then_some(paths)
+}
+
+fn store_snapshot(edit: &mut EditState, engine: &str, json: &str) {
+    let prefix = snapshot_prefix(engine);
+    edit.flags.retain(|flag| !flag.starts_with(&prefix));
+    edit.flags.insert(format!("{prefix}{json}"));
 }
 
 /// Save the current hardware assignments for one playback engine and recall the chosen engine's.
@@ -510,7 +555,7 @@ fn engine_paths(e: &mut Engine, p: &Value) -> Result<Value> {
         if json.len() > 128 * 1024 {
             return Err(bad(ID, "the output assignment list is too large to keep"));
         }
-        set_text(&mut s.edit, &format!("{ENGINE}{engine}.outputs"), Some(json.as_str()));
+        store_snapshot(&mut s.edit, engine, &json);
     }
     let mut restored = false;
     if current.as_deref() != Some(engine)
@@ -582,7 +627,7 @@ fn route_menu(e: &mut Engine, _: &Value) -> Result<Value> {
         _ => 2,
     };
     match order.as_str() {
-        "width" => list.sort_by_key(|d| (d.channels, rank(d.kind), d.name.clone())),
+        "width" => list.sort_by_key(|d| (d.channels, d.name.clone())),
         "type_width" => list.sort_by_key(|d| (rank(d.kind), d.channels, d.name.clone())),
         "width_type" => list.sort_by_key(|d| (d.channels, rank(d.kind), d.name.clone())),
         _ => list.sort_by_key(|d| (rank(d.kind), d.name.clone(), d.channels)),
@@ -642,12 +687,13 @@ fn diagnostics(e: &mut Engine, p: &Value) -> Result<Value> {
 /// The routing report a session open also returns, so a broken map shows before playback.
 pub(super) fn diagnose(session: &Session, available: u16) -> Value {
     let s = session;
+    // A contained subpath and an exact share are deliberate; only crossing ranges are reported.
     let mut partial_overlaps = Vec::new();
     for (i, a) in s.outputs.iter().enumerate() {
         for b in s.outputs.iter().skip(i + 1) {
             let (a0, a1) = (usize::from(a.first_channel), channel_end(a));
             let (b0, b1) = (usize::from(b.first_channel), channel_end(b));
-            if (a0, a1) == (b0, b1) || a1 <= b0 || b1 <= a0 {
+            if !straddles((a0, a1), (b0, b1)) {
                 continue;
             }
             let shared: Vec<u16> = (a0.max(b0)..a1.min(b1)).map(|channel| channel as u16).collect();
@@ -727,6 +773,8 @@ mod tests {
     use super::*;
     use serde_json::json;
     use soundcraft_model::TrackId;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     fn engine_with_outputs(paths: &[(&str, u16, ChannelFormat)]) -> Engine {
         let mut e = Engine::default();
@@ -739,8 +787,24 @@ mod tests {
         e.session().track_by_name(name).map(|track| track.mixer.output.clone()).unwrap()
     }
 
+    /// Save the session to a per-test directory, so reopening proves what the document keeps.
+    fn save(e: &mut Engine, tag: &str) -> PathBuf {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("sc-io-{}-{tag}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("session.scraft");
+        e.execute("session.save_as", &json!({"path":path})).unwrap();
+        path
+    }
+
+    fn reopen(path: &Path) -> Engine {
+        let mut e = Engine::default();
+        e.execute("session.open", &json!({"path":path})).unwrap();
+        e
+    }
+
     #[test]
-    fn reordering_paths_keeps_every_track_on_its_own_path() {
+    fn reordering_paths_keeps_routes_and_survives_reopen() {
         let mut e =
             engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo), ("C 5-6", 4, ChannelFormat::Stereo)]);
         e.execute("track.new", &json!({"rows":[{"name":"Kick"},{"name":"Snare"}]})).unwrap();
@@ -754,76 +818,76 @@ mod tests {
         assert_eq!(e.undo_history().len(), undo + 1);
         e.undo();
         assert_eq!(e.session().outputs[0].name, "A 1-2");
+
+        e.execute("setup.io_path_reorder", &json!({"name":"C 5-6","to":0})).unwrap();
+        let path = save(&mut e, "reorder");
+        let reopened = reopen(&path);
+        assert_eq!(reopened.session().outputs[0].name, "C 5-6", "the stored order survives a reopen");
+        assert_eq!(track_output(&reopened, "Kick"), Route::Hardware("A 1-2".into()));
+        assert_eq!(track_output(&reopened, "Snare"), Route::Hardware("C 5-6".into()));
     }
 
     #[test]
-    fn a_new_output_can_carry_its_matching_mixer_bus() {
+    fn an_output_reuses_an_existing_matching_bus() {
         let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
-        let report = e.execute("setup.io_output_with_bus", &json!({"name":"Film 5.1","format":"5.1"})).unwrap();
-        assert_eq!(report["path"]["first_channel"], 2);
-        let s = e.session();
-        let path = s.outputs.iter().find(|path| path.name == "Film 5.1").unwrap();
-        assert_eq!((path.first_channel, path.format), (2, ChannelFormat::Surround51));
-        let bus = s.bus_by_name("Film 5.1").unwrap();
-        assert_eq!(bus.format, ChannelFormat::Surround51);
-        assert!(e.execute("setup.io_output_with_bus", &json!({"name":"Reel","format":"mono","first_channel":0})).is_ok());
-        assert!(e.execute("setup.io_output_with_bus", &json!({"name":"Film 5.1","format":"stereo"})).is_err());
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Print","format":"stereo"})).unwrap();
+        let bus = e.session().bus_by_name("Print").unwrap().id;
+        let report = e.execute("setup.io_output_with_bus", &json!({"name":"Print"})).unwrap();
+        assert_eq!(report["bus"]["id"].as_u64(), Some(bus.0));
+        assert_eq!(e.session().busses.iter().filter(|bus| bus.name == "Print").count(), 1, "the bus is reused, not duplicated");
+        let path = e.session().outputs.iter().find(|path| path.name == "Print").unwrap();
+        assert_eq!((path.first_channel, path.format), (2, ChannelFormat::Stereo));
+        assert!(e.execute("setup.io_output_with_bus", &json!({"name":"Print","format":"5.1"})).is_err());
+
+        let film = e.execute("setup.io_output_with_bus", &json!({"name":"Film","format":"5.1"})).unwrap();
+        assert_eq!(film["bus"]["id"].as_u64(), Some(e.session().bus_by_name("Film").unwrap().id.0));
+        assert_eq!(e.session().bus_by_name("Film").unwrap().format, ChannelFormat::Surround51);
     }
 
     #[test]
-    fn shared_physical_pairs_are_intended_but_partial_overlaps_are_reported() {
+    fn crossing_ranges_are_refused_while_contained_subpaths_are_allowed() {
         let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
-        e.execute("setup.io_output_share", &json!({"name":"A 1-2","new_name":"Cue"})).unwrap();
-        let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
-        assert_eq!(report["partial_overlaps"], json!([]), "an exact share is intended");
-        assert_eq!(report["missing_outputs"], json!([]));
+        let wide = e.execute("setup.io_output_automatic", &json!({"name":"Wide","format":"5.1","first_channel":0})).unwrap();
+        assert_eq!(wide["first_channel"], 0, "a wider path may contain an existing pair");
 
-        e.execute("setup.io_output_automatic", &json!({"name":"B 3-4"})).unwrap();
-        assert!(e.execute("setup.io_output_channels", &json!({"name":"B 3-4","first_channel":1})).is_err());
-        assert!(e.execute("setup.io_output_channels", &json!({"name":"B 3-4","first_channel":1,"allow_overlap":true})).is_ok());
-        assert_eq!(
-            e.execute("setup.io_output_channels", &json!({"name":"B 3-4","first_channel":2,"allow_overlap":false})).unwrap()["first_channel"],
-            2
+        let err = e.execute("setup.io_output_automatic", &json!({"name":"Straddle","first_channel":1})).unwrap_err();
+        assert!(err.to_string().contains("cross"), "a stereo pair straddling the pair's edge is refused: {err}");
+        assert!(e.execute("setup.io_output_automatic", &json!({"name":"Straddle","first_channel":1,"allow_overlap":true})).is_ok());
+        assert!(
+            e.execute("setup.io_output_automatic", &json!({"name":"Sub","format":"mono","first_channel":4})).is_ok(),
+            "a subpath inside Wide is intended"
         );
+        assert!(e.execute("setup.io_output_automatic", &json!({"name":"B","first_channel":6})).is_ok());
 
-        e.execute("setup.io_output_automatic", &json!({"name":"Partial 3-4","first_channel":3})).unwrap();
         let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
-        assert_eq!(report["partial_overlaps"][0]["second"], "Partial 3-4");
-        assert_eq!(report["partial_overlaps"][0]["channels"], json!([3]));
+        let overlaps = report["partial_overlaps"].as_array().unwrap();
+        assert_eq!(overlaps.len(), 1, "only the crossing pair is reported");
+        assert_eq!(overlaps[0]["second"], "Straddle");
+        assert_eq!(overlaps[0]["channels"], json!([1]));
     }
 
     #[test]
-    fn automatic_channels_start_after_the_last_assignment() {
+    fn automatic_channels_follow_assignments_and_stop_at_capacity() {
         let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
         let first = e.execute("setup.io_output_automatic", &json!({"name":"B 3-4"})).unwrap();
         assert_eq!(first["first_channel"], 2);
         let film = e.execute("setup.io_output_automatic", &json!({"name":"Film","format":"5.1"})).unwrap();
-        assert_eq!(film["first_channel"], 4);
-        assert_eq!(film["end_channel"], 10);
+        assert_eq!((film["first_channel"].as_u64(), film["end_channel"].as_u64()), (Some(4), Some(10)));
         let next = e.execute("setup.io_output_automatic", &json!({"name":"Next"})).unwrap();
         assert_eq!(next["first_channel"], 10);
-    }
 
-    #[test]
-    fn remapping_the_monitor_path_moves_the_master_and_restores_it() {
-        let mut e = engine_with_outputs(&[("Studio 1-2", 0, ChannelFormat::Stereo), ("Laptop 3-4", 2, ChannelFormat::Stereo)]);
-        let master = e.execute("track.new", &json!({"kind":"master"})).unwrap()["tracks"][0].as_u64().unwrap();
-        let master = TrackId(master);
-        e.execute("setup.io_monitor_remap", &json!({"output":"Studio 1-2"})).unwrap();
-        assert_eq!(e.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()));
-        let report = e.execute("setup.io_monitor_remap", &json!({"output":"Laptop 3-4"})).unwrap();
-        assert_eq!(report["monitor"], "Laptop 3-4");
-        assert_eq!(report["previous"], "hardware:Studio 1-2");
-        assert_eq!(e.session().outputs.len(), 2, "remapping never changes the path list");
-        let restored = e.execute("setup.io_monitor_remap", &json!({"restore":true})).unwrap();
-        assert_eq!(restored["monitor"], "hardware:Studio 1-2");
-        assert_eq!(e.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()));
-        assert!(e.execute("setup.io_monitor_remap", &json!({"restore":true})).is_err());
+        let mut full = Engine::default();
+        full.session_mut().outputs = (0..64_u16)
+            .map(|bank| OutputPath { name: format!("Bank {}", bank + 1), first_channel: bank * 16, format: ChannelFormat::Atmos916 })
+            .collect();
+        let err = full.execute("setup.io_output_automatic", &json!({"name":"Overflow"})).unwrap_err();
+        assert!(err.to_string().contains("no free range"), "capacity exhaustion is stated instead of reusing occupied channels: {err}");
     }
 
     #[test]
     fn defaults_drive_new_paths_and_new_track_routing() {
         let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        e.execute("track.new", &json!({"name":"Old"})).unwrap();
         let report = e.execute("setup.io_defaults", &json!({"default_format":"5.1"})).unwrap();
         assert_eq!(report["default_format_id"], "5.1");
         e.execute("setup.io", &json!({"action":"create_bus","name":"Wide"})).unwrap();
@@ -834,66 +898,122 @@ mod tests {
         );
         let created = e.execute("setup.io_output_automatic", &json!({"name":"Film"})).unwrap();
         assert_eq!(created["format_id"], "5.1");
+
         e.execute("setup.io", &json!({"action":"create_bus","name":"Print","format":"stereo"})).unwrap();
         e.execute("setup.io_defaults", &json!({"new_track_bus":"Print"})).unwrap();
-        let new = e.execute("track.new", &json!({"name":"Voice","format":"mono"})).unwrap();
-        let id = TrackId(new["tracks"][0].as_u64().unwrap());
-        assert_eq!(e.session().track(id).unwrap().mixer.output, Route::Bus(e.session().bus_by_name("Print").unwrap().id));
+        let print = e.session().bus_by_name("Print").unwrap().id;
+        let created = e.execute("track.new", &json!({"rows":[{"name":"Voice 1"},{"name":"Voice 2"}]})).unwrap();
+        for id in created["tracks"].as_array().unwrap() {
+            let id = TrackId(id.as_u64().unwrap());
+            assert_eq!(e.session().track(id).unwrap().mixer.output, Route::Bus(print));
+        }
+        assert_eq!(track_output(&e, "Old"), Route::Main, "existing tracks are never rerouted");
         let midi = e.execute("track.new", &json!({"kind":"midi","name":"Keys"})).unwrap();
         let midi = TrackId(midi["tracks"][0].as_u64().unwrap());
-        assert_ne!(e.session().track(midi).unwrap().mixer.output, Route::Bus(e.session().bus_by_name("Print").unwrap().id));
+        assert_ne!(e.session().track(midi).unwrap().mixer.output, Route::Bus(print));
         assert!(e.execute("setup.io_defaults", &json!({"new_track_bus":"Missing"})).is_err());
         e.execute("setup.io_defaults", &json!({"new_track_bus":null,"default_format":null})).unwrap();
         assert_eq!(e.execute("setup.io_defaults", &json!({})).unwrap()["default_format_id"], "Stereo");
     }
 
     #[test]
-    fn restoring_output_defaults_keeps_tracks_routed() {
-        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo)]);
-        e.execute("track.new", &json!({"name":"Kick"})).unwrap();
-        e.execute("track.output", &json!({"tracks":["Kick"],"output":"B 3-4","create_bus":false})).unwrap();
-        let report = e.execute("setup.io_paths_reset", &json!({})).unwrap();
-        assert_eq!(report["rerouted_tracks"], 1);
-        let s = e.session();
-        assert_eq!(s.outputs.len(), 1);
-        assert_eq!(s.outputs[0].name, "Out 1-2");
-        assert_eq!(track_output(&e, "Kick"), Route::Main);
+    fn remapping_the_monitor_path_moves_the_master_and_reports_conversion() {
+        let mut e = engine_with_outputs(&[("Studio 1-2", 0, ChannelFormat::Stereo), ("Laptop", 2, ChannelFormat::Mono)]);
+        let master = TrackId(e.execute("track.new", &json!({"kind":"master"})).unwrap()["tracks"][0].as_u64().unwrap());
+        e.execute("track.new", &json!({"name":"Delivery"})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Delivery"],"output":"Studio 1-2","create_bus":false})).unwrap();
+
+        let first = e.execute("setup.io_monitor_remap", &json!({"output":"Studio 1-2"})).unwrap();
+        assert!(first["conversion"].is_null(), "a matching local pair needs no conversion");
+        let report = e.execute("setup.io_monitor_remap", &json!({"output":"Laptop"})).unwrap();
+        assert_eq!(report["monitor"], "Laptop");
+        assert_eq!(report["previous"], "hardware:Studio 1-2");
+        assert_eq!(report["conversion"], json!({"from":"Stereo","to":"Mono"}));
+        assert_eq!(e.session().track(master).unwrap().mixer.output, Route::Hardware("Laptop".into()));
+        assert_eq!(track_output(&e, "Delivery"), Route::Hardware("Studio 1-2".into()), "delivery routes are preserved");
+        assert_eq!(e.session().outputs.len(), 2, "remapping never changes the path list");
+
+        let restored = e.execute("setup.io_monitor_remap", &json!({"restore":true})).unwrap();
+        assert_eq!(restored["monitor"], "hardware:Studio 1-2");
+        assert_eq!(e.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()));
+        assert!(e.execute("setup.io_monitor_remap", &json!({"restore":true})).is_err());
     }
 
     #[test]
-    fn playback_engines_keep_their_own_hardware_assignments() {
-        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo)]);
+    fn restoring_output_defaults_identifies_rerouted_tracks() {
+        let mut e = engine_with_outputs(&[("Out 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo)]);
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"stereo"})).unwrap();
+        let kick = TrackId(e.execute("track.new", &json!({"rows":[{"name":"Kick"},{"name":"Snare"}]})).unwrap()["tracks"][0].as_u64().unwrap());
+        e.execute("track.output", &json!({"tracks":["Kick"],"output":"B 3-4","create_bus":false})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Snare"],"output":"Out 1-2","create_bus":false})).unwrap();
+        let report = e.execute("setup.io_paths_reset", &json!({})).unwrap();
+        assert_eq!(report["rerouted_tracks"], 1);
+        assert_eq!(report["rerouted"], json!([kick.0]));
+        let s = e.session();
+        assert_eq!(s.outputs.len(), 1);
+        assert_eq!(s.outputs[0].name, "Out 1-2");
+        assert!(s.bus_by_name("Verb").is_some(), "unrelated internal busses remain");
+        assert_eq!(track_output(&e, "Kick"), Route::Main);
+        assert_eq!(track_output(&e, "Snare"), Route::Main, "the surviving main pair is the default destination");
+    }
+
+    #[test]
+    fn playback_engines_keep_their_own_hardware_assignments_across_switches() {
+        let names = ["Long A", "Long B", "Long C", "Long D", "Long E", "Long F"];
+        let mut e: Engine = engine_with_outputs(&names.map(|name| (name, 0, ChannelFormat::Stereo)));
+        for (index, path) in e.session_mut().outputs.iter_mut().enumerate() {
+            path.first_channel = index as u16 * 2;
+        }
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"stereo"})).unwrap();
         e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
         e.session_mut().outputs = vec![OutputPath { name: "Interface 1-2".into(), first_channel: 0, format: ChannelFormat::Stereo }];
         e.execute("track.new", &json!({"name":"Kick"})).unwrap();
         e.execute("track.output", &json!({"tracks":["Kick"],"output":"Interface 1-2","create_bus":false})).unwrap();
+
         let asio = e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
         assert_eq!(asio["restored"], false);
+        let back = e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
+        assert_eq!(back["restored"], true);
+        assert_eq!(e.session().outputs.len(), 6, "a long assignment map is not truncated");
+        assert_eq!(e.session().outputs[0].name, "Long A");
+        assert!(e.session().bus_by_name("Verb").is_some(), "logical buses survive an engine switch");
+        assert_eq!(track_output(&e, "Kick"), Route::Hardware("Interface 1-2".into()));
+
+        e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
+        assert_eq!(e.session().outputs[0].name, "Interface 1-2");
         e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
-        assert_eq!(e.session().outputs.len(), 2);
-        assert_eq!(e.session().outputs[0].name, "A 1-2");
-        assert_eq!(track_output(&e, "Kick"), Route::Hardware("Interface 1-2".into()), "a route is never rewritten by an engine switch");
-        let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
-        assert_eq!(report["missing_outputs"][0]["name"], "Interface 1-2");
+        assert_eq!(e.session().outputs.len(), 6, "the intended map returns on every switch");
     }
 
     #[test]
-    fn route_menus_order_by_kind_or_width() {
-        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+    fn route_menus_order_by_kind_width_or_both() {
+        fn names(report: &Value) -> Vec<String> {
+            report["destinations"].as_array().unwrap().iter().map(|destination| destination["name"].as_str().unwrap().to_string()).collect()
+        }
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo), ("Wide", 2, ChannelFormat::Surround51)]);
         e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"5.1"})).unwrap();
         e.execute("setup.io", &json!({"action":"create_bus","name":"Cue","format":"mono"})).unwrap();
-        let by_type = e.execute("setup.io_route_menu", &json!({})).unwrap();
-        assert_eq!(by_type["destinations"][0]["kind"], "main");
-        assert_eq!(by_type["destinations"][1]["name"], "Cue");
+        let by_type = names(&e.execute("setup.io_route_menu", &json!({})).unwrap());
         e.execute("setup.io_route_menu_order", &json!({"order":"width"})).unwrap();
-        let by_width = e.execute("setup.io_route_menu", &json!({})).unwrap();
-        assert_eq!(by_width["order"], "width");
-        assert_eq!(by_width["destinations"][0]["channels"], 1);
-        assert_eq!(by_width["destinations"][by_width["destinations"].as_array().unwrap().len() - 1]["channels"], 6);
+        let by_width = names(&e.execute("setup.io_route_menu", &json!({})).unwrap());
+        e.execute("setup.io_route_menu_order", &json!({"order":"type_width"})).unwrap();
+        let by_type_width = names(&e.execute("setup.io_route_menu", &json!({})).unwrap());
+        e.execute("setup.io_route_menu_order", &json!({"order":"width_type"})).unwrap();
+        let by_width_type = names(&e.execute("setup.io_route_menu", &json!({})).unwrap());
+
+        assert_eq!(by_type, ["Main", "Cue", "Verb", "A 1-2", "Wide"]);
+        assert_eq!(by_width, ["Cue", "A 1-2", "Main", "Verb", "Wide"]);
+        assert_eq!(by_type_width, ["Main", "Cue", "Verb", "A 1-2", "Wide"]);
+        assert_eq!(by_width_type, ["Cue", "Main", "A 1-2", "Verb", "Wide"]);
+        for modes in [&by_width, &by_type_width, &by_width_type] {
+            let mut sorted = modes.clone();
+            sorted.sort();
+            assert_eq!(sorted, ["A 1-2", "Cue", "Main", "Verb", "Wide"], "every mode lists the same destinations");
+        }
     }
 
     #[test]
-    fn diagnostics_follow_the_audio_path_end_to_end() {
+    fn diagnostics_follow_the_audio_path_and_clear_when_widths_match() {
         let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
         e.execute("track.new", &json!({"rows":[{"name":"Voice"},{"name":"Print","kind":"aux","format":"stereo"}]})).unwrap();
         e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"5.1"})).unwrap();
@@ -907,6 +1027,11 @@ mod tests {
         assert_eq!(report["unmapped_busses"], json!([]), "the aux input consumes Verb");
         assert_eq!(report["complete"], true);
 
+        e.execute("setup.io_output_automatic", &json!({"name":"Wide","format":"5.1","first_channel":2})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Print"],"output":"Wide","create_bus":false})).unwrap();
+        let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
+        assert_eq!(report["width_conversions"], json!([]), "a matching width clears the conversion");
+
         e.execute("track.input", &json!({"tracks":["Print"],"input":"none"})).unwrap();
         let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
         assert_eq!(report["unmapped_busses"][0]["name"], "Verb");
@@ -919,12 +1044,9 @@ mod tests {
         e.execute("track.new", &json!({"rows":[{"name":"Voice"},{"name":"Print","kind":"aux"}]})).unwrap();
         e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"5.1"})).unwrap();
         e.execute("track.output", &json!({"tracks":["Voice"],"output":"Verb"})).unwrap();
-        let dir = std::env::temp_dir().join(format!("sc-io-open-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("routing.scraft");
-        e.execute("session.save_as", &json!({"path": path})).unwrap();
+        let path = save(&mut e, "open");
         let mut reopened = Engine::default();
-        let report = reopened.execute("session.open", &json!({"path": path})).unwrap();
+        let report = reopened.execute("session.open", &json!({"path":path})).unwrap();
         assert_eq!(report["io_problems"]["unmapped_busses"][0]["name"], "Verb");
         assert_eq!(report["io_problems"]["complete"], false);
         assert!(reopened.messages.iter().any(|message| message.contains("I/O setup")), "a routing problem is stated before playback");
