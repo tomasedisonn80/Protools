@@ -45,6 +45,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.hide_floating", "Hide All Floating Windows", "Window > Hide All Floating Windows", Some("Cmd+Ctrl+W")),
     ("window.midi_editor", "MIDI Editor", "Window > MIDI Editor", None),
     ("window.universe", "Universe", "View > Other Displays > Universe", Some("Alt+7")),
+    ("window.sketch", "Sketch", "Window > Sketch", None),
     ("window.video", "Video", "Window > Video", Some("Cmd+9")),
     ("window.video_universe", "Video Universe", "Window > Video Universe", None),
     ("window.automation", "Automation", "Window > Automation", Some("Cmd+4")),
@@ -339,6 +340,7 @@ pub fn tree() -> Vec<MenuNode> {
     }
     insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
+    insert_path(&mut roots, "Window > Sketch");
     insert_path(&mut roots, "Edit > Clear Front Layer");
     insert_path(&mut roots, "Clip > Link MIDI Clips");
     insert_path(&mut roots, "Edit > Nudge Clip Content Left");
@@ -1209,6 +1211,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             json!({})
         }
         "window.universe" => toggle(&mut app.ui.show_universe),
+        "window.sketch" => toggle(&mut app.ui.show_sketch),
         "window.video" => toggle(&mut app.ui.show_video),
         "window.video_universe" => toggle(&mut app.ui.show_video_universe),
         "window.close" => {

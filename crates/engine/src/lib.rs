@@ -25,9 +25,10 @@ pub mod inspect;
 pub mod io;
 mod midi_mirror;
 pub mod no_input;
+mod pending_audio_imports;
+pub mod scene_sketch;
 pub mod score;
 pub mod session_metadata;
-mod pending_audio_imports;
 pub use pending_audio_imports::PendingAudioImport;
 pub mod shared_project;
 pub mod tap_tempo;
@@ -333,6 +334,10 @@ pub struct Engine {
     session_waveforms: io::session_peaks::SessionWaveforms,
     /// Recently used source frame timestamps, independent of undoable session data.
     video_timing: Vec<(SourceId, String, io::VideoTiming)>,
+    /// Standalone scene sketch, kept out of the edit document and saved in its own file.
+    pub sketch: Option<scene_sketch::SceneSketch>,
+    pub sketch_path: Option<String>,
+    pub scene_launch: Option<scene_sketch::SceneLaunch>,
 }
 
 impl Default for Engine {
@@ -378,7 +383,17 @@ impl Engine {
             progressive_waveforms: false,
             session_waveforms: Default::default(),
             video_timing: Vec::new(),
+            sketch: None,
+            sketch_path: None,
+            scene_launch: None,
         }
+    }
+
+    pub(crate) fn set_sketch(&mut self, sketch: scene_sketch::SceneSketch, path: Option<std::path::PathBuf>) {
+        self.cancel_playlist_range_preview();
+        self.sketch_path = path.map(|path| path.display().to_string());
+        self.sketch = Some(sketch);
+        self.scene_launch = None;
     }
 
     /// Let the desktop render an overview while it builds missing detailed waveforms.
@@ -575,6 +590,9 @@ impl Engine {
         self.clear_history();
         self.last_selection = None;
         self.playlist_range_preview = None;
+        self.sketch = None;
+        self.sketch_path = None;
+        self.scene_launch = None;
         self.last_zoom_toggle_scale = None;
         self.automation_capture = Arc::default();
         self.video_timing.clear();

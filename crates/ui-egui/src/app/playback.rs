@@ -1588,6 +1588,14 @@ impl SoundApp {
         }
     }
 
+    /// A scene launch while the transport is rolling must swap the player to the sketch snapshot
+    /// before the PlayFrom request is applied. Ordinary locates leave the edit session in place.
+    fn refresh_scene_preview_before_play(&self) {
+        if self.engine.playlist_range_playback().is_some() {
+            self.refresh_playback_monitor();
+        }
+    }
+
     /// Overlay temporary monitor values without mutating the document or its lanes.
     pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
         let mut session = self.engine.playlist_range_playback().unwrap_or_else(|| self.engine.session_arc());
@@ -2674,6 +2682,10 @@ impl SoundApp {
                     if self.is_playing() {
                         self.video.reset_presentation();
                         self.last_pulled_picture_position = None;
+                        // A scene launch replaces the temporary playback session while the transport
+                        // is already rolling; the player must switch before it is told to play from
+                        // the new boundary or it keeps rendering the edit timeline.
+                        self.refresh_scene_preview_before_play();
                         if let Some(p) = &self.player {
                             if let Some(pull) = self.local_audio_pull() {
                                 p.play_with_audio_pull(at, end, looped, pull);
@@ -2918,6 +2930,28 @@ mod half_speed_record_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_scene_launch_while_rolling_switches_playback_to_the_sketch_snapshot() {
+        let mut app = SoundApp::new(crate::Engine::default(), None, crate::Services::default());
+        app.run("scene.new", json!({"name":"Rolling"})).unwrap();
+        app.run("scene.add_tone", json!({"scene":0,"track":0,"seconds":0.25})).unwrap();
+        app.run("transport.play", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(app.is_playing());
+
+        app.run("scene.launch_cell", json!({"scene":0,"track":0,"at":1})).unwrap();
+        app.handle_transport(0.0);
+        assert!(app.is_playing(), "the scene launch keeps the transport rolling");
+        assert_eq!(app.engine.transport.position, 96_000, "the launch starts at the sketch quantum");
+        let playing = app.playback_session();
+        assert_eq!(playing.tracks.len(), 3, "the player now renders the sketch snapshot");
+        assert_eq!(playing.tracks[0].clips().len(), 1);
+        assert_eq!(playing.tracks[0].clips()[0].start, 96_000);
+
+        app.handle_transport(0.0);
+        assert!(app.engine.transport_requests.is_empty());
+    }
 
     #[test]
     fn stale_deck_transport_actions_are_ignored_in_local_mode() {

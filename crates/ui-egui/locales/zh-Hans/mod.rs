@@ -3077,6 +3077,17 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Meter Settings" => "电平表设置",
         "Track and Master Meter Types, Advanced Settings and Peak / Clip" => "轨道与主控电平表类型、高级设置与峰值/削波",
         "Elastic Audio for New Audio Tracks" => "新音频轨道的弹性音频",
+        "Sketch" => "场景速写",
+        "New Sketch" => "新建场景速写",
+        "Open Sketch" => "打开场景速写",
+        "Save Sketch" => "保存场景速写",
+        "Saved" => "已保存",
+        "Not saved" => "未保存",
+        "Sketch File" => "场景速写文件",
+        "Create a sketch to play clip cells outside the edit timeline." => "创建场景速写，以在编辑时间线之外播放片段单元格。",
+        "Empty cell" => "空单元格",
+        "Clear Sequence" => "清除场景序列",
+        "Play Scene Sequence" => "播放场景序列",
         _ => return None,
     })
 }

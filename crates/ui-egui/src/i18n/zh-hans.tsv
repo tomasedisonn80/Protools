@@ -3072,3 +3072,14 @@ mix	{} +{}	{} +{}
 	Track punch: {problem}	轨道插入录音：{problem}
 	Track punch for {}	{} 的轨道插入录音
 	Close the track punches before moving the transport.	移动走带位置前，请结束轨道插入录音。
+Sketch	Sketch	场景速写
+Sketch	New Sketch	新建场景速写
+Sketch	Open Sketch	打开场景速写
+Sketch	Save Sketch	保存场景速写
+Sketch	Saved	已保存
+Sketch	Not saved	未保存
+Sketch	Sketch File	场景速写文件
+Sketch	Create a sketch to play clip cells outside the edit timeline.	创建场景速写，以在编辑时间线之外播放片段单元格。
+Sketch	Empty cell	空单元格
+Sketch	Clear Sequence	清除场景序列
+Sketch	Play Scene Sequence	播放场景序列

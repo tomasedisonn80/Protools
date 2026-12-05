@@ -290,6 +290,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(strip_silence::specs());
         v.extend(room_tone::specs());
         v.extend(transcript::specs());
+        v.extend(crate::scene_sketch::specs());
         #[cfg(test)]
         v.extend(panic_probe::specs());
         v

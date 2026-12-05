@@ -292,6 +292,12 @@ pub struct UiState {
     pub show_midi_ops: bool,
     pub show_rtp: bool,
     pub show_score: bool,
+    /// Window › Sketch: standalone scene-based clip-cell sketch.
+    #[serde(default)]
+    pub show_sketch: bool,
+    /// Path shown by the Sketch window's Open and Save buttons.
+    #[serde(default)]
+    pub sketch_path: String,
     /// Keep the floating Score Editor above other editing panels.
     pub score_always_on_top: bool,
     /// Update the Score passage and scroll position as the Edit selection changes.
@@ -461,6 +467,8 @@ impl Default for UiState {
             show_midi_ops: false,
             show_rtp: false,
             show_score: false,
+            show_sketch: false,
+            sketch_path: String::new(),
             score_always_on_top: false,
             score_follow_edit: true,
             score_playback_scroll: score_editor::ScorePlaybackScroll::default(),
