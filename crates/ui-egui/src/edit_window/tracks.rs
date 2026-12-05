@@ -446,6 +446,23 @@ fn track_picture_lock(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
     }
 }
 
+/// Playlist operations for an audio take selection, kept out of the large track menu.
+fn matching_take_menu(app: &mut SoundApp, ui: &mut Ui) {
+    let selected =
+        app.engine.session().edit.selected_clips.iter().any(|clip| app.engine.session().find_clip(*clip).is_some_and(|(_, clip)| clip.is_audio()));
+    if !selected {
+        return;
+    }
+    if ui.button(crate::localization::text("Split Matching Takes")).clicked() {
+        let _ = app.run("track.split_matching_takes", json!({}));
+        ui.close();
+    }
+    if ui.button(crate::localization::text("Expand Matching Takes")).clicked() {
+        let _ = app.run("track.expand_matching_takes", json!({}));
+        ui.close();
+    }
+}
+
 pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     let tid = id.0;
     let items = [
@@ -491,6 +508,7 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
             }
         }
     }
+    matching_take_menu(app, ui);
     crate::menus::commit_automation_menu(app, ui, Some(&selection));
     crate::menus::commit_routing_menu(app, ui, Some(&selection));
     crate::menus::commit_precision_menu(app, ui, Some(&selection));

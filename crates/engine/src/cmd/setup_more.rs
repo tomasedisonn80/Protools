@@ -104,6 +104,7 @@ pub fn specs() -> Vec<CommandSpec> {
         option!("options.midi_follow_selection", "Monitor MIDI on Selected Instrument", "options.midi_follow_selection"),
         option!("options.midi_record_bar_bounds", "Fit MIDI Recordings to Bars", "options.midi_record_bar_bounds"),
         option!("options.color_loop_takes", "Color Loop Takes", "options.color_loop_takes"),
+        option!("options.record_arm_exclusive", "Exclusive Audio Track Arming", "options.record_arm_exclusive"),
         option!("options.record_half_speed", "Record at Half Speed", "options.record_half_speed"),
         option!("options.auto_spot_clips", "Auto-Spot Clips", "options.auto_spot_clips"),
         option!("options.keyboard_lock", "Edit/Tool Mode Keyboard Lock", "options.edit_tool_mode_keyboard_lock"),

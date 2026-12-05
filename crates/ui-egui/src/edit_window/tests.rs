@@ -5089,7 +5089,10 @@ fn matching_alternate_takes_rank_eligible_clips_and_replace_only_the_nominated_e
     let alternate = soundcraft_engine::io::add_source(
         &mut session,
         "Alternate vocal",
-        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![(0..48_000).map(|sample| 0.3 + sample as f32 / 48_000.0).collect::<Vec<_>>(); 2] },
+        craft_audio::AudioBuffer {
+            sample_rate: 48_000,
+            channels: vec![(0..48_000).map(|sample| 0.3 + sample as f32 / 48_000.0).collect::<Vec<_>>(); 2],
+        },
         None,
         FileFormat::Wav,
     );
@@ -5141,4 +5144,37 @@ fn matching_alternate_takes_rank_eligible_clips_and_replace_only_the_nominated_e
     assert!(engine.undo());
     assert_eq!(engine.session().track(track).unwrap().clips(), &[target]);
     assert!((render(engine.session()) + 0.2).abs() < 1e-6);
+}
+
+#[test]
+fn track_context_menu_splits_and_expands_matching_takes() {
+    use soundcraft_model::{ChannelFormat, Playlist, SourceId};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+    let s = engine.session_mut();
+    let active = Clip::audio(s.new_clip_id(), "Take", SourceId(1), 0, 1_000, 1_000);
+    let active_id = active.id;
+    s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(active);
+    let mut alternate = Playlist::new("Take 2");
+    alternate.clips.push(Clip::audio(s.new_clip_id(), "Take 2", SourceId(2), 250, 900, 1_400));
+    s.track_mut(track).unwrap().playlists.push(alternate);
+    s.edit.selected_clips.push(active_id);
+    s.edit.selection = soundcraft_time::Range::new(1_500, 1_500);
+    let app = SoundApp::new(engine, None, crate::Services::default());
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| crate::fonts::install(ctx, true))
+        .with_size(vec2(900.0, 500.0))
+        .build_ui_state(|ui, app| super::tracks::track_context_menu(app, ui, track), app);
+    h.run_steps(2);
+    h.get_by_label("Split Matching Takes").click();
+    h.run_steps(2);
+    assert_eq!(h.state().engine.session().track(track).unwrap().playlists[1].clips.len(), 2);
+    assert!(h.state_mut().engine.undo(), "the split is one undo step");
+    h.run_steps(2);
+    h.get_by_label("Expand Matching Takes").click();
+    h.run_steps(2);
+    let owner = h.state().engine.session().track(track).unwrap();
+    assert_eq!(owner.playlists.len(), 3, "the matching take expands into an aligned playlist");
+    assert_eq!(owner.playlists.last().unwrap().clips[0].range(), soundcraft_time::Range::new(900, 2_300));
 }

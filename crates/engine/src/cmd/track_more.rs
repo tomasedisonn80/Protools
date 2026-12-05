@@ -37,6 +37,24 @@ pub fn specs() -> Vec<CommandSpec> {
             playlist_match::replace
         ),
         cmd!(
+            "track.split_matching_takes",
+            "Split Matching Takes",
+            ["Clip"],
+            None,
+            "{clips?, at?} — split the selected active clips and every alternate take covering the same insertion",
+            has_selection,
+            playlist_match::split_matching
+        ),
+        cmd!(
+            "track.expand_matching_takes",
+            "Expand Matching Takes",
+            ["Clip"],
+            None,
+            "{clip?} — copy every alternate take that covers the selected clip into aligned playlists as one undo step",
+            has_selection,
+            playlist_match::expand_matches
+        ),
+        cmd!(
             "track.object",
             "Object / Bed",
             [],

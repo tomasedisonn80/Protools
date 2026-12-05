@@ -1461,3 +1461,18 @@ fn automation_track_safe_persists_independently_of_mode_and_explicit_lane_edits(
     assert_eq!(track.lane(&AutoParam::Volume).unwrap().value_at(0, 0.0), -12.0);
     assert!(track.lane(&AutoParam::Mute).is_none());
 }
+
+#[test]
+fn exclusive_audio_arming_disarms_other_audio_tracks_but_leaves_midi_armed() {
+    let mut engine = Engine::default();
+    let a = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("A"));
+    let b = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("B"));
+    let midi = engine.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
+    engine.execute("mix.record_arm", &json!({"tracks": [a, midi], "value": true})).unwrap();
+    engine.execute("options.record_arm_exclusive", &json!({"value": true})).unwrap();
+    engine.execute("mix.record_arm", &json!({"tracks": [b], "value": true})).unwrap();
+    let armed = |e: &Engine, id| e.session().track(id).unwrap().mixer.record_arm;
+    assert!(!armed(&engine, a), "exclusive arming disarms the previous audio track");
+    assert!(armed(&engine, b));
+    assert!(armed(&engine, midi), "an armed MIDI track is not an audio track");
+}

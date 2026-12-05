@@ -2005,7 +2005,7 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
         ui.label(egui::RichText::new(crate::localization::text("Busses")).strong());
         let busses = app.engine.session().busses.clone();
         egui::Grid::new("busses").num_columns(4).striped(true).show(ui, |ui| {
-            for bus in busses {
+            for bus in busses.clone() {
                 let name = bus.name;
                 let key = egui::Id::unique(("bus_name", name.clone()));
                 let mut edit: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| name.clone());
@@ -2031,6 +2031,42 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("mix.new_bus", json!({"name": format!("Bus {n}")}));
         }
         ui.separator();
+        // Defaults for paths created from this panel and from the New Track commands.
+        let defaults = app.run("setup.io_defaults", json!({})).unwrap_or_else(|_| json!({}));
+        let default_format = defaults["default_format_id"].as_str().unwrap_or("Stereo").to_string();
+        let new_track_bus = defaults["new_track_bus"].as_str().unwrap_or("").to_string();
+        ui.horizontal(|ui| {
+            let label = ui.label(crate::localization::text("Default New Path Width"));
+            let combo =
+                egui::ComboBox::from_id_salt("io_default_format").selected_text(crate::localization::text(&default_format)).show_ui(ui, |ui| {
+                    for format in soundcraft_model::ChannelFormat::ALL {
+                        if ui.selectable_label(format.label() == default_format, crate::localization::text(format.label())).clicked()
+                            && format.label() != default_format
+                        {
+                            let _ = app.run("setup.io_defaults", json!({"default_format": format.label()}));
+                        }
+                    }
+                });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "Default New Path Width"));
+            label.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, "Default New Path Width"));
+        });
+        ui.horizontal(|ui| {
+            let label = ui.label(crate::localization::text("New Audio Tracks Route To"));
+            let combo = egui::ComboBox::from_id_salt("io_new_track_bus")
+                .selected_text(if new_track_bus.is_empty() { "Main".to_string() } else { new_track_bus.clone() })
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(new_track_bus.is_empty(), crate::localization::text("Main")).clicked() {
+                        let _ = app.run("setup.io_defaults", json!({"new_track_bus": null}));
+                    }
+                    for bus in &busses {
+                        if ui.selectable_label(new_track_bus == bus.name, &bus.name).clicked() {
+                            let _ = app.run("setup.io_defaults", json!({"new_track_bus": bus.name}));
+                        }
+                    }
+                });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "New Audio Tracks Route To"));
+            label.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, "New Audio Tracks Route To"));
+        });
         ui.label(egui::RichText::new(crate::localization::text("Outputs")).strong());
         // Main output format: stereo, or a surround format (the mix and master faders follow).
         let main = app.engine.session().main_format();
@@ -2079,31 +2115,151 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             });
         }
         let width = soundcraft_playback::required_output_channels(app.engine.session());
-        let key = ui.scope_id().with("new_stereo_output");
-        let (mut name, mut first): (String, u16) =
-            ui.ctx().memory(|memory| memory.data.get_temp(key)).unwrap_or_else(|| (String::new(), width.saturating_add(1).clamp(1, 1024)));
+        let key = ui.scope_id().with("new_output");
+        let (mut name, mut first, mut format) = ui
+            .ctx()
+            .memory(|memory| memory.data.get_temp::<(String, u16, String)>(key))
+            .unwrap_or_else(|| (String::new(), width.saturating_add(1).clamp(1, 1024), default_format.clone()));
         ui.horizontal(|ui| {
             let name_label = crate::localization::text("Output Path Name");
             crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut name).hint_text(name_label).desired_width(130.0)), name_label);
+            let combo = egui::ComboBox::from_id_salt("new_output_format").selected_text(crate::localization::text(&format)).show_ui(ui, |ui| {
+                for candidate in soundcraft_model::ChannelFormat::ALL {
+                    ui.selectable_value(&mut format, candidate.label().to_string(), candidate.label());
+                }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "New Output Path Width"));
             let channel = ui.label(crate::localization::text("First Device Channel"));
             ui.add(egui::DragValue::new(&mut first).range(1..=1024)).labelled_by(channel.id);
-            if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(crate::localization::text("Add Stereo Output"))).clicked()
-                && app
-                    .run("setup.io", json!({"action": "create_output", "name": name.trim(), "first_channel": first - 1, "format": "stereo"}))
-                    .is_ok()
-            {
-                ui.ctx().memory_mut(|memory| {
-                    memory.data.remove::<(String, u16)>(key);
-                });
+        });
+        let automatic_key = ui.scope_id().with("io_new_output_automatic");
+        let bus_key = ui.scope_id().with("io_new_output_bus");
+        let mut automatic = ui.ctx().memory(|memory| memory.data.get_temp(automatic_key).unwrap_or(false));
+        let mut with_bus = ui.ctx().memory(|memory| memory.data.get_temp(bus_key).unwrap_or(false));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut automatic, crate::localization::text("Automatic Device Channels"));
+            ui.checkbox(&mut with_bus, crate::localization::text("Create Matching Bus"));
+            let label = if automatic {
+                "Add Output Automatically"
+            } else if with_bus {
+                "Add Output with Matching Bus"
             } else {
-                ui.ctx().memory_mut(|memory| memory.data.insert_temp(key, (name, first)));
+                "Add Stereo Output"
+            };
+            let action = if automatic {
+                "setup.io_output_automatic"
+            } else if with_bus {
+                "setup.io_output_with_bus"
+            } else {
+                "setup.io"
+            };
+            if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(crate::localization::text(label))).clicked() {
+                let result = if action == "setup.io" {
+                    app.run(action, json!({"action": "create_output", "name": name.trim(), "first_channel": first - 1, "format": format}))
+                } else {
+                    // Automatic and matching-bus creation choose the first free range themselves.
+                    app.run(action, json!({"name": name.trim(), "format": format}))
+                };
+                if result.is_ok() {
+                    name.clear();
+                    first = 1;
+                    ui.ctx().memory_mut(|memory| {
+                        memory.data.remove::<(String, u16, String)>(key);
+                        memory.data.remove::<bool>(automatic_key);
+                        memory.data.remove::<bool>(bus_key);
+                    });
+                }
             }
         });
+        ui.ctx().memory_mut(|memory| {
+            memory.data.insert_temp(automatic_key, automatic);
+            memory.data.insert_temp(bus_key, with_bus);
+            memory.data.insert_temp(key, (name, first, format));
+        });
+        // A second output path may deliberately share one physical pair; this is the supported
+        // way to feed two hardware destinations from one logical output.
+        ui.horizontal(|ui| {
+            let source_key = ui.scope_id().with("io_share_source");
+            let name_key = ui.scope_id().with("io_share_name");
+            let mut source = ui.ctx().memory(|memory| memory.data.get_temp::<String>(source_key)).unwrap_or_default();
+            let mut shared_name = ui.ctx().memory(|memory| memory.data.get_temp::<String>(name_key)).unwrap_or_default();
+            let outputs: Vec<String> = app.engine.session().outputs.iter().map(|path| path.name.clone()).collect();
+            if source.is_empty() {
+                source = outputs.first().cloned().unwrap_or_default();
+            }
+            let combo = egui::ComboBox::from_id_salt("io_share_source").selected_text(&source).show_ui(ui, |ui| {
+                for candidate in &outputs {
+                    ui.selectable_value(&mut source, candidate.clone(), candidate);
+                }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "Share Source Output"));
+            crate::widgets::named_text_field(
+                ui.add(egui::TextEdit::singleline(&mut shared_name).hint_text("New shared path").desired_width(120.0)),
+                "New shared path",
+            );
+            if ui
+                .add_enabled(
+                    !source.is_empty() && !shared_name.trim().is_empty(),
+                    egui::Button::new(crate::localization::text("Share Physical Channels")),
+                )
+                .clicked()
+            {
+                let _ = app.run("setup.io_output_share", json!({"name": source, "new_name": shared_name.trim()}));
+                shared_name.clear();
+            }
+            ui.ctx().memory_mut(|memory| {
+                memory.data.insert_temp(source_key, source);
+                memory.data.insert_temp(name_key, shared_name);
+            });
+        });
+        if ui.button(crate::localization::text("Restore Output Paths to Defaults")).clicked() {
+            let _ = app.run("setup.io_paths_reset", json!({}));
+        }
         if app.player.as_ref().is_some_and(|player| width > player.device_channels)
             && ui.button(crate::localization::text("Reconnect audio device")).clicked()
         {
             app.reconnect_audio();
         }
+        // The monitor path can follow a local pair without disturbing delivery paths.
+        let outputs: Vec<String> = app.engine.session().outputs.iter().map(|path| path.name.clone()).collect();
+        let monitor_key = ui.scope_id().with("io_monitor_output");
+        let mut monitor = ui.ctx().memory(|memory| memory.data.get_temp::<String>(monitor_key)).unwrap_or_default();
+        if monitor.is_empty() {
+            monitor = outputs.first().cloned().unwrap_or_default();
+        }
+        ui.horizontal(|ui| {
+            ui.label(crate::localization::text("Monitor Through"));
+            let combo = egui::ComboBox::from_id_salt("io_monitor_output").selected_text(&monitor).show_ui(ui, |ui| {
+                for candidate in &outputs {
+                    ui.selectable_value(&mut monitor, candidate.clone(), candidate);
+                }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "Monitor Through"));
+            if ui.add_enabled(!monitor.is_empty(), egui::Button::new(crate::localization::text("Remap Monitor Path"))).clicked() {
+                let _ = app.run("setup.io_monitor_remap", json!({"output": monitor}));
+            }
+            if ui.button(crate::localization::text("Restore Monitor Path")).clicked() {
+                let _ = app.run("setup.io_monitor_remap", json!({"restore": true}));
+            }
+        });
+        ui.ctx().memory_mut(|memory| memory.data.insert_temp(monitor_key, monitor));
+        // Playback engines keep independent hardware assignments; recalling one leaves the
+        // session's logical busses untouched.
+        let engine_key = ui.scope_id().with("io_engine");
+        let mut engine = ui.ctx().memory(|memory| memory.data.get_temp::<String>(engine_key)).unwrap_or_else(|| "core_audio".into());
+        ui.horizontal(|ui| {
+            ui.label(crate::localization::text("Playback Engine I/O"));
+            let combo = egui::ComboBox::from_id_salt("io_engine").selected_text(&engine).show_ui(ui, |ui| {
+                for candidate in ["core_audio", "asio", "alsa", "wasapi"] {
+                    ui.selectable_value(&mut engine, candidate.to_string(), candidate);
+                }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "Playback Engine I/O"));
+            if ui.button(crate::localization::text("Recall Engine I/O")).clicked() {
+                let _ = app.run("setup.io_engine_paths", json!({"engine": engine}));
+            }
+        });
+        ui.ctx().memory_mut(|memory| memory.data.insert_temp(engine_key, engine));
         session_output_map_controls(app, ui);
     });
     app.ui.show_io_setup = open;
@@ -2566,6 +2722,142 @@ mod audio_health_tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| audio_health(&mut app, ui.ctx()));
         output.textures_delta.clear();
         assert!(app.audio_health_report.is_some());
+    }
+}
+
+#[cfg(test)]
+mod io_setup_tests {
+    use super::io_setup;
+    use crate::SoundApp;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, OutputPath, Route, Session, TrackKind};
+
+    fn harness(session: Session) -> Harness<'static, SoundApp> {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
+        app.ui.show_io_setup = true;
+        Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1_300.0, 900.0))
+            .build_ui_state(|ui, app: &mut SoundApp| io_setup(app, ui.ctx()), app)
+    }
+
+    fn session_with(outputs: &[(&str, u16, ChannelFormat)]) -> Session {
+        let mut session = Session::default();
+        session.outputs =
+            outputs.iter().map(|(name, first, format)| OutputPath { name: (*name).into(), first_channel: *first, format: *format }).collect();
+        session
+    }
+
+    #[test]
+    fn monitor_remap_moves_only_the_master_and_restores_it() {
+        let mut session = session_with(&[("Studio 1-2", 0, ChannelFormat::Stereo), ("Laptop", 2, ChannelFormat::Mono)]);
+        let master = session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Monitor Master"));
+        let delivery = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Delivery"));
+        session.track_mut(master).unwrap().mixer.output = Route::Hardware("Studio 1-2".into());
+        session.track_mut(delivery).unwrap().mixer.output = Route::Hardware("Studio 1-2".into());
+        let mut h = harness(session);
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Monitor Through").click();
+        h.run_steps(2);
+        h.get_by_label("Laptop").click();
+        h.run_steps(2);
+        h.get_by_label("Remap Monitor Path").click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        assert_eq!(session.track(master).unwrap().mixer.output, Route::Hardware("Laptop".into()));
+        assert_eq!(session.track(delivery).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()), "delivery routing is preserved");
+        h.get_by_label("Restore Monitor Path").click();
+        h.run_steps(2);
+        assert_eq!(h.state().engine.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()));
+    }
+
+    #[test]
+    fn automatic_outputs_follow_the_last_assigned_pair() {
+        let mut h = harness(session_with(&[("A 1-2", 0, ChannelFormat::Stereo)]));
+        h.run_steps(4);
+        h.get_by_label("Automatic Device Channels").click();
+        for (name, expected_first) in [("Auto 1", 2), ("Auto 2", 4)] {
+            h.get_by_label("Output Path Name").click();
+            h.get_by_label("Output Path Name").type_text(name);
+            h.run_steps(1);
+            h.get_by_label("Add Output Automatically").click();
+            h.run_steps(2);
+            assert_eq!(h.state().engine.session().outputs.last().map(|path| path.first_channel), Some(expected_first));
+        }
+        let session = h.state().engine.session();
+        assert_eq!(session.outputs[0].first_channel, 0, "the existing pair keeps its channels");
+    }
+
+    #[test]
+    fn sharing_channels_makes_two_destinations_on_one_pair() {
+        let mut h = harness(session_with(&[("A 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo)]));
+        h.run_steps(4);
+        h.get_by_label("New shared path").click();
+        h.get_by_label("New shared path").type_text("Stage Cue");
+        h.run_steps(1);
+        h.get_by_label("Share Physical Channels").click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        let shared = session.outputs.iter().find(|path| path.name == "Stage Cue").unwrap();
+        assert_eq!((shared.first_channel, shared.format), (0, ChannelFormat::Stereo), "the new path mirrors A 1-2's pair");
+        assert_eq!(session.outputs.iter().filter(|path| path.first_channel == 0).count(), 2);
+    }
+
+    #[test]
+    fn matching_bus_output_and_reset_keep_unrelated_state() {
+        let mut session = session_with(&[("Out 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo)]);
+        let kick = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Kick"));
+        session.track_mut(kick).unwrap().mixer.output = Route::Hardware("B 3-4".into());
+        let mut h = harness(session);
+        h.run_steps(4);
+        h.get_by_label("Output Path Name").click();
+        h.get_by_label("Output Path Name").type_text("Music Bus");
+        h.get_by_label("Create Matching Bus").click();
+        h.run_steps(1);
+        h.get_by_label("Add Output with Matching Bus").click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        assert!(session.outputs.iter().any(|path| path.name == "Music Bus"));
+        assert!(session.bus_by_name("Music Bus").is_some(), "the panel creates the matching logical bus");
+        h.get_by_label("Restore Output Paths to Defaults").click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        assert_eq!(session.outputs.len(), 1);
+        assert_eq!(session.outputs[0].name, "Out 1-2");
+        assert!(session.bus_by_name("Music Bus").is_some(), "unrelated buses remain");
+        assert_eq!(session.track(kick).unwrap().mixer.output, Route::Main);
+    }
+
+    #[test]
+    fn playback_engine_maps_recall_through_the_panel() {
+        let mut h = harness(session_with(&[("Core 1-2", 0, ChannelFormat::Stereo), ("Core 3-4", 2, ChannelFormat::Stereo)]));
+        h.run_steps(4);
+        h.get_by_label("Recall Engine I/O").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Playback Engine I/O").click();
+        h.run_steps(2);
+        h.get_by_label("asio").click();
+        h.run_steps(1);
+        h.get_by_label("Recall Engine I/O").click();
+        h.run_steps(2);
+        h.get_by_label("Output Path Name").click();
+        h.get_by_label("Output Path Name").type_text("Asio 1-2");
+        h.get_by_label("Add Stereo Output").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Playback Engine I/O").click();
+        h.run_steps(2);
+        h.get_by_label("core_audio").click();
+        h.run_steps(1);
+        h.get_by_label("Recall Engine I/O").click();
+        h.run_steps(2);
+        assert!(h.state().engine.session().outputs.iter().any(|path| path.name == "Core 1-2"));
+        h.get_by_role_and_label(egui::Role::ComboBox, "Playback Engine I/O").click();
+        h.run_steps(2);
+        h.get_by_label("asio").click();
+        h.run_steps(1);
+        h.get_by_label("Recall Engine I/O").click();
+        h.run_steps(2);
+        assert!(h.state().engine.session().outputs.iter().any(|path| path.name == "Asio 1-2"), "the ASIO edit returns on the next switch");
     }
 }
 

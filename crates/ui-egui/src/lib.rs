@@ -298,6 +298,12 @@ pub struct UiState {
     pub score_follow_edit: bool,
     /// How the Score Editor scrolls during and immediately after playback.
     pub score_playback_scroll: score_editor::ScorePlaybackScroll,
+    /// Empty bars appended after the last written measure.
+    pub score_additional_bars: u32,
+    /// Page being viewed in the Score Editor (0-based).
+    pub score_page: usize,
+    /// Draw swung eighth pairs as straight eighths without changing MIDI timing.
+    pub score_straight_swing: bool,
     pub show_search: bool,
     /// Window › Video, Window › Video Universe, timecode burn-in in the Video window.
     pub show_video: bool,
@@ -458,6 +464,9 @@ impl Default for UiState {
             score_always_on_top: false,
             score_follow_edit: true,
             score_playback_scroll: score_editor::ScorePlaybackScroll::default(),
+            score_additional_bars: 0,
+            score_page: 0,
+            score_straight_swing: false,
             show_search: false,
             show_video: false,
             show_video_universe: false,

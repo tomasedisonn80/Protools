@@ -21,6 +21,43 @@ use std::sync::Arc;
 
 const STEP: f32 = 6.0; // half the distance between staff lines
 const PX_PER_TICK: f32 = 0.07;
+const SCORE_BARS_PER_PAGE: usize = 8;
+
+/// Straighten the display of a swung 2:1 eighth pair inside each beat, leaving the MIDI notes
+/// untouched. A swung second eighth starts at two thirds of the beat; notation shows it halfway.
+fn straighten_swung_eighths(notes: &mut [Note]) {
+    const Q: i64 = TICKS_PER_QUARTER;
+    let mut index = 0;
+    while index + 1 < notes.len() {
+        let (first, second) = (notes[index], notes[index + 1]);
+        let beat = first.start.div_euclid(Q);
+        let offset = first.start.rem_euclid(Q);
+        let next_offset = second.start.rem_euclid(Q);
+        if second.start.div_euclid(Q) == beat
+            && offset == 0
+            && next_offset > Q / 2
+            && next_offset < Q
+            && first.length <= next_offset
+            && second.length <= Q / 2
+        {
+            notes[index].length = Q / 2;
+            notes[index + 1].start = beat * Q + Q / 2;
+            notes[index + 1].length = Q / 2;
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+}
+
+fn added_bar_ticks(map: &TempoMap, after_tick: i64, bars: u32) -> i64 {
+    let first = map.bar_beat_at_tick(after_tick.saturating_sub(1)).bar.saturating_add(1);
+    let mut total = 0;
+    for bar in first..first.saturating_add(i64::from(bars)) {
+        total += map.bar_start_tick(bar + 1).saturating_sub(map.bar_start_tick(bar));
+    }
+    total
+}
 
 type PitchSpelling = (usize, i16); // letter C–B, alteration from the natural pitch
 
@@ -1176,6 +1213,7 @@ fn paint_secondary_score(
     part: &ScorePart<'_>,
     selection: &StaffSelection,
     targets: &mut ScoreSelectionTargets,
+    straight_swing: bool,
 ) {
     let s = score.session;
     let title = part.clip.map_or_else(|| part.track.name.clone(), |clip| format!("{} — {}", part.track.name, clip.name));
@@ -1198,7 +1236,10 @@ fn paint_secondary_score(
     let offset = base.saturating_sub(score.base);
     let mode = OverlapNotation::for_track(s, part.track.id);
     let grid = WrittenRhythmGrid::for_track(s, part.track.id);
-    let notes = engraved_notes(&sequence.notes, length, mode, grid, &s.tempo, base);
+    let mut notes = engraved_notes(&sequence.notes, length, mode, grid, &s.tempo, base).into_owned();
+    if straight_swing {
+        straighten_swung_eighths(&mut notes);
+    }
     paint_rests(&painter, &geometry, score_rests_at(&notes, score.measures, offset, length));
     let ties = score_clip_ties(ui, clip.id, &notes, length, offset, score, mode);
     let spelling = PartSpelling::new(&s.key_signatures, WrittenTransposition::for_track(s, part.track.id));
@@ -1405,7 +1446,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let default_grid = WrittenRhythmGrid::session_default(s);
             let track_grid = WrittenRhythmGrid::track_override(s, tid);
             let grid = track_grid.unwrap_or(default_grid);
-            let notes = engraved_notes(&sequence.notes, len_ticks, selected, grid, &s.tempo, base);
+            let mut notes = engraved_notes(&sequence.notes, len_ticks, selected, grid, &s.tempo, base).into_owned();
+            if app.ui.score_straight_swing {
+                straighten_swung_eighths(&mut notes);
+            }
             let mut show_final_bar = s.edit.flag(EDITOR_FINAL_BAR);
             if ui.checkbox(&mut show_final_bar, text("Show final double bar")).changed() {
                 final_bar_change = Some(show_final_bar);
@@ -1413,10 +1457,51 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let (span_start, full_length) = score_span(s, &parts, base, len_ticks);
             let final_end =
                 if show_final_bar { last_written_measure_end(s, &parts, &hidden).map(|end| end.saturating_sub(span_start)) } else { None };
-            let span_length = final_end.unwrap_or(full_length);
-            let offset = base.saturating_sub(span_start);
-            let measures = score_measures(&s.tempo, span_start, span_length);
-            let final_bar = measures.last().is_some_and(|measure| Some(measure.end) == final_end);
+            let ended = final_end.unwrap_or(full_length);
+            let span_length = ended.saturating_add(added_bar_ticks(&s.tempo, span_start.saturating_add(ended), app.ui.score_additional_bars));
+            let all_measures = score_measures(&s.tempo, span_start, span_length);
+            let page_count = all_measures.len().div_ceil(SCORE_BARS_PER_PAGE).max(1);
+            let page = app.ui.score_page.min(page_count.saturating_sub(1));
+            let page_start = page.saturating_mul(SCORE_BARS_PER_PAGE);
+            let page_measures = all_measures.get(page_start..(page_start + SCORE_BARS_PER_PAGE).min(all_measures.len())).unwrap_or_default().to_vec();
+            let page_tick = page_measures.first().map_or(0, |measure| measure.start);
+            let page_end = page_measures.last().map_or(page_tick.saturating_add(1), |measure| measure.end);
+            let page_length = page_end.saturating_sub(page_tick).max(1);
+            let measures: Vec<ScoreMeasure> = page_measures
+                .into_iter()
+                .map(|measure| ScoreMeasure { start: measure.start - page_tick, end: measure.end - page_tick, ..measure })
+                .collect();
+            let offset = base.saturating_sub(span_start).saturating_sub(page_tick);
+            let final_bar = measures.last().is_some_and(|measure| Some(measure.end.saturating_add(page_tick)) == final_end);
+            ui.horizontal_wrapped(|ui| {
+                let bars_label = ui.label(text("Additional empty bars"));
+                let response = ui.add(egui::DragValue::new(&mut app.ui.score_additional_bars).range(0..=32));
+                response.labelled_by(bars_label.id);
+                ui.separator();
+                if ui.add_enabled(page > 0, egui::Button::new("<")).on_hover_text(text("Previous score page")).clicked() {
+                    app.ui.score_page = page.saturating_sub(1);
+                }
+                let page_label = ui.label(text("Score page"));
+                let mut shown_page = page + 1;
+                let page_response = ui.add(egui::DragValue::new(&mut shown_page).range(1..=page_count as u64)).labelled_by(page_label.id);
+                if page_response.changed() {
+                    app.ui.score_page = shown_page.saturating_sub(1).min(page_count.saturating_sub(1));
+                }
+                if ui.add_enabled(page + 1 < page_count, egui::Button::new(">")).on_hover_text(text("Next score page")).clicked() {
+                    app.ui.score_page = (page + 1).min(page_count.saturating_sub(1));
+                }
+                ui.label(crate::localized_format!(
+                    "Page {page} of {pages} · measures {first}–{last}",
+                    page = page + 1,
+                    pages = page_count,
+                    first = measures.first().map_or(0, |measure| measure.bar + s.bar_number_offset()),
+                    last = measures.last().map_or(0, |measure| measure.bar + s.bar_number_offset())
+                ));
+                ui.checkbox(&mut app.ui.score_straight_swing, text("Straighten swung eighths"));
+                if app.ui.score_straight_swing {
+                    ui.label(text("Swing display: straight"));
+                }
+            });
             let transposition = WrittenTransposition::for_track(s, tid);
             let clef = WrittenClef::for_track(s, tid);
             let (written, written_clef, display_grid) = ui
@@ -1445,11 +1530,21 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 tool_change = next;
                 pencil
             };
-            let width = (span_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
-            let local_playback_tick = s.tempo.samples_to_ticks(transport.position, s.sample_rate).saturating_sub(span_start);
+            let width = (page_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
+            let local_playback_tick =
+                s.tempo.samples_to_ticks(transport.position, s.sample_rate).saturating_sub(span_start).saturating_sub(page_tick);
             let playback_in_score = (0..=span_length).contains(&local_playback_tick);
             let playback_tick = (playing && playback_in_score).then_some(local_playback_tick);
-            let shared = SharedScore { session: s, document, revision, base: span_start, width, measures: &measures, final_bar, playback_tick };
+            let shared = SharedScore {
+                session: s,
+                document,
+                revision,
+                base: span_start.saturating_add(page_tick),
+                width,
+                measures: &measures,
+                final_bar,
+                playback_tick,
+            };
             let mut scroll = if multi { egui::ScrollArea::both().max_height(520.0) } else { egui::ScrollArea::horizontal() };
             let playback_offset = if playback_in_score { viewport.follow(playback_scroll, playing, local_playback_tick) } else { None };
             let edit_offset = scroll_to_edit.then(|| {
@@ -1463,7 +1558,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 let mut targets = ScoreSelectionTargets::default();
                 for part in parts.iter().filter(|part| !hidden.contains(&part.track.id)) {
                     if part.track.id != tid {
-                        paint_secondary_score(ui, &shared, part, &selection, &mut targets);
+                        paint_secondary_score(ui, &shared, part, &selection, &mut targets, app.ui.score_straight_swing);
                         continue;
                     }
                     if multi {
@@ -1486,8 +1581,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     let ties = score_clip_ties(ui, cid, &notes, len_ticks, offset, &shared, selected);
                     paint_staff_ties(&p, &geometry, &shared, &spelling, offset, &ties);
                     // Notes.
-                    for (index, n) in notes.iter().enumerate() {
-                        let x = left + n.start as f32 * PX_PER_TICK;
+                    for (index, n) in notes.iter().enumerate().filter(|(_, n)| n.start >= page_tick && n.start < page_end) {
+                        let x = left + (n.start - page_tick) as f32 * PX_PER_TICK;
                         let pitch_for = |start: i64| {
                             let onset = s.tempo.tick_to_samples(base.saturating_add(start), s.sample_rate);
                             spelling.at(onset)
@@ -1551,7 +1646,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     if pencil
                         && let Some(point) = staff.interact_pointer_pos().or(staff.hover_pos())
                         && r.contains(point)
-                        && (!final_bar || point.x < geometry.x(span_length) - 8.0)
+                        && (!final_bar || point.x < geometry.x(page_length) - 8.0)
                         && let Some(note) = pencil_note(point - pos2(left, c4_y), base, len_ticks, s, &spelling, entry)
                         && !sequence.notes.iter().any(|n| n.start == note.start && n.pitch == note.pitch)
                     {
@@ -1697,7 +1792,7 @@ fn score_audition(app: &SoundApp, _ctx: &egui::Context, note: Option<(TrackId, u
 
 #[cfg(test)]
 mod tests {
-    use super::{Note, ScoreRest, TICKS_PER_QUARTER, TempoMap, score_measures, score_rests};
+    use super::{Note, ScoreRest, TICKS_PER_QUARTER, TempoMap, score_measures, score_rests, straighten_swung_eighths};
 
     fn setup_score_test(ctx: &egui::Context) {
         crate::framework::install_headless(ctx);
@@ -2745,7 +2840,10 @@ mod tests {
             let result = app.run("midi.notes", json!({"clip": cid.0})).unwrap();
             serde_json::from_value(result["notes"].clone()).unwrap()
         };
-        assert_eq!(roll(h.state_mut()), [Note { start: 3840, length: 480, pitch: 70, velocity: 100, release_velocity: 64, muted: false, channel: 0 }]);
+        assert_eq!(
+            roll(h.state_mut()),
+            [Note { start: 3840, length: 480, pitch: 70, velocity: 100, release_velocity: 64, muted: false, channel: 0 }]
+        );
         assert!(h.state_mut().engine.undo());
         assert!(roll(h.state_mut()).is_empty());
         assert!(!h.state().engine.can_undo());
@@ -2898,5 +2996,112 @@ mod tests {
         assert_eq!(c_flat.staff_pitch(59), (0, -1)); // C-flat 4
         assert_eq!(c_sharp.staff_pitch(60), (-1, 1)); // B-sharp 3
         assert_eq!(super::PartSpelling::new(&[], super::WrittenTransposition::Concert).at(0).spelling(61), (0, 1)); // no key marker
+    }
+
+    #[test]
+    fn straighten_swung_eighths_changes_only_display_positions() {
+        let mut notes = vec![
+            Note { start: 0, length: 640, pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0 },
+            Note { start: 640, length: 320, pitch: 62, velocity: 100, release_velocity: 64, muted: false, channel: 0 },
+        ];
+        straighten_swung_eighths(&mut notes);
+        assert_eq!(notes[0].length, TICKS_PER_QUARTER / 2);
+        assert_eq!(notes[1].start, TICKS_PER_QUARTER / 2);
+        assert_eq!(notes[1].length, TICKS_PER_QUARTER / 2);
+    }
+
+    fn score_harness(bars: i64, notes: Vec<Note>) -> egui_kittest::Harness<'static, crate::SoundApp> {
+        use egui_kittest::Harness;
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Insert, Session, TrackKind};
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Long part"));
+        let cid = session.new_clip_id();
+        let bar = session.sample_rate.samples(2.0);
+        let sequence = soundcraft_midi::Sequence { notes, ..Default::default() };
+        let lead = session.track_mut(track).unwrap();
+        lead.instrument = Some(Insert::new("subtractive_synth"));
+        lead.playlist_mut().unwrap().clips.push(Clip::midi(cid, "Long phrase", 0, bar * bars, sequence));
+        session.edit.selected_clips.push(cid);
+        let mut app = crate::SoundApp::new(Engine::new(session), None, crate::Services::default());
+        app.ui.show_score = true;
+        Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(egui::vec2(1_200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app)
+    }
+
+    #[test]
+    fn score_view_appends_empty_bars_without_moving_notes_or_tempo() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let bar = TICKS_PER_QUARTER * 4;
+        let mut notes = Vec::new();
+        for i in 0..8 {
+            notes.push(Note { start: i * bar, length: 480, pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0 });
+        }
+        let before = notes.clone();
+        let mut h = score_harness(8, notes);
+        h.run_steps(3);
+        assert!(h.query_by_label("Page 1 of 1 · measures 1–8").is_some(), "the written score starts with one page");
+        h.get_by_role_and_label(Role::SpinButton, "Additional empty bars").set_value_accesskit(4.0);
+        h.run_steps(3);
+        assert!(h.query_by_label("Page 1 of 2 · measures 1–8").is_some(), "four empty bars add a second page");
+        let (_, clip) = h.state().engine.session().find_clip(h.state().engine.session().edit.selected_clips[0]).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("midi") };
+        assert_eq!(sequence.notes, before, "the extra bars do not move or change any note");
+    }
+
+    #[test]
+    fn score_pages_jump_to_numbered_measures_and_step_with_navigation() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let bar = TICKS_PER_QUARTER * 4;
+        let mut notes = Vec::new();
+        for i in 0..40 {
+            notes.push(Note {
+                start: i * bar,
+                length: 240,
+                pitch: 60 + (i % 12) as u8,
+                velocity: 100,
+                release_velocity: 64,
+                muted: false,
+                channel: 0,
+            });
+        }
+        let mut h = score_harness(40, notes);
+        h.run_steps(3);
+        assert!(h.query_by_label("Page 1 of 5 · measures 1–8").is_some(), "a long score pages by eight measures");
+        h.get_by_role_and_label(Role::SpinButton, "Score page").set_value_accesskit(3.0);
+        h.run_steps(3);
+        assert!(h.query_by_label("Page 3 of 5 · measures 17–24").is_some(), "page three begins at measure 17");
+        h.get_by_label(">").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Page 4 of 5 · measures 25–32").is_some(), "next page moves the measure range");
+        h.get_by_label("<").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Page 3 of 5 · measures 17–24").is_some(), "previous page returns");
+    }
+
+    #[test]
+    fn straighten_swing_control_changes_display_only() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let swung = vec![
+            Note { start: 0, length: 640, pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0 },
+            Note { start: 640, length: 320, pitch: 62, velocity: 100, release_velocity: 64, muted: false, channel: 0 },
+        ];
+        let mut h = score_harness(1, swung.clone());
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::CheckBox, "Straighten swung eighths").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Swing display: straight").is_some());
+        let (_, clip) = h.state().engine.session().find_clip(clip_id(&h)).unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("midi") };
+        assert_eq!(sequence.notes, swung, "straight notation leaves the MIDI performance untouched");
+    }
+
+    fn clip_id(h: &egui_kittest::Harness<'_, crate::SoundApp>) -> soundcraft_model::ClipId {
+        h.state().engine.session().edit.selected_clips[0]
     }
 }

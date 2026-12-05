@@ -8,7 +8,8 @@ use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
     AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
-    TrackId, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag, plugin_automation_write_enabled, sidechain,
+    TrackId, TrackKind, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag, plugin_automation_write_enabled,
+    sidechain,
 };
 
 mod convolution;
@@ -591,12 +592,23 @@ fn record_arm(e: &mut Engine, p: &Value) -> Result<Value> {
     let armed =
         p.get("value").and_then(Value::as_bool).unwrap_or_else(|| sources.iter().any(|&id| s.track(id).is_some_and(|track| !track.mixer.record_arm)));
     let members: std::collections::BTreeSet<_> = sources.into_iter().flat_map(|id| grouped_ids(s, id, "record")).filter(|&id| armable(id)).collect();
-    for id in members {
-        if let Some(track) = s.track_mut(id) {
+    let exclusive = armed && s.edit.flag("options.record_arm_exclusive");
+    for id in &members {
+        if let Some(track) = s.track_mut(*id) {
             if release && track.mixer.record_arm && !armed {
                 track.mixer.input_monitor = false;
             }
             track.mixer.record_arm = armed;
+        }
+    }
+    if exclusive {
+        for track in &mut s.tracks {
+            if track.kind == TrackKind::Audio && !members.contains(&track.id) {
+                track.mixer.record_arm = false;
+                if release {
+                    track.mixer.input_monitor = false;
+                }
+            }
         }
     }
     Ok(json!({"value": armed}))
