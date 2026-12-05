@@ -193,7 +193,7 @@ fn straddles(a: (usize, usize), b: (usize, usize)) -> bool {
     a.0 < b.1 && b.0 < a.1 && !(a.0 <= b.0 && b.1 <= a.1) && !(b.0 <= a.0 && a.1 <= b.1)
 }
 
-fn crossing_path(session: &Session, first: u16, format: ChannelFormat, exclude: Option<&str>) -> Option<String> {
+pub(super) fn crossing_path(session: &Session, first: u16, format: ChannelFormat, exclude: Option<&str>) -> Option<String> {
     let range = (usize::from(first), usize::from(first) + format.channels());
     session.outputs.iter().find_map(|path| {
         let other = (usize::from(path.first_channel), channel_end(path));
@@ -211,7 +211,7 @@ fn allocate_channels(session: &Session, command: &str, p: &Value, format: Channe
     }
 }
 
-fn allow_overlap(p: &Value) -> bool {
+pub(super) fn allow_overlap(p: &Value) -> bool {
     p.get("allow_overlap").and_then(Value::as_bool).unwrap_or(false)
 }
 
@@ -529,7 +529,7 @@ fn saved_outputs(session: &Session, engine: &str) -> Option<Vec<OutputPath>> {
         return None;
     }
     let paths: Vec<OutputPath> = serde_json::from_str(json).ok()?;
-    (!paths.is_empty() && paths.len() <= 128 && paths.iter().all(|path| channel_end(path) <= usize::from(MAX_CHANNELS))).then_some(paths)
+    (paths.len() <= 128 && paths.iter().all(|path| channel_end(path) <= usize::from(MAX_CHANNELS))).then_some(paths)
 }
 
 fn store_snapshot(edit: &mut EditState, engine: &str, json: &str) {
@@ -548,22 +548,25 @@ fn engine_paths(e: &mut Engine, p: &Value) -> Result<Value> {
     let save = p.get("outputs").is_none_or(|value| value.as_bool() != Some(false));
     let s = e.session_mut();
     let current = text(&s.edit, "io.engine.current");
-    let saved = saved_outputs(s, engine);
-    // Keep the outgoing engine's set unless this switch is the first sight of the incoming one.
-    if save && (current.as_deref() == Some(engine) || saved.is_none()) {
-        let json = serde_json::to_string(&s.outputs).map_err(|error| bad(ID, error.to_string()))?;
-        if json.len() > 128 * 1024 {
-            return Err(bad(ID, "the output assignment list is too large to keep"));
-        }
-        store_snapshot(&mut s.edit, engine, &json);
+    let live = serde_json::to_string(&s.outputs).map_err(|error| bad(ID, error.to_string()))?;
+    if live.len() > 128 * 1024 {
+        return Err(bad(ID, "the output assignment list is too large to keep"));
     }
+    // Always keep the outgoing engine's latest edits, so switching back recalls them.
+    if save && let Some(previous) = current.as_deref() {
+        store_snapshot(&mut s.edit, previous, &live);
+    }
+    let saved = saved_outputs(s, engine);
     let mut restored = false;
-    if current.as_deref() != Some(engine)
-        && let Some(paths) = saved
-        && paths != s.outputs
-    {
-        s.outputs = paths;
-        restored = true;
+    if current.as_deref() != Some(engine) {
+        match saved {
+            Some(paths) => {
+                restored = paths != s.outputs;
+                s.outputs = paths;
+            }
+            None if save => store_snapshot(&mut s.edit, engine, &live),
+            None => {}
+        }
     }
     set_text(&mut s.edit, "io.engine.current", Some(engine));
     let names: Vec<&str> = s.outputs.iter().map(|path| path.name.as_str()).collect();
@@ -966,12 +969,12 @@ mod tests {
         }
         e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"stereo"})).unwrap();
         e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
+        let asio = e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
+        assert_eq!(asio["restored"], false);
         e.session_mut().outputs = vec![OutputPath { name: "Interface 1-2".into(), first_channel: 0, format: ChannelFormat::Stereo }];
         e.execute("track.new", &json!({"name":"Kick"})).unwrap();
         e.execute("track.output", &json!({"tracks":["Kick"],"output":"Interface 1-2","create_bus":false})).unwrap();
 
-        let asio = e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
-        assert_eq!(asio["restored"], false);
         let back = e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
         assert_eq!(back["restored"], true);
         assert_eq!(e.session().outputs.len(), 6, "a long assignment map is not truncated");
@@ -981,8 +984,44 @@ mod tests {
 
         e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
         assert_eq!(e.session().outputs[0].name, "Interface 1-2");
+        // Edits made while an engine is current belong to that engine when switching away.
+        e.session_mut().outputs.push(OutputPath { name: "Asio 3-4".into(), first_channel: 2, format: ChannelFormat::Stereo });
+        e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
+        e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
+        assert_eq!(e.session().outputs.len(), 2, "the asio edit is recalled");
+        assert_eq!(e.session().outputs[1].name, "Asio 3-4");
         e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
         assert_eq!(e.session().outputs.len(), 6, "the intended map returns on every switch");
+
+        e.execute("setup.io_engine_paths", &json!({"engine":"dante"})).unwrap();
+        e.session_mut().outputs.clear();
+        e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
+        let empty = e.execute("setup.io_engine_paths", &json!({"engine":"dante"})).unwrap();
+        assert_eq!(empty["restored"], true);
+        assert!(e.session().outputs.is_empty(), "an engine configured with no outputs recalls that state");
+    }
+
+    #[test]
+    fn the_setup_panel_actions_enforce_the_crossing_rule() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        assert!(
+            e.execute("setup.io", &json!({"action":"create_output","name":"Cross","first_channel":1})).is_err(),
+            "the panel's create action refuses a crossing pair"
+        );
+        assert!(
+            e.execute("setup.io", &json!({"action":"create_output","name":"Sub","format":"mono","first_channel":1})).is_ok(),
+            "a contained monopath is allowed"
+        );
+        assert!(e.execute("setup.io", &json!({"action":"create_output","name":"B 3-4","first_channel":2})).is_ok());
+        assert!(
+            e.execute("setup.io", &json!({"action":"assign_output","name":"B 3-4","first_channel":1})).is_err(),
+            "the panel's move action refuses a crossing move"
+        );
+        assert!(e.execute("setup.io", &json!({"action":"assign_output","name":"B 3-4","first_channel":1,"allow_overlap":true})).is_ok());
+        assert!(
+            e.execute("setup.io", &json!({"action":"create_output","name":"Too wide","format":"stereo","first_channel":1023})).is_err(),
+            "a path past channel 1024 is refused"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! More Options toggles, the Setup menu (hardware, playback engine, I/O, timecode, click,
 //! shortcuts, MIDI setup) and File › Import › Session Data.
-use super::{CommandSpec, always, bad, command_specs, i64_or, str_param, track_param, tracks_param};
+use super::{CommandSpec, always, bad, command_specs, str_param, track_param, tracks_param};
 
 use super::more_util::{set_text, store_value, text, text_value, toggle_flag, values_with_prefix};
 use crate::{Engine, EngineError, Result, cmd};
@@ -985,18 +985,46 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             if s.outputs.iter().any(|o| o.name.eq_ignore_ascii_case(&name)) {
                 return Err(bad(id, format!("an output named `{name}` exists")));
             }
-            let first = i64_or(p, "first_channel", 0).clamp(0, 1023) as u16;
+            let first = p["first_channel"].as_u64().and_then(|channel| u16::try_from(channel).ok()).unwrap_or(0);
+            if usize::from(first) + format.channels() > 1024 {
+                return Err(bad(id, "the output assignment must fit channels 1 through 1024"));
+            }
+            if let Some(other) = super::io_paths::crossing_path(s, first, format, None)
+                && !super::io_paths::allow_overlap(p)
+            {
+                return Err(bad(
+                    id,
+                    format!(
+                        "channels {}-{} cross `{other}`; choose channels inside or outside it, or pass `allow_overlap`",
+                        first + 1,
+                        first + format.channels() as u16
+                    ),
+                ));
+            }
             s.outputs.push(OutputPath { name, first_channel: first, format });
         }
         "assign_output" => {
-            let output =
-                s.outputs.iter_mut().find(|output| output.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
+            let index =
+                s.outputs.iter().position(|output| output.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
+            let format = s.outputs[index].format;
             let first = p["first_channel"]
                 .as_u64()
                 .and_then(|channel| u16::try_from(channel).ok())
-                .filter(|channel| usize::from(*channel) + output.format.channels() <= 1024)
+                .filter(|channel| usize::from(*channel) + format.channels() <= 1024)
                 .ok_or_else(|| bad(id, "the output assignment must fit channels 1 through 1024"))?;
-            output.first_channel = first;
+            if let Some(other) = super::io_paths::crossing_path(s, first, format, Some(&s.outputs[index].name))
+                && !super::io_paths::allow_overlap(p)
+            {
+                return Err(bad(
+                    id,
+                    format!(
+                        "channels {}-{} cross `{other}`; choose channels inside or outside it, or pass `allow_overlap`",
+                        first + 1,
+                        first + format.channels() as u16
+                    ),
+                ));
+            }
+            s.outputs[index].first_channel = first;
         }
         "rename_output" => {
             let to = new_name.ok_or_else(|| bad(id, "`new_name` required"))?;
