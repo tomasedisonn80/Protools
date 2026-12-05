@@ -93,6 +93,7 @@ impl AutomationWriteType {
 
 pub mod linear_timecode_input;
 pub mod meter_timing;
+pub mod metering;
 pub mod metronome;
 mod midi_external_monitor;
 mod midi_input;

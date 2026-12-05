@@ -1,7 +1,7 @@
 # Codex-Dex Linux verification
 
-Candidate `065e9de7` and the I/O path batch have Linux regression evidence for **820** of the [1,000 inventoried workflows](parity.md).
-**180** inventory entries remain open.
+Candidate `065e9de7`, the I/O path batch and the meter-profile batch have Linux regression evidence for **830** of the [1,000 inventoried workflows](parity.md).
+**170** inventory entries remain open.
 
 This batch passed 27 native Linux tests covering 15 additional workflows. Tests exercised half-speed recording and separate rolling takes, session recovery with plug-ins disabled, MIDI editing and instrument controls, saved I/O maps and project cache settings, and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
 
@@ -14,10 +14,14 @@ synchronized all 129 incoming `main` commits. Tests use generated audio, video, 
 timing and input tests use simulated devices.
 [Main branch synchronization](https://github.com/tomasedisonn80/Protools/pull/1)
 
-This batch added 3 native Linux regressions covering the session's hardware paths: reordering
-paths without moving routes, width and new-track bus defaults, and crossing pairs refused while
-contained subpaths stay valid. The Setup I/O
-panel now enforces that crossing rule when a path is created or moved.
+This batch added ten native Linux regressions and the preference/panel surfaces behind them.
+Track and master meters now have independent peak or integrating types with a persisted link,
+shapeable release and integration windows, a calibration reference, configurable colour breaks,
+and finite/infinite/disabled peak-hold and clip indications. The Preferences > Metering page edits
+the profile and the transport and main-output meters draw with it. The Setup I/O panel shows the width
+conversion for each output path and clears it when widths match again, and output route menus list
+outputs, busses and the main path in the saved type/width organization while every row resolves to
+the same route.
 The freeze module's `aux.rs` was renamed to `auxiliary.rs`, a reserved device name on Windows
 that made Windows checkouts of every build fail.
 
@@ -392,8 +396,17 @@ that made Windows checkouts of every build fail.
 | DX-448 | Load named banks and patches from a permitted device definition | `a_reopened_midi_definition_keeps_two_distinct_named_banks_with_the_same_program` |
 | DX-449 | Set the default external bank and program for a MIDI track | `saved_track_program_sends_bank_bytes_before_default_and_later_clip_program` |
 | DX-450 | Monitor incoming MIDI through a fixed external target independently of track selection | `fixed_external_midi_monitor_forwards_once_without_armed_tracks_and_stops_when_disabled` |
+| DX-451 | Give track and master meters independent ballistics | `peak_and_integrating_meters_respond_differently_to_a_transient_and_a_sustained_tone` |
+| DX-452 | Link meter type selection across tracks and master | `linking_follows_the_track_meter_and_unlinking_allows_independent_types` |
+| DX-453 | Adjust the release time of a meter profile | `release_rate_sets_how_fast_a_peak_falls` |
+| DX-454 | Set the meter's reference level for calibrated monitoring | `calibration_reference_puts_a_tone_at_the_nominal_mark` |
+| DX-455 | Choose an integration time for an integrating meter | `integration_window_sets_how_quickly_a_tone_reaches_its_level` |
+| DX-456 | Configure high and low meter color thresholds | `colour_breaks_change_the_zone_but_not_the_level` |
+| DX-457 | Set peak-marker hold duration or disable peak hold | `peak_hold_modes_hold_for_three_seconds_indefinitely_or_not_at_all` |
+| DX-458 | Configure automatic clearing of clip indications | `clip_indication_can_expire_stay_or_be_disabled` |
 | DX-462 | Reorder I/O paths without changing track assignments | `reordering_paths_keeps_routes_and_survives_reopen` |
 | DX-465 | Restore session-specific I/O configuration without replacing all application settings | `saved_session_output_map_restores_compatible_channels_and_reports_unavailable_ports` |
+| DX-466 | Identify width conversion at an output path before playback | `diagnostics_follow_the_audio_path_and_clear_when_widths_match` · `conversion_notes_follow_the_engine_report_and_clear_when_matching` |
 | DX-468 | Route newly created audio paths to a chosen default bus | `defaults_drive_new_paths_and_new_track_routing` |
 | DX-482 | Correct a recorded channel name without changing the channel index | `workspace_renames_one_recorded_bwf_channel_without_changing_indices_metadata_or_pcm` |
 | DX-483 | Search selected source roots for production-channel candidates without importing them | `workspace_finds_production_channels_only_in_selected_folders_without_importing_media` |
@@ -449,6 +462,7 @@ that made Windows checkouts of every build fail.
 | DX-544 | Preserve editable clip gain in a delivered AAF | `linked_aaf_preserves_editable_mono_and_stereo_gain_with_unattenuated_sidecars` |
 | DX-545 | Render fades into linked AAF handoff media | `linked_aaf_renders_only_the_crossfade_and_keeps_original_surrounding_media` |
 | DX-546 | Export selected track edit lists and a plugin inventory in a configurable session report | `export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults` · `session_report_exports_two_checked_edit_lists_and_inserts_without_markers` |
+| DX-554 | Organize track route menus by type, channel width or both | `route_menus_order_by_kind_width_or_both` |
 | DX-557 | Color-code routing paths consistently across track and send controls | `route_colors_follow_bus_identity_in_track_and_send_controls_after_rename_and_reopen` |
 | DX-558 | See whether a group is fully, partly or additionally selected | `groups_panel_distinguishes_partial_full_and_extra_track_selection` |
 | DX-559 | Filter the group list to Edit or Mix groups | `filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships` |

@@ -44,8 +44,16 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
                 if flags.contains("view.transport.output_meters") {
                     let (r, _) = ui.allocate_exact_size(vec2(22.0, 26.0), Sense::hover());
                     let m = app.main_meter;
-                    crate::widgets::meter(ui, Rect::from_min_size(r.min, vec2(10.0, 26.0)), m.level[0], m.hold[0], m.clip);
-                    crate::widgets::meter(ui, Rect::from_min_size(pos2(r.min.x + 12.0, r.min.y), vec2(10.0, 26.0)), m.level[1], m.hold[1], m.clip);
+                    let profile = soundcraft_model::metering::MeterConfig::from_edit(&app.engine.session().edit).profile(true);
+                    crate::widgets::meter_with(ui, Rect::from_min_size(r.min, vec2(10.0, 26.0)), m.level[0], m.hold[0], m.clip, &profile);
+                    crate::widgets::meter_with(
+                        ui,
+                        Rect::from_min_size(pos2(r.min.x + 12.0, r.min.y), vec2(10.0, 26.0)),
+                        m.level[1],
+                        m.hold[1],
+                        m.clip,
+                        &profile,
+                    );
                 }
             });
             crate::toolbar::midi_activity(app, ui);

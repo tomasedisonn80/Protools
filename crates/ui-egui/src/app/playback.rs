@@ -4,7 +4,7 @@ use super::{Gesture, MainWindow, MeterDisplay, Range, Samples, SoundApp, TrackId
 use soundcraft_engine::io::{RecordingFallback, TakePlanError};
 use soundcraft_model::{
     AutomationLaneAccess::Write, VOLUME_TRIM_PARAM_ID, audio_pull::AudioPull, automation_lane_enabled, automation_volume_reads,
-    automation_write_safe, volume_trim_fader, volume_trim_lane, volume_trim_writes,
+    automation_write_safe, metering::MeterConfig, volume_trim_fader, volume_trim_lane, volume_trim_writes,
 };
 use std::path::{Path, PathBuf};
 
@@ -2823,9 +2823,12 @@ impl SoundApp {
                 self.last_meter_poll = now;
             }
             let snap = &self.meter_snapshot;
+            let meter_config = MeterConfig::from_edit(&self.engine.session().edit);
+            let track_profile = meter_config.profile(false);
+            let master_profile = meter_config.profile(true);
             for (id, m) in &snap.tracks {
                 let d = self.meters.entry(*id).or_default();
-                feed_meter(d, m.peak, &m.peaks, m.gain_reduction_db, dt);
+                feed_meter(d, m.peak, &m.peaks, m.gain_reduction_db, dt, &track_profile);
                 if m.plugin_failures.count != d.plugin_failures {
                     d.plugin_failures = m.plugin_failures.count;
                     if let Some(msg) = failed_plugin_status(self.engine.session(), *id, m.plugin_failures.last) {
@@ -2833,7 +2836,7 @@ impl SoundApp {
                     }
                 }
             }
-            feed_meter(&mut self.main_meter, snap.main.peak, &snap.main.peaks, 0.0, dt);
+            feed_meter(&mut self.main_meter, snap.main.peak, &snap.main.peaks, 0.0, dt, &master_profile);
             if ended {
                 self.stop_play();
             }
@@ -2856,10 +2859,13 @@ impl SoundApp {
             }
         }
         if !self.meters_live() {
+            let meter_config = MeterConfig::from_edit(&self.engine.session().edit);
+            let track_profile = meter_config.profile(false);
+            let master_profile = meter_config.profile(true);
             for d in self.meters.values_mut() {
-                feed_meter(d, [0.0, 0.0], &[], 0.0, dt);
+                feed_meter(d, [0.0, 0.0], &[], 0.0, dt, &track_profile);
             }
-            feed_meter(&mut self.main_meter, [0.0, 0.0], &[], 0.0, dt);
+            feed_meter(&mut self.main_meter, [0.0, 0.0], &[], 0.0, dt, &master_profile);
         }
     }
 }

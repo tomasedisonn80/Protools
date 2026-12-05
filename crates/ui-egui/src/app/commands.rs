@@ -169,7 +169,10 @@ impl SoundApp {
                 self.midi.fit_pitches();
             }
             "track.clear_clip_indicators" => {
-                self.meters.values_mut().chain([&mut self.main_meter]).for_each(|meter| meter.clip = false);
+                self.meters.values_mut().chain([&mut self.main_meter]).for_each(|meter| {
+                    meter.clip = false;
+                    meter.clip_age = 0.0;
+                });
                 self.video.reset_presentation();
             }
             "edit.paste" => {

@@ -8,6 +8,7 @@ use egui::{Key, Modifiers, RichText, Stroke, vec2};
 use serde_json::json;
 use soundcraft_engine::{cmd::RecordLocks, io::MidiMergeRelease};
 use soundcraft_model::TransportStep;
+use soundcraft_model::metering::{ClearMode, HoldMode, MeterConfig, MeterKind};
 
 const HIDDEN_TRACK_NUMBERS_LABEL: &str = "Track Position Numbers Stay with Hidden Tracks";
 const EDIT_FOLLOWS_CLIP_LIST_LABEL: &str = "Edit Selection Follows Clip List Selection";
@@ -379,6 +380,7 @@ struct PreferencesDraft {
     edit_selection_follows_clip_list: bool,
     sends_default: SendsDefault,
     show_send_assignment_meter: bool,
+    meter: MeterConfig,
     plugin_menu_organization: PluginMenuOrganization,
     default_eq: Option<&'static str>,
     default_dynamics: Option<&'static str>,
@@ -435,6 +437,7 @@ struct PreferencesDraft {
     edit_selection_follows_clip_list_edited: bool,
     sends_default_edited: bool,
     send_assignment_meter_edited: bool,
+    meter_edited: bool,
     plugin_menu_organization_edited: bool,
     default_eq_edited: bool,
     default_dynamics_edited: bool,
@@ -500,6 +503,7 @@ impl PreferencesDraft {
             edit_selection_follows_clip_list: app.ui.edit_selection_follows_clip_list,
             sends_default: app.ui.sends_default,
             show_send_assignment_meter: app.ui.show_send_assignment_meter,
+            meter: MeterConfig::from_edit(&app.engine.session().edit),
             plugin_menu_organization: app.ui.plugin_menu_organization,
             default_eq: default_effect(app.ui.default_eq.as_deref(), soundcraft_dsp::Category::Eq).map(|effect| effect.id),
             default_dynamics: default_effect(app.ui.default_dynamics.as_deref(), soundcraft_dsp::Category::Dynamics).map(|effect| effect.id),
@@ -556,6 +560,7 @@ impl PreferencesDraft {
             edit_selection_follows_clip_list_edited: false,
             sends_default_edited: false,
             send_assignment_meter_edited: false,
+            meter_edited: false,
             plugin_menu_organization_edited: false,
             default_eq_edited: false,
             default_dynamics_edited: false,
@@ -589,6 +594,9 @@ impl PreferencesDraft {
 
     /// Pulls in scripted setting changes while retaining fields edited in this window.
     fn sync_unedited_from_live(&mut self, app: &SoundApp) {
+        if !self.meter_edited {
+            self.meter = MeterConfig::from_edit(&app.engine.session().edit);
+        }
         if !self.theme_edited {
             self.theme = app.ui.theme;
         }
@@ -810,6 +818,7 @@ impl PreferencesDraft {
         self.delay_time_mode_edited |= self.delay_time_mode != before.delay_time_mode;
         self.sends_default_edited |= self.sends_default != before.sends_default;
         self.send_assignment_meter_edited |= self.show_send_assignment_meter != before.show_send_assignment_meter;
+        self.meter_edited |= self.meter != before.meter;
         self.plugin_menu_organization_edited |= self.plugin_menu_organization != before.plugin_menu_organization;
         self.default_eq_edited |= self.default_eq != before.default_eq;
         self.default_dynamics_edited |= self.default_dynamics != before.default_dynamics;
@@ -886,7 +895,6 @@ impl PreferencesState {
 enum Control {
     Check(&'static str),
     Choice(&'static str, &'static str),
-    ChoiceOptions(&'static str, &'static str, &'static [&'static str]),
     Value(&'static str, &'static str),
     Button(&'static str),
     Radios(&'static str, &'static [&'static str]),
@@ -920,6 +928,7 @@ enum Control {
     EditFollowsClipList,
     SendsDefault,
     SendAssignmentMeter,
+    MeterSettings,
     PluginMenuOrganization,
     DefaultEq,
     DefaultDynamics,
@@ -960,12 +969,7 @@ impl Control {
     /// Returns the user-facing name used by the control and search index.
     const fn label(self) -> &'static str {
         match self {
-            Self::Check(label)
-            | Self::Button(label)
-            | Self::Choice(label, _)
-            | Self::ChoiceOptions(label, _, _)
-            | Self::Value(label, _)
-            | Self::Radios(label, _) => label,
+            Self::Check(label) | Self::Button(label) | Self::Choice(label, _) | Self::Value(label, _) | Self::Radios(label, _) => label,
             Self::PluginMenuOrganization => "Organize Plugin Menus By",
             Self::DefaultEq => "Default EQ",
             Self::DefaultDynamics => "Default Dynamics",
@@ -999,6 +1003,7 @@ impl Control {
             Self::EditFollowsClipList => EDIT_FOLLOWS_CLIP_LIST_LABEL,
             Self::SendsDefault => "Sends Default to",
             Self::SendAssignmentMeter => "Show Send Assignment Level Meter",
+            Self::MeterSettings => "Meter Settings",
             Self::AbsoluteGroupPan => "Use Absolute Pan Linking",
             Self::DelayTimeMode => "Time Mode",
             Self::ZoomHorizontal => "Horizontal Zoom",
@@ -1038,9 +1043,6 @@ impl Control {
         let both = bilingual;
         match self {
             Self::Choice(label, value) | Self::Value(label, value) => format!("{} {}", both(label), both(value)),
-            Self::ChoiceOptions(label, value, values) => {
-                format!("{} {} {}", both(label), both(value), values.iter().map(|value| both(value)).collect::<Vec<_>>().join(" "))
-            }
             Self::Radios(label, values) => format!("{} {}", both(label), values.iter().map(|value| both(value)).collect::<Vec<_>>().join(" ")),
             Self::ReduceVisualEffects => {
                 let modes = ReduceVisualEffects::ALL.map(|mode| both(mode.label())).join(" ");
@@ -1053,6 +1055,15 @@ impl Control {
             Self::SendsDefault => {
                 let levels = SendsDefault::ALL.map(|level| both(level.label())).join(" ");
                 format!("{} {levels}", both(self.label()))
+            }
+            Self::MeterSettings => {
+                let kinds = MeterKind::ALL.map(|kind| both(kind.label())).join(" ");
+                let holds = HoldMode::ALL.map(|mode| both(mode.label())).join(" ");
+                let clears = ClearMode::ALL.map(|mode| both(mode.label())).join(" ");
+                format!(
+                    "{} Track Meters Master Meters {kinds} {holds} {clears} Decay 0 dB Reference Integration Time Color Break High Color Break Low Peak Hold Clip Indication Calibration Reference Level",
+                    both(self.label()),
+                )
             }
             Self::DelayTimeMode => format!("{} {} {}", both(self.label()), both("Samples"), both("Milliseconds")),
             Self::ClipGainNudge => {
@@ -1352,55 +1363,8 @@ const MIXING: &[Section] = &[
     },
 ];
 
-const METER_TYPES: &[&str] = &[
-    "Sample Peak",
-    "Classic",
-    "Linear",
-    "Linear Extended",
-    "RMS",
-    "VU",
-    "Digital VU",
-    "PPM Digital",
-    "PPM BBC",
-    "PPM Nordic",
-    "PPM EBU",
-    "PPM DIN",
-    "K-12",
-    "K-14",
-    "K-20",
-    "Live Peak",
-    "Live RMS",
-];
-
 const METERING: &[Section] = &[
-    Section {
-        title: "Track and Master Meter Types",
-        controls: &[
-            Control::Check("Track and Master Meter Types Linked"),
-            Control::ChoiceOptions("Track Meters", "Digital VU", METER_TYPES),
-            Control::ChoiceOptions("Master Meters", "Linear", METER_TYPES),
-        ],
-    },
-    Section {
-        title: "Advanced Meter Type Settings",
-        controls: &[
-            Control::Choice("Meter Type", "Digital VU"),
-            Control::Value("Decay", "100 dB in 1.00 s"),
-            Control::Value("0 dB Reference", "0 dBFS"),
-            Control::Value("Integration Time", "— ms"),
-            Control::Value("Color Break High", "−6 dB"),
-            Control::Value("Color Break Low", "−20 dB"),
-            Control::Button("Reset Advanced Meter Settings"),
-        ],
-    },
-    Section {
-        title: "Peak / Clip",
-        controls: &[
-            Control::Radios("Peak Hold", &["3 Seconds", "Infinite", "None"]),
-            Control::Radios("Clip Indication", &["3 Seconds", "Infinite", "None"]),
-            Control::Value("Calibration Reference Level", "−18 dB"),
-        ],
-    },
+    Section { title: "Track and Master Meter Types, Advanced Settings and Peak / Clip", controls: &[Control::MeterSettings] },
     Section {
         title: "Display",
         controls: &[
@@ -1764,6 +1728,25 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
                 }),
             );
+            if draft.meter_edited {
+                let m = draft.meter;
+                let _ = app.run(
+                    "setup.meter",
+                    json!({
+                        "action": "set",
+                        "linked": m.linked,
+                        "track_kind": m.track_kind.id(),
+                        "master_kind": m.master_kind.id(),
+                        "release_db_per_second": m.release_db_per_second,
+                        "integration_ms": m.integration_ms,
+                        "reference_dbfs": m.reference_dbfs,
+                        "color_high_db": m.color_high_db,
+                        "color_low_db": m.color_low_db,
+                        "peak_hold": m.peak_hold.id(),
+                        "clip_clear": m.clip_clear.id(),
+                    }),
+                );
+            }
             if draft.checkpoints_edited {
                 let _ = app.run(
                     "ui.session_checkpoints",
@@ -2106,6 +2089,125 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::DefaultDynamics => {
             effect_choice(ui, egui::Id::unique(id), control.label(), soundcraft_dsp::Category::Dynamics, &mut draft.default_dynamics);
         }
+        Control::MeterSettings => {
+            let mut cfg = draft.meter;
+            ui.checkbox(&mut cfg.linked, label("Track and Master Meter Types Linked"));
+            ui.horizontal(|ui| {
+                ui.label(label("Meter Type"));
+                egui::ComboBox::new(("preference", page, section, index, "track_meter"), label("Track Meters"))
+                    .selected_text(crate::localization::text(cfg.track_kind.label()))
+                    .show_ui(ui, |ui| {
+                        for kind in MeterKind::ALL {
+                            ui.selectable_value(&mut cfg.track_kind, kind, crate::localization::text(kind.label()));
+                        }
+                    });
+                ui.add_enabled_ui(!cfg.linked, |ui| {
+                    egui::ComboBox::new(("preference", page, section, index, "master_meter"), label("Master Meters"))
+                        .selected_text(crate::localization::text(cfg.master_kind.label()))
+                        .show_ui(ui, |ui| {
+                            for kind in MeterKind::ALL {
+                                ui.selectable_value(&mut cfg.master_kind, kind, crate::localization::text(kind.label()));
+                            }
+                        });
+                });
+            });
+            if cfg.linked {
+                cfg.master_kind = cfg.track_kind;
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let field = ui.label(label("Decay"));
+                ui.add(
+                    egui::DragValue::new(&mut cfg.release_db_per_second)
+                        .range(MeterConfig::RELEASE_RANGE.0..=MeterConfig::RELEASE_RANGE.1)
+                        .suffix(" dB/s")
+                        .speed(0.5),
+                )
+                .labelled_by(field.id);
+            });
+            ui.horizontal(|ui| {
+                let field = ui.label(label("0 dB Reference"));
+                ui.add(
+                    egui::DragValue::new(&mut cfg.reference_dbfs)
+                        .range(MeterConfig::REFERENCE_RANGE.0..=MeterConfig::REFERENCE_RANGE.1)
+                        .suffix(" dBFS")
+                        .speed(0.5),
+                )
+                .labelled_by(field.id);
+            });
+            ui.horizontal(|ui| {
+                let field = ui.label(label("Integration Time"));
+                ui.add(
+                    egui::DragValue::new(&mut cfg.integration_ms)
+                        .range(MeterConfig::INTEGRATION_RANGE.0..=MeterConfig::INTEGRATION_RANGE.1)
+                        .suffix(" ms")
+                        .speed(5.0),
+                )
+                .labelled_by(field.id);
+            });
+            ui.horizontal(|ui| {
+                let field = ui.label(label("Color Break High"));
+                ui.add(
+                    egui::DragValue::new(&mut cfg.color_high_db)
+                        .range(MeterConfig::COLOR_RANGE.0..=MeterConfig::COLOR_RANGE.1)
+                        .suffix(" dB")
+                        .speed(0.5),
+                )
+                .labelled_by(field.id);
+            });
+            ui.horizontal(|ui| {
+                let field = ui.label(label("Color Break Low"));
+                ui.add(
+                    egui::DragValue::new(&mut cfg.color_low_db)
+                        .range(MeterConfig::COLOR_RANGE.0..=MeterConfig::COLOR_RANGE.1)
+                        .suffix(" dB")
+                        .speed(0.5),
+                )
+                .labelled_by(field.id);
+            });
+            if cfg.color_low_db >= cfg.color_high_db {
+                cfg.color_low_db = cfg.color_high_db - 1.0;
+            }
+            if ui.button(label("Reset Advanced Meter Settings")).clicked() {
+                let defaults = MeterConfig::default();
+                cfg.release_db_per_second = defaults.release_db_per_second;
+                cfg.integration_ms = defaults.integration_ms;
+                cfg.reference_dbfs = defaults.reference_dbfs;
+                cfg.color_high_db = defaults.color_high_db;
+                cfg.color_low_db = defaults.color_low_db;
+                cfg.peak_hold = defaults.peak_hold;
+                cfg.clip_clear = defaults.clip_clear;
+            }
+            ui.separator();
+            egui::ComboBox::new(("preference", page, section, index, "peak_hold"), label("Peak Hold"))
+                .selected_text(crate::localization::text(cfg.peak_hold.label()))
+                .show_ui(ui, |ui| {
+                    for mode in HoldMode::ALL {
+                        ui.selectable_value(&mut cfg.peak_hold, mode, crate::localization::text(mode.label()));
+                    }
+                });
+            egui::ComboBox::new(("preference", page, section, index, "clip_clear"), label("Clip Indication"))
+                .selected_text(crate::localization::text(cfg.clip_clear.label()))
+                .show_ui(ui, |ui| {
+                    for mode in ClearMode::ALL {
+                        ui.selectable_value(&mut cfg.clip_clear, mode, crate::localization::text(mode.label()));
+                    }
+                });
+            ui.horizontal(|ui| {
+                let field = ui.label(label("Calibration Reference Level"));
+                ui.add(
+                    egui::DragValue::new(&mut cfg.reference_dbfs)
+                        .range(MeterConfig::REFERENCE_RANGE.0..=MeterConfig::REFERENCE_RANGE.1)
+                        .suffix(" dB")
+                        .speed(0.5),
+                )
+                .labelled_by(field.id);
+            });
+            if cfg != draft.meter {
+                draft.meter = cfg;
+                draft.meter_edited = true;
+            }
+        }
         Control::SendAssignmentMeter => {
             ui.checkbox(&mut draft.show_send_assignment_meter, label(control.label()));
         }
@@ -2286,7 +2388,7 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
             ui.add_enabled(false, egui::Checkbox::new(&mut value, label(text)))
                 .on_disabled_hover_text(crate::localization::text("This preference is not available yet."));
         }
-        Control::Choice(text, value) | Control::ChoiceOptions(text, value, _) => {
+        Control::Choice(text, value) => {
             ui.add_enabled_ui(false, |ui| {
                 egui::ComboBox::new(id, label(text)).selected_text(crate::localization::text(value)).show_ui(ui, |_| {});
             })
@@ -2399,10 +2501,6 @@ mod tests {
                     check(control.label());
                     match *control {
                         Control::Choice(_, value) | Control::Value(_, value) => check(value),
-                        Control::ChoiceOptions(_, value, values) => {
-                            check(value);
-                            values.iter().for_each(|v| check(v));
-                        }
                         Control::Radios(_, values) => values.iter().for_each(|v| check(v)),
                         _ => {}
                     }
@@ -2606,7 +2704,7 @@ mod tests {
     fn search_matches_pages_sections_labels_and_values() {
         assert!(page_matches(PreferencesPage::Display, "theme"));
         assert!(page_matches(PreferencesPage::Editing, "zoom selection"));
-        assert!(page_matches(PreferencesPage::Metering, "K-20"));
+        assert!(page_matches(PreferencesPage::Metering, "integrating"));
         assert!(page_matches(PreferencesPage::Synchronization, "linked systems"));
         assert!(!page_matches(PreferencesPage::Midi, "waveform cache"));
     }

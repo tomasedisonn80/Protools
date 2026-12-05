@@ -52,6 +52,7 @@ mod io_profiles;
 pub use instrument::{has_instrument_midi_bindings, instrument_midi_bindings};
 pub use io_profiles::{OutputAssignment, OutputAssignmentIssue, session_output_map};
 mod marker_batch;
+mod metering;
 mod midi;
 mod midi_patch;
 mod mix;
@@ -271,6 +272,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(event_more::specs());
         v.extend(setup_more::specs());
         v.extend(io_paths::specs());
+        v.extend(metering::specs());
         v.extend(io_profiles::specs());
         v.extend(clap::specs());
         v.extend(vst3::specs());

@@ -508,7 +508,11 @@ pub struct MeterDisplay {
     pub hold: [f32; soundcraft_mix::MAX_CHANNELS],
     /// Seconds since each channel's peak hold was last set.
     pub hold_age: [f32; soundcraft_mix::MAX_CHANNELS],
+    /// Integrated power per channel, for an integrating meter profile.
+    pub integration: [f32; soundcraft_mix::MAX_CHANNELS],
     pub clip: bool,
+    /// Seconds since the last clipped sample, for a timed clip indication.
+    pub clip_age: f32,
     pub gr: f32,
     /// [`soundcraft_mix::PluginFailures::count`] as last seen.
     pub plugin_failures: u32,

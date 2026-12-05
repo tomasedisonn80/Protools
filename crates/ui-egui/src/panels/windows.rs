@@ -2048,11 +2048,22 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localized_format!("{n} ch", n = main.channels())).small());
         });
         ambisonic_components(ui, crate::localization::text("Main output"), main);
+        // Live width-conversion notes: a track whose source layout differs from the output path's
+        // layout is up- or downmixed on the way out. The engine recomputes this each frame, so a
+        // note disappears as soon as the assignment matches again.
+        let diagnostics = app.run("setup.io_output_diagnostics", json!({})).unwrap_or_else(|_| json!({}));
         for (index, output) in app.engine.session().outputs.clone().into_iter().enumerate() {
             ui.horizontal(|ui| {
                 let name = &output.name;
                 ui.vertical(|ui| {
                     ui.label(crate::localized_format!("{} — {} from channel {}", name, output.format.label(), output.first_channel + 1));
+                    for (from, to, tracks) in width_conversion_notes(&diagnostics, name) {
+                        ui.label(
+                            egui::RichText::new(crate::localized_format!("{} → {} for {} track(s)", from, to, tracks))
+                                .color(crate::theme::Tokens::current().meter_yellow)
+                                .small(),
+                        );
+                    }
                     let label = ui.label(crate::localized_format!("First hardware channel for {}", name));
                     let mut first = usize::from(output.first_channel) + 1;
                     let last = 1025usize.saturating_sub(output.format.channels()).max(1);
@@ -2096,6 +2107,20 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
         session_output_map_controls(app, ui);
     });
     app.ui.show_io_setup = open;
+}
+
+/// The width conversions of the tracks assigned to one output path, grouped by layout pair.
+fn width_conversion_notes(diagnostics: &serde_json::Value, output: &str) -> Vec<(String, String, usize)> {
+    let Some(list) = diagnostics["width_conversions"].as_array() else { return Vec::new() };
+    let mut counts: std::collections::BTreeMap<(String, String), usize> = std::collections::BTreeMap::new();
+    for conversion in list {
+        if conversion["output"].as_str() != Some(output) {
+            continue;
+        }
+        let (Some(from), Some(to)) = (conversion["from"].as_str(), conversion["to"].as_str()) else { continue };
+        *counts.entry((from.to_string(), to.to_string())).or_default() += 1;
+    }
+    counts.into_iter().map(|((from, to), tracks)| (from, to, tracks)).collect()
 }
 
 fn ambisonic_components(ui: &mut egui::Ui, path: &str, format: soundcraft_model::ChannelFormat) {
@@ -2541,5 +2566,24 @@ mod audio_health_tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| audio_health(&mut app, ui.ctx()));
         output.textures_delta.clear();
         assert!(app.audio_health_report.is_some());
+    }
+}
+
+#[cfg(test)]
+mod conversion_display_tests {
+    use super::width_conversion_notes;
+    use serde_json::json;
+
+    #[test]
+    fn conversion_notes_follow_the_engine_report_and_clear_when_matching() {
+        let report = json!({"width_conversions": [
+            {"track": 1, "output": "Out 1-2", "from": "5.1", "to": "Stereo"},
+            {"track": 2, "output": "Out 1-2", "from": "5.1", "to": "Stereo"},
+            {"track": 3, "output": "Laptop", "from": "Stereo", "to": "Mono"},
+        ]});
+        assert_eq!(width_conversion_notes(&report, "Out 1-2"), vec![("5.1".to_string(), "Stereo".to_string(), 2)]);
+        assert_eq!(width_conversion_notes(&report, "Laptop"), vec![("Stereo".to_string(), "Mono".to_string(), 1)]);
+        let matching = json!({"width_conversions": []});
+        assert!(width_conversion_notes(&matching, "Out 1-2").is_empty(), "a matching-width assignment shows no note");
     }
 }

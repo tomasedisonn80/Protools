@@ -3,6 +3,7 @@
 use crate::icons;
 use crate::theme::{Tokens, bold, regular};
 use egui::{Align2, Color32, CornerRadius, Mesh, Painter, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use soundcraft_model::metering::MeterProfile;
 
 /// Application settings for optional control tips and expanded field values.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -466,15 +467,21 @@ fn meter_marks(bar: Rect) -> impl Iterator<Item = (f32, f32)> {
 /// Vertical peak meter as Pro Tools draws it: a clip light above a bar that lights green, yellow
 /// and red over dark tints of those zones, ruled at the scale's marks. Values are linear peaks.
 pub fn meter(ui: &Ui, r: Rect, level: f32, hold: f32, clip: bool) {
+    meter_with(ui, r, level, hold, clip, &MeterProfile::default());
+}
+
+/// A [`meter`] drawn with the session's profile: its calibration reference shifts the scale so a
+/// tone at the reference reaches the nominal 0 dB mark, and its colour breaks set the zone edges.
+pub fn meter_with(ui: &Ui, r: Rect, level: f32, hold: f32, clip: bool, profile: &MeterProfile) {
     let t = Tokens::current();
     let p = ui.painter();
     p.rect_filled(Rect::from_min_max(r.min, pos2(r.max.x, r.min.y + 3.0)), 1.0, if clip { t.meter_red } else { t.meter_clip_off });
     p.rect_filled(Rect::from_min_max(pos2(r.min.x, r.min.y + 4.0), r.max), 0.0, t.meter_bg);
     let bar = meter_bar(r);
     let y = |pos: f32| bar.max.y - bar.height() * pos;
-    let (amber, red) = (meter_pos(-12.0), meter_pos(-3.0));
+    let (amber, red) = (meter_pos(profile.color_low_db), meter_pos(profile.color_high_db));
     let zones = [(0.0, amber, t.meter_green), (amber, red, t.meter_yellow), (red, 1.0, t.meter_red)];
-    let lit = level_pos(level);
+    let lit = level_pos_at(level, profile.reference_dbfs);
     let unlit = if t.meter_bg.intensity() > 0.5 { 0.08 } else { 0.18 };
     let mut mesh = Mesh::default();
     for (lo, hi, color) in zones {
@@ -486,7 +493,7 @@ pub fn meter(ui: &Ui, r: Rect, level: f32, hold: f32, clip: bool) {
     for (_, at) in meter_marks(bar).skip(1) {
         p.hline(bar.x_range(), p.round_to_pixel_center(at), Stroke::new(1.0, Color32::from_black_alpha(90)));
     }
-    let held = level_pos(hold);
+    let held = level_pos_at(hold, profile.reference_dbfs);
     if held > 0.01 {
         let color = zones.iter().find(|z| held <= z.1).map_or(t.meter_red, |z| z.2);
         p.rect_filled(Rect::from_x_y_ranges(bar.x_range(), y(held) - 1.0..=y(held) + 1.0), 0.0, color);
@@ -504,7 +511,26 @@ pub fn meter_scale(p: &Painter, r: Rect, x: f32) {
 
 /// A linear peak → 0..1 meter position.
 pub fn level_pos(v: f32) -> f32 {
-    meter_pos(if v <= 1e-6 { -80.0 } else { 20.0 * v.log10() })
+    level_pos_at(v, 0.0)
+}
+
+/// A linear peak → 0..1 meter position against a calibration reference: the reference level sits
+/// at the meter's nominal 0 dB mark.
+pub fn level_pos_at(v: f32, reference_dbfs: f32) -> f32 {
+    meter_pos(if v <= 1e-6 { -80.0 } else { 20.0 * v.log10() } - reference_dbfs)
+}
+
+/// The colour zone of a linear peak: 0 green, 1 yellow, 2 red. Colour breaks are relative to the
+/// profile's calibration reference, and never change the measured level.
+pub fn meter_zone(v: f32, profile: &MeterProfile) -> u8 {
+    let db = if v <= 1e-6 { -80.0 } else { 20.0 * v.log10() } - profile.reference_dbfs;
+    if db >= profile.color_high_db {
+        2
+    } else if db >= profile.color_low_db {
+        1
+    } else {
+        0
+    }
 }
 
 /// dB → 0..1 meter position (logarithmic-ish scale like hardware meters).
@@ -1383,5 +1409,39 @@ mod selector_visual_regressions {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod meter_profile_tests {
+    use super::{level_pos_at, meter_zone};
+    use soundcraft_model::metering::{MeterKind, MeterProfile};
+
+    fn linear(db: f32) -> f32 {
+        10f32.powf(db / 20.0)
+    }
+
+    #[test]
+    fn calibration_reference_puts_a_tone_at_the_nominal_mark() {
+        for reference in [-18.0, -20.0] {
+            let tone = linear(reference);
+            assert!((level_pos_at(tone, reference) - 1.0).abs() < 1e-6, "a {reference} dBFS tone reaches the nominal 0 dB mark at its reference");
+        }
+        let tone = linear(-18.0);
+        assert!(level_pos_at(tone, -18.0) > level_pos_at(tone, 0.0), "changing the reference moves the tone on the scale");
+        assert!(level_pos_at(linear(-24.0), -18.0) > level_pos_at(linear(-30.0), -18.0), "a louder tone sits higher");
+    }
+
+    #[test]
+    fn colour_breaks_change_the_zone_but_not_the_level() {
+        let base = MeterProfile { kind: MeterKind::Peak, reference_dbfs: -18.0, color_high_db: -6.0, color_low_db: -20.0, ..MeterProfile::default() };
+        let tone = linear(-25.0);
+        assert_eq!(meter_zone(tone, &base), 1, "−7 dB below the reference is in the middle zone");
+        assert_eq!(meter_zone(linear(-18.0), &base), 2, "the reference is above a −6 dB break");
+        assert_eq!(meter_zone(linear(-45.0), &base), 0, "−27 dB below the reference is in the low zone");
+        let wider = MeterProfile { color_high_db: -20.0, color_low_db: -40.0, ..base };
+        assert_eq!(meter_zone(tone, &wider), 2, "the same tone turns red with lower breaks");
+        assert_eq!(meter_zone(linear(-70.0), &wider), 0, "and the level itself is unchanged");
+        assert_eq!(level_pos_at(tone, base.reference_dbfs), level_pos_at(tone, wider.reference_dbfs), "colour breaks never move the level");
     }
 }

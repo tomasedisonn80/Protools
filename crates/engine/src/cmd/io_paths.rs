@@ -1049,6 +1049,15 @@ mod tests {
             sorted.sort();
             assert_eq!(sorted, ["A 1-2", "Cue", "Main", "Verb", "Wide"], "every mode lists the same destinations");
         }
+        e.execute("track.new", &json!({"name":"Track"})).unwrap();
+        let verb = e.session().bus_by_name("Verb").unwrap().id;
+        for mode in ["type", "width", "type_width", "width_type"] {
+            e.execute("setup.io_route_menu_order", &json!({"order": mode})).unwrap();
+            for (name, route) in [("Wide", Route::Hardware("Wide".into())), ("Verb", Route::Bus(verb)), ("Main", Route::Main)] {
+                e.execute("track.output", &json!({"tracks":["Track"],"output":name,"create_bus":false})).unwrap();
+                assert_eq!(track_output(&e, "Track"), route, "`{name}` resolves the same in {mode} order");
+            }
+        }
     }
 
     #[test]

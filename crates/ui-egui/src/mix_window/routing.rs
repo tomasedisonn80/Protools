@@ -227,8 +227,10 @@ fn direct_outputs_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     });
 }
 
-/// Input or output menu: no route and buses on both, plus the main output (outputs) or inputs 1-8
-/// (inputs). Its search field takes typing at once and finds any of them, not just the buses.
+/// Input or output menu: no route and buses on both, plus the main output and every output path
+/// (outputs) or inputs 1-8 (inputs). Its search field takes typing at once and finds any of them,
+/// not just the buses. Output destinations follow the saved route-menu organization, so the same
+/// names resolve whether the menu groups by type, width or both.
 fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, input: bool) {
     if toggle_assignment(app, ui, id, input) {
         ui.close();
@@ -268,23 +270,43 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
         direct_outputs_menu(app, ui, id);
     }
     let search = MenuSearch::show(ui, selector.with(("route-search", id.0, input)), hint);
+    let menu = if input { None } else { app.run("setup.io_route_menu", json!({})).ok() };
+    let order = menu.as_ref().and_then(|report| report["order"].as_str()).unwrap_or("type").to_string();
     let session = app.engine.session();
     let colors = |route| soundcraft_model::route_color::for_route(session, &route);
-    let busses: Vec<_> = session.busses.iter().map(|bus| (bus.name.clone(), colors(Route::Bus(bus.id)))).collect();
-    let main_name = session.outputs.first().map_or_else(|| "Out 1-2".to_string(), |output| output.name.clone());
+    let bus_count = session.busses.len();
+    let bus_names: Vec<String> = session.busses.iter().map(|bus| bus.name.clone()).collect();
     let mut fixed = vec![(crate::localization::text(if input { "no input" } else { "no output" }).to_string(), "none".to_string(), None)];
     if input {
         fixed.extend((1..=8).map(|i| (crate::localized_format!("In {}", i), format!("In {i}"), None)));
-    } else {
-        fixed.push((main_name, "main".to_string(), colors(Route::Main)));
     }
+    // Output menus list exactly the destinations the engine reports, in the saved organization.
+    // Input menus keep their input pairs and busses.
+    let destinations: Vec<(String, String, Option<[u8; 3]>)> = match &menu {
+        Some(report) => report["destinations"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|destination| {
+                        let name = destination["name"].as_str()?;
+                        let kind = destination["kind"].as_str().unwrap_or("output");
+                        let value = if kind == "main" { "main".to_string() } else { name.to_string() };
+                        let color = match kind {
+                            "main" => colors(Route::Main),
+                            "bus" => session.bus_by_name(name).and_then(|bus| colors(Route::Bus(bus.id))),
+                            _ => colors(Route::Hardware(name.to_string())),
+                        };
+                        let format = destination["format"].as_str().unwrap_or_default();
+                        let label = if format.is_empty() { name.to_string() } else { format!("{name} · {format}") };
+                        Some((label, value, color))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        None => session.busses.iter().map(|bus| (bus.name.clone(), bus.name.clone(), colors(Route::Bus(bus.id)))).collect(),
+    };
     if search.typing() {
-        let visible: Vec<_> = fixed
-            .iter()
-            .map(|(label, value, color)| (label, value, *color))
-            .chain(busses.iter().map(|(name, color)| (name, name, *color)))
-            .filter(|(label, _, _)| search.matches(label))
-            .collect();
+        let visible: Vec<_> = fixed.iter().chain(destinations.iter()).filter(|(label, _, _)| search.matches(label)).collect();
         let picked = search.rows(ui, visible.len(), 420.0, |ui, i, highlighted| {
             visible.get(i).is_some_and(|(label, _, color)| route_menu_row(ui, highlighted, label, *color))
         });
@@ -301,17 +323,30 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
         }
     }
     ui.separator();
-    ui.strong(crate::localization::text("Bus"));
-    if let Some((bus, _)) = search
-        .rows(ui, busses.len(), 420.0, |ui, i, highlighted| busses.get(i).is_some_and(|(name, color)| route_menu_row(ui, highlighted, name, *color)))
-        .and_then(|i| busses.get(i))
+    ui.strong(crate::localization::text("Destinations"));
+    if let Some((_, value, _)) = search
+        .rows(ui, destinations.len(), 420.0, |ui, i, highlighted| {
+            destinations.get(i).is_some_and(|(label, _, color)| route_menu_row(ui, highlighted, label, *color))
+        })
+        .and_then(|i| destinations.get(i))
     {
-        let _ = app.run(cmd, json!({"track": id.0, key: bus}));
+        let _ = app.run(cmd, json!({"track": id.0, key: value}));
         ui.close();
     }
+    if !input {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(crate::localization::text("Organize by"));
+            for (mode, label) in [("type", "Type"), ("width", "Width"), ("type_width", "Type then Width"), ("width_type", "Width then Type")] {
+                if ui.selectable_label(order == mode, crate::localization::text(label)).clicked() {
+                    let _ = app.run("setup.io_route_menu_order", json!({"order": mode}));
+                }
+            }
+        });
+    }
     if ui.button(crate::localization::text("new bus...")).clicked() {
-        let mut n = busses.len() + 1;
-        while busses.iter().any(|(name, _)| name == &format!("Bus {n}")) || app.engine.session().track_by_name(&format!("Bus {n}")).is_some() {
+        let mut n = bus_count + 1;
+        while bus_names.iter().any(|name| *name == format!("Bus {n}")) || app.engine.session().track_by_name(&format!("Bus {n}")).is_some() {
             n += 1;
         }
         let _ = app.run(cmd, json!({"track": id.0, key: format!("Bus {n}")}));
