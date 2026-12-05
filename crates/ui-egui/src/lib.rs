@@ -298,6 +298,9 @@ pub struct UiState {
     /// Path shown by the Sketch window's Open and Save buttons.
     #[serde(default)]
     pub sketch_path: String,
+    /// Audio file the Sketch window imports into a cell.
+    #[serde(default)]
+    pub sketch_media_path: String,
     /// Keep the floating Score Editor above other editing panels.
     pub score_always_on_top: bool,
     /// Update the Score passage and scroll position as the Edit selection changes.
@@ -469,6 +472,7 @@ impl Default for UiState {
             show_score: false,
             show_sketch: false,
             sketch_path: String::new(),
+            sketch_media_path: String::new(),
             score_always_on_top: false,
             score_follow_edit: true,
             score_playback_scroll: score_editor::ScorePlaybackScroll::default(),

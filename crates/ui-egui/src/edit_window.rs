@@ -169,7 +169,11 @@ fn status_bar(app: &mut SoundApp, ui: &mut Ui) {
         soundcraft_model::BitDepthSetting::Float32 => crate::localization::text("32-bit float"),
     };
     let tracks = if s.tracks.len() == 1 { crate::localized_format!("1 track") } else { crate::localized_format!("{n} tracks", n = s.tracks.len()) };
-    let status = app.engine.playlist_range_name().map(|name| crate::localized_format!("Auditioning take {}", name));
+    let status = app
+        .engine
+        .scene_playback_name()
+        .map(|name| format!("{}: {name}", crate::localization::text("Sketch")))
+        .or_else(|| app.engine.playlist_range_name().map(|name| crate::localized_format!("Auditioning take {}", name)));
     let status = status.as_deref().unwrap_or(&app.ui.status);
     if !status.is_empty() {
         let response = ui.interact(r, ui.scope_id().with("edit_status_message"), Sense::hover());

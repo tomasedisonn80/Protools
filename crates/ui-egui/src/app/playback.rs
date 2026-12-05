@@ -323,6 +323,7 @@ impl SoundApp {
         self.waiting_for_midi_note = false;
         let write_final_point = self.automation_recording_allowed();
         let restore_playlist = self.engine.cancel_playlist_range_preview();
+        let restore_scene = self.engine.cancel_scene_preview();
         self.finish_mute_holds();
         self.cancel_scrub();
         if let Some(p) = &self.player {
@@ -330,7 +331,7 @@ impl SoundApp {
             p.set_speed(1.0);
             p.stop();
         }
-        if restore_playlist {
+        if restore_playlist || restore_scene {
             self.refresh_playback_monitor();
         }
         let was_recording = self.engine.transport.recording;
@@ -1591,14 +1592,14 @@ impl SoundApp {
     /// A scene launch while the transport is rolling must swap the player to the sketch snapshot
     /// before the PlayFrom request is applied. Ordinary locates leave the edit session in place.
     fn refresh_scene_preview_before_play(&self) {
-        if self.engine.playlist_range_playback().is_some() {
+        if self.engine.scene_playback().is_some() {
             self.refresh_playback_monitor();
         }
     }
 
     /// Overlay temporary monitor values without mutating the document or its lanes.
     pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
-        let mut session = self.engine.playlist_range_playback().unwrap_or_else(|| self.engine.session_arc());
+        let mut session = self.engine.scene_playback().or_else(|| self.engine.playlist_range_playback()).unwrap_or_else(|| self.engine.session_arc());
         let proposals = self
             .volume_preview
             .as_ref()
@@ -2933,7 +2934,9 @@ mod tests {
 
     #[test]
     fn a_scene_launch_while_rolling_switches_playback_to_the_sketch_snapshot() {
-        let mut app = SoundApp::new(crate::Engine::default(), None, crate::Services::default());
+        let engine = crate::Engine::default();
+        let (player, mut callback) = crate::Player::callback_fixture(engine.session_arc());
+        let mut app = SoundApp::new(engine, Some(player), crate::Services::default());
         app.run("scene.new", json!({"name":"Rolling"})).unwrap();
         app.run("scene.add_tone", json!({"scene":0,"track":0,"seconds":0.25})).unwrap();
         app.run("transport.play", json!({})).unwrap();
@@ -2948,9 +2951,18 @@ mod tests {
         assert_eq!(playing.tracks.len(), 3, "the player now renders the sketch snapshot");
         assert_eq!(playing.tracks[0].clips().len(), 1);
         assert_eq!(playing.tracks[0].clips()[0].start, 96_000);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+        let peak = output.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak > 0.01, "the callback renderer switched from the silent edit timeline to the sketch tone");
 
+        app.run("track.new", json!({"kind":"audio"})).unwrap();
         app.handle_transport(0.0);
-        assert!(app.engine.transport_requests.is_empty());
+        assert!(app.engine.scene_playback().is_some(), "editing the timeline does not invalidate the scene take");
+        output.fill(0.0);
+        callback(&mut output);
+        let peak = output.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak > 0.01, "the callback stays on the sketch snapshot after an unrelated edit");
     }
 
     #[test]

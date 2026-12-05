@@ -38,13 +38,6 @@ impl Engine {
         self.playlist_range_preview.take().is_some()
     }
 
-    /// Hand the playback host a temporary session unrelated to an alternate take in the edit
-    /// document. Scene sketches use this so cell launches never add timeline clips.
-    pub(crate) fn set_scene_preview(&mut self, track: TrackId, name: String, session: Session) {
-        self.playlist_range_preview =
-            Some(RangePreview { revision: self.revision, track, range: None, playlist: 0, name, session: Arc::new(session) });
-    }
-
     pub fn auditioning_playlist(&self, track: TrackId, playlist: usize) -> bool {
         self.current_range_preview().is_some_and(|preview| preview.track == track && preview.playlist == playlist && preview.range.is_none())
     }

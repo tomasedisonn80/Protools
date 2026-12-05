@@ -3084,6 +3084,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Saved" => "已保存",
         "Not saved" => "未保存",
         "Sketch File" => "场景速写文件",
+        "Cell Audio File" => "单元格音频文件",
         "Create a sketch to play clip cells outside the edit timeline." => "创建场景速写，以在编辑时间线之外播放片段单元格。",
         "Empty cell" => "空单元格",
         "Clear Sequence" => "清除场景序列",

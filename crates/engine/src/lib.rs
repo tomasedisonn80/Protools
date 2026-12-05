@@ -328,6 +328,7 @@ pub struct Engine {
     /// The most recently created track's settings for direct track creation.
     last_track_settings: Option<(TrackKind, ChannelFormat, bool)>,
     playlist_range_preview: Option<edit::playlist_cycle::RangePreview>,
+    scene_preview: Option<scene_sketch::ScenePreview>,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
     progressive_waveforms: bool,
@@ -338,6 +339,7 @@ pub struct Engine {
     pub sketch: Option<scene_sketch::SceneSketch>,
     pub sketch_path: Option<String>,
     pub scene_launch: Option<scene_sketch::SceneLaunch>,
+    pub scene_recording: Option<scene_sketch::SceneRecording>,
 }
 
 impl Default for Engine {
@@ -379,6 +381,7 @@ impl Engine {
             last_zoom_toggle_scale: None,
             last_track_settings: None,
             playlist_range_preview: None,
+            scene_preview: None,
             imports: Vec::new(),
             progressive_waveforms: false,
             session_waveforms: Default::default(),
@@ -386,14 +389,17 @@ impl Engine {
             sketch: None,
             sketch_path: None,
             scene_launch: None,
+            scene_recording: None,
         }
     }
 
     pub(crate) fn set_sketch(&mut self, sketch: scene_sketch::SceneSketch, path: Option<std::path::PathBuf>) {
         self.cancel_playlist_range_preview();
+        self.scene_preview = None;
         self.sketch_path = path.map(|path| path.display().to_string());
         self.sketch = Some(sketch);
         self.scene_launch = None;
+        self.scene_recording = None;
     }
 
     /// Let the desktop render an overview while it builds missing detailed waveforms.
@@ -590,9 +596,11 @@ impl Engine {
         self.clear_history();
         self.last_selection = None;
         self.playlist_range_preview = None;
+        self.scene_preview = None;
         self.sketch = None;
         self.sketch_path = None;
         self.scene_launch = None;
+        self.scene_recording = None;
         self.last_zoom_toggle_scale = None;
         self.automation_capture = Arc::default();
         self.video_timing.clear();

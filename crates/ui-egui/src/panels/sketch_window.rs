@@ -5,14 +5,69 @@ use crate::theme::Tokens;
 use egui::{RichText, ScrollArea, vec2};
 use serde_json::json;
 
+/// The small part of a sketch the window draws. Samples stay owned by the engine: cloning a
+/// whole sketch each frame would copy every cell's audio.
+struct SketchView {
+    name: String,
+    tempo_bpm: f64,
+    quantum_beats: u32,
+    tracks: Vec<String>,
+    scenes: Vec<SceneView>,
+    sequence: Vec<usize>,
+    repeats: u32,
+}
+
+struct SceneView {
+    name: String,
+    cells: Vec<Option<CellView>>,
+}
+
+struct CellView {
+    name: String,
+    seconds: f64,
+}
+
+impl SketchView {
+    fn new(sketch: &soundcraft_engine::scene_sketch::SceneSketch) -> Self {
+        Self {
+            name: sketch.name.clone(),
+            tempo_bpm: sketch.tempo_bpm,
+            quantum_beats: sketch.quantum_beats,
+            tracks: sketch.tracks.clone(),
+            scenes: sketch
+                .scenes
+                .iter()
+                .map(|scene| SceneView {
+                    name: scene.name.clone(),
+                    cells: scene
+                        .cells
+                        .iter()
+                        .map(|cell| {
+                            cell.as_ref()
+                                .map(|cell| CellView { name: cell.name.clone(), seconds: cell.samples.len() as f64 / sketch.sample_rate as f64 })
+                        })
+                        .collect(),
+                })
+                .collect(),
+            sequence: sketch.sequence.clone(),
+            repeats: sketch.repeats,
+        }
+    }
+}
+
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_sketch;
     if !open {
         return;
     }
-    let sketch = app.engine.sketch.clone();
+    if app.engine.scene_recording.is_some() {
+        let _ = app.run("scene.record_pump", json!({}));
+    }
+    let sketch = app.engine.sketch.as_ref().map(SketchView::new);
     let launch = app.engine.scene_launch.clone();
+    let recording = app.engine.scene_recording.as_ref().map(|recording| (recording.scene, recording.track));
     let mut path = app.ui.sketch_path.clone();
+    let mut media_path = app.ui.sketch_media_path.clone();
     egui::Window::new(crate::localization::text("Sketch"))
         .id(egui::Id::unique("Sketch"))
         .open(&mut open)
@@ -41,8 +96,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             });
             ui.horizontal(|ui| {
-                ui.label(crate::localization::text("Sketch File"));
-                ui.add(egui::TextEdit::singleline(&mut path).desired_width(360.0).hint_text("sketch.scsketch"));
+                let label = ui.label(crate::localization::text("Sketch File"));
+                ui.add(egui::TextEdit::singleline(&mut path).desired_width(360.0).hint_text("sketch.scsketch")).labelled_by(label.id);
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label(crate::localization::text("Cell Audio File"));
+                ui.add(egui::TextEdit::singleline(&mut media_path).desired_width(360.0).hint_text("loop.wav")).labelled_by(label.id);
             });
             let Some(sketch) = sketch else {
                 ui.add_space(12.0);
@@ -63,6 +122,15 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     .color(t.text_dim),
                 );
             });
+            if let Some((scene, track)) = &recording {
+                ui.horizontal(|ui| {
+                    let track = sketch.tracks.get(*track).map(String::as_str).unwrap_or("Cell");
+                    ui.label(RichText::new(format!("Recording {track} into Scene {}", scene + 1)).color(t.accent));
+                    if ui.button("Stop Cell Recording").clicked() {
+                        let _ = app.run("scene.record_stop", json!({}));
+                    }
+                });
+            }
             if let Some(launch) = &launch {
                 let what = match &launch.sequence {
                     Some(sequence) => format!("Sequence · {} scenes · {} passes", sequence.order.len(), sequence.repeats),
@@ -87,19 +155,29 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                             ui.label(RichText::new(track).color(t.text_dim));
                             match &scene.cells[track_index] {
                                 Some(cell) => {
-                                    let seconds = cell.samples.len() as f64 / sketch.sample_rate as f64;
-                                    ui.label(RichText::new(format!("{} · {seconds:.2}s", cell.name)).color(t.text));
+                                    ui.label(RichText::new(format!("{} · {:.2}s", cell.name, cell.seconds)).color(t.text));
                                     if ui.button(format!("Launch Scene {} {track}", scene_index + 1)).clicked() {
                                         let _ = app.run("scene.launch_cell", json!({"scene":scene_index,"track":track_index}));
                                     }
                                     if ui.button(format!("Place Scene {} {track} at Cursor", scene_index + 1)).clicked() {
                                         let _ = app.run("scene.place_cell", json!({"scene":scene_index,"track":track_index}));
                                     }
+                                    if ui.button(format!("Replace Audio Scene {} {track}", scene_index + 1)).clicked() {
+                                        let _ =
+                                            app.run("scene.import_cell", json!({"path":media_path.as_str(),"scene":scene_index,"track":track_index}));
+                                    }
                                 }
                                 None => {
                                     ui.label(RichText::new(crate::localization::text("Empty cell")).color(t.text_dim));
                                     if ui.button(format!("Add Cell Clip Scene {} {track}", scene_index + 1)).clicked() {
                                         let _ = app.run("scene.add_tone", json!({"scene":scene_index,"track":track_index,"seconds":1.0}));
+                                    }
+                                    if ui.button(format!("Import Audio Scene {} {track}", scene_index + 1)).clicked() {
+                                        let _ =
+                                            app.run("scene.import_cell", json!({"path":media_path.as_str(),"scene":scene_index,"track":track_index}));
+                                    }
+                                    if ui.button(format!("Record into Cell Scene {} {track}", scene_index + 1)).clicked() {
+                                        let _ = app.run("scene.record_start", json!({"scene":scene_index,"track":track_index}));
                                     }
                                 }
                             }
@@ -138,6 +216,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
     app.ui.sketch_path = path;
+    app.ui.sketch_media_path = media_path;
     app.ui.show_sketch = open;
 }
 
@@ -151,6 +230,10 @@ mod tests {
 
     fn scratch(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("soundcraft-sketch-ui-{}-{name}.scsketch", std::process::id()))
+    }
+
+    fn scratch_media() -> PathBuf {
+        std::env::temp_dir().join(format!("soundcraft-sketch-ui-{}-loop.wav", std::process::id()))
     }
 
     fn harness(engine: soundcraft_engine::Engine) -> Harness<'static, SoundApp> {
@@ -173,11 +256,75 @@ mod tests {
     }
 
     fn type_path(h: &mut Harness<SoundApp>, path: &std::path::Path) {
-        h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        h.state_mut().ui.sketch_path.clear();
+        h.run_steps(1);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Sketch File").focus();
         h.step();
-        h.get_by_role(egui::accesskit::Role::TextInput).type_text(&path.display().to_string());
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Sketch File").type_text(&path.display().to_string());
         h.run_steps(3);
         assert_eq!(h.state().ui.sketch_path, path.display().to_string(), "the path field reached the app state");
+    }
+
+    fn type_media(h: &mut Harness<SoundApp>, path: &std::path::Path) {
+        h.state_mut().ui.sketch_media_path.clear();
+        h.run_steps(1);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Cell Audio File").focus();
+        h.step();
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Cell Audio File").type_text(&path.display().to_string());
+        h.run_steps(3);
+        assert_eq!(h.state().ui.sketch_media_path, path.display().to_string(), "the audio path field reached the app state");
+    }
+
+    #[test]
+    fn importing_an_audio_file_from_the_window_fills_a_cell_and_survives_reopen() {
+        let media = scratch_media();
+        let sketch_path = scratch("media-roundtrip");
+        let _ = std::fs::remove_file(&media);
+        let _ = std::fs::remove_file(&sketch_path);
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 480], vec![0.25; 480]] };
+        std::fs::write(&media, craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap()).unwrap();
+        let mut h = harness(soundcraft_engine::Engine::default());
+        click(&mut h, "New Sketch");
+        type_media(&mut h, &media);
+        click(&mut h, "Import Audio Scene 1 Drums");
+        let cell = h.state().engine.sketch.as_ref().unwrap().cell(0, 0).unwrap();
+        assert_eq!(cell.samples.len(), 480);
+        assert!((cell.samples[0] - 0.375).abs() < 1e-6, "the imported stereo file reached the cell as a mono mix");
+
+        type_path(&mut h, &sketch_path);
+        click(&mut h, "Save Sketch");
+        click(&mut h, "New Sketch");
+        assert!(h.state().engine.sketch.as_ref().unwrap().cell(0, 0).is_none());
+        type_path(&mut h, &sketch_path);
+        click(&mut h, "Open Sketch");
+        assert_eq!(h.state().engine.sketch.as_ref().unwrap().cell(0, 0).unwrap().samples.len(), 480);
+        let _ = std::fs::remove_file(media);
+        let _ = std::fs::remove_file(sketch_path);
+    }
+
+    #[test]
+    fn recording_generated_input_into_an_empty_cell_is_stopped_then_relaunched() {
+        let mut h = harness(soundcraft_engine::Engine::default());
+        click(&mut h, "New Sketch");
+        let before = h.state().engine.session().tracks.iter().flat_map(|track| track.clips()).count();
+        click(&mut h, "Record into Cell Scene 1 Drums");
+        assert!(h.state().engine.scene_recording.is_some());
+        assert!(h.state().engine.sketch.as_ref().unwrap().cell(0, 0).is_none(), "a running pass has not committed the cell yet");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        h.run_steps(2);
+        click(&mut h, "Stop Cell Recording");
+        assert!(h.state().engine.scene_recording.is_none());
+        let cell = h.state().engine.sketch.as_ref().unwrap().cell(0, 0).unwrap();
+        assert!(!cell.samples.is_empty(), "the pass captured generated input after it started");
+        assert!(cell.name.starts_with("Recorded 1 Drums"));
+
+        click(&mut h, "Launch Scene 1 Drums");
+        assert!(h.state().engine.scene_playback().is_some());
+        h.state_mut().run("transport.stop", json!({})).unwrap();
+        click(&mut h, "Launch Scene 1 Drums");
+        assert!(h.state().engine.scene_playback().is_some(), "the stopped take can be launched again");
+        let after = h.state().engine.session().tracks.iter().flat_map(|track| track.clips()).count();
+        assert_eq!(after, before, "the recorded take stayed local to the cell");
     }
 
     #[test]
@@ -218,7 +365,7 @@ mod tests {
         assert!(
             engine.transport_requests.iter().any(|request| matches!(request, soundcraft_engine::TransportRequest::PlayFrom(at) if *at == quantum))
         );
-        assert!(engine.playlist_range_playback().is_some());
+        assert!(engine.scene_playback().is_some());
     }
 
     #[test]
@@ -233,7 +380,7 @@ mod tests {
         let engine = &h.state().engine;
         let launch = engine.scene_launch.as_ref().unwrap();
         assert_eq!(launch.cells.len(), 2);
-        let preview = engine.playlist_range_playback().unwrap();
+        let preview = engine.scene_playback().unwrap();
         assert_eq!(preview.tracks.iter().filter(|track| !track.clips().is_empty()).count(), 2);
         assert!(preview.tracks[2].clips().is_empty());
         let starts = preview.tracks.iter().flat_map(|track| track.clips()).map(|clip| clip.start).collect::<Vec<_>>();
@@ -269,7 +416,7 @@ mod tests {
         let sequence = launch.sequence.as_ref().unwrap();
         assert_eq!(sequence.order, vec![0, 1, 0, 2, 0, 1, 0, 2]);
         assert_eq!(sequence.repeats, 2);
-        let preview = h.state().engine.playlist_range_playback().unwrap();
+        let preview = h.state().engine.scene_playback().unwrap();
         let span = h.state().engine.sketch.as_ref().unwrap().bar_samples() * i64::from(h.state().engine.sketch.as_ref().unwrap().scene_bars);
         let start = launch.at;
         let expected = [
@@ -305,6 +452,6 @@ mod tests {
         let moved = h.state().engine.session().tracks.iter().flat_map(|track| track.clips()).next().unwrap();
         assert_eq!(moved.start, 12_825, "the placed clip edits like any timeline clip");
         click(&mut h, "Launch Scene 1 Drums");
-        assert!(h.state().engine.playlist_range_playback().is_some());
+        assert!(h.state().engine.scene_playback().is_some());
     }
 }

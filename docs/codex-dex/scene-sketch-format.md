@@ -27,6 +27,10 @@ cells from this file. The extension is `.scsketch`; the current `schema` is `1`.
   same order. `null` is an empty cell.
 - A populated cell is `{"name": "...", "samples": [..]}`: mono 32-bit float samples at
   `sample_rate`, owned by the sketch file. Empty cells and cells on other tracks are not played.
+  The Sketch window fills a cell from an audio file (averaging channels to mono) or from a
+  generated input recording pass. A recording pass starts in an empty cell, captures generated
+  input against its own capture clock, commits only when stopped, and never writes to the edit
+  timeline.
 - `quantum_beats` is the launch quantization. A cell or scene triggered while stopped or playing
   starts at the next whole quantum boundary (a trigger exactly on a boundary starts there).
 - `scene_bars` is the duration of one scene in a sequence. Scenes are placed at
@@ -39,4 +43,5 @@ cells from this file. The extension is `.scsketch`; the current `schema` is `1`.
   unchanged and can be launched again.
 
 The format is intentionally local and portable: media is embedded in the JSON and no paths or
-platform services are required. Files larger than 64 MiB are rejected.
+platform services are required. Files larger than 64 MiB are rejected on open, and saving a sketch
+whose serialized form would exceed that limit fails before writing an unreadable file.

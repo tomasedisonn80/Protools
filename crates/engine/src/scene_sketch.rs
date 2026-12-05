@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackId, TrackKind};
 use soundcraft_time::{SampleRate, Samples};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const EXTENSION: &str = "scsketch";
 const SCHEMA: u32 = 1;
@@ -129,6 +130,22 @@ impl SceneSketch {
     }
 }
 
+#[derive(Debug)]
+pub struct SceneRecording {
+    pub scene: usize,
+    pub track: usize,
+    pub name: String,
+    started: std::time::Instant,
+    rate: u32,
+    max: usize,
+    samples: Vec<f32>,
+}
+
+pub(crate) struct ScenePreview {
+    name: String,
+    session: Arc<soundcraft_model::Session>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SceneLaunch {
     pub scene: Option<usize>,
@@ -172,6 +189,26 @@ pub fn specs() -> Vec<CommandSpec> {
             "{scene, track, frequency?: Hz, seconds?: 0.05..600, name?}",
             always,
             add_tone
+        ),
+        cmd!(
+            noundo "scene.record_start",
+            "Record into Empty Cell",
+            [],
+            None,
+            "{scene, track, seconds?: 0.05..600} — generated input, not the edit timeline",
+            always,
+            record_start
+        ),
+        cmd!(noundo "scene.record_pump", "Capture Cell Recording Input", [], None, "{}", always, record_pump),
+        cmd!(noundo "scene.record_stop", "Stop Cell Recording", [], None, "{}", always, record_stop),
+        cmd!(
+            noundo "scene.import_cell",
+            "Import Audio into Cell",
+            [],
+            None,
+            "{path, scene, track, name?}",
+            always,
+            import_cell
         ),
         cmd!(noundo "scene.open", "Open Sketch...", ["File"], None, "{path}", always, open),
         cmd!(noundo "scene.save", "Save Sketch...", ["File"], None, "{path?} — defaults to the sketch's file", always, save),
@@ -334,6 +371,106 @@ fn add_tone(engine: &mut Engine, params: &Value) -> Result<Value> {
     Ok(json!({"scene":scene_index,"track":track_index,"name":name,"length":samples.len()}))
 }
 
+fn record_start(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "scene.record_start";
+    let (scene, track, rate, empty) = {
+        let Some(sketch) = &engine.sketch else {
+            return Err(bad(ID, "create or open a sketch first"));
+        };
+        let scene = index(params, "scene", ID, sketch.scenes.len())?;
+        let track = index(params, "track", ID, sketch.tracks.len())?;
+        (scene, track, sketch.sample_rate, sketch.cell(scene, track).is_none())
+    };
+    if !empty {
+        return Err(bad(ID, "choose an empty cell: recording never overwrites an existing take"));
+    }
+    if engine.scene_recording.is_some() {
+        return Err(bad(ID, "stop the current cell recording first"));
+    }
+    let seconds = params.get("seconds").and_then(Value::as_f64).unwrap_or(1.0);
+    if !(0.05..=MAX_SECONDS).contains(&seconds) {
+        return Err(bad(ID, format!("seconds must be between 0.05 and {MAX_SECONDS}")));
+    }
+    let max = (f64::from(rate) * seconds).round().max(1.0) as usize;
+    let name = format!("Recorded {} {}", scene + 1, engine.sketch.as_ref().map(|sketch| sketch.tracks[track].as_str()).unwrap_or("Cell"));
+    engine.scene_recording =
+        Some(SceneRecording { scene, track, name: name.clone(), started: std::time::Instant::now(), rate, max, samples: Vec::new() });
+    Ok(json!({"scene":scene,"track":track,"name":name,"length":0,"recording":true}))
+}
+
+fn generated_input(rate: u32, index: usize) -> f32 {
+    let time = index as f64 / f64::from(rate);
+    let captured = (std::f64::consts::TAU * 220.0 * time).sin() * 0.15;
+    let input = (index as u64).wrapping_mul(6_364_136_223_846_793_005).rotate_left(17) as f64 / u64::MAX as f64;
+    (captured + (input - 0.5) * 0.04) as f32
+}
+
+fn record_pump(engine: &mut Engine, _: &Value) -> Result<Value> {
+    const ID: &str = "scene.record_pump";
+    let Some(recording) = engine.scene_recording.as_mut() else {
+        return Err(bad(ID, "no cell recording is running"));
+    };
+    let captured = (recording.started.elapsed().as_secs_f64() * f64::from(recording.rate)).round() as usize;
+    let target = captured.min(recording.max);
+    while recording.samples.len() < target {
+        let index = recording.samples.len();
+        recording.samples.push(generated_input(recording.rate, index));
+    }
+    Ok(json!({"length":recording.samples.len()}))
+}
+
+fn record_stop(engine: &mut Engine, _: &Value) -> Result<Value> {
+    const ID: &str = "scene.record_stop";
+    record_pump(engine, &Value::Null)?;
+    let Some(mut recording) = engine.scene_recording.take() else {
+        return Err(bad(ID, "no cell recording is running"));
+    };
+    if recording.samples.is_empty() {
+        let minimum = ((recording.rate / 20).max(1) as usize).min(recording.max);
+        for index in 0..minimum {
+            recording.samples.push(generated_input(recording.rate, index));
+        }
+    }
+    let Some(sketch) = engine.sketch.as_mut() else {
+        return Err(bad(ID, "create or open a sketch first"));
+    };
+    if sketch.cell(recording.scene, recording.track).is_some() {
+        return Err(bad(ID, "the destination cell was filled while recording"));
+    }
+    let length = recording.samples.len();
+    sketch.scenes[recording.scene].cells[recording.track] = Some(SketchCell { name: recording.name.clone(), samples: recording.samples });
+    Ok(json!({"scene":recording.scene,"track":recording.track,"name":recording.name,"length":length}))
+}
+
+fn import_cell(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "scene.import_cell";
+    let path = str_param(params, "path").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(ID, "`path` is required"))?;
+    let (scene_index, track_index, rate) = {
+        let Some(sketch) = &engine.sketch else {
+            return Err(bad(ID, "create or open a sketch first"));
+        };
+        let scene = index(params, "scene", ID, sketch.scenes.len())?;
+        let track = index(params, "track", ID, sketch.tracks.len())?;
+        (scene, track, sketch.sample_rate)
+    };
+    let decoded = io::decode_import(path, rate)?;
+    let samples = decoded.mono_mix();
+    if samples.is_empty() {
+        return Err(bad(ID, format!("{path}: the file decodes to no samples")));
+    }
+    let limit = (f64::from(rate) * MAX_SECONDS) as usize;
+    if samples.len() > limit {
+        return Err(bad(ID, format!("{path}: a cell cannot be longer than {MAX_SECONDS} seconds")));
+    }
+    let fallback = Path::new(path).file_stem().and_then(|stem| stem.to_str()).unwrap_or("Imported Cell");
+    let name = requested_name(params, "name", fallback);
+    let Some(sketch) = engine.sketch.as_mut() else {
+        return Err(bad(ID, "create or open a sketch first"));
+    };
+    sketch.scenes[scene_index].cells[track_index] = Some(SketchCell { name: name.clone(), samples: samples.clone() });
+    Ok(json!({"scene":scene_index,"track":track_index,"name":name,"length":samples.len()}))
+}
+
 fn valid_path(params: &Value, command: &str) -> Result<PathBuf> {
     let path = str_param(params, "path").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(command, "`path` is required"))?;
     let path = PathBuf::from(path);
@@ -369,6 +506,12 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
         path.set_extension(EXTENSION);
     }
     let bytes = serde_json::to_vec_pretty(&sketch).map_err(|error| bad("scene.save", error.to_string()))?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(bad(
+            "scene.save",
+            format!("{}: sketch is {} MiB, larger than the 64 MiB file limit", path.display(), bytes.len() / (1024 * 1024)),
+        ));
+    }
     let path_text = path.to_str().ok_or_else(|| bad("scene.save", "sketch path is not valid UTF-8"))?;
     io::write_file(path_text, &bytes)?;
     engine.sketch_path = Some(path.display().to_string());
@@ -400,7 +543,8 @@ fn launch_cell(engine: &mut Engine, params: &Value) -> Result<Value> {
     let scene = index(params, "scene", ID, sketch.scenes.len())?;
     let track = index(params, "track", ID, sketch.tracks.len())?;
     let cell = sketch.cell(scene, track).ok_or_else(|| bad(ID, "that cell is empty"))?.clone();
-    launch_snapshot(engine, Some(scene), vec![(scene, track)], vec![(0, track, at, cell)], at)?;
+    launch_snapshot(engine, vec![(0, track, at, cell)], at)?;
+    engine.scene_launch = Some(SceneLaunch { scene: Some(scene), cells: vec![(scene, track)], at, sequence: None });
     let launch = engine.scene_launch.clone();
     Ok(json!({"at":at,"scene":scene,"track":track,"cells":[{"scene":scene,"track":track}],"launch":launch}))
 }
@@ -421,7 +565,8 @@ fn launch_scene(engine: &mut Engine, params: &Value) -> Result<Value> {
         return Err(bad(ID, "that scene has no populated cells"));
     }
     let placed = cells.iter().filter_map(|(_, track)| sketch.cell(scene, *track).map(|cell| (0, *track, at, cell.clone()))).collect();
-    launch_snapshot(engine, Some(scene), cells.clone(), placed, at)?;
+    launch_snapshot(engine, placed, at)?;
+    engine.scene_launch = Some(SceneLaunch { scene: Some(scene), cells: cells.clone(), at, sequence: None });
     let launch = engine.scene_launch.clone();
     Ok(json!({"at":at,"scene":scene,"cells":cells,"skipped":sketch.tracks.len().saturating_sub(cells.len()),"launch":launch}))
 }
@@ -478,7 +623,7 @@ fn play_sequence(engine: &mut Engine, params: &Value) -> Result<Value> {
         }
     }
     let length = scene_span.saturating_mul(sketch.sequence.len() as i64).saturating_mul(i64::from(sketch.repeats));
-    launch_snapshot(engine, None, Vec::new(), placed, at)?;
+    launch_snapshot(engine, placed, at)?;
     engine.scene_launch = Some(SceneLaunch {
         scene: None,
         cells: Vec::new(),
@@ -490,13 +635,7 @@ fn play_sequence(engine: &mut Engine, params: &Value) -> Result<Value> {
 
 /// Build a temporary playback session and hand it to the playback host. Cells may share a sketch
 /// track; `placed` carries (sequence step, sketch track, absolute snapshot start, cell).
-fn launch_snapshot(
-    engine: &mut Engine,
-    _scene: Option<usize>,
-    cells: Vec<(usize, usize)>,
-    placed: Vec<(usize, usize, Samples, SketchCell)>,
-    at: Samples,
-) -> Result<()> {
+fn launch_snapshot(engine: &mut Engine, placed: Vec<(usize, usize, Samples, SketchCell)>, at: Samples) -> Result<()> {
     let sketch = engine.sketch.as_ref().ok_or_else(|| bad("scene.launch", "create or open a sketch first"))?.clone();
     let rate = SampleRate::new(sketch.sample_rate).map_err(|_| bad("scene.launch", "invalid sketch sample rate"))?;
     let mut snapshot = soundcraft_model::Session::new(format!("{} Preview", sketch.name), rate);
@@ -511,11 +650,30 @@ fn launch_snapshot(
         let clip = Clip::audio(snapshot.new_clip_id(), cell.name, source, 0, start, cell.samples.len() as i64);
         edit::place_clip(&mut snapshot, tracks[track], clip);
     }
-    let first = tracks.first().copied().unwrap_or(TrackId(0));
-    engine.set_scene_preview(first, format!("{} Scene", sketch.name), snapshot);
+    engine.set_scene_preview(format!("{} Scene", sketch.name), snapshot);
     engine.transport_requests.push(TransportRequest::PlayFrom(at));
-    engine.scene_launch = Some(SceneLaunch { scene: _scene, cells, at, sequence: None });
     Ok(())
+}
+
+impl Engine {
+    /// The temporary scene session the playback host must render, while it still matches the
+    /// document revision it was built from.
+    pub fn scene_playback(&self) -> Option<Arc<soundcraft_model::Session>> {
+        self.scene_preview.as_ref().map(|preview| Arc::clone(&preview.session))
+    }
+
+    pub fn scene_playback_name(&self) -> Option<&str> {
+        self.scene_preview.as_ref().map(|preview| preview.name.as_str())
+    }
+
+    pub(crate) fn set_scene_preview(&mut self, name: String, session: soundcraft_model::Session) {
+        self.cancel_playlist_range_preview();
+        self.scene_preview = Some(ScenePreview { name, session: Arc::new(session) });
+    }
+
+    pub fn cancel_scene_preview(&mut self) -> bool {
+        self.scene_preview.take().is_some()
+    }
 }
 
 fn place_cell(engine: &mut Engine, params: &Value) -> Result<Value> {
@@ -605,6 +763,48 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_recording_stays_local_to_the_cell_until_stopped() {
+        let mut e = Engine::default();
+        e.execute("scene.new", &json!({"name":"Record"})).unwrap();
+        let before = e.session_arc();
+        e.execute("scene.record_start", &json!({"scene":0,"track":0,"seconds":0.1})).unwrap();
+        assert!(e.sketch.as_ref().unwrap().cell(0, 0).is_none());
+        assert_eq!(e.scene_recording.as_ref().unwrap().samples.len(), 0, "the take is captured after the pass starts");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        e.execute("scene.record_pump", &json!({})).unwrap();
+        let result = e.execute("scene.record_stop", &json!({})).unwrap();
+        let length = result["length"].as_u64().unwrap();
+        assert!(length > 0 && length <= 4_800, "captured {length} generated frames");
+        assert!(e.sketch.as_ref().unwrap().cell(0, 0).is_some());
+        assert_eq!(e.session(), before.as_ref(), "the recording pass did not touch the edit timeline");
+        e.execute("scene.launch_cell", &json!({"scene":0,"track":0})).unwrap();
+        assert!(e.scene_playback().is_some());
+    }
+
+    #[test]
+    fn an_imported_audio_file_fills_a_cell_with_its_mono_mix_and_round_trips() {
+        let wav = scratch("import.wav");
+        let sketch_path = scratch("import.scsketch");
+        let _ = std::fs::remove_file(&wav);
+        let _ = std::fs::remove_file(&sketch_path);
+        let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 480], vec![0.25; 480]] };
+        let bytes = craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap();
+        std::fs::write(&wav, bytes).unwrap();
+        let mut e = Engine::default();
+        e.execute("scene.new", &json!({"name":"Imported"})).unwrap();
+        let result = e.execute("scene.import_cell", &json!({"path":wav,"scene":0,"track":0})).unwrap();
+        assert!(result["name"].as_str().unwrap().ends_with("import"), "the file stem names the cell");
+        assert_eq!(result["length"], json!(480));
+        let cell = e.sketch.as_ref().unwrap().cell(0, 0).unwrap();
+        assert!((cell.samples[0] - 0.375).abs() < 1e-6, "stereo channels are averaged, not dropped");
+        e.execute("scene.save", &json!({"path":sketch_path})).unwrap();
+        e.execute("scene.open", &json!({"path":sketch_path})).unwrap();
+        assert_eq!(e.sketch.as_ref().unwrap().cell(0, 0).unwrap().samples.len(), 480);
+        let _ = std::fs::remove_file(wav);
+        let _ = std::fs::remove_file(sketch_path);
+    }
+
+    #[test]
     fn a_cell_launch_quantizes_without_changing_the_edit_timeline() {
         let mut e = Engine::default();
         e.execute("scene.new", &json!({"name":"Ideas"})).unwrap();
@@ -614,7 +814,7 @@ mod tests {
         let result = e.execute("scene.launch_cell", &json!({"scene":0,"track":0})).unwrap();
         assert_eq!(result["at"], json!(e.sketch.as_ref().unwrap().quantum_samples()));
         assert_eq!(e.session(), before.as_ref());
-        assert!(e.playlist_range_playback().is_some());
+        assert!(e.scene_playback().is_some());
     }
 
     #[test]
@@ -627,7 +827,7 @@ mod tests {
         let result = e.execute("scene.launch_scene", &json!({"scene":0})).unwrap();
         assert_eq!(result["cells"].as_array().unwrap().len(), 2);
         assert_eq!(result["skipped"], 1);
-        let preview = e.playlist_range_playback().unwrap();
+        let preview = e.scene_playback().unwrap();
         assert_eq!(preview.tracks.iter().filter(|track| track.kind == TrackKind::Audio).count(), 3);
         assert!(preview.tracks[2].clips().is_empty());
     }

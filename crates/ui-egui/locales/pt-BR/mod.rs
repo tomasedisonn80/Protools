@@ -4000,6 +4000,7 @@ error_templates! {
     "Saved" => "Salvo",
     "Not saved" => "Não salvo",
     "Sketch File" => "Arquivo do esboço de cenas",
+    "Cell Audio File" => "Arquivo de áudio da célula",
     "Create a sketch to play clip cells outside the edit timeline." => "Crie um esboço para reproduzir células de clipe fora da linha de tempo de edição.",
     "Empty cell" => "Célula vazia",
     "Clear Sequence" => "Limpar sequência de cenas",

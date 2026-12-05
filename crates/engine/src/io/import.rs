@@ -173,6 +173,25 @@ impl DecodedImport {
         self.audio.frames()
     }
 
+    /// A mono mix of the decoded audio, for owners such as scene sketch cells that store one
+    /// channel. Multichannel files are averaged rather than dropping channels.
+    pub fn mono_mix(&self) -> Vec<f32> {
+        let channels = self.audio.buffer.channels.len().max(1);
+        let mut mono = vec![0.0; self.frames()];
+        for channel in &self.audio.buffer.channels {
+            for (sample, input) in mono.iter_mut().zip(channel) {
+                *sample += *input;
+            }
+        }
+        if channels > 1 {
+            let scale = 1.0 / channels as f32;
+            for sample in &mut mono {
+                *sample *= scale;
+            }
+        }
+        mono
+    }
+
     /// Applies the selected storage precision to the session-rate audio once, before placing it.
     pub fn convert_depth(&mut self, depth: soundcraft_model::BitDepthSetting, dither: bool) {
         use super::pcm_depth::CommitPrecision;

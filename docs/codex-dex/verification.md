@@ -1,9 +1,9 @@
 # Codex-Dex Linux verification
 
-Candidate `065e9de7`, the I/O path batch, the meter-profile batch and the scene-sketch batch have Linux regression evidence for **840** of the [1,000 inventoried workflows](parity.md).
-**160** inventory entries remain open.
+Candidate `065e9de7`, the I/O path batch, the meter-profile batch and the scene-sketch batch have Linux regression evidence for **841** of the [1,000 inventoried workflows](parity.md).
+**159** inventory entries remain open.
 
-This pass adds native Linux UI evidence for five scene-composition workflows through Window › Sketch: creating and reopening a documented `.scsketch` file, quantized cell launch, row-wide scene launch, persistent ordered/repeated scene sequences, and placing a cell at the edit cursor. Nine new tests cover these workflows; the scene commands, Sketch window, playback-request handoff and their UI catalog keys are the changed surfaces. Earlier evidence covers score extra bars, numbered pages and straight swing; playback-engine I/O recall; matching-take splitting; half-speed recording and separate rolling takes; session recovery with plug-ins disabled; MIDI editing and instrument controls; saved I/O maps and project cache settings; and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
+This pass adds native Linux UI evidence for six scene-composition workflows through Window › Sketch: creating and reopening a documented `.scsketch` file, quantized cell launch, row-wide scene launch, recording a generated input into an empty cell and relaunching it, persistent ordered/repeated scene sequences, and placing a cell at the edit cursor. Thirteen new tests cover these workflows; the scene commands, Sketch window, playback-request handoff and their UI catalog keys are the changed surfaces. The cell-recording pass uses its own capture clock, so it does not claim a hardware input device. Earlier evidence covers score extra bars, numbered pages and straight swing; playback-engine I/O recall; matching-take splitting; half-speed recording and separate rolling takes; session recovery with plug-ins disabled; MIDI editing and instrument controls; saved I/O maps and project cache settings; and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
 
 The full native Linux desktop and CLI build at `219238c2` passed an Xvfb playtest. It reopened an
 11-track project, exercised automation and range selection in the MIDI and Score editors, and tiled
@@ -186,6 +186,7 @@ that made Windows checkouts of every build fail.
 | DX-186 | Create and reopen a standalone scene-based sketch | `a_sketch_is_created_clipped_saved_and_reopened_from_its_own_file` |
 | DX-187 | Launch one clip cell at a musical boundary | `launching_a_cell_from_the_sketch_window_quantizes_and_keeps_the_edit_timeline_untouched` |
 | DX-188 | Launch a row of clip cells together as a scene | `launching_a_scene_starts_two_populated_cells_together_and_skips_the_empty_track` |
+| DX-189 | Record a new clip into a chosen sketch cell | `recording_generated_input_into_an_empty_cell_is_stopped_then_relaunched` |
 | DX-190 | Arrange existing sketch scenes into a persistent playback sequence | `arranging_and_repeating_scenes_survives_reopen_and_plays_the_saved_order` |
 | DX-191 | Place a sketch clip at a chosen edit timeline location | `placing_a_cell_at_a_nonzero_cursor_makes_a_normal_clip_and_leaves_the_cell_playable` |
 | DX-192 | Save and recall complete bounce settings | `a_named_bounce_preset_recalls_the_delivery_settings_without_changing_the_filename` · `a_saved_bounce_preset_applies_to_a_new_destination_after_reopening_the_project` |
