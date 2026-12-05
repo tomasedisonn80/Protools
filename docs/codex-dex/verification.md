@@ -1,7 +1,7 @@
 # Codex-Dex Linux verification
 
-Candidate `065e9de7` and the I/O path batch have Linux regression evidence for **821** of the [1,000 inventoried workflows](parity.md).
-**179** inventory entries remain open.
+Candidate `065e9de7` and the I/O path batch have Linux regression evidence for **820** of the [1,000 inventoried workflows](parity.md).
+**180** inventory entries remain open.
 
 This batch passed 27 native Linux tests covering 15 additional workflows. Tests exercised half-speed recording and separate rolling takes, session recovery with plug-ins disabled, MIDI editing and instrument controls, saved I/O maps and project cache settings, and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
 
@@ -14,9 +14,9 @@ synchronized all 129 incoming `main` commits. Tests use generated audio, video, 
 timing and input tests use simulated devices.
 [Main branch synchronization](https://github.com/tomasedisonn80/Protools/pull/1)
 
-This batch added 4 native Linux regressions covering the session's hardware paths: reordering
-paths without moving routes, width and new-track bus defaults, per-engine maps that recall across
-repeated switches, and crossing pairs refused while contained subpaths stay valid. The Setup I/O
+This batch added 3 native Linux regressions covering the session's hardware paths: reordering
+paths without moving routes, width and new-track bus defaults, and crossing pairs refused while
+contained subpaths stay valid. The Setup I/O
 panel now enforces that crossing rule when a path is created or moved.
 The freeze module's `aux.rs` was renamed to `auxiliary.rs`, a reserved device name on Windows
 that made Windows checkouts of every build fail.
@@ -449,7 +449,6 @@ that made Windows checkouts of every build fail.
 | DX-544 | Preserve editable clip gain in a delivered AAF | `linked_aaf_preserves_editable_mono_and_stereo_gain_with_unattenuated_sidecars` |
 | DX-545 | Render fades into linked AAF handoff media | `linked_aaf_renders_only_the_crossfade_and_keeps_original_surrounding_media` |
 | DX-546 | Export selected track edit lists and a plugin inventory in a configurable session report | `export_session_text_treats_an_empty_track_list_as_explicit_and_keeps_legacy_defaults` · `session_report_exports_two_checked_edit_lists_and_inserts_without_markers` |
-| DX-553 | Recall distinct I/O settings when switching playback engines | `playback_engines_keep_their_own_hardware_assignments_across_switches` |
 | DX-557 | Color-code routing paths consistently across track and send controls | `route_colors_follow_bus_identity_in_track_and_send_controls_after_rename_and_reopen` |
 | DX-558 | See whether a group is fully, partly or additionally selected | `groups_panel_distinguishes_partial_full_and_extra_track_selection` |
 | DX-559 | Filter the group list to Edit or Mix groups | `filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships` |
