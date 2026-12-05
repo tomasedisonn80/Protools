@@ -5159,6 +5159,9 @@ fn track_context_menu_splits_and_expands_matching_takes() {
     let mut alternate = Playlist::new("Take 2");
     alternate.clips.push(Clip::audio(s.new_clip_id(), "Take 2", SourceId(2), 250, 900, 1_400));
     s.track_mut(track).unwrap().playlists.push(alternate);
+    let mut second = Playlist::new("Take 3");
+    second.clips.push(Clip::audio(s.new_clip_id(), "Take 3", SourceId(3), 100, 900, 1_400));
+    s.track_mut(track).unwrap().playlists.push(second);
     s.edit.selected_clips.push(active_id);
     s.edit.selection = soundcraft_time::Range::new(1_500, 1_500);
     let app = SoundApp::new(engine, None, crate::Services::default());
@@ -5169,12 +5172,13 @@ fn track_context_menu_splits_and_expands_matching_takes() {
     h.run_steps(2);
     h.get_by_label("Split Matching Takes").click();
     h.run_steps(2);
-    assert_eq!(h.state().engine.session().track(track).unwrap().playlists[1].clips.len(), 2);
+    let split = h.state().engine.session().track(track).unwrap();
+    assert_eq!((split.playlists[0].clips.len(), split.playlists[1].clips.len(), split.playlists[2].clips.len()), (2, 2, 2));
     assert!(h.state_mut().engine.undo(), "the split is one undo step");
     h.run_steps(2);
     h.get_by_label("Expand Matching Takes").click();
     h.run_steps(2);
     let owner = h.state().engine.session().track(track).unwrap();
-    assert_eq!(owner.playlists.len(), 3, "the matching take expands into an aligned playlist");
+    assert_eq!(owner.playlists.len(), 5, "both matching takes expand into aligned playlists");
     assert_eq!(owner.playlists.last().unwrap().clips[0].range(), soundcraft_time::Range::new(900, 2_300));
 }

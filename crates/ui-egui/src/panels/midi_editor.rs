@@ -62,8 +62,8 @@ pub struct MidiEditorState {
     pub scroll: f32,
     pub clip: Option<ClipId>,
     visible_clips: Vec<ClipId>,
-    /// Tracks the user hid from this editor alone; the session and other editors keep them.
-    pub(crate) hidden_tracks: Vec<TrackId>,
+    /// Parts the user hid from this editor alone; the session and other editors keep them.
+    pub(crate) hidden_parts: Vec<ClipId>,
     pencil_target: Option<ClipId>,
     velocity_drag: Option<NoteRef>,
     pencil_drag: Option<PencilDrag>,
@@ -102,7 +102,7 @@ impl Default for MidiEditorState {
             scroll: 0.0,
             clip: None,
             visible_clips: Vec::new(),
-            hidden_tracks: Vec::new(),
+            hidden_parts: Vec::new(),
             pencil_target: None,
             velocity_drag: None,
             pencil_drag: None,
@@ -553,16 +553,10 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let visible = visible_clips(app);
     let clips_changed = app.midi.switch_clips(visible);
     let s = app.engine.session_arc();
-    let part_choices: Vec<(TrackId, String)> =
-        app.midi.visible_clips.iter().filter_map(|id| s.find_clip(*id).map(|(track, clip)| (track, clip.name.clone()))).collect();
-    app.midi.hidden_tracks.retain(|track| part_choices.iter().any(|(id, _)| id == track));
-    let parts: Vec<_> = app
-        .midi
-        .visible_clips
-        .iter()
-        .filter(|id| s.find_clip(**id).is_some_and(|(track, _)| !app.midi.hidden_tracks.contains(&track)))
-        .filter_map(|id| Part::of(&s, *id))
-        .collect();
+    let part_choices: Vec<(ClipId, String)> =
+        app.midi.visible_clips.iter().filter_map(|id| s.find_clip(*id).map(|(_, clip)| (clip.id, clip.name.clone()))).collect();
+    app.midi.hidden_parts.retain(|clip| part_choices.iter().any(|(id, _)| id == clip));
+    let parts: Vec<_> = app.midi.visible_clips.iter().filter(|id| !app.midi.hidden_parts.contains(id)).filter_map(|id| Part::of(&s, *id)).collect();
     let Some(primary) = parts.first() else {
         empty_state(app, ui, full, header);
         return;
@@ -906,7 +900,7 @@ fn select_chord_voice(notes: &mut [(i64, u8, NoteRef)], highest: bool) -> Vec<No
 }
 
 /// Piano-roll edit operations and display controls.
-fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>], part_choices: &[(TrackId, String)]) -> f32 {
+fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>], part_choices: &[(ClipId, String)]) -> f32 {
     let bar = Rect::from_min_max(pos2(header.min.x + 6.0, header.max.y), pos2(header.max.x - 6.0, ui.max_rect().max.y));
     let mut tb = ui.new_child(egui::UiBuilder::new().id_salt("midi_toolbar").max_rect(bar).layout(egui::Layout::top_down(egui::Align::Min)));
     let mut op = None;
@@ -916,13 +910,13 @@ fn midi_toolbar(app: &mut SoundApp, ui: &mut Ui, header: Rect, parts: &[Part<'_>
     tb.horizontal_wrapped(|ui| {
         if part_choices.len() > 1 {
             ui.menu_button(crate::localization::text("MIDI Parts"), |ui| {
-                for (track, name) in part_choices {
-                    let mut shown = !app.midi.hidden_tracks.contains(track);
+                for (clip, name) in part_choices {
+                    let mut shown = !app.midi.hidden_parts.contains(clip);
                     if ui.checkbox(&mut shown, name).changed() {
                         if shown {
-                            app.midi.hidden_tracks.retain(|id| id != track);
-                        } else if !app.midi.hidden_tracks.contains(track) {
-                            app.midi.hidden_tracks.push(*track);
+                            app.midi.hidden_parts.retain(|id| id != clip);
+                        } else if !app.midi.hidden_parts.contains(clip) {
+                            app.midi.hidden_parts.push(*clip);
                         }
                     }
                 }
@@ -1860,7 +1854,7 @@ mod tests {
         h.run_steps(2);
         h.get_by_role_and_label(egui::Role::CheckBox, "Lead A").click();
         h.run_steps(2);
-        assert_eq!(h.state().midi.hidden_tracks, vec![clips[0].0]);
+        assert_eq!(h.state().midi.hidden_parts, vec![clips[0].1]);
         let session = h.state().engine.session();
         assert!(session.track(clips[0].0).is_some(), "the Edit and Mix track remains");
         assert!(session.track(clips[1].0).is_some());
@@ -1869,7 +1863,7 @@ mod tests {
         h.run_steps(2);
         h.get_by_role_and_label(egui::Role::CheckBox, "Lead A").click();
         h.run_steps(2);
-        assert!(h.state().midi.hidden_tracks.is_empty(), "the part can be shown again");
+        assert!(h.state().midi.hidden_parts.is_empty(), "the part can be shown again");
     }
 
     #[test]

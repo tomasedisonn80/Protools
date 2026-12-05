@@ -3047,6 +3047,9 @@ mod tests {
         h.get_by_role_and_label(Role::SpinButton, "Additional empty bars").set_value_accesskit(4.0);
         h.run_steps(3);
         assert!(h.query_by_label("Page 1 of 2 · measures 1–8").is_some(), "four empty bars add a second page");
+        h.get_by_role_and_label(Role::SpinButton, "Score page").set_value_accesskit(2.0);
+        h.run_steps(3);
+        assert!(h.query_by_label("Page 2 of 2 · measures 9–12").is_some(), "page two shows the appended empty measures");
         let (_, clip) = h.state().engine.session().find_clip(h.state().engine.session().edit.selected_clips[0]).unwrap();
         let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("midi") };
         assert_eq!(sequence.notes, before, "the extra bars do not move or change any note");

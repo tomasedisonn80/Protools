@@ -168,6 +168,9 @@ mod tests {
         // Covers the split point but not the selected take's whole range.
         alternate.clips.push(Clip::audio(s.new_clip_id(), "Unrelated", SourceId(3), 0, 500, 1_200));
         s.track_mut(track).unwrap().playlists.push(alternate);
+        let mut second = Playlist::new("Take 3");
+        second.clips.push(Clip::audio(s.new_clip_id(), "Take 3", SourceId(4), 100, 900, 1_400));
+        s.track_mut(track).unwrap().playlists.push(second);
         s.edit.selected_clips.push(active_id);
         s.edit.selection = Range::new(1_500, 1_500);
         (engine, active_id)
@@ -178,11 +181,12 @@ mod tests {
         let (mut engine, active) = setup();
         let before = engine.session().track_by_name("Dialogue").unwrap().playlists.clone();
         let report = engine.execute("track.split_matching_takes", &json!({})).unwrap();
-        assert_eq!(report["split"].as_array().unwrap().len(), 2);
+        assert_eq!(report["split"].as_array().unwrap().len(), 3);
         let track = engine.session().track_by_name("Dialogue").unwrap();
         assert_eq!(track.playlists[track.active_playlist].clips.len(), 2);
         assert_eq!(track.playlists[1].clips.len(), 3, "the matching alternate splits, the shorter unrelated clip stays whole");
         assert!(track.playlists[1].clips.iter().any(|clip| clip.name == "Unrelated" && clip.start == 500 && clip.end() == 1_700));
+        assert_eq!(track.playlists[2].clips.len(), 2, "the second alternate take splits at the same point");
         assert!(engine.undo());
         assert_eq!(engine.session().track_by_name("Dialogue").unwrap().playlists, before);
         assert!(engine.session().find_clip(active).is_some());
@@ -193,10 +197,11 @@ mod tests {
         let (mut engine, _) = setup();
         let playlists = engine.session().track_by_name("Dialogue").unwrap().playlists.len();
         let report = engine.execute("track.expand_matching_takes", &json!({})).unwrap();
-        assert_eq!(report["takes"].as_array().unwrap().len(), 1);
+        assert_eq!(report["takes"].as_array().unwrap().len(), 2);
         let track = engine.session().track_by_name("Dialogue").unwrap();
-        assert_eq!(track.playlists.len(), playlists + 1);
-        assert_eq!((track.playlists.last().unwrap().clips[0].start, track.playlists.last().unwrap().clips[0].end()), (900, 2_300));
+        assert_eq!(track.playlists.len(), playlists + 2);
+        assert_eq!((track.playlists[playlists].clips[0].start, track.playlists[playlists].clips[0].end()), (900, 2_300));
+        assert_eq!((track.playlists[playlists + 1].clips[0].start, track.playlists[playlists + 1].clips[0].end()), (900, 2_300));
         assert!(engine.undo());
         assert_eq!(engine.session().track_by_name("Dialogue").unwrap().playlists.len(), playlists);
     }

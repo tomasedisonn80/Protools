@@ -1,7 +1,7 @@
 # Codex-Dex Linux verification
 
-Candidate `065e9de7`, the I/O path batch and the meter-profile batch have Linux regression evidence for **838** of the [1,000 inventoried workflows](parity.md).
-**162** inventory entries remain open.
+Candidate `065e9de7`, the I/O path batch and the meter-profile batch have Linux regression evidence for **837** of the [1,000 inventoried workflows](parity.md).
+**163** inventory entries remain open.
 
 This pass adds native Linux UI evidence for eight workflows: score extra bars, numbered pages and straight swing; matching-bus creation and output-path reset; monitor routing; playback-engine I/O recall; matching-take splitting; and per-editor MIDI part visibility. Earlier evidence covers half-speed recording and separate rolling takes, session recovery with plug-ins disabled, MIDI editing and instrument controls, saved I/O maps and project cache settings, and audio effects. Stereo headphone rendering passed an independent decode and energy check for both channels. An independent ADM parser also verified the authored object metadata in the exported file.
 
@@ -408,7 +408,6 @@ that made Windows checkouts of every build fail.
 | DX-457 | Set peak-marker hold duration or disable peak hold | `peak_hold_modes_hold_for_three_seconds_indefinitely_or_not_at_all` |
 | DX-458 | Configure automatic clearing of clip indications | `clip_indication_can_expire_stay_or_be_disabled` |
 | DX-462 | Reorder I/O paths without changing track assignments | `reordering_paths_keeps_routes_and_survives_reopen` |
-| DX-463 | Create an output path with a matching internal mixer bus automatically | `matching_bus_output_and_reset_keep_unrelated_state` |
 | DX-465 | Restore session-specific I/O configuration without replacing all application settings | `saved_session_output_map_restores_compatible_channels_and_reports_unavailable_ports` |
 | DX-466 | Identify width conversion at an output path before playback | `diagnostics_follow_the_audio_path_and_clear_when_widths_match` · `conversion_notes_follow_the_engine_report_and_clear_when_matching` · `io_setup_shows_and_clears_a_live_width_conversion_note` |
 | DX-468 | Route newly created audio paths to a chosen default bus | `defaults_drive_new_paths_and_new_track_routing` |
