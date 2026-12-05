@@ -238,7 +238,9 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
         .id(egui::Id::unique("Video"))
         .open(&mut open)
         .order(order)
-        .default_size(vec2(480.0, 480.0 / aspect + 28.0))
+        .default_size(vec2(640.0, 640.0 / aspect + 28.0))
+        .min_width(480.0)
+        .min_height(520.0)
         .resizable(true)
         .show(ctx, |ui| {
             if playing && on {
@@ -311,7 +313,8 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             });
 
             let avail = ui.available_rect_before_wrap();
-            let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(64.0, 36.0)), Sense::hover());
+            // Keep a usable picture even when the controls above use most of a short window.
+            let (r, _) = ui.allocate_exact_size(avail.size().max(vec2(320.0, 240.0)), Sense::hover());
             let painter = ui.painter_at(r);
             painter.rect_filled(r, 0.0, Color32::BLACK);
             let img = if stretch {
@@ -1258,14 +1261,26 @@ mod tests {
             let app = h.state();
             let picture = super::picture_at(app.engine.session(), app.position()).unwrap();
             let texture = app.video.current(picture.key).unwrap().id();
-            let picture_rect = h.output().shapes.iter().find_map(|shape| match &shape.shape {
-                Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
-                _ => None,
-            });
+            // The picture selector also paints a thumbnail with the same texture; the viewer's main
+            // surface is the largest mesh carrying it.
+            let picture_rect = h
+                .output()
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    Shape::Mesh(mesh) if mesh.texture_id == texture => Some(mesh.calc_bounds()),
+                    _ => None,
+                })
+                .max_by(|a, b| a.width().total_cmp(&b.width()));
             let overlay = h.output().shapes.iter().find_map(|shape| match &shape.shape {
                 Shape::Text(text) if text.galley.job.text == expected => {
-                    let format = &text.galley.job.sections[0].format;
-                    Some((Rect::from_min_size(text.pos, text.galley.size()), format.font_id.size, format.color))
+                    let rect = Rect::from_min_size(text.pos, text.galley.size());
+                    // The appearance editor previews the same text in its own window; the burned-in
+                    // overlay is the one inside the picture.
+                    picture_rect.is_some_and(|picture| picture.contains_rect(rect)).then(|| {
+                        let format = &text.galley.job.sections[0].format;
+                        (rect, format.font_id.size, format.color)
+                    })
                 }
                 _ => None,
             });
@@ -1299,7 +1314,10 @@ mod tests {
         assert_eq!(style["opacity_percent"], 65);
 
         let (picture, (overlay, size, color)) = rendered(&h);
-        assert!(overlay.right() < picture.center().x && overlay.center().y < picture.center().y);
+        assert!(
+            overlay.right() < picture.center().x && overlay.center().y < picture.center().y,
+            "top-left overlay {overlay:?} should sit inside picture {picture:?}"
+        );
         assert!(size < large_size);
         assert_ne!(color, old_color);
         assert!(color.r() > color.g() && color.g() > color.b());

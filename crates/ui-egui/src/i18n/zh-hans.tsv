@@ -2491,14 +2491,14 @@ groups	Follow Shared Group Links	使用共享编组联动设置
 	Kick	底鼓
 	Snare	军鼓
 	Clap	拍手
-	Closed Hat	闭合踩镲
-	Open Hat	开放踩镲
+	Closed Hat	闭合踩击
+	Open Hat	开放踩击
 	Floor Tom	落地通鼓
 	Low Tom	低音通鼓
 	Mid Tom	中音通鼓
 	High Tom	高音通鼓
-	Crash	碎音镲
-	Ride	叮叮镲
+	Crash	碎音击
+	Ride	叮叮击
 	Mute {}	静音 {}
 	Solo {}	独奏 {}
 	MIDI Machine Control Output	MIDI 机器控制输出

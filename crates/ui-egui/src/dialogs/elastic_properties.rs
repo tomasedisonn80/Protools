@@ -78,10 +78,10 @@ impl WarpControls {
     }
 
     fn exterior_controls(&mut self, app: &SoundApp, ui: &mut Ui, clip: ClipId, input_db: f64) -> Option<DialogCommand> {
-        ui.label(text("Pinned source offset → timeline sample"));
+        ui.label(text("Pinned source offset to timeline sample"));
         egui::ScrollArea::vertical().id_salt("warp_anchor_positions").max_height(66.0).show(ui, |ui| {
             for pin in &self.map.anchors {
-                ui.label(format!("{} → {}", pin.source, pin.target));
+                ui.label(format!("{} to {}", pin.source, pin.target));
             }
         });
         for (label, value) in [("Transient source offset (samples)", &mut self.source), ("Target timeline sample", &mut self.target)] {
@@ -507,13 +507,13 @@ mod linked_warp_tests {
         app.run("track.group", json!({"name": "Phase-aligned drums", "tracks": [clips[0].0, clips[1].0], "edit": true, "mix": false})).unwrap();
         app.run("clip.warp_anchors", json!({"clip": clips[0].1, "anchors": [2_000]})).unwrap();
         assert!(app.dialogs.open_for_command(&app.engine, "clip.elastic_properties"));
-        let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
-            .with_size(egui::vec2(900.0, 700.0))
-            .build_ui_state(|ui, app| {
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(900.0, 700.0)).build_ui_state(
+            |ui, app| {
                 app.logic(ui.ctx());
                 crate::dialogs::show(app, ui.ctx());
-            }, app);
+            },
+            app,
+        );
         let peaks = |session: &Session| {
             buses.map(|bus| {
                 let pcm = soundcraft_mix::render_bus(session, bus, Range::new(0, 8_000), 131);

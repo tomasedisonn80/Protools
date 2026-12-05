@@ -2274,7 +2274,7 @@ fn clip_effect_order_picker(app: &mut SoundApp, ui: &mut Ui, clip: ClipId) {
 
     let before = ClipEffectOrder::of(app.engine.session(), clip);
     let mut order = before;
-    let label = |order: ClipEffectOrder| order.stages().map(|stage| crate::localization::text(stage.label())).join(" → ");
+    let label = |order: ClipEffectOrder| order.stages().map(|stage| crate::localization::text(stage.label())).join(" > ");
     let caption = crate::localization::text("Effect order");
     egui::ComboBox::new(("clip_effect_order", clip.0), caption)
         .selected_text(label(order))

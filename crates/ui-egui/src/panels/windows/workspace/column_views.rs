@@ -158,11 +158,11 @@ fn edit_columns(ui: &mut egui::Ui, layout: &mut Layout) {
                 let width = ui.label(crate::localized_format!("{column} width", column = column));
                 ui.add_enabled(cell.visible, egui::DragValue::new(&mut cell.width).range(MIN_WIDTH..=MAX_WIDTH)).labelled_by(width.id);
                 let left = crate::localized_format!("Move {column} left", column = column);
-                if ui.add_enabled(index > 0, egui::Button::new("←")).accessible_name(&left).on_hover_text(&left).clicked() {
+                if ui.add_enabled(index > 0, egui::Button::new("<")).accessible_name(&left).on_hover_text(&left).clicked() {
                     swap = Some((index, index - 1));
                 }
                 let right = crate::localized_format!("Move {column} right", column = column);
-                if ui.add_enabled(index < Column::ALL.len() - 1, egui::Button::new("→")).accessible_name(&right).on_hover_text(&right).clicked() {
+                if ui.add_enabled(index < Column::ALL.len() - 1, egui::Button::new(">")).accessible_name(&right).on_hover_text(&right).clicked() {
                     swap = Some((index, index + 1));
                 }
             });
