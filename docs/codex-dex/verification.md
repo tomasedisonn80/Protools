@@ -18,6 +18,9 @@ This batch added 4 native Linux regressions covering the session's hardware path
 paths without moving routes, width and new-track bus defaults, per-engine maps that recall across
 repeated switches, and crossing pairs refused while contained subpaths stay valid. The Setup I/O
 panel now enforces that crossing rule when a path is created or moved.
+The freeze module's `aux.rs` was renamed to `auxiliary.rs`, a reserved device name on Windows
+that made Windows checkouts of every build fail.
+
 
 | Inventory ID | Workflow | Passing Linux regression |
 | --- | --- | --- |

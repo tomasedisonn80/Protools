@@ -2,8 +2,8 @@ use super::{AudioBuffer, Engine, EngineError, FileFormat, Result, Samples, Sessi
 use soundcraft_model::Track;
 use soundcraft_model::freeze::{self, FreezeCache};
 
-mod aux;
-use aux::AuxInput;
+mod auxiliary;
+use auxiliary::AuxInput;
 
 pub(crate) fn freeze_track(e: &mut Engine, id: TrackId, through: usize) -> Result<()> {
     let s = e.session();
