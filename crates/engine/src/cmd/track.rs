@@ -504,6 +504,7 @@ fn new_track_row(e: &mut Engine, p: &Value) -> Result<Vec<TrackId>> {
     for _ in 0..count {
         let id = s.add_track(kind, format, name.as_deref());
         crate::no_input::assign_first_input(s, id);
+        super::io_paths::apply_new_track_routing(s, id);
         if let Some(t) = s.track_mut(id) {
             if let Some(tb) = ticks {
                 t.ticks_timebase = tb;

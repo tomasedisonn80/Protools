@@ -35,7 +35,11 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             let missing = crate::io::open_session(e, &path)?;
             let missing_plugins = crate::io::missing_plugins(e.session());
-            Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing, "missing_plugins": missing_plugins}))
+            let io_problems = super::io_paths::diagnose(e.session(), 1024);
+            if io_problems["complete"] == false {
+                e.message("I/O setup has routing problems to check before playback");
+            }
+            Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing, "missing_plugins": missing_plugins, "io_problems": io_problems}))
         }),
         cmd!(query "session.missing_plugins", "Missing Plug-ins", ["File"], None, "{} — lists unavailable plug-in IDs, tracks and slots", always, |e, _| {
             Ok(json!({"missing_plugins": crate::io::missing_plugins(e.session())}))

@@ -1,0 +1,932 @@
+//! I/O setup: path order, physical assignments, monitor and audition paths, per-engine sets,
+//! route-menu order and the routing problems a session can hold before playback starts.
+//!
+//! Path assignments are names, not indexes: reordering paths never moves a track's route, and a
+//! second output path may share one physical pair on purpose. Diagnostics separate that intended
+//! sharing (identical channel ranges) from an accidental partial overlap.
+use super::more_util::{set_text, text};
+use super::{CommandSpec, always, bad, str_param};
+use crate::{Engine, Result, cmd};
+use serde::Serialize;
+use serde_json::{Value, json};
+use soundcraft_model::route_color::Path as RoutePath;
+use soundcraft_model::{Bus, ChannelFormat, OutputPath, Route, Session, TrackKind};
+
+/// A saved preference: how track route menus group their destinations.
+const ROUTE_ORDER: &str = "io.route_menu_order";
+/// The format a new path gets when the command does not name one.
+const DEFAULT_FORMAT: &str = "io.default_format";
+/// The mixer bus new audio paths route to when they are created.
+const NEW_TRACK_BUS: &str = "io.new_track_bus";
+/// The session's designated monitor output path.
+const MONITOR: &str = "io.monitor_output";
+/// The monitor path a remap replaced, so it can be put back.
+const MONITOR_REPLACED: &str = "io.monitor_remapped_from";
+/// Prefix for a playback engine's saved hardware assignments.
+const ENGINE: &str = "io.engine.";
+const MAX_CHANNELS: u16 = 1024;
+const ORDERS: [&str; 4] = ["type", "width", "type_width", "width_type"];
+
+pub(super) fn specs() -> Vec<CommandSpec> {
+    vec![
+        cmd!(
+            "setup.io_output_channels",
+            "Assign Output Channels",
+            ["Setup"],
+            None,
+            "{name, first_channel: 0..1023, allow_overlap?: false} — exact sharing is allowed, partial overlaps need `allow_overlap`",
+            always,
+            output_channels
+        ),
+        cmd!(
+            "setup.io_output_share",
+            "Share Output Channels",
+            ["Setup"],
+            None,
+            "{name, new_name} — add a second output path on the same physical channels",
+            always,
+            output_share
+        ),
+        cmd!(
+            "setup.io_output_automatic",
+            "Create Output with Automatic Channels",
+            ["Setup"],
+            None,
+            "{name, format?, first_channel?} — omitted channels start after the last assigned path",
+            always,
+            output_automatic
+        ),
+        cmd!(
+            "setup.io_output_with_bus",
+            "Create Output with Matching Bus",
+            ["Setup"],
+            None,
+            "{name, format?, first_channel?} — also create the mixer bus with the same name and width",
+            always,
+            output_with_bus
+        ),
+        cmd!(
+            "setup.io_path_reorder",
+            "Reorder I/O Paths",
+            ["Setup"],
+            None,
+            "{name, to: 0.., category?: outputs|busses} — routes follow their path names, not positions",
+            always,
+            path_reorder
+        ),
+        cmd!(
+            "setup.io_paths_reset",
+            "Restore Output Paths to Defaults",
+            ["Setup"],
+            None,
+            "{category?: outputs} — return the category to the hardware defaults and keep every track routed",
+            always,
+            paths_reset
+        ),
+        cmd!(
+            "setup.io_monitor_remap",
+            "Remap Monitor Path",
+            ["Setup"],
+            None,
+            "{output, restore?: false} — remap the session's monitor path to a local one, or restore the previous path",
+            always,
+            monitor_remap
+        ),
+        cmd!(
+            "setup.io_defaults",
+            "I/O Path Defaults",
+            ["Setup"],
+            None,
+            "{default_format?: mono|stereo|5.1…|null, new_track_bus?: name|null} (omitted: read current defaults)",
+            always,
+            io_defaults
+        ),
+        cmd!(
+            "setup.io_engine_paths",
+            "Playback Engine I/O",
+            ["Setup"],
+            None,
+            "{engine, outputs?: false} — save this engine's hardware assignments and recall the chosen engine's",
+            always,
+            engine_paths
+        ),
+        cmd!("setup.io_route_menu_order", "Route Menu Order", ["Setup"], None, "{order: type|width|type_width|width_type}", always, route_menu_order),
+        cmd!(query "setup.io_route_menu", "Route Menu", [], None, "{} — destinations in the saved menu order", always, route_menu),
+        cmd!(
+            query "setup.io_output_diagnostics",
+            "I/O Diagnostics",
+            [],
+            None,
+            "{output_channels?: 0..1024} — partial overlaps, out-of-range paths, missing outputs, dropped buses and width conversions",
+            always,
+            diagnostics
+        ),
+    ]
+}
+
+fn path_name(p: &Value, command: &str) -> Result<String> {
+    let name = str_param(p, "name").map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(command, "`name` required"))?;
+    if name.chars().count() > 128 || name.chars().any(char::is_control) {
+        return Err(bad(command, "I/O path names are 1–128 visible characters"));
+    }
+    Ok(name.to_string())
+}
+
+fn new_name(p: &Value, command: &str) -> Result<String> {
+    let name = str_param(p, "new_name").map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(command, "`new_name` required"))?;
+    if name.chars().count() > 128 || name.chars().any(char::is_control) {
+        return Err(bad(command, "I/O path names are 1–128 visible characters"));
+    }
+    Ok(name.to_string())
+}
+
+fn format_param(p: &Value, command: &str) -> Result<Option<ChannelFormat>> {
+    match str_param(p, "format") {
+        Some(id) => ChannelFormat::from_id(id).map(Some).ok_or_else(|| bad(command, format!("unknown channel format `{id}`"))),
+        None => Ok(None),
+    }
+}
+
+fn channel_end(path: &OutputPath) -> usize {
+    usize::from(path.first_channel) + path.format.channels()
+}
+
+fn find_output<'a>(session: &'a Session, name: &str) -> Option<&'a OutputPath> {
+    session.outputs.iter().find(|path| path.name.eq_ignore_ascii_case(name))
+}
+
+fn output_mut<'a>(session: &'a mut Session, name: &str) -> Option<&'a mut OutputPath> {
+    session.outputs.iter_mut().find(|path| path.name.eq_ignore_ascii_case(name))
+}
+
+/// The width a path gets when its command does not name one.
+pub(super) fn default_path_format(session: &Session) -> ChannelFormat {
+    text(&session.edit, DEFAULT_FORMAT).and_then(|id| ChannelFormat::from_id(&id)).unwrap_or(ChannelFormat::Stereo)
+}
+
+/// The first `count` hardware channels no output path uses.
+fn next_free_channels(session: &Session, count: usize) -> usize {
+    let mut start = 0;
+    loop {
+        let end = start + count;
+        let clash = session.outputs.iter().any(|path| {
+            let (first, last) = (usize::from(path.first_channel), channel_end(path));
+            first < end && start < last
+        });
+        if !clash {
+            return start;
+        }
+        start = session
+            .outputs
+            .iter()
+            .filter(|path| usize::from(path.first_channel) < end)
+            .map(channel_end)
+            .max()
+            .filter(|next| *next > start)
+            .unwrap_or(end);
+        if start + count > usize::from(MAX_CHANNELS) {
+            return usize::from(MAX_CHANNELS).saturating_sub(count);
+        }
+    }
+}
+
+fn request_channels(p: &Value, command: &str, format: ChannelFormat) -> Result<Option<u16>> {
+    match p.get("first_channel") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => {
+            let first = value
+                .as_u64()
+                .and_then(|first| u16::try_from(first).ok())
+                .ok_or_else(|| bad(command, "`first_channel` must be a whole number from 0 to 1023"))?;
+            let end = usize::from(first) + format.channels();
+            if end > usize::from(MAX_CHANNELS) {
+                return Err(bad(command, format!("the path would end at channel {end}; outputs stop at {MAX_CHANNELS}")));
+            }
+            Ok(Some(first))
+        }
+    }
+}
+
+fn push_output(session: &mut Session, name: String, format: ChannelFormat, first: u16) -> OutputPath {
+    let path = OutputPath { name, first_channel: first, format };
+    session.outputs.push(path.clone());
+    path
+}
+
+fn path_report(path: &OutputPath) -> Value {
+    json!({"name":path.name,"first_channel":path.first_channel,"format":path.format,"format_id":path.format.label(),"channels":path.format.channels(),"end_channel":channel_end(path)})
+}
+
+/// Reassign an output path's physical channels, refusing an accidental partial overlap.
+fn output_channels(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_channels";
+    let name = path_name(p, ID)?;
+    let first = p
+        .get("first_channel")
+        .and_then(Value::as_u64)
+        .and_then(|first| u16::try_from(first).ok())
+        .ok_or_else(|| bad(ID, "`first_channel` must be a whole number from 0 to 1023"))?;
+    let allow_overlap = p.get("allow_overlap").and_then(Value::as_bool).unwrap_or(false);
+    let s = e.session_mut();
+    let Some(path) = output_mut(s, &name) else {
+        return Err(bad(ID, format!("no output path `{name}`")));
+    };
+    let end = usize::from(first) + path.format.channels();
+    if end > usize::from(MAX_CHANNELS) {
+        return Err(bad(ID, format!("the path would end at channel {end}; outputs stop at {MAX_CHANNELS}")));
+    }
+    let range = (usize::from(first), end);
+    let name = path.name.clone();
+    let overlap = s.outputs.iter().find(|other| {
+        let other_range = (usize::from(other.first_channel), channel_end(other));
+        other.name != name && other_range != range && other_range.0 < range.1 && range.0 < other_range.1
+    });
+    if let Some(other) = overlap
+        && !allow_overlap
+    {
+        return Err(bad(
+            ID,
+            format!("channels {}-{} partly overlap `{}`; choose different channels or pass `allow_overlap`", first + 1, end, other.name),
+        ));
+    }
+    let Some(path) = output_mut(s, &name) else {
+        return Err(bad(ID, format!("no output path `{name}`")));
+    };
+    path.first_channel = first;
+    Ok(path_report(path))
+}
+
+/// Add a second output path on the same physical pair as an existing one.
+fn output_share(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_share";
+    let name = path_name(p, ID)?;
+    let new = new_name(p, ID)?;
+    let s = e.session_mut();
+    let Some(source) = find_output(s, &name) else {
+        return Err(bad(ID, format!("no output path `{name}`")));
+    };
+    if find_output(s, &new).is_some() {
+        return Err(bad(ID, format!("an output path named `{new}` exists")));
+    }
+    let (format, first, shared_with) = (source.format, source.first_channel, source.name.clone());
+    let path = push_output(s, new, format, first);
+    Ok(json!({"path":path_report(&path),"shared_with":shared_with}))
+}
+
+/// Create an output path starting at the first hardware channels no path uses.
+fn output_automatic(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_automatic";
+    let name = path_name(p, ID)?;
+    let s = e.session_mut();
+    if find_output(s, &name).is_some() {
+        return Err(bad(ID, format!("an output path named `{name}` exists")));
+    }
+    let format = format_param(p, ID)?.unwrap_or_else(|| default_path_format(s));
+    let first = match request_channels(p, ID, format)? {
+        Some(first) => first,
+        None => u16::try_from(next_free_channels(s, format.channels())).map_err(|_| bad(ID, "no free hardware channels"))?,
+    };
+    let path = push_output(s, name, format, first);
+    Ok(path_report(&path))
+}
+
+/// Create an output path and the mixer bus that carries its name and width.
+fn output_with_bus(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_with_bus";
+    let name = path_name(p, ID)?;
+    let s = e.session_mut();
+    if find_output(s, &name).is_some() {
+        return Err(bad(ID, format!("an output path named `{name}` exists")));
+    }
+    if let Some(bus) = s.bus_by_name(&name)
+        && Some(bus.format) != format_param(p, ID)?
+    {
+        return Err(bad(ID, format!("a bus named `{name}` has another width; choose a matching format")));
+    }
+    let format = format_param(p, ID)?.unwrap_or_else(|| default_path_format(s));
+    let first = match request_channels(p, ID, format)? {
+        Some(first) => first,
+        None => u16::try_from(next_free_channels(s, format.channels())).map_err(|_| bad(ID, "no free hardware channels"))?,
+    };
+    let bus = s.add_bus(&name, format);
+    let path = push_output(s, name, format, first);
+    let bus_name = s.bus(bus).map_or_else(String::new, |bus| bus.name.clone());
+    Ok(json!({"path":path_report(&path),"bus":{"id":bus,"name":bus_name,"format":format}}))
+}
+
+/// Move one path within its category. Names carry the routing, so assignments do not move.
+fn path_reorder(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_path_reorder";
+    let name = path_name(p, ID)?;
+    let to =
+        p.get("to").and_then(Value::as_u64).and_then(|to| usize::try_from(to).ok()).ok_or_else(|| bad(ID, "`to` must be a whole path position"))?;
+    let category = str_param(p, "category").unwrap_or("outputs");
+    let s = e.session_mut();
+    let names: Vec<String> = match category {
+        "outputs" => {
+            let index =
+                s.outputs.iter().position(|path| path.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(ID, format!("no output path `{name}`")))?;
+            if to >= s.outputs.len() {
+                return Err(bad(ID, format!("`to` must be smaller than the {} output paths", s.outputs.len())));
+            }
+            let path = s.outputs.remove(index);
+            s.outputs.insert(to, path);
+            s.outputs.iter().map(|path| path.name.clone()).collect()
+        }
+        "busses" => {
+            let index = s.busses.iter().position(|bus| bus.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(ID, format!("no bus `{name}`")))?;
+            if to >= s.busses.len() {
+                return Err(bad(ID, format!("`to` must be smaller than the {} busses", s.busses.len())));
+            }
+            let bus = s.busses.remove(index);
+            s.busses.insert(to, bus);
+            s.busses.iter().map(|bus| bus.name.clone()).collect()
+        }
+        other => return Err(bad(ID, format!("unknown path category `{other}`"))),
+    };
+    Ok(json!({"category":category,"order":names}))
+}
+
+/// Return the output paths to the hardware defaults, keeping every track on a live destination.
+fn paths_reset(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_paths_reset";
+    let category = str_param(p, "category").unwrap_or("outputs");
+    if category != "outputs" {
+        return Err(bad(ID, format!("unknown path category `{category}`")));
+    }
+    let s = e.session_mut();
+    for path in &s.outputs {
+        if !path.name.eq_ignore_ascii_case("Out 1-2") {
+            RoutePath::Output(&path.name).set(&mut s.edit, None);
+        }
+    }
+    let kept: Vec<String> = s.outputs.iter().filter(|path| path.name.eq_ignore_ascii_case("Out 1-2")).map(|path| path.name.clone()).collect();
+    s.outputs = vec![OutputPath { name: kept.first().cloned().unwrap_or_else(|| "Out 1-2".into()), first_channel: 0, format: ChannelFormat::Stereo }];
+    let live: std::collections::BTreeSet<String> = s.outputs.iter().map(|path| path.name.to_lowercase()).collect();
+    let mut rerouted = 0;
+    for track in &mut s.tracks {
+        let removed = matches!(&track.mixer.output, Route::Hardware(name) if !live.contains(&name.to_lowercase()));
+        if removed {
+            track.mixer.output = Route::Main;
+            rerouted += 1;
+        }
+        for (slot, send) in track.mixer.sends.iter_mut().enumerate() {
+            let removed = send.as_ref().is_some_and(|send| matches!(&send.target, Route::Hardware(name) if !live.contains(&name.to_lowercase())));
+            if removed {
+                *send = None;
+                s.edit.set_flag(&soundcraft_model::stereo_send_pan_link_flag(track.id, slot), false);
+                s.edit.set_flag(&soundcraft_model::inactive_send_flag(track.id, slot), false);
+            }
+        }
+    }
+    let outputs: Vec<Value> = s.outputs.iter().map(path_report).collect();
+    Ok(json!({"category":category,"outputs":outputs,"rerouted_tracks":rerouted}))
+}
+
+fn route_text(route: &Route) -> String {
+    match route {
+        Route::Main => "main".into(),
+        Route::None => "none".into(),
+        Route::Bus(bus) => format!("bus:{}", bus.0),
+        Route::Hardware(name) => format!("hardware:{name}"),
+    }
+}
+
+fn route_from_text(session: &Session, value: &str) -> Option<Route> {
+    match value {
+        "main" => Some(Route::Main),
+        "none" => Some(Route::None),
+        other => {
+            if let Some(bus) = other.strip_prefix("bus:") {
+                bus.parse::<u64>().ok().map(|id| Route::Bus(soundcraft_model::BusId(id)))
+            } else {
+                other.strip_prefix("hardware:").filter(|name| find_output(session, name).is_some()).map(|name| Route::Hardware(name.into()))
+            }
+        }
+    }
+}
+
+/// Point the session's monitor path (the master fader's output) at a local output path, or
+/// restore the one it replaced.
+fn monitor_remap(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_monitor_remap";
+    let s = e.session_mut();
+    let Some(master) = s.tracks.iter().find(|track| track.kind == TrackKind::Master).map(|track| track.id) else {
+        return Err(bad(ID, "the session has no master fader to monitor through"));
+    };
+    if p.get("restore").and_then(Value::as_bool).unwrap_or(false) {
+        let previous = text(&s.edit, MONITOR_REPLACED).ok_or_else(|| bad(ID, "no remapped monitor path to restore"))?;
+        let route = route_from_text(s, &previous).ok_or_else(|| bad(ID, format!("the previous monitor path `{previous}` is no longer available")))?;
+        if let Some(track) = s.track_mut(master) {
+            track.mixer.output = route.clone();
+        }
+        s.edit.set_flag(&soundcraft_model::inactive_output_flag(master), false);
+        set_text(&mut s.edit, MONITOR, previous.strip_prefix("hardware:"));
+        set_text(&mut s.edit, MONITOR_REPLACED, None);
+        return Ok(json!({"monitor":route_text(&route),"restored":true}));
+    }
+    let name = str_param(p, "output").map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(ID, "`output` required"))?;
+    let path = find_output(s, name).ok_or_else(|| bad(ID, format!("no output path `{name}`")))?;
+    let local = path.name.clone();
+    let previous = s.track(master).map(|track| route_text(&track.mixer.output)).unwrap_or_else(|| "main".into());
+    if s.track(master).is_some_and(|track| track.mixer.output == Route::Hardware(local.clone())) {
+        return Ok(json!({"monitor":local,"previous":previous,"restored":false}));
+    }
+    set_text(&mut s.edit, MONITOR_REPLACED, Some(&previous));
+    if let Some(track) = s.track_mut(master) {
+        track.mixer.output = Route::Hardware(local.clone());
+    }
+    s.edit.set_flag(&soundcraft_model::inactive_output_flag(master), false);
+    set_text(&mut s.edit, MONITOR, Some(local.as_str()));
+    Ok(json!({"monitor":local,"previous":previous,"restored":false}))
+}
+
+/// Read, or store, the default width for new paths and the bus new audio paths route to.
+fn io_defaults(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_defaults";
+    let s = e.session_mut();
+    if p.get("default_format").is_some_and(|value| !value.is_null()) {
+        let id = str_param(p, "default_format").ok_or_else(|| bad(ID, "`default_format` must name a channel format"))?;
+        let format = ChannelFormat::from_id(id).ok_or_else(|| bad(ID, format!("unknown channel format `{id}`")))?;
+        set_text(&mut s.edit, DEFAULT_FORMAT, Some(format.label()));
+    } else if p.get("default_format").is_some_and(Value::is_null) {
+        set_text(&mut s.edit, DEFAULT_FORMAT, None);
+    }
+    match p.get("new_track_bus") {
+        None => {}
+        Some(Value::Null) => set_text(&mut s.edit, NEW_TRACK_BUS, None),
+        Some(Value::String(_)) => {
+            let name = str_param(p, "new_track_bus").map(str::trim).unwrap_or_default();
+            let bus = s.bus_by_name(name).ok_or_else(|| bad(ID, format!("no bus `{name}`")))?;
+            let bus = bus.name.clone();
+            set_text(&mut s.edit, NEW_TRACK_BUS, Some(bus.as_str()));
+        }
+        Some(_) => return Err(bad(ID, "`new_track_bus` must name a bus or be null")),
+    }
+    let format = default_path_format(s);
+    Ok(json!({"default_format":format,"default_format_id":format.label(),"new_track_bus":text(&s.edit, NEW_TRACK_BUS)}))
+}
+
+/// Apply the session's new-track output bus to one freshly created audio path.
+pub(super) fn apply_new_track_routing(session: &mut Session, track: soundcraft_model::TrackId) {
+    if !matches!(session.track(track).map(|track| track.kind), Some(TrackKind::Audio | TrackKind::Aux | TrackKind::Instrument)) {
+        return;
+    }
+    let Some(name) = text(&session.edit, NEW_TRACK_BUS) else { return };
+    let Some(bus) = session.bus_by_name(&name).map(|bus| bus.id) else { return };
+    if let Some(track) = session.track_mut(track) {
+        track.mixer.output = Route::Bus(bus);
+    }
+}
+
+fn valid_engine(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 40 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+fn saved_outputs(session: &Session, engine: &str) -> Option<Vec<OutputPath>> {
+    let key = format!("{ENGINE}{engine}.outputs");
+    let json = text(&session.edit, &key)?;
+    if json.len() > 128 * 1024 {
+        return None;
+    }
+    let paths: Vec<OutputPath> = serde_json::from_str(&json).ok()?;
+    (!paths.is_empty() && paths.len() <= 128 && paths.iter().all(|path| channel_end(path) <= usize::from(MAX_CHANNELS))).then_some(paths)
+}
+
+/// Save the current hardware assignments for one playback engine and recall the chosen engine's.
+fn engine_paths(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_engine_paths";
+    let engine = str_param(p, "engine").map(str::trim).unwrap_or_default();
+    if !valid_engine(engine) {
+        return Err(bad(ID, "`engine` must be 1–40 letters, digits, `_` or `-`"));
+    }
+    let save = p.get("outputs").is_none_or(|value| value.as_bool() != Some(false));
+    let s = e.session_mut();
+    let current = text(&s.edit, "io.engine.current");
+    let saved = saved_outputs(s, engine);
+    // Keep the outgoing engine's set unless this switch is the first sight of the incoming one.
+    if save && (current.as_deref() == Some(engine) || saved.is_none()) {
+        let json = serde_json::to_string(&s.outputs).map_err(|error| bad(ID, error.to_string()))?;
+        if json.len() > 128 * 1024 {
+            return Err(bad(ID, "the output assignment list is too large to keep"));
+        }
+        set_text(&mut s.edit, &format!("{ENGINE}{engine}.outputs"), Some(json.as_str()));
+    }
+    let mut restored = false;
+    if current.as_deref() != Some(engine)
+        && let Some(paths) = saved
+        && paths != s.outputs
+    {
+        s.outputs = paths;
+        restored = true;
+    }
+    set_text(&mut s.edit, "io.engine.current", Some(engine));
+    let names: Vec<&str> = s.outputs.iter().map(|path| path.name.as_str()).collect();
+    Ok(json!({"engine":engine,"restored":restored,"outputs":names}))
+}
+
+fn route_menu_order(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_route_menu_order";
+    let order = str_param(p, "order").unwrap_or_default();
+    if !ORDERS.contains(&order) {
+        return Err(bad(ID, "`order` must be type, width, type_width or width_type"));
+    }
+    set_text(&mut e.session_mut().edit, ROUTE_ORDER, Some(order));
+    Ok(json!({"order":order}))
+}
+
+fn current_order(session: &Session) -> String {
+    text(&session.edit, ROUTE_ORDER).filter(|order| ORDERS.contains(&order.as_str())).unwrap_or_else(|| "type".into())
+}
+
+#[derive(Serialize)]
+struct Destination {
+    kind: &'static str,
+    name: String,
+    id: Option<u64>,
+    format: String,
+    channels: usize,
+}
+
+fn destinations(session: &Session) -> Vec<Destination> {
+    let mut list = vec![Destination {
+        kind: "main",
+        name: "Main".into(),
+        id: None,
+        format: session.main_format().label().to_string(),
+        channels: session.main_format().channels(),
+    }];
+    list.extend(session.busses.iter().map(|bus: &Bus| Destination {
+        kind: "bus",
+        name: bus.name.clone(),
+        id: Some(bus.id.0),
+        format: bus.format.label().to_string(),
+        channels: bus.format.channels(),
+    }));
+    list.extend(session.outputs.iter().map(|path| Destination {
+        kind: "output",
+        name: path.name.clone(),
+        id: None,
+        format: path.format.label().to_string(),
+        channels: path.format.channels(),
+    }));
+    list
+}
+
+fn route_menu(e: &mut Engine, _: &Value) -> Result<Value> {
+    let order = current_order(e.session());
+    let mut list = destinations(e.session());
+    let rank = |kind: &str| match kind {
+        "main" => 0,
+        "bus" => 1,
+        _ => 2,
+    };
+    match order.as_str() {
+        "width" => list.sort_by_key(|d| (d.channels, rank(d.kind), d.name.clone())),
+        "type_width" => list.sort_by_key(|d| (rank(d.kind), d.channels, d.name.clone())),
+        "width_type" => list.sort_by_key(|d| (d.channels, rank(d.kind), d.name.clone())),
+        _ => list.sort_by_key(|d| (rank(d.kind), d.name.clone(), d.channels)),
+    }
+    Ok(json!({"order":order,"destinations":list}))
+}
+
+#[derive(Serialize)]
+struct Overlap {
+    first: String,
+    second: String,
+    channels: Vec<u16>,
+}
+
+#[derive(Serialize)]
+struct OutOfRange {
+    name: String,
+    end_channel: usize,
+    available_channels: u16,
+}
+
+#[derive(Serialize)]
+struct MissingOutput {
+    track: u64,
+    name: String,
+}
+
+#[derive(Serialize)]
+struct UnmappedBus {
+    bus: u64,
+    name: String,
+    fed_by: usize,
+}
+
+#[derive(Serialize)]
+struct WidthConversion {
+    track: u64,
+    output: String,
+    from: String,
+    to: String,
+}
+
+/// Everything that would make a path's signal absent or unexpectedly converted.
+fn diagnostics(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_diagnostics";
+    let available = match p.get("output_channels") {
+        None | Some(Value::Null) => MAX_CHANNELS,
+        Some(value) => value
+            .as_u64()
+            .and_then(|channels| u16::try_from(channels).ok())
+            .filter(|channels| *channels <= MAX_CHANNELS)
+            .ok_or_else(|| bad(ID, "`output_channels` must be a whole number from 0 to 1024"))?,
+    };
+    Ok(diagnose(e.session(), available))
+}
+
+/// The routing report a session open also returns, so a broken map shows before playback.
+pub(super) fn diagnose(session: &Session, available: u16) -> Value {
+    let s = session;
+    let mut partial_overlaps = Vec::new();
+    for (i, a) in s.outputs.iter().enumerate() {
+        for b in s.outputs.iter().skip(i + 1) {
+            let (a0, a1) = (usize::from(a.first_channel), channel_end(a));
+            let (b0, b1) = (usize::from(b.first_channel), channel_end(b));
+            if (a0, a1) == (b0, b1) || a1 <= b0 || b1 <= a0 {
+                continue;
+            }
+            let shared: Vec<u16> = (a0.max(b0)..a1.min(b1)).map(|channel| channel as u16).collect();
+            partial_overlaps.push(Overlap { first: a.name.clone(), second: b.name.clone(), channels: shared });
+        }
+    }
+    let out_of_range: Vec<OutOfRange> = s
+        .outputs
+        .iter()
+        .filter(|path| channel_end(path) > usize::from(available))
+        .map(|path| OutOfRange { name: path.name.clone(), end_channel: channel_end(path), available_channels: available })
+        .collect();
+    let mut missing_outputs = Vec::new();
+    let mut width_conversions = Vec::new();
+    let mut routed_names = std::collections::BTreeSet::new();
+    for track in &s.tracks {
+        let routes = std::iter::once(&track.mixer.output).chain(track.mixer.sends.iter().flatten().map(|send| &send.target));
+        for route in routes {
+            if let Route::Hardware(name) = route {
+                routed_names.insert(name.to_lowercase());
+                if find_output(s, name).is_none() {
+                    missing_outputs.push(MissingOutput { track: track.id.0, name: name.clone() });
+                }
+            }
+        }
+        if let Route::Hardware(name) = &track.mixer.output
+            && let Some(path) = find_output(s, name)
+        {
+            let from = match &track.mixer.input {
+                Route::Bus(bus) => s.bus(*bus).map(|bus| bus.format),
+                _ => Some(track.format),
+            };
+            if let Some(from) = from
+                && from != path.format
+            {
+                width_conversions.push(WidthConversion {
+                    track: track.id.0,
+                    output: path.name.clone(),
+                    from: from.label().to_string(),
+                    to: path.format.label().to_string(),
+                });
+            }
+        }
+    }
+    let consumers: std::collections::BTreeSet<u64> =
+        s.tracks.iter().filter_map(|track| if let Route::Bus(bus) = track.mixer.input { Some(bus.0) } else { None }).collect();
+    let unmapped_busses: Vec<UnmappedBus> = s
+        .busses
+        .iter()
+        .filter(|bus| !consumers.contains(&bus.id.0))
+        .filter_map(|bus| {
+            let fed_by = s
+                .tracks
+                .iter()
+                .filter(|track| {
+                    track.mixer.output == Route::Bus(bus.id) || track.mixer.sends.iter().flatten().any(|send| send.target == Route::Bus(bus.id))
+                })
+                .count();
+            (fed_by > 0).then(|| UnmappedBus { bus: bus.id.0, name: bus.name.clone(), fed_by })
+        })
+        .collect();
+    let count = partial_overlaps.len() + out_of_range.len() + missing_outputs.len() + unmapped_busses.len();
+    json!({
+        "available_channels": available,
+        "complete": count == 0,
+        "partial_overlaps":partial_overlaps,
+        "out_of_range":out_of_range,
+        "missing_outputs":missing_outputs,
+        "unmapped_busses":unmapped_busses,
+        "width_conversions":width_conversions,
+        "routed_paths":routed_names.into_iter().collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use soundcraft_model::TrackId;
+
+    fn engine_with_outputs(paths: &[(&str, u16, ChannelFormat)]) -> Engine {
+        let mut e = Engine::default();
+        let s = e.session_mut();
+        s.outputs = paths.iter().map(|(name, first, format)| OutputPath { name: (*name).into(), first_channel: *first, format: *format }).collect();
+        e
+    }
+
+    fn track_output(e: &Engine, name: &str) -> Route {
+        e.session().track_by_name(name).map(|track| track.mixer.output.clone()).unwrap()
+    }
+
+    #[test]
+    fn reordering_paths_keeps_every_track_on_its_own_path() {
+        let mut e =
+            engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo), ("C 5-6", 4, ChannelFormat::Stereo)]);
+        e.execute("track.new", &json!({"rows":[{"name":"Kick"},{"name":"Snare"}]})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Kick"],"output":"A 1-2","create_bus":false})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Snare"],"output":"C 5-6","create_bus":false})).unwrap();
+        let undo = e.undo_history().len();
+        let report = e.execute("setup.io_path_reorder", &json!({"name":"C 5-6","to":0})).unwrap();
+        assert_eq!(report["order"], json!(["C 5-6", "A 1-2", "B 3-4"]));
+        assert_eq!(track_output(&e, "Kick"), Route::Hardware("A 1-2".into()));
+        assert_eq!(track_output(&e, "Snare"), Route::Hardware("C 5-6".into()));
+        assert_eq!(e.undo_history().len(), undo + 1);
+        e.undo();
+        assert_eq!(e.session().outputs[0].name, "A 1-2");
+    }
+
+    #[test]
+    fn a_new_output_can_carry_its_matching_mixer_bus() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        let report = e.execute("setup.io_output_with_bus", &json!({"name":"Film 5.1","format":"5.1"})).unwrap();
+        assert_eq!(report["path"]["first_channel"], 2);
+        let s = e.session();
+        let path = s.outputs.iter().find(|path| path.name == "Film 5.1").unwrap();
+        assert_eq!((path.first_channel, path.format), (2, ChannelFormat::Surround51));
+        let bus = s.bus_by_name("Film 5.1").unwrap();
+        assert_eq!(bus.format, ChannelFormat::Surround51);
+        assert!(e.execute("setup.io_output_with_bus", &json!({"name":"Reel","format":"mono","first_channel":0})).is_ok());
+        assert!(e.execute("setup.io_output_with_bus", &json!({"name":"Film 5.1","format":"stereo"})).is_err());
+    }
+
+    #[test]
+    fn shared_physical_pairs_are_intended_but_partial_overlaps_are_reported() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        e.execute("setup.io_output_share", &json!({"name":"A 1-2","new_name":"Cue"})).unwrap();
+        let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
+        assert_eq!(report["partial_overlaps"], json!([]), "an exact share is intended");
+        assert_eq!(report["missing_outputs"], json!([]));
+
+        e.execute("setup.io_output_automatic", &json!({"name":"B 3-4"})).unwrap();
+        assert!(e.execute("setup.io_output_channels", &json!({"name":"B 3-4","first_channel":1})).is_err());
+        assert!(e.execute("setup.io_output_channels", &json!({"name":"B 3-4","first_channel":1,"allow_overlap":true})).is_ok());
+        assert_eq!(
+            e.execute("setup.io_output_channels", &json!({"name":"B 3-4","first_channel":2,"allow_overlap":false})).unwrap()["first_channel"],
+            2
+        );
+
+        e.execute("setup.io_output_automatic", &json!({"name":"Partial 3-4","first_channel":3})).unwrap();
+        let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
+        assert_eq!(report["partial_overlaps"][0]["second"], "Partial 3-4");
+        assert_eq!(report["partial_overlaps"][0]["channels"], json!([3]));
+    }
+
+    #[test]
+    fn automatic_channels_start_after_the_last_assignment() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        let first = e.execute("setup.io_output_automatic", &json!({"name":"B 3-4"})).unwrap();
+        assert_eq!(first["first_channel"], 2);
+        let film = e.execute("setup.io_output_automatic", &json!({"name":"Film","format":"5.1"})).unwrap();
+        assert_eq!(film["first_channel"], 4);
+        assert_eq!(film["end_channel"], 10);
+        let next = e.execute("setup.io_output_automatic", &json!({"name":"Next"})).unwrap();
+        assert_eq!(next["first_channel"], 10);
+    }
+
+    #[test]
+    fn remapping_the_monitor_path_moves_the_master_and_restores_it() {
+        let mut e = engine_with_outputs(&[("Studio 1-2", 0, ChannelFormat::Stereo), ("Laptop 3-4", 2, ChannelFormat::Stereo)]);
+        let master = e.execute("track.new", &json!({"kind":"master"})).unwrap()["tracks"][0].as_u64().unwrap();
+        let master = TrackId(master);
+        e.execute("setup.io_monitor_remap", &json!({"output":"Studio 1-2"})).unwrap();
+        assert_eq!(e.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()));
+        let report = e.execute("setup.io_monitor_remap", &json!({"output":"Laptop 3-4"})).unwrap();
+        assert_eq!(report["monitor"], "Laptop 3-4");
+        assert_eq!(report["previous"], "hardware:Studio 1-2");
+        assert_eq!(e.session().outputs.len(), 2, "remapping never changes the path list");
+        let restored = e.execute("setup.io_monitor_remap", &json!({"restore":true})).unwrap();
+        assert_eq!(restored["monitor"], "hardware:Studio 1-2");
+        assert_eq!(e.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()));
+        assert!(e.execute("setup.io_monitor_remap", &json!({"restore":true})).is_err());
+    }
+
+    #[test]
+    fn defaults_drive_new_paths_and_new_track_routing() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        let report = e.execute("setup.io_defaults", &json!({"default_format":"5.1"})).unwrap();
+        assert_eq!(report["default_format_id"], "5.1");
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Wide"})).unwrap();
+        assert_eq!(
+            e.session().bus_by_name("Wide").unwrap().format,
+            ChannelFormat::Surround51,
+            "the default width is used for paths that do not name one"
+        );
+        let created = e.execute("setup.io_output_automatic", &json!({"name":"Film"})).unwrap();
+        assert_eq!(created["format_id"], "5.1");
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Print","format":"stereo"})).unwrap();
+        e.execute("setup.io_defaults", &json!({"new_track_bus":"Print"})).unwrap();
+        let new = e.execute("track.new", &json!({"name":"Voice","format":"mono"})).unwrap();
+        let id = TrackId(new["tracks"][0].as_u64().unwrap());
+        assert_eq!(e.session().track(id).unwrap().mixer.output, Route::Bus(e.session().bus_by_name("Print").unwrap().id));
+        let midi = e.execute("track.new", &json!({"kind":"midi","name":"Keys"})).unwrap();
+        let midi = TrackId(midi["tracks"][0].as_u64().unwrap());
+        assert_ne!(e.session().track(midi).unwrap().mixer.output, Route::Bus(e.session().bus_by_name("Print").unwrap().id));
+        assert!(e.execute("setup.io_defaults", &json!({"new_track_bus":"Missing"})).is_err());
+        e.execute("setup.io_defaults", &json!({"new_track_bus":null,"default_format":null})).unwrap();
+        assert_eq!(e.execute("setup.io_defaults", &json!({})).unwrap()["default_format_id"], "Stereo");
+    }
+
+    #[test]
+    fn restoring_output_defaults_keeps_tracks_routed() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo)]);
+        e.execute("track.new", &json!({"name":"Kick"})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Kick"],"output":"B 3-4","create_bus":false})).unwrap();
+        let report = e.execute("setup.io_paths_reset", &json!({})).unwrap();
+        assert_eq!(report["rerouted_tracks"], 1);
+        let s = e.session();
+        assert_eq!(s.outputs.len(), 1);
+        assert_eq!(s.outputs[0].name, "Out 1-2");
+        assert_eq!(track_output(&e, "Kick"), Route::Main);
+    }
+
+    #[test]
+    fn playback_engines_keep_their_own_hardware_assignments() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo), ("B 3-4", 2, ChannelFormat::Stereo)]);
+        e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
+        e.session_mut().outputs = vec![OutputPath { name: "Interface 1-2".into(), first_channel: 0, format: ChannelFormat::Stereo }];
+        e.execute("track.new", &json!({"name":"Kick"})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Kick"],"output":"Interface 1-2","create_bus":false})).unwrap();
+        let asio = e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
+        assert_eq!(asio["restored"], false);
+        e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
+        assert_eq!(e.session().outputs.len(), 2);
+        assert_eq!(e.session().outputs[0].name, "A 1-2");
+        assert_eq!(track_output(&e, "Kick"), Route::Hardware("Interface 1-2".into()), "a route is never rewritten by an engine switch");
+        let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
+        assert_eq!(report["missing_outputs"][0]["name"], "Interface 1-2");
+    }
+
+    #[test]
+    fn route_menus_order_by_kind_or_width() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"5.1"})).unwrap();
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Cue","format":"mono"})).unwrap();
+        let by_type = e.execute("setup.io_route_menu", &json!({})).unwrap();
+        assert_eq!(by_type["destinations"][0]["kind"], "main");
+        assert_eq!(by_type["destinations"][1]["name"], "Cue");
+        e.execute("setup.io_route_menu_order", &json!({"order":"width"})).unwrap();
+        let by_width = e.execute("setup.io_route_menu", &json!({})).unwrap();
+        assert_eq!(by_width["order"], "width");
+        assert_eq!(by_width["destinations"][0]["channels"], 1);
+        assert_eq!(by_width["destinations"][by_width["destinations"].as_array().unwrap().len() - 1]["channels"], 6);
+    }
+
+    #[test]
+    fn diagnostics_follow_the_audio_path_end_to_end() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        e.execute("track.new", &json!({"rows":[{"name":"Voice"},{"name":"Print","kind":"aux","format":"stereo"}]})).unwrap();
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"5.1"})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Voice"],"output":"Verb"})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Print"],"output":"A 1-2","create_bus":false})).unwrap();
+        e.execute("track.input", &json!({"tracks":["Print"],"input":"Verb"})).unwrap();
+        let report = e.execute("setup.io_output_diagnostics", &json!({"output_channels": 2})).unwrap();
+        assert_eq!(report["width_conversions"][0]["from"], "5.1");
+        assert_eq!(report["width_conversions"][0]["to"], "Stereo");
+        assert_eq!(report["width_conversions"][0]["output"], "A 1-2");
+        assert_eq!(report["unmapped_busses"], json!([]), "the aux input consumes Verb");
+        assert_eq!(report["complete"], true);
+
+        e.execute("track.input", &json!({"tracks":["Print"],"input":"none"})).unwrap();
+        let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
+        assert_eq!(report["unmapped_busses"][0]["name"], "Verb");
+        assert_eq!(report["complete"], false);
+    }
+
+    #[test]
+    fn opening_a_session_reports_its_routing_problems_before_playback() {
+        let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
+        e.execute("track.new", &json!({"rows":[{"name":"Voice"},{"name":"Print","kind":"aux"}]})).unwrap();
+        e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"5.1"})).unwrap();
+        e.execute("track.output", &json!({"tracks":["Voice"],"output":"Verb"})).unwrap();
+        let dir = std::env::temp_dir().join(format!("sc-io-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("routing.scraft");
+        e.execute("session.save_as", &json!({"path": path})).unwrap();
+        let mut reopened = Engine::default();
+        let report = reopened.execute("session.open", &json!({"path": path})).unwrap();
+        assert_eq!(report["io_problems"]["unmapped_busses"][0]["name"], "Verb");
+        assert_eq!(report["io_problems"]["complete"], false);
+        assert!(reopened.messages.iter().any(|message| message.contains("I/O setup")), "a routing problem is stated before playback");
+    }
+}

@@ -954,7 +954,7 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
     let new_name = str_param(p, "new_name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string);
     let format = match str_param(p, "format") {
         Some(f) => ChannelFormat::from_id(f).ok_or_else(|| bad(id, format!("unknown format `{f}`")))?,
-        None => ChannelFormat::Stereo,
+        None => super::io_paths::default_path_format(e.session()),
     };
     let s = e.session_mut();
     match action {
