@@ -288,15 +288,16 @@ exercised MIDI and Score range selection, tiled the native Edit and Mix windows,
 
 | Platform | Source commit | Artifact |
 | --- | --- | --- |
-| Windows x86 (32-bit) | `f111cb2e` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004/artifacts/15784367771) |
-| Intel macOS | `f111cb2e` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004/artifacts/15782584104) |
-| Apple Silicon | `f111cb2e` | [App disk image and CLI ZIP, cross-built on Intel](https://github.com/tomasedisonn80/Protools/actions/runs/47222320028/artifacts/15783991977) |
+| Windows x86 (32-bit) | `6948af05` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47489655791/artifacts/15920608895) |
+| Intel macOS | `c94f5b44` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47488595277/artifacts/15921611153) |
+| Apple Silicon | `c94f5b44` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47488595277/artifacts/15920550184) |
 
 Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
-installer platform and both portable executables were verified as 32-bit x86. The two macOS app and
-CLI bundles were independently verified as x86_64 and ARM64, respectively. The macOS apps use ad-hoc
-signing and are unnotarized. GitHub reported a capacity limit for native Apple Silicon runners.
-[Windows x86 workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Intel macOS workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320004) · [Apple Silicon packaging workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47222320028) · [Native Apple Silicon runner attempt](https://github.com/tomasedisonn80/Protools/actions/runs/47219129160)
+macOS apps use ad-hoc signing and are unnotarized. The macOS packages were built from `c94f5b44`,
+the last revision before the reserved-name module rename that only affects Windows checkouts; the
+macOS runner queue had not started the newer revision when this table was written.
+[Windows x86 workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47489655791) ·
+[macOS workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47488595277)
 
 An earlier packaging run used commit `12af9656`.
 [Windows and native macOS jobs](https://github.com/tomasedisonn80/Protools/actions/runs/47227615131) · [Apple Silicon cross-build job](https://github.com/tomasedisonn80/Protools/actions/runs/47227615124)
