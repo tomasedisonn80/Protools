@@ -103,13 +103,18 @@ impl Connection {
 impl Timeline {
     pub(crate) fn cancel(&self) {
         for destination in &self.0 {
+            destination.output.cancel_schedule();
+        }
+    }
+
+    /// Release every note a destination may be holding. Stop and Locate call this after `cancel`;
+    /// starting playback does not, so a live performance is not cut when transport starts.
+    pub(crate) fn release(&self) {
+        for destination in &self.0 {
             let output = &destination.output;
-            output.cancel_schedule();
             let Some(generation) = output.selected() else { continue };
             let due = output.now();
             for &channel in &destination.channels {
-                // Sustain released first, then every sounding note, so a stop or locate cannot leave
-                // an external instrument holding a note whose release was invalidated above.
                 output.send(generation, Message::channel([0xB0 | channel, 64, 0]), 0, due);
                 output.send(generation, Message::channel([0xB0 | channel, 123, 0]), 0, due);
             }

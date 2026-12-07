@@ -100,7 +100,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Create Output with Automatic Channels",
             ["Setup"],
             None,
-            "{name, format?, first_channel?} — omitted channels start after the last assigned path",
+            "{name, format?, first_channel?, available_channels?: 0..1024} — omitted channels start after the last assigned path, stopping at the interface's capacity",
             always,
             output_automatic
         ),
@@ -109,7 +109,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Create Output with Matching Bus",
             ["Setup"],
             None,
-            "{name, format?, first_channel?} — also create the mixer bus with the same name and width",
+            "{name, format?, first_channel?, available_channels?: 0..1024} — also create the mixer bus with the same name and width",
             always,
             output_with_bus
         ),
@@ -382,7 +382,7 @@ fn output_subpath(e: &mut Engine, p: &Value) -> Result<Value> {
             .as_u64()
             .and_then(|first| u16::try_from(first).ok())
             .ok_or_else(|| bad(ID, "`first_channel` must be a whole number from 0 to 1023"))?,
-        None => next_free_channels(s, usize::from(channels))
+        None => next_free_channels(s, usize::from(channels), usize::from(MAX_CHANNELS))
             .and_then(|first| u16::try_from(first).ok())
             .ok_or_else(|| bad(ID, format!("no free range of {channels} hardware channels")))?,
     };
@@ -402,11 +402,11 @@ fn output_subpath(e: &mut Engine, p: &Value) -> Result<Value> {
 
 /// The first `count` hardware channels no output path uses, or none when the range would pass the
 /// last channel.
-fn next_free_channels(session: &Session, count: usize) -> Option<usize> {
+fn next_free_channels(session: &Session, count: usize, limit: usize) -> Option<usize> {
     let mut start = 0;
     loop {
         let end = start + count;
-        if end > usize::from(MAX_CHANNELS) {
+        if end > limit {
             return None;
         }
         let clash = session.outputs.iter().any(|path| {
@@ -442,12 +442,24 @@ pub(super) fn crossing_path(session: &Session, first: u16, format: ChannelFormat
     })
 }
 
-fn allocate_channels(session: &Session, command: &str, p: &Value, format: ChannelFormat) -> Result<u16> {
+fn allocate_channels(session: &Session, command: &str, p: &Value, format: ChannelFormat, limit: usize) -> Result<u16> {
     match request_channels(p, command, format)? {
         Some(first) => Ok(first),
-        None => next_free_channels(session, format.channels())
+        None => next_free_channels(session, format.channels(), limit)
             .and_then(|first| u16::try_from(first).ok())
-            .ok_or_else(|| bad(command, format!("no free range of {} hardware channels below {MAX_CHANNELS}", format.channels()))),
+            .ok_or_else(|| bad(command, format!("no free range of {} hardware channels below {limit}", format.channels()))),
+    }
+}
+
+/// The output capacity of the test or real interface, when the caller states one.
+fn available_channels(p: &Value, command: &str) -> Result<usize> {
+    match p.get("available_channels") {
+        None | Some(Value::Null) => Ok(usize::from(MAX_CHANNELS)),
+        Some(value) => value
+            .as_u64()
+            .map(|channels| usize::try_from(channels).unwrap_or(0))
+            .filter(|channels| *channels <= usize::from(MAX_CHANNELS))
+            .ok_or_else(|| bad(command, "`available_channels` must be a whole number from 0 to 1024")),
     }
 }
 
@@ -556,7 +568,7 @@ fn output_automatic(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(ID, format!("an output path named `{name}` exists")));
     }
     let format = format_param(p, ID)?.unwrap_or_else(|| default_path_format(s));
-    let first = allocate_channels(s, ID, p, format)?;
+    let first = allocate_channels(s, ID, p, format, available_channels(p, ID)?)?;
     if let Some(other) = crossing_path(s, first, format, None)
         && !allow_overlap(p)
     {
@@ -583,7 +595,7 @@ fn output_with_bus(e: &mut Engine, p: &Value) -> Result<Value> {
     {
         return Err(bad(ID, format!("a bus named `{name}` has another width; choose a matching format")));
     }
-    let first = allocate_channels(s, ID, p, format)?;
+    let first = allocate_channels(s, ID, p, format, available_channels(p, ID)?)?;
     if let Some(other) = crossing_path(s, first, format, None)
         && !allow_overlap(p)
     {
@@ -1152,13 +1164,21 @@ mod tests {
 
     #[test]
     fn automatic_channels_follow_assignments_and_stop_at_capacity() {
+        // An eight-channel test interface with its first pair already assigned.
         let mut e = engine_with_outputs(&[("A 1-2", 0, ChannelFormat::Stereo)]);
-        let first = e.execute("setup.io_output_automatic", &json!({"name":"B 3-4"})).unwrap();
-        assert_eq!(first["first_channel"], 2);
-        let film = e.execute("setup.io_output_automatic", &json!({"name":"Film","format":"5.1"})).unwrap();
-        assert_eq!((film["first_channel"].as_u64(), film["end_channel"].as_u64()), (Some(4), Some(10)));
-        let next = e.execute("setup.io_output_automatic", &json!({"name":"Next"})).unwrap();
-        assert_eq!(next["first_channel"], 10);
+        let first = e.execute("setup.io_output_automatic", &json!({"name":"B 3-4","available_channels":8})).unwrap();
+        assert_eq!(first["first_channel"], 2, "the new pair starts after the assigned pair");
+        let next = e.execute("setup.io_output_automatic", &json!({"name":"C 5-6","available_channels":8})).unwrap();
+        assert_eq!((next["first_channel"].as_u64(), next["end_channel"].as_u64()), (Some(4), Some(6)));
+        let last = e.execute("setup.io_output_automatic", &json!({"name":"D 7-8","available_channels":8})).unwrap();
+        assert_eq!((last["first_channel"].as_u64(), last["end_channel"].as_u64()), (Some(6), Some(8)));
+        let err = e.execute("setup.io_output_automatic", &json!({"name":"E 9-10","available_channels":8})).unwrap_err();
+        assert!(
+            err.to_string().contains("no free range of 2 hardware channels below 8"),
+            "an eight-channel interface states its capacity instead of wrapping onto channels 9-10: {err}"
+        );
+        let assigned: Vec<_> = e.session().outputs.iter().map(|path| (path.name.as_str(), path.first_channel)).collect();
+        assert_eq!(assigned, [("A 1-2", 0), ("B 3-4", 2), ("C 5-6", 4), ("D 7-8", 6)], "earlier assignments are untouched");
 
         let mut full = Engine::default();
         full.session_mut().outputs = (0..64_u16)
@@ -1198,6 +1218,63 @@ mod tests {
         assert!(e.execute("setup.io_defaults", &json!({"new_track_bus":"Missing"})).is_err());
         e.execute("setup.io_defaults", &json!({"new_track_bus":null,"default_format":null})).unwrap();
         assert_eq!(e.execute("setup.io_defaults", &json!({})).unwrap()["default_format_id"], "Stereo");
+    }
+
+    /// A 5.1 session whose named surround monitor is not on the local stereo system: the local pair
+    /// is the only path the stereo playback device can carry.
+    fn surround_session_missing_its_monitor() -> (Engine, TrackId) {
+        let mut e = Engine::default();
+        let master = TrackId(e.execute("track.new", &json!({"kind":"master"})).unwrap()["tracks"][0].as_u64().unwrap());
+        e.execute("setup.main_format", &json!({"format":"5.1"})).unwrap();
+        // The stereo playback device only exposes its local pair; the named 5.1 monitor is absent.
+        e.session_mut().outputs = vec![
+            OutputPath { name: "Studio 5.1".into(), first_channel: 0, format: ChannelFormat::Surround51 },
+            OutputPath { name: "Local 1-2".into(), first_channel: 0, format: ChannelFormat::Stereo },
+        ];
+        e.execute("track.output", &json!({"tracks":[master],"output":"Studio 5.1","create_bus":false})).unwrap();
+        let delivery = TrackId(e.execute("track.new", &json!({"name":"Delivery"})).unwrap()["tracks"][0].as_u64().unwrap());
+        e.session_mut().track_mut(delivery).unwrap().format = ChannelFormat::Surround51;
+        e.execute("track.output", &json!({"tracks":[delivery],"output":"Studio 5.1","create_bus":false})).unwrap();
+        let session = e.session_mut();
+        let source = crate::io::add_source(
+            session,
+            "Centre tone",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 512]] },
+            None,
+            soundcraft_model::FileFormat::Wav,
+        );
+        let clip = soundcraft_model::Clip::audio(session.new_clip_id(), "Centre tone", source, 0, 0, 512);
+        let tone = TrackId(e.execute("track.new", &json!({"name":"Centre tone"})).unwrap()["tracks"][0].as_u64().unwrap());
+        e.session_mut().track_mut(tone).unwrap().playlist_mut().unwrap().clips.push(clip);
+        (e, master)
+    }
+
+    #[test]
+    fn remapping_an_unavailable_surround_monitor_keeps_delivery_and_folds_down_the_monitor() {
+        let (mut e, master) = surround_session_missing_its_monitor();
+        assert_eq!(e.session().track(master).unwrap().format, ChannelFormat::Surround51);
+
+        let report = e.execute("setup.io_monitor_remap", &json!({"output":"Local 1-2"})).unwrap();
+        assert_eq!(report["monitor"], "Local 1-2");
+        assert_eq!(report["previous"], "hardware:Studio 5.1");
+        assert_eq!(report["conversion"], json!({"from":"5.1","to":"Stereo"}));
+        assert_eq!(e.session().track(master).unwrap().mixer.output, Route::Hardware("Local 1-2".into()));
+        assert_eq!(track_output(&e, "Delivery"), Route::Hardware("Studio 5.1".into()), "delivery routes are preserved");
+        assert_eq!(e.session().main_format(), ChannelFormat::Surround51, "the project output is unchanged");
+        assert_eq!(e.session().outputs.len(), 2, "remapping never changes the path list");
+
+        // The monitored pair carries the 5.1 mix folded down: the centre tone is present on both sides.
+        let rendered = soundcraft_mix::render_range(e.session(), soundcraft_time::Range::new(0, 512), 128);
+        assert_eq!(rendered.len(), 6, "the session still renders its 5.1 output");
+        let folded = soundcraft_mix::fold_down_stereo(ChannelFormat::Surround51, &rendered);
+        assert_eq!(folded.len(), 2, "the monitored pair carries two channels");
+        let peak = |channel: &[f32]| channel.iter().fold(0.0_f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak(&folded[0]) > 0.1 && peak(&folded[1]) > 0.1, "the 5.1 delivery folds down onto both sides of the local pair");
+
+        let restored = e.execute("setup.io_monitor_remap", &json!({"restore":true})).unwrap();
+        assert_eq!(restored["monitor"], "hardware:Studio 5.1");
+        assert_eq!(e.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 5.1".into()));
+        assert!(e.execute("setup.io_monitor_remap", &json!({"restore":true})).is_err());
     }
 
     #[test]

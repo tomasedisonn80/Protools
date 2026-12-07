@@ -2670,6 +2670,7 @@ fn stopping_or_locating_releases_notes_held_on_an_external_program_destination()
         heard.extend(receiver());
     }
     assert!(heard.iter().any(|message| message[0] == 0x90), "the note reached the destination: {heard:?}");
+    assert!(!heard.iter().any(|message| message[0] == 0xB0 && message[1] == 123), "starting playback does not release a live note: {heard:?}");
 
     player.stop();
     callback(&mut out);

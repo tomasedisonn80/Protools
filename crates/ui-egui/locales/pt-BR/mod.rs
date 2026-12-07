@@ -2144,6 +2144,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Waiting for MIDI Timecode" => "Aguardando código de tempo MIDI",
         "MIDI Timecode synchronized" => "Código de tempo MIDI sincronizado",
         "MIDI Control Surface..." => "Superfície de controle MIDI...",
+        "Surface" => "Superfície",
         "Control Surface Source" => "Fonte da superfície de controle",
         "Control Surface Mapping" => "Mapeamento da superfície de controle",
         "Control Surface Channel" => "Canal da superfície de controle",

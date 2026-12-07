@@ -86,7 +86,7 @@ fn saved_track_program_sends_bank_bytes_before_default_and_later_clip_program() 
     h.run_steps(3);
     let mut block = [0.0; 1024];
     callback(&mut block);
-    assert_eq!(receiver(), [vec![0xB3, 64, 0], vec![0xB3, 123, 0], vec![0xB3, 0, 10], vec![0xB3, 32, 19], vec![0xC3, 27]]);
+    assert_eq!(receiver(), [vec![0xB3, 0, 10], vec![0xB3, 32, 19], vec![0xC3, 27]]);
     assert!(other_receiver().is_empty());
     let session = h.state().engine.session();
     let at = session.tempo.tick_to_samples(96, session.sample_rate);

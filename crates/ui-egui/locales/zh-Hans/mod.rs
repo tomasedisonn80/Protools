@@ -599,6 +599,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Constant..." => "恒定...",
         "Continuous" => "连续",
         "Continuous selection" => "连续选区",
+        "Surface" => "控制台",
         "Control Surface Channel" => "控制台 MIDI 通道",
         "Control Surface Mapping" => "控制面映射",
         "Shuttling the first two selected tracks at {speed}x" => "以 {speed} 倍速播放前两条所选轨道",

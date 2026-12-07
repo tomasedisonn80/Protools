@@ -517,6 +517,7 @@ impl AudioState {
                 }
                 Cmd::Stop => {
                     self.programs.cancel();
+                    self.programs.release();
                     reset_position_or_processing = true;
                     self.cancel_midi_wait();
                     self.midi_stopped = (self.playing && self.recording).then(|| self.midi.as_ref().map_or(i64::MAX, |f| f.clock()));
@@ -531,6 +532,7 @@ impl AudioState {
                 Cmd::Audition(target) => self.audition = target.map(|(source, channel)| Audition::new(source, channel)),
                 Cmd::Locate(at) => {
                     self.programs.cancel();
+                    self.programs.release();
                     self.timecode_output = Default::default();
                     reset_position_or_processing = true;
                     self.midi_stopped = None;
