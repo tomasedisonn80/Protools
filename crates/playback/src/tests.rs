@@ -2641,3 +2641,56 @@ fn a_pass_started_and_ended_by_the_commands_of_one_callback_keeps_what_was_playe
     feed.take_recorded(&mut rec);
     assert!(rec.is_empty(), "{rec:?}");
 }
+
+#[test]
+fn stopping_or_locating_releases_notes_held_on_an_external_program_destination() {
+    use soundcraft_midi::{Note, Sequence};
+    use soundcraft_model::{ChannelFormat, Clip, MidiProgramOutput, Session, TrackKind, set_midi_program_output};
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("External"));
+    let mut sequence = Sequence::default();
+    sequence.notes.push(Note { start: 0, length: 240_000, pitch: 60, channel: 0, velocity: 100, release_velocity: 64, muted: false });
+    let clip = Clip::midi(session.new_clip_id(), "Held", 0, 240_000, sequence);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    assert!(set_midi_program_output(
+        &mut session,
+        track,
+        Some(&MidiProgramOutput { destination: "Fixture synth".into(), channel: 1, bank: [0, 0], program: 0 })
+    ));
+    let session = Arc::new(session);
+    let (player, mut callback) = Player::callback_fixture(Arc::clone(&session));
+    let mut receiver = player.program_receiver_fixture("Fixture synth");
+    player.update_session(session);
+    let mut out = [0.0; 1024];
+    let mut heard = Vec::new();
+    player.play(0, None, None);
+    for _ in 0..4 {
+        callback(&mut out);
+        heard.extend(receiver());
+    }
+    assert!(heard.iter().any(|message| message[0] == 0x90), "the note reached the destination: {heard:?}");
+
+    player.stop();
+    callback(&mut out);
+    let stopped = receiver();
+    assert!(
+        stopped.contains(&vec![0xB0, 64, 0]) && stopped.contains(&vec![0xB0, 123, 0]),
+        "stopping releases sustain and sounding notes: {stopped:?}"
+    );
+
+    player.play(0, None, None);
+    heard.clear();
+    for _ in 0..4 {
+        callback(&mut out);
+        heard.extend(receiver());
+    }
+    assert!(heard.iter().any(|message| message[0] == 0x90), "the note sounds again: {heard:?}");
+    player.locate(0);
+    callback(&mut out);
+    let located = receiver();
+    assert!(
+        located.contains(&vec![0xB0, 64, 0]) && located.contains(&vec![0xB0, 123, 0]),
+        "locating releases sustain and sounding notes: {located:?}"
+    );
+}

@@ -3588,7 +3588,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Show Sound Libraries in Workspace Locations" => "Mostrar bibliotecas de sons nos locais do espaço de trabalho",
         "Show Target Playlists after Sending a Clip Selection" => "Mostrar playlists de destino após enviar uma seleção de clipes",
         "Show Track Gain Reduction Meter" => "Mostrar o medidor de redução de ganho da pista",
-        "Shuttling the first two selected tracks at {}x" => "Alternando as duas primeiras faixas selecionadas a {}x",
+        "Shuttling the first two selected tracks at {speed}x" => "Alternando as duas primeiras faixas selecionadas a {speed}x",
         "Shuttle" => "Shuttle",
         "Slewing" => "Slewing",
         "Small" => "Pequena",

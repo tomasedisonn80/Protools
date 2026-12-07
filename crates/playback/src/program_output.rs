@@ -2,7 +2,7 @@
 use super::midi_output::{Device, Message, Output};
 use soundcraft_model::{MidiProgramOutput, Session, midi_program_output};
 use soundcraft_time::Samples;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -23,6 +23,8 @@ struct Destination {
     output: Arc<Output>,
     defaults: Vec<[Message; 3]>,
     events: Vec<(Samples, Message)>,
+    /// Channels this destination has sent notes on, so a stop or locate can release them.
+    channels: BTreeSet<u8>,
 }
 
 impl Connections {
@@ -35,7 +37,9 @@ impl Connections {
                 output: Arc::clone(&connection.output),
                 defaults: Vec::new(),
                 events: Vec::new(),
+                channels: BTreeSet::new(),
             });
+            destination.channels.insert(setting.channel - 1);
             destination.defaults.push(default_messages(&setting));
             destination.events.extend(soundcraft_mix::midi_patch_changes(session, track).map(|(at, mut bytes)| {
                 bytes[0] |= setting.channel - 1;
@@ -99,7 +103,16 @@ impl Connection {
 impl Timeline {
     pub(crate) fn cancel(&self) {
         for destination in &self.0 {
-            destination.output.cancel_schedule();
+            let output = &destination.output;
+            output.cancel_schedule();
+            let Some(generation) = output.selected() else { continue };
+            let due = output.now();
+            for &channel in &destination.channels {
+                // Sustain released first, then every sounding note, so a stop or locate cannot leave
+                // an external instrument holding a note whose release was invalidated above.
+                output.send(generation, Message::channel([0xB0 | channel, 64, 0]), 0, due);
+                output.send(generation, Message::channel([0xB0 | channel, 123, 0]), 0, due);
+            }
         }
     }
 

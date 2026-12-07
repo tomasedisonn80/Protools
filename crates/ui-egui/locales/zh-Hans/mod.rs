@@ -601,7 +601,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Continuous selection" => "连续选区",
         "Control Surface Channel" => "控制台 MIDI 通道",
         "Control Surface Mapping" => "控制面映射",
-        "Shuttling the first two selected tracks at {}x" => "以 {} 倍速播放前两条所选轨道",
+        "Shuttling the first two selected tracks at {speed}x" => "以 {speed} 倍速播放前两条所选轨道",
         "Always Fill Channel Strips when Banking" => "切换通道组时始终填满通道条",
         "Control Surface Source" => "控制台输入源",
         "Controlled by MIDI surface" => "由 MIDI 控制台控制",

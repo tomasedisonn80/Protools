@@ -578,6 +578,40 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn an_eight_strip_surface_without_backfill_leaves_unassigned_strips_silent() {
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut engine = soundcraft_engine::Engine::default();
+        for index in 0..10 {
+            let track = engine.session_mut().add_track(
+                soundcraft_model::TrackKind::Audio,
+                soundcraft_model::ChannelFormat::Mono,
+                Some(&format!("Track {index}")),
+            );
+            engine.session_mut().track_mut(track).unwrap().mixer.volume_db = -6.0;
+        }
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.run(
+            "setup.midi_surface",
+            serde_json::json!({"surfaces":[{"source":"Bank panel","channel":1,"first_strip":8,"strips":8,"bank_fill":false}]}),
+        )
+        .unwrap();
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Bank panel".into()]);
+        let feed = inputs.feed().clone();
+        app.midi_inputs = Some(inputs);
+        app.receive_midi_surface();
+        let port = feed.ports().assign("Bank panel");
+        for strip in 0..8 {
+            feed.receive(port, &[0xB0, 16 + strip, 20 + strip * 10]);
+        }
+        app.receive_midi_surface();
+        let levels: Vec<f32> = app.engine.session().tracks.iter().map(|track| track.mixer.volume_db).collect();
+        assert!(levels[..8].iter().all(|level| *level == -6.0), "tracks 1 through 8 are outside the bank: {levels:?}");
+        assert!(levels[8] != -6.0 && levels[9] != -6.0, "the two available strips address tracks 9 and 10: {levels:?}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn two_surface_charts_apply_the_same_fader_input_to_the_chosen_control() {
         use soundcraft_playback::midi::MidiInputs;
 

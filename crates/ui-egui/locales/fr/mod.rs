@@ -379,7 +379,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "After Playback" => "Après la lecture",
         "All" => "Tout",
         "All audio clips have loaded media within source bounds." => "Tous les clips audio ont un média chargé dans les limites de leur source.",
-        "Shuttling the first two selected tracks at {}x" => "Défilement des deux premières pistes sélectionnées à {}x",
+        "Shuttling the first two selected tracks at {speed}x" => "Défilement des deux premières pistes sélectionnées à {speed}x",
         "Always Fill Channel Strips when Banking" => "Toujours remplir les tranches de canaux lors du changement de banque",
         "All Automation" => "Toute l'automation",
         "All Marker Rulers" => "Toutes les règles de marqueurs",

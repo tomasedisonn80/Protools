@@ -303,10 +303,34 @@ pub fn specs() -> Vec<CommandSpec> {
                     s.edit.values.insert(format!("midi.beat_clock.offset.{index}"), *offset as f64);
                 }
             } else {
+                let offset_changed = p.get("offset").is_some();
                 store_value(&mut s.edit, p, "offset", "midi.beat_clock.offset", -1e7, 1e7);
+                let mut list: Vec<(String, i64)> = (0..4)
+                    .filter_map(|index| {
+                        let prefix = format!("midi.beat_clock.destination.{index}=");
+                        let destination = s.edit.flags.range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded)).next()?.strip_prefix(&prefix)?;
+                        Some((destination.to_owned(), s.edit.value(&format!("midi.beat_clock.offset.{index}"), 0.0) as i64))
+                    })
+                    .collect();
                 if let Some(destination) = destination {
-                    set_text(&mut s.edit, "midi.beat_clock.destination", destination);
-                    s.edit.flags.retain(|flag| !flag.starts_with("midi.beat_clock.destination."));
+                    if list.is_empty() {
+                        set_text(&mut s.edit, "midi.beat_clock.destination", destination.as_deref());
+                    } else {
+                        if let Some(destination) = destination {
+                            if let Some(first) = list.first_mut() {
+                                first.0 = destination.into();
+                                if offset_changed {
+                                    first.1 = s.edit.value("midi.beat_clock.offset", 0.0) as i64;
+                                }
+                            }
+                        } else {
+                            list.remove(0);
+                        }
+                        store_beat_clock_destinations(s, &list);
+                    }
+                } else if offset_changed && let Some(first) = list.first_mut() {
+                    first.1 = s.edit.value("midi.beat_clock.offset", 0.0) as i64;
+                    store_beat_clock_destinations(s, &list);
                 }
             }
             let mut destinations: Vec<Value> = (0..4).filter_map(|index| {
@@ -937,6 +961,20 @@ pub fn surface_fader_track(session: &Session, binding: &MidiSurfaceBinding, stri
         usize::from(binding.first_strip)
     };
     tracks.get(start.saturating_add(usize::from(strip))).copied()
+}
+
+/// Replace the numbered clock list and keep the legacy single destination in step, so an older
+/// reader sees the first entry and a change to that entry does not drop the others.
+fn store_beat_clock_destinations(session: &mut Session, list: &[(String, i64)]) {
+    let edit = &mut session.edit;
+    edit.flags.retain(|flag| !flag.starts_with("midi.beat_clock.destination."));
+    edit.values.retain(|key, _| !key.starts_with("midi.beat_clock.offset."));
+    set_text(edit, "midi.beat_clock.destination", list.first().map(|(destination, _)| destination.as_str()));
+    edit.values.insert("midi.beat_clock.offset".into(), list.first().map_or(0, |(_, offset)| *offset) as f64);
+    for (index, (destination, offset)) in list.iter().enumerate() {
+        set_text(edit, &format!("midi.beat_clock.destination.{index}"), Some(destination));
+        edit.values.insert(format!("midi.beat_clock.offset.{index}"), *offset as f64);
+    }
 }
 
 fn store_midi_surfaces(edit: &mut EditState, surfaces: &[MidiSurfaceBinding]) -> Result<()> {
@@ -2126,6 +2164,15 @@ mod tests {
             .unwrap();
         assert_eq!(report["destinations"][1]["destination"], "Delayed");
         assert_eq!(report["destinations"][1]["offset"], 240);
+        let report = e.execute("setup.midi_beat_clock", &json!({"destination":"Primary updated", "offset":90})).unwrap();
+        assert_eq!(
+            report["destinations"],
+            json!([{"destination":"Primary updated","offset":90},{"destination":"Delayed","offset":240}]),
+            "editing the first destination keeps the other clock destination"
+        );
+        let report = e.execute("setup.midi_beat_clock", &json!({"offset":120})).unwrap();
+        assert_eq!(report["destinations"][0]["offset"], 120, "an offset edit updates the first destination");
+        assert_eq!(report["destinations"][1]["destination"], "Delayed");
         assert!(
             e.execute("setup.midi_beat_clock", &json!({"destinations":[{"destination":"A","offset":1},{"destination":"A","offset":2}]})).is_err()
         );

@@ -52,6 +52,12 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.midi_target_primary", "Target First MIDI Editor", "", None),
     ("window.midi_target_second", "Target Second MIDI Editor", "", None),
     ("transport.shuttle_first_two", "Shuttle First Two Selected Tracks", "", None),
+    ("transport.shuttle_forward_half", "Shuttle First Two Selected Tracks Forward at 0.5x", "", Some("Cmd+Alt+6")),
+    ("transport.shuttle_forward_normal", "Shuttle First Two Selected Tracks Forward at 1x", "", Some("Cmd+Alt+7")),
+    ("transport.shuttle_forward_double", "Shuttle First Two Selected Tracks Forward at 2x", "", Some("Cmd+Alt+8")),
+    ("transport.shuttle_reverse_half", "Shuttle First Two Selected Tracks Backward at 0.5x", "", Some("Cmd+Alt+Shift+6")),
+    ("transport.shuttle_reverse_normal", "Shuttle First Two Selected Tracks Backward at 1x", "", Some("Cmd+Alt+Shift+7")),
+    ("transport.shuttle_reverse_double", "Shuttle First Two Selected Tracks Backward at 2x", "", Some("Cmd+Alt+Shift+8")),
     ("window.universe", "Universe", "View > Other Displays > Universe", Some("Alt+7")),
     ("window.sketch", "Sketch", "Window > Sketch", None),
     ("window.video", "Video", "Window > Video", Some("Cmd+9")),
@@ -1169,6 +1175,12 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             let speed = p.get("speed").and_then(Value::as_f64).unwrap_or(1.0) as f32;
             return Some(app.shuttle_first_two(forward, speed));
         }
+        "transport.shuttle_forward_half" => return Some(app.shuttle_first_two(true, 0.5)),
+        "transport.shuttle_forward_normal" => return Some(app.shuttle_first_two(true, 1.0)),
+        "transport.shuttle_forward_double" => return Some(app.shuttle_first_two(true, 2.0)),
+        "transport.shuttle_reverse_half" => return Some(app.shuttle_first_two(false, 0.5)),
+        "transport.shuttle_reverse_normal" => return Some(app.shuttle_first_two(false, 1.0)),
+        "transport.shuttle_reverse_double" => return Some(app.shuttle_first_two(false, 2.0)),
         "window.automation" => toggle(&mut app.ui.show_automation),
         "window.clip_effects" | "window.clip_effects_dock" => toggle(&mut app.ui.show_clip_effects),
         "window.search" => toggle(&mut app.ui.show_search),

@@ -3184,4 +3184,4 @@ Setup MIDI	Control Surface Mapping	控制面映射
 Setup MIDI	Always Fill Channel Strips when Banking	切换通道组时始终填满通道条
 MIDI editor	MIDI EDITOR 2	MIDI 编辑器 2
 MIDI editor	Select a MIDI clip for the second editor.	选择用于第二个编辑器的 MIDI 片段。
-Playback	Shuttling the first two selected tracks at {}x	以 {} 倍速播放前两条所选轨道
+Playback	Shuttling the first two selected tracks at {speed}x	以 {speed} 倍速播放前两条所选轨道

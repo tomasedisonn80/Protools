@@ -1043,6 +1043,37 @@ mod tests {
     }
 
     #[test]
+    fn direct_monitoring_suppresses_only_the_monitor_copy_and_still_records_the_input() {
+        use soundcraft_model::{ChannelFormat, Route, Session, TrackKind};
+
+        const FRAMES: usize = 480;
+        let input: Vec<f32> = (0..FRAMES).map(|frame| (frame as f32 * 0.05).sin() * 0.3).collect();
+        let folder = std::env::temp_dir().join(format!("soundcraft-direct-monitor-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Direct In"));
+        let mixer = &mut session.track_mut(track).unwrap().mixer;
+        mixer.input = Route::Hardware("In 1".into());
+        mixer.record_arm = true;
+        session.edit.set_flag("options.low_latency_monitoring", true);
+        let mut mix = soundcraft_mix::MixEngine::new(48_000.0, FRAMES);
+        mix.input = vec![input.clone()];
+        mix.recording = true;
+        let mut output = vec![vec![0.0; FRAMES]; 2];
+
+        let (mut recorder, mut callback) = Recorder::callback_fixture(48_000, 1);
+        let file = folder.join("Direct_01.wav");
+        recorder.arm(vec![(track, vec![0], file.clone())], ONE_FILE).unwrap();
+        callback(&input);
+        mix.render(&session, 0, FRAMES, &mut output);
+        let peak = output.iter().flatten().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(peak < 1e-6, "hardware-direct monitoring leaves the software mix silent");
+        assert_eq!(recorder.finish(), (vec![(track, file.clone())], None));
+        assert_eq!(decode(&file), std::slice::from_ref(&input), "the input callback still wrote the take");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn independent_monitor_levels_leave_callback_captured_pcm_unchanged() {
         use soundcraft_model::{ChannelFormat, Route, Session, TrackKind};
 

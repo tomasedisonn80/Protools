@@ -854,7 +854,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Show Sound Libraries in Workspace Locations" => "Mostrar las bibliotecas de sonidos en las ubicaciones del espacio de trabajo",
         "Show Target Playlists after Sending a Clip Selection" => "Mostrar las playlists de destino tras enviar una selección de clips",
         "Show Track Gain Reduction Meter" => "Mostrar el medidor de reducción de ganancia de la pista",
-        "Shuttling the first two selected tracks at {}x" => "Reproduciendo las dos primeras pistas seleccionadas a {}x",
+        "Shuttling the first two selected tracks at {speed}x" => "Reproduciendo las dos primeras pistas seleccionadas a {speed}x",
         "Shuttle" => "Shuttle",
         "SigGen" => "Gen. señal",
         "Slewing" => "Slewing",

@@ -2052,10 +2052,14 @@ mod tests {
         assert_eq!(visible_clips(&app), vec![second], "an Edit selection change does not move the pinned editor");
         app.midi.pinned = None;
         assert_eq!(visible_clips(&app), vec![first], "the targeted editor follows Edit again");
-        app.midi.clip = Some(first);
+        app.run("edit.select", json!({"clips":[second.0]})).unwrap();
         app.run("window.midi_editor_second", json!({})).unwrap();
         assert!(app.show_midi_editor_second);
-        assert_eq!(app.midi_second.pinned, Some(first), "the new editor opens on its own passage");
+        assert_eq!(app.midi_second.pinned, Some(second), "the new editor opens on its own passage");
+        app.run("edit.select", json!({"clips":[first.0]})).unwrap();
+        assert_eq!(visible_clips(&app), vec![first], "the first editor follows Edit");
+        assert_eq!(app.midi_second.visible_clips, vec![second], "the second editor stays on the other passage");
+        app.midi.clip = Some(first);
         app.run("window.midi_target_second", json!({})).unwrap();
         assert_eq!(app.midi.pinned, Some(first));
         assert_eq!(app.midi_second.pinned, None, "targeting transfers follow to the second editor");
@@ -2064,8 +2068,7 @@ mod tests {
         assert_eq!(app.midi_second.pinned, app.midi_second.clip, "the first editor follows Edit again");
 
         let mut app = app;
-        app.midi_second.clip = Some(first);
-        app.midi_second.pinned = Some(first);
+        assert_eq!((app.midi.pinned, app.midi_second.pinned), (None, Some(second)), "both editors keep separate passages and targets");
         app.show_midi_editor_second = true;
         let mut h = egui_kittest::Harness::builder()
             .with_context_setup(|ctx| {
@@ -2076,6 +2079,6 @@ mod tests {
             .build_ui_state(|ui, app: &mut SoundApp| show_second(app, ui.ctx()), app);
         h.run_steps(3);
         assert!(h.state().show_midi_editor_second, "the independent editor window stays open");
-        assert_eq!(h.state().midi_second.pinned, Some(first), "the second window keeps its own passage");
+        assert_eq!(h.state().midi_second.pinned, Some(second), "the second window keeps its own passage");
     }
 }

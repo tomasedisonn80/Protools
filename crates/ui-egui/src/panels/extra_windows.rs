@@ -477,6 +477,25 @@ mod tests {
     }
 
     #[test]
+    fn the_renderer_delivery_group_selector_drives_the_monitor_solo() {
+        use soundcraft_model::delivery_groups;
+        let mut engine = Engine::default();
+        delivery_groups::store(&mut engine.session_mut().edit, 1, "Bed group");
+        delivery_groups::store(&mut engine.session_mut().edit, 2, "Object group");
+        let app = crate::SoundApp::new(engine, None, Services::default());
+        let mut harness = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(800.0, 400.0))
+            .build_ui_state(|ui, app: &mut crate::SoundApp| renderer_monitor_controls(app, ui), app);
+        harness.run_steps(3);
+        harness.get_by_role_and_label(egui::Role::ComboBox, "Delivery Group").click();
+        harness.run_steps(3);
+        harness.get_by_label("Object group").click_accesskit();
+        harness.run_steps(3);
+        assert_eq!(harness.state().extra.monitor_delivery_group, Some(2), "the Renderer selector changes the monitored group");
+    }
+
+    #[test]
     fn renderer_mutes_bed_and_object_pcm_independently_without_changing_the_document() {
         let mut engine = Engine::default();
         engine.execute("setup.main_format", &json!({"format":"5.1"})).unwrap();

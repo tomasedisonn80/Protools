@@ -1501,19 +1501,18 @@ mod tests {
         assert_eq!(target_playlist(e.session(), kick), Some(0));
     }
 
-    fn media_preset(path: &Path) -> (Engine, TrackId, soundcraft_model::SourceId) {
+    fn media_preset(path: &Path, media: &Path, project: &Path) -> (Engine, TrackId, soundcraft_model::SourceId) {
+        std::fs::create_dir_all(media.parent().unwrap()).unwrap();
+        let buffer = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25, -0.5, 0.75, 0.0]] };
+        std::fs::write(media, craft_audio::encode(&buffer, &craft_audio::EncodeOptions::default()).unwrap()).unwrap();
         let mut e = Engine::default();
         let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Media"));
-        let source = crate::io::add_source(
-            e.session_mut(),
-            "Tone",
-            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25, -0.5, 0.75, 0.0]] },
-            None,
-            FileFormat::Wav,
-        );
+        let source = crate::io::add_source(e.session_mut(), "Tone", buffer, Some(&media.to_string_lossy()), FileFormat::Wav);
         let s = e.session_mut();
         let clip = Clip::audio(s.new_clip_id(), "Tone", source, 0, 1_200, 4);
         s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        let outside = Clip::audio(s.new_clip_id(), "Outside", source, 5_000, 0, 4);
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(outside);
         let midi = Clip::midi(
             s.new_clip_id(),
             "Notes",
@@ -1537,6 +1536,7 @@ mod tests {
         lane.points.push(soundcraft_model::AutomationPoint { at: 1_200, value: -6.0 });
         s.track_mut(track).unwrap().automation.push(lane);
         e.execute("track.save_preset", &json!({"path": path.to_string_lossy(), "track": track, "media": {"start": 1_000, "end": 4_000}})).unwrap();
+        e.execute("session.save_as", &json!({"path": project})).unwrap();
         (e, track, source)
     }
 
@@ -1546,8 +1546,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("Media.scraftpreset");
-        let (_e, _track, _source) = media_preset(&path);
-        std::fs::remove_file(root.join("Tone.wav")).ok();
+        let project = root.join("Project");
+        let (_e, _track, _source) = media_preset(&path, &project.join("Audio/Tone.wav"), &project.join("Project.scraft"));
+        std::fs::remove_dir_all(&project).unwrap();
 
         let mut reopened = Engine::default();
         let track =
@@ -1558,6 +1559,7 @@ mod tests {
             clips.iter().map(|clip| (clip.name.as_str(), clip.start, clip.length)).collect::<Vec<_>>(),
             [("Tone", 5_000, 4), ("Notes", 6_800, 480)]
         );
+        assert_eq!(clips.len(), 2, "the clip outside the saved range did not travel with the preset");
         let source = match clips[0].content {
             ClipContent::Audio { source, .. } => source,
             _ => panic!("audio"),
@@ -1575,7 +1577,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let path = root.join("Offset.scraftpreset");
-        let (_e, _track, _source) = media_preset(&path);
+        let project = root.join("Project");
+        let (_e, _track, _source) = media_preset(&path, &project.join("Audio/Tone.wav"), &project.join("Project.scraft"));
         let mut starts = Vec::new();
         for at in [2_000, 9_000] {
             let mut session = Engine::default();

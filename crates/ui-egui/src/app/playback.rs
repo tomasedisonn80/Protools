@@ -2008,7 +2008,7 @@ impl SoundApp {
         if frames.is_empty() || !self.player.as_ref().is_some_and(|player| player.play_file_preview(frames)) {
             return Err("There is nothing to shuttle in the selection.".into());
         }
-        self.ui.status = crate::localized_format!("Shuttling the first two selected tracks at {}x", speed = speed).into();
+        self.ui.status = crate::localized_format!("Shuttling the first two selected tracks at {speed}x", speed = speed).into();
         Ok(json!({"tracks": tracks.iter().take(2).map(|id| id.0).collect::<Vec<_>>(), "forward": forward, "speed": speed, "frames": frame_count}))
     }
 
@@ -4675,5 +4675,29 @@ mod tests {
         app.shuttle_first_two(true, 0.5).unwrap();
         app.stop_play();
         assert_eq!(app.engine.session().edit.selected_tracks, tracks);
+
+        use egui::{Event, Key, Modifiers};
+        use egui_kittest::Harness;
+        let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(egui::vec2(1024.0, 768.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        let key_event = |key, pressed, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+        for (chosen, speed) in [(Key::Num6, "0.5x"), (Key::Num7, "1x"), (Key::Num8, "2x")] {
+            let modifiers = Modifiers { command: true, alt: true, ..Modifiers::NONE };
+            h.event(key_event(chosen, true, modifiers));
+            h.event(key_event(chosen, false, modifiers));
+            h.run_steps(2);
+            assert!(h.state().ui.status.ends_with(speed), "the keyboard shortcut chose {speed}: {}", h.state().ui.status);
+        }
+        let modifiers = Modifiers { command: true, alt: true, shift: true, ..Modifiers::NONE };
+        h.event(key_event(Key::Num6, true, modifiers));
+        h.event(key_event(Key::Num6, false, modifiers));
+        h.run_steps(2);
+        assert!(h.state().ui.status.ends_with("0.5x"), "a shifted shortcut shuttles backward at the chosen speed");
     }
 }
