@@ -289,13 +289,11 @@ exercised MIDI and Score range selection, tiled the native Edit and Mix windows,
 | Platform | Source commit | Artifact |
 | --- | --- | --- |
 | Windows x86 (32-bit) | `93e1241c` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191/artifacts/16032630354) |
-| Intel macOS | `93e1241c` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191) — Intel job still running |
+| Intel macOS | `93e1241c` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191/artifacts/16033763265) |
 | Apple Silicon | `93e1241c` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191/artifacts/16031829895) |
 
 Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
-macOS apps use ad-hoc signing and are unnotarized. All three jobs build `93e1241c`; the Windows and
-Apple Silicon artifacts are attached, and the Intel macOS artifact will be attached to the same run
-when its build step completes.
+macOS apps use ad-hoc signing and are unnotarized. All three jobs built `93e1241c` in the same run.
 [Windows, Intel macOS and Apple Silicon workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191)
 
 An earlier packaging run used commit `12af9656`.
