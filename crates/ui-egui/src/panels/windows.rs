@@ -1456,7 +1456,9 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
         .map(|surface| (Some(surface.source.as_str()), surface.channel))
         .unwrap_or_else(|| soundcraft_engine::cmd::midi_surface(app.engine.session()));
     let mut mapping = current.map_or_else(|| "faders".into(), |surface| surface.mapping.clone());
+    let (mut first_strip, mut strips) = current.map_or((0, 8), |surface| (surface.first_strip, surface.strips));
     let mut selected = source.map(str::to_owned);
+    let mut added = None;
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_label(crate::localization::text("Control Surface Source"))
@@ -1480,13 +1482,41 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
             })
             .response
             .labelled_by(mapping_label.id);
+        let first_label = ui.label(crate::localization::text("First Strip"));
+        changed |= ui.add(egui::DragValue::new(&mut first_strip).range(0..=255)).labelled_by(first_label.id).changed();
+        let strips_label = ui.label(crate::localization::text("Strips"));
+        changed |= ui.add(egui::DragValue::new(&mut strips).range(1..=255)).labelled_by(strips_label.id).changed();
+        let open_ports: Vec<String> = app
+            .midi_inputs
+            .iter()
+            .flat_map(|inputs| inputs.ports())
+            .filter(|port| port.open && !surfaces.iter().any(|surface| surface.source == port.name))
+            .map(|port| port.name.clone())
+            .collect();
+        if !open_ports.is_empty() {
+            egui::ComboBox::from_id_salt("midi_surface_add")
+                .selected_text(crate::localization::text("Add Surface"))
+                .show_ui(ui, |ui| {
+                    for port in open_ports {
+                        if ui.selectable_label(false, &port).clicked() {
+                            added = Some(port);
+                        }
+                    }
+                });
+        }
     });
     let mut fill = app.engine.session().edit.flag("options.surface_bank_fill");
     if ui.checkbox(&mut fill, crate::localization::text("Always Fill Channel Strips when Banking")).changed() {
         let _ = app.run("options.surface_bank_fill", json!({"value": fill}));
     }
     ui.label(crate::localization::text("CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop."));
-    if changed && surfaces.len() > 1 {
+    if let Some(source) = added {
+        // Bind another port to its own strip range so several surfaces can share the session.
+        let mut list = surfaces.clone();
+        let first_strip = list.iter().map(|surface| surface.first_strip.saturating_add(surface.strips)).max().unwrap_or(0);
+        list.push(soundcraft_engine::cmd::MidiSurfaceBinding { source, channel: 1, first_strip, strips: 8, mapping: "faders".into(), bank_fill: false });
+        let _ = app.run("setup.midi_surface", json!({"surfaces": list}));
+    } else if changed && surfaces.len() > 1 {
         // Edit the selected binding in place and send the whole list back, so every surface keeps
         // its own port pair, chart and strip range.
         let mut list = surfaces.clone();
@@ -1496,6 +1526,8 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
                 binding.source = source;
                 binding.channel = channel;
                 binding.mapping = mapping;
+                binding.first_strip = first_strip;
+                binding.strips = strips;
             }
             None => {
                 list.remove(surface);
@@ -1503,7 +1535,10 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
         }
         let _ = app.run("setup.midi_surface", json!({"surfaces": list}));
     } else if changed {
-        let _ = app.run("setup.midi_surface", json!({"source": selected, "channel": channel, "mapping": mapping}));
+        let _ = app.run(
+            "setup.midi_surface",
+            json!({"source": selected, "channel": channel, "mapping": mapping, "first_strip": first_strip, "strips": strips}),
+        );
     }
 }
 

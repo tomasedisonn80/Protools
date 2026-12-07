@@ -2661,7 +2661,7 @@ fn stopping_or_locating_releases_notes_held_on_an_external_program_destination()
     let session = Arc::new(session);
     let (player, mut callback) = Player::callback_fixture(Arc::clone(&session));
     let mut receiver = player.program_receiver_fixture("Fixture synth");
-    player.update_session(session);
+    player.update_session(Arc::clone(&session));
     let mut out = [0.0; 1024];
     let mut heard = Vec::new();
     player.play(0, None, None);
@@ -2693,5 +2693,23 @@ fn stopping_or_locating_releases_notes_held_on_an_external_program_destination()
     assert!(
         located.contains(&vec![0xB0, 64, 0]) && located.contains(&vec![0xB0, 123, 0]),
         "locating releases sustain and sounding notes: {located:?}"
+    );
+
+    // Muting the only track on a port closes that port. The note it is holding must still be
+    // released, even though the muted track no longer contributes a destination to the timeline.
+    player.play(0, None, None);
+    heard.clear();
+    for _ in 0..4 {
+        callback(&mut out);
+        heard.extend(receiver());
+    }
+    assert!(heard.iter().any(|message| message[0] == 0x90), "the note sounds again: {heard:?}");
+    let mut muted = (*session).clone();
+    muted.track_mut(track).unwrap().mixer.mute = true;
+    player.update_session(Arc::new(muted));
+    let released = receiver();
+    assert!(
+        released.contains(&vec![0xB0, 64, 0]) && released.contains(&vec![0xB0, 123, 0]),
+        "muting the sounding track releases its notes before the port closes: {released:?}"
     );
 }

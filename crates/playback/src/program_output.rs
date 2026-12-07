@@ -9,8 +9,25 @@ use std::sync::Arc;
 struct Connection {
     device: Device,
     output: Arc<Output>,
+    /// Channels this destination has carried since it was opened, so muting or deleting its last
+    /// track can release notes before the port closes.
+    channels: BTreeSet<u8>,
+    /// The destination lost its last track: its release was sent and the port closes on the next
+    /// session update, after the queued release has had a chance to go out.
+    idle: bool,
     #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
     fixture: bool,
+}
+
+impl Connection {
+    fn release(&self) {
+        let Some(generation) = self.output.selected() else { return };
+        let due = self.output.now();
+        for &channel in &self.channels {
+            self.output.send(generation, Message::channel([0xB0 | channel, 64, 0]), 0, due);
+            self.output.send(generation, Message::channel([0xB0 | channel, 123, 0]), 0, due);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -33,6 +50,7 @@ impl Connections {
         for track in session.tracks.iter().filter(|track| track.kind.is_midi() && !track.inactive && !track.mixer.mute) {
             let Some(setting) = midi_program_output(session, track.id) else { continue };
             let connection = self.0.entry(setting.destination.clone()).or_default();
+            connection.channels.insert(setting.channel - 1);
             let destination = destinations.entry(setting.destination.clone()).or_insert_with(|| Destination {
                 output: Arc::clone(&connection.output),
                 defaults: Vec::new(),
@@ -50,10 +68,33 @@ impl Connections {
                 [(on, Message::channel([0x90 | channel, pitch, velocity])), (off, Message::channel([0x80 | channel, pitch, 0]))]
             }));
         }
+        for (name, connection) in &mut self.0 {
+            if destinations.contains_key(name) {
+                connection.idle = false;
+            } else if !connection.idle {
+                // The last track on this port was muted, deleted or reassigned while it could be
+                // holding notes; release them now, then close once the release has gone out.
+                connection.release();
+                connection.idle = true;
+            }
+        }
         self.0.retain(|name, connection| {
-            let use_port = destinations.contains_key(name);
-            connection.set(name, use_port);
-            use_port
+            if destinations.contains_key(name) {
+                connection.set(name, true);
+                return true;
+            }
+            if !connection.idle {
+                // A port that never carried a track needs no grace update.
+                connection.set(name, false);
+                return false;
+            }
+            // Keep it open for one update so the queued release reaches the device, then close.
+            if connection.channels.is_empty() {
+                connection.set(name, false);
+                return false;
+            }
+            connection.channels.clear();
+            true
         });
         let mut timeline: Vec<_> = destinations.into_values().collect();
         for destination in &mut timeline {
