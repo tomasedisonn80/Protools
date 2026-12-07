@@ -288,16 +288,15 @@ exercised MIDI and Score range selection, tiled the native Edit and Mix windows,
 
 | Platform | Source commit | Artifact |
 | --- | --- | --- |
-| Windows x86 (32-bit) | `6948af05` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47489655791/artifacts/15920608895) |
-| Intel macOS | `c94f5b44` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47488595277/artifacts/15921611153) |
-| Apple Silicon | `c94f5b44` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47488595277/artifacts/15920550184) |
+| Windows x86 (32-bit) | `93e1241c` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191/artifacts/16032630354) |
+| Intel macOS | `93e1241c` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191) — Intel job still running |
+| Apple Silicon | `93e1241c` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191/artifacts/16031829895) |
 
 Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
-macOS apps use ad-hoc signing and are unnotarized. The macOS packages were built from `c94f5b44`,
-the last revision before the reserved-name module rename that only affects Windows checkouts; the
-macOS runner queue had not started the newer revision when this table was written.
-[Windows x86 workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47489655791) ·
-[macOS workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47488595277)
+macOS apps use ad-hoc signing and are unnotarized. All three jobs build `93e1241c`; the Windows and
+Apple Silicon artifacts are attached, and the Intel macOS artifact will be attached to the same run
+when its build step completes.
+[Windows, Intel macOS and Apple Silicon workflow](https://github.com/tomasedisonn80/Protools/actions/runs/47754249191)
 
 An earlier packaging run used commit `12af9656`.
 [Windows and native macOS jobs](https://github.com/tomasedisonn80/Protools/actions/runs/47227615131) · [Apple Silicon cross-build job](https://github.com/tomasedisonn80/Protools/actions/runs/47227615124)
