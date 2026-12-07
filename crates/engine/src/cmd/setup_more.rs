@@ -1038,6 +1038,7 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             s.outputs[index].name = to.clone();
             rename_output(&mut s.edit, &old, &to);
             soundcraft_model::io_paths::remove_output_order(&mut s.edit, &old);
+            soundcraft_model::io_paths::remove_output_order(&mut s.edit, &to);
             if let Some(order) = order {
                 let order: Vec<u16> = order.into_iter().map(|channel| u16::try_from(channel).unwrap_or(0)).collect();
                 soundcraft_model::io_paths::set_output_order(&mut s.edit, &to, &order);
@@ -1546,6 +1547,16 @@ mod tests {
         assert_eq!(soundcraft_model::io_paths::output_order(&e.session().edit, "Film", 6), Some(vec![2, 0, 1, 5, 4, 3]));
         e.execute("setup.io", &json!({"action":"delete_output","name":"Film"})).unwrap();
         assert_eq!(soundcraft_model::io_paths::output_order(&e.session().edit, "Film", 6), None);
+
+        let mut stale = Engine::default();
+        stale.session_mut().outputs = vec![OutputPath { name: "Six".into(), first_channel: 0, format: ChannelFormat::Surround51 }];
+        soundcraft_model::io_paths::set_output_order(&mut stale.session_mut().edit, "Film", &[2, 0, 1, 5, 4, 3]);
+        stale.execute("setup.io", &json!({"action":"rename_output","name":"Six","new_name":"Film"})).unwrap();
+        assert_eq!(
+            soundcraft_model::io_paths::output_order(&stale.session().edit, "Film", 6),
+            None,
+            "a leftover order for the destination name does not apply to the renamed path"
+        );
     }
 
     #[test]

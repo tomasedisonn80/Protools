@@ -2996,11 +2996,11 @@ mod io_setup_tests {
         h.run_steps(4);
         h.get_by_label("Channel order for Six").click();
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.get_by_label("Channel order for Six").type_text("3,1,2,6,5,4");
+        h.get_by_label("Channel order for Six").type_text("2,1,6,5,4,3");
         h.get_by_label("Apply Channel Order for Six").click();
         h.run_steps(2);
         let session = h.state().engine.session();
-        assert_eq!(soundcraft_model::io_paths::output_order(&session.edit, "Six", 6), Some(vec![2, 0, 1, 5, 4, 3]));
+        assert_eq!(soundcraft_model::io_paths::output_order(&session.edit, "Six", 6), Some(vec![1, 0, 5, 4, 3, 2]));
         assert_eq!(session.outputs[0].format, ChannelFormat::Surround51, "the path width stays intact");
         assert_eq!(session.track(track).unwrap().mixer.output, Route::Hardware("Six".into()), "the stored route name does not move");
     }

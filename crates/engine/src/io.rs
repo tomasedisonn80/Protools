@@ -2836,6 +2836,9 @@ fn take_inputs(session: &soundcraft_model::Session, track: &soundcraft_model::Tr
     {
         let first = usize::from(path.first_channel);
         let width = usize::from(path.channels);
+        if input_channels == 0 {
+            return Err(EngineError::Io(format!("{}: no audio inputs are available for `{}`", track.name, path.name)));
+        }
         if track.channels() > width {
             return Err(EngineError::Io(format!(
                 "{}: the input path `{}` is {} channel(s) wide; choose a path at least {} wide",

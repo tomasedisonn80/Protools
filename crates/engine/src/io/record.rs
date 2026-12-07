@@ -448,6 +448,8 @@ mod record_tests {
         armed(&mut narrow, "Pair", "stereo", "In 5-6");
         let error = plan_takes(&narrow, &dir, 5).unwrap_err().to_string();
         assert!(error.contains("needs device channels 5-6"), "a path beyond the device is refused: {error}");
+        let error = plan_takes(&narrow, &dir, 0).unwrap_err().to_string();
+        assert!(error.contains("no audio inputs are available"), "a zero-width device cannot plan a named capture: {error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
