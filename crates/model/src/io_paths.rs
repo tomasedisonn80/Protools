@@ -7,6 +7,7 @@ use crate::EditState;
 
 const INPUT_PREFIX: &str = "io.input_path.";
 const ORDER_PREFIX: &str = "io.output_order.";
+const INACTIVE_OUTPUT_PREFIX: &str = "io.output_inactive.";
 
 /// A named hardware input path. A parent path and its generated mono subpaths share a name prefix;
 /// `parent` is set on each subpath.
@@ -106,6 +107,21 @@ pub fn output_order(edit: &EditState, name: &str, channels: usize) -> Option<Vec
     let mut sorted = values.clone();
     sorted.sort_unstable();
     (sorted == (0..channels).collect::<Vec<_>>()).then_some(values)
+}
+
+/// A path is active unless its deactivation flag is present. The assignment names stay on every
+/// track, so reactivating the path restores its audio without any routing edits.
+pub fn output_active(edit: &EditState, name: &str) -> bool {
+    !edit.flags.contains(&format!("{INACTIVE_OUTPUT_PREFIX}{}", hex(name)))
+}
+
+pub fn set_output_active(edit: &mut EditState, name: &str, active: bool) {
+    let key = format!("{INACTIVE_OUTPUT_PREFIX}{}", hex(name));
+    if active {
+        edit.flags.remove(&key);
+    } else {
+        edit.flags.insert(key);
+    }
 }
 
 /// Save a full permutation of an output path's channels. The natural order clears the entry.

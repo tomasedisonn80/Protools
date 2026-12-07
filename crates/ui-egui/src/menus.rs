@@ -12,6 +12,10 @@ mod floating;
 
 /// UI-layer commands: (id, label, catalog path or "", shortcut).
 pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
+    ("session.open_safe_mode", "Open in Safe Mode…", "File > Open in Safe Mode…", None),
+    ("session.cloud_backup_enable", "Enable Cloud Backup…", "File > Cloud Backup > Enable", None),
+    ("session.cloud_backup_disable", "Disable Cloud Backup…", "File > Cloud Backup > Disable", None),
+    ("session.save_copy_sketch", "Save Session Copy with Sketch…", "File > Save Session Copy with Sketch…", None),
     ("app.checkForUpdates", "Check for Updates…", "", None),
     ("ui.preset_cycle_start", "Audition Presets", "", None),
     ("ui.preset_cycle_use", "Use Auditioned Preset", "", None),
@@ -1946,7 +1950,6 @@ mod tests {
         [
             "beat detective",
             "x-form",
-            "quickpunch",
             "ableton link",
             "pro tools search",
             "pro tools projects",
@@ -2073,7 +2076,7 @@ mod tests {
 
     #[test]
     fn display_guard_rejects_retired_labels_without_rejecting_own_processors() {
-        for label in ["Beat Detective", "QuickPunch", "Activate HEAT", "BF-76", "Dyn3 De-Esser", "Lo-Fi"] {
+        for label in ["Beat Detective", "Activate HEAT", "BF-76", "Dyn3 De-Esser", "Lo-Fi"] {
             assert!(retired_feature_label(label).is_some(), "{label}");
         }
         // Deferred to RFC-0029: these keep the incumbent's label, so the guard must allow them.

@@ -543,6 +543,25 @@ fn saturator_adds_harmonics_and_stays_bounded() {
     assert!(spec[third - 1..=third + 1].iter().cloned().fold(f32::MIN, f32::max) > -30.0);
 }
 
+#[test]
+fn saturator_tape_speed_changes_high_frequency_response_without_moving_drive_or_level() {
+    let response = |speed: f32| {
+        let mut p = prepared("saturator");
+        p.set_param("tone", 20_000.0);
+        p.set_param("drive", 6.0);
+        p.set_param("bias", 0.0);
+        p.set_param("speed", speed);
+        assert_eq!(p.param("speed"), Some(speed), "the speed setting is recalled");
+        assert_eq!(p.param("drive"), Some(6.0), "speed does not move drive");
+        let out = run(p.as_mut(), &[sine(10_000.0, 0.05, 24_000)]);
+        assert!(peak(&out[0]) <= 1.01, "the output stays bounded at {speed} IPS");
+        rms(&out[0][4096..])
+    };
+    let slow = response(3.75);
+    let fast = response(30.0);
+    assert!(slow < fast * 0.9, "slower tape darkens 10 kHz: slow {slow}, fast {fast}");
+}
+
 /// Amplitude of the `freq` component of `x` (a whole number of cycles keeps it exact).
 fn tone_level(x: &[f32], freq: f32) -> f32 {
     let (mut re, mut im) = (0.0f64, 0.0f64);

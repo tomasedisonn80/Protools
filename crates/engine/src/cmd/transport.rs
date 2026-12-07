@@ -172,6 +172,38 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.stop", "Stop", [], Some("Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Stop); Ok(json!({})) }),
         cmd!(noundo "transport.toggle", "Play/Stop", [], Some("Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::TogglePlay); Ok(json!({})) }),
         cmd!(noundo "transport.record", "Record", [], Some("Cmd+Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Record); Ok(json!({})) }),
+        cmd!(
+            "transport.destructive_overwrite",
+            "Overwrite Audio from Take...",
+            ["Edit"],
+            None,
+            "{clip, take, confirm?: true} — replace the clip's source samples in place; requires Destructive Record mode and explicit confirmation",
+            |e| (e.session().edit.record_mode == "destructive").then_some(()).ok_or_else(|| "enable Destructive Record first".into()),
+            |e, p| {
+                if e.session().edit.record_mode != "destructive" {
+                    return Err(bad("transport.destructive_overwrite", "enable Destructive Record first"));
+                }
+                if p.get("confirm").and_then(Value::as_bool) != Some(true) {
+                    return Err(bad(
+                        "transport.destructive_overwrite",
+                        "this rewrites the clip's audio file; pass confirm: true after warning the user",
+                    ));
+                }
+                let clip = super::clip_id(p, "transport.destructive_overwrite")?;
+                let take = crate::cmd::str_param(p, "take")
+                    .ok_or_else(|| bad("transport.destructive_overwrite", "`take` (recorded audio path) required"))?;
+                let frames = crate::io::destructive_overwrite(e, clip, std::path::Path::new(take))
+                    .map_err(|error| bad("transport.destructive_overwrite", error.to_string()))?;
+                Ok(json!({"frames": frames, "warning": "The clip's source file was overwritten in place."}))
+            }
+        ),
+        cmd!(noundo "transport.prime_playback", "Prime Playback", [], None, "{}", always, |e, _| {
+            if e.transport.playing || e.transport.recording {
+                return Err(bad("transport.prime_playback", "stop the transport before priming playback"));
+            }
+            e.transport_requests.push(TransportRequest::PrimePlayback);
+            Ok(json!({"queued": true}))
+        }),
         cmd!(noundo "transport.prepare_record", "Prepare Record", [], None, "{}", always, |e, _| {
             e.session_mut().edit.set_flag("transport.prepare_only", true);
             e.session_mut().edit.set_flag("transport.cancel_take", false);
@@ -218,11 +250,17 @@ pub fn specs() -> Vec<CommandSpec> {
             always, monitor_start_fade),
         cmd!(noundo "transport.step", "Back/Forward Amount", [], None, "{seconds? | bars? | quarter_notes?} — get or set the saved transport step", always, transport_step),
         cmd!(noundo "transport.rewind", "Rewind", [], None, "{seconds? | bars? | quarter_notes?} — defaults to the saved transport step", always, |e, p| {
-            jump(e, p, "transport.rewind", -1)
+            jump_command(e, p, "transport.rewind", -1)
         }),
         cmd!(noundo "transport.fast_forward", "Fast Forward", [], None, "{seconds? | bars? | quarter_notes?} — defaults to the saved transport step", always, |e, p| {
-            jump(e, p, "transport.fast_forward", 1)
+            jump_command(e, p, "transport.fast_forward", 1)
         }),
+        cmd!(noundo "options.quick_punch", "QuickPunch", [], None,
+            "{value?: bool} (toggles when omitted) — keep one continuous pass source across punches", always,
+            |e, p| super::more_util::toggle_flag(e, p, "options.quick_punch")),
+        cmd!(noundo "options.audio_during_fast_forward", "Audio During Fast Forward and Rewind", [], None,
+            "{value?: bool} (toggles when omitted) — play the traversed span while fast-forwarding or rewinding", always,
+            |e, p| super::more_util::toggle_flag(e, p, "options.audio_during_fast_forward")),
         cmd!(noundo "transport.locate", "Locate", [], None, "{at: position}", always, |e, p| {
             let at = position_param(e, "transport.locate", p, "at")?.ok_or_else(|| bad("transport.locate", "`at` required"))?;
             locate(e, at.max(0))
@@ -328,6 +366,22 @@ fn jump(e: &mut Engine, p: &Value, id: &str, direction: i64) -> Result<Value> {
         }
     };
     locate(e, at)
+}
+
+/// Jump, but when the audible-navigation preference is on and the transport is stopped, play
+/// the traversed span instead of moving silently.
+fn jump_command(e: &mut Engine, p: &Value, id: &str, direction: i64) -> Result<Value> {
+    let before = cur(e);
+    let result = jump(e, p, id, direction)?;
+    let at = result["at"].as_i64().unwrap_or(before);
+    if before != at && !e.transport.playing && e.session().edit.flag("options.audio_during_fast_forward") {
+        if matches!(e.transport_requests.last(), Some(TransportRequest::Locate(position)) if *position == at) {
+            e.transport_requests.pop();
+        }
+        e.transport_requests.push(TransportRequest::AuditionRange { from: before.min(at), to: before.max(at) });
+        return Ok(json!({"at": at, "audition": true}));
+    }
+    Ok(result)
 }
 
 fn cur(e: &Engine) -> i64 {
@@ -500,6 +554,30 @@ mod tests {
     use super::*;
     use soundcraft_model::SessionPosition;
     use soundcraft_time::TimeFormat;
+
+    #[test]
+    fn audible_navigation_auditions_the_traversed_span_and_silent_navigation_only_locates() {
+        let mut e = Engine::default();
+        e.session_mut().edit.selection = soundcraft_time::Range::point(48_000);
+        e.transport_requests.clear();
+        let silent = e.execute("transport.fast_forward", &json!({"seconds": 1})).unwrap();
+        assert_eq!(silent["at"], 96_000);
+        assert!(silent.get("audition").is_none());
+        assert!(matches!(e.transport_requests.as_slice(), [TransportRequest::Locate(96_000)]));
+
+        e.execute("options.audio_during_fast_forward", &json!({"value": true})).unwrap();
+        e.transport_requests.clear();
+        e.session_mut().edit.selection = soundcraft_time::Range::point(48_000);
+        let audible = e.execute("transport.fast_forward", &json!({"seconds": 1})).unwrap();
+        assert_eq!(audible["audition"], true);
+        assert!(matches!(e.transport_requests.as_slice(), [TransportRequest::AuditionRange { from: 48_000, to: 96_000 }]));
+
+        e.transport_requests.clear();
+        e.session_mut().edit.selection = soundcraft_time::Range::point(96_000);
+        let back = e.execute("transport.rewind", &json!({"seconds": 1})).unwrap();
+        assert_eq!(back["at"], 48_000);
+        assert!(matches!(e.transport_requests.as_slice(), [TransportRequest::AuditionRange { from: 48_000, to: 96_000 }]));
+    }
 
     #[test]
     fn prepare_and_cancel_queue_requests_and_roll_sides_toggle_independently() {

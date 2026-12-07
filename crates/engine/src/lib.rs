@@ -28,6 +28,7 @@ pub mod no_input;
 mod pending_audio_imports;
 pub mod scene_sketch;
 pub mod score;
+pub mod score_annotation;
 pub mod session_metadata;
 pub use pending_audio_imports::PendingAudioImport;
 pub mod shared_project;
@@ -119,6 +120,13 @@ pub enum TransportRequest {
     Stop,
     TogglePlay,
     Record,
+    /// Prepare the playback graph without starting the transport.
+    PrimePlayback,
+    /// Audition the span between two positions while the transport moves there.
+    AuditionRange {
+        from: Samples,
+        to: Samples,
+    },
     TrackPunch {
         tracks: Vec<TrackId>,
         value: Option<bool>,

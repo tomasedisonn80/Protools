@@ -121,8 +121,9 @@ impl Client {
             }
             State::Connected(limits) => {
                 ui.label(text("Renderer Connected"));
-                let compatible = limits.show(ui, session);
+                let compatible = limits.supports(session);
                 ui.add_enabled(compatible, egui::Checkbox::new(&mut self.record_motion, text("Record Renderer Motion")));
+                limits.show(ui, session);
 
                 if !limits.inputs.is_empty() && ui.add_enabled(compatible, egui::Button::new(text("Import Renderer Inputs"))).clicked() {
                     import = Some(limits.inputs.clone());
@@ -488,7 +489,10 @@ mod motion_tests {
     use super::tests::{read_request, send_reply, wait_for};
     use super::*;
     use crate::{Services, SoundApp};
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use soundcraft_engine::Engine;
     use soundcraft_model::{AutoParam, Clip, FileFormat, surround_automation::SurroundLane};
     use std::net::TcpListener;
@@ -537,8 +541,15 @@ mod motion_tests {
         harness.run_steps(3);
         harness.get_by_label("Connect Renderer").click();
         wait_for(&mut harness, "Renderer Connected");
-        harness.get_by_label("Record Renderer Motion").click();
+        let motion = harness.get_by_label("Record Renderer Motion");
+        assert!(!motion.accesskit_node().is_disabled(), "the motion checkbox is enabled");
+        motion.click_accesskit();
+        harness.run_steps(3);
+        assert!(harness.state().renderer_link.record_motion, "motion recording is armed");
         harness.state_mut().run("transport.play", json!({})).unwrap();
+        harness.state_mut().handle_transport(0.0);
+        harness.run_steps(1);
+        assert!(harness.state().engine.transport.playing, "transport is rolling");
         let param = AutoParam::parse(SurroundLane::LeftRight.id()).unwrap();
         for _ in 0..80 {
             harness.run_steps(1);

@@ -34,6 +34,7 @@ fn renderer_punch_commits_matching_audio_and_object_curves_with_one_undo() {
         punch: Some(punch),
         rate: 48_000,
         takes: vec![Take { track: target, path: take, channels: 1, split_mono: false }],
+        regions: Vec::new(),
     });
     app.engine.transport.recording = true;
     app.start_play(600, None, None);

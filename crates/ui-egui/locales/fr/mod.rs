@@ -1,6 +1,19 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Reset Analysis" => "Réinitialiser l’analyse",
+        "Stop the transport before priming playback." => "Arrêtez le transport avant de préparer la lecture.",
+        "Playback prepared" => "Lecture préparée",
+        "Playback priming needs an audio output engine." => "La préparation de la lecture nécessite un moteur de sortie audio.",
+        "QuickPunch out" => "QuickPunch sortie",
+        "QuickPunch in" => "QuickPunch entrée",
+        "Destructive Record will overwrite the selected clip's audio file." => {
+            "L’enregistrement destructif écrasera le fichier audio du clip sélectionné."
+        }
+        "Auditioning the navigated span" => "Audition de la plage parcourue",
+        "Playback Prepared" => "Lecture préparée",
+        "Prime Playback" => "Préparer la lecture",
+        "Grabber subtype" => "Sous-type de Grabber",
         "Copy Object Position Automation" => "Copier l’automation de position de l’objet",
         "Left–Right" => "Gauche–droite",
         "Front–Back" => "Avant–arrière",
@@ -111,7 +124,9 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Remove automatic checkpoint {}?" => "Supprimer le point de contrôle automatique {} ?",
         "Remove Checkpoint" => "Supprimer le point de contrôle",
         "Checkpoint removed." => "Point de contrôle supprimé.",
-        "Checkpoint removed. Some local files could not be reclaimed." => "Point de contrôle supprimé. Certains fichiers locaux n’ont pas pu être libérés.",
+        "Checkpoint removed. Some local files could not be reclaimed." => {
+            "Point de contrôle supprimé. Certains fichiers locaux n’ont pas pu être libérés."
+        }
         "Shared Project Versions" => "Versions du projet partagé",
         "Shared Project Versions..." => "Versions du projet partagé...",
         "Open a shared project to manage its versions." => "Ouvrez un projet partagé pour gérer ses versions.",

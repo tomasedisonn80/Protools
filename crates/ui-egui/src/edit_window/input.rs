@@ -200,8 +200,14 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
     {
         let s = app.engine.session();
         let at = drag_snap(s, sample_at(s, tl, p.x).max(0), ui.input(|i| i.modifiers.command));
-        let spot = Spot::source(s, soundcraft_model::SourceId(src.0), track.id, at);
-        spot_or_run(app, spot);
+        let selection = s.edit.selection;
+        if !selection.is_empty() && selection.contains(at) {
+            let _ =
+                app.run("edit.fit_source_to_selection", json!({"source": src.0, "track": track.id, "start": selection.start, "end": selection.end}));
+        } else {
+            let spot = Spot::source(s, soundcraft_model::SourceId(src.0), track.id, at);
+            spot_or_run(app, spot);
+        }
     }
     if resp.dnd_hover_payload::<crate::DragSource>().is_some() {
         ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
@@ -319,6 +325,15 @@ fn grab_clip(app: &mut SoundApp, s: &Session, clip: &Clip, track: TrackId, grab_
         return Some(Gesture::RenderMidiClip { clip: clip.id, offset: grab_at - clip.start, landing: None });
     }
     let ids = if s.edit.selected_clips.contains(&clip.id) { s.edit.selected_clips.as_slice() } else { std::slice::from_ref(&clip.id) };
+    let selection = s.edit.selection;
+    if !selection.is_empty()
+        && selection.start > clip.start
+        && selection.end < clip.end()
+        && selection.contains(grab_at)
+        && (s.edit.selected_clips.contains(&clip.id) || s.edit.selected_tracks.contains(&track))
+    {
+        return Some(Gesture::SeparateMove { clip: clip.id, range: selection, from_track: track, to_track: track, to: selection.start });
+    }
     let members = soundcraft_engine::cmd::clip_group_members(s, ids);
     match soundcraft_engine::cmd::loop_move_clips(s, &members) {
         Ok(clips) => Some(Gesture::MoveClips { clips, grab_at, delta: 0, from_track: track, to_track: track, midi_drop: None }),

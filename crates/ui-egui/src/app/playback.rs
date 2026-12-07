@@ -254,6 +254,32 @@ impl SoundApp {
         Some(AudioPull::configured(session))
     }
 
+    /// Prepare the playback graph while stopped. The next Play reuses this snapshot instead of
+    /// handing the session to the audio engine again.
+    fn prime_playback(&mut self) {
+        if self.is_playing() || self.engine.transport.recording {
+            self.ui.status = crate::localization::text("Stop the transport before priming playback.").into();
+            return;
+        }
+        if let Some(player) = &self.player {
+            // Set the flag before taking the snapshot: mutating the session after the player
+            // holds it would copy the session and leave the primed snapshot behind.
+            self.engine.session_mut().edit.set_flag("transport.play_prepared", true);
+            let session = self.playback_session();
+            player.update_session(std::sync::Arc::clone(&session));
+            self.primed_playback = Some(session);
+            self.ui.status = crate::localization::text("Playback prepared").into();
+        } else {
+            self.ui.status = crate::localization::text("Playback priming needs an audio output engine.").into();
+        }
+    }
+
+    fn clear_primed_playback(&mut self) {
+        if self.primed_playback.take().is_some() {
+            self.engine.session_mut().edit.set_flag("transport.play_prepared", false);
+        }
+    }
+
     fn start_local_play(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>) {
         let session = self.engine.session();
         if !self.is_playing()
@@ -329,8 +355,13 @@ impl SoundApp {
         self.cancel_scrub();
         self.video.reset_presentation();
         self.last_pulled_picture_position = None;
+        let session = self.playback_session();
+        let primed = self.primed_playback.as_ref().is_some_and(|prepared| std::sync::Arc::ptr_eq(prepared, &session));
+        self.clear_primed_playback();
         if let Some(p) = &self.player {
-            p.update_session(self.playback_session());
+            if !primed {
+                p.update_session(session);
+            }
             let fade = soundcraft_engine::cmd::monitor_start_fade_ms(self.engine.session());
             if let Some(pull) = pull {
                 p.play_local_with_monitor_fade(from, end, looped, pull, fade);
@@ -458,6 +489,19 @@ impl SoundApp {
     }
 
     fn toggle_recording(&mut self) {
+        if self.engine.transport.recording && self.is_playing() && self.engine.session().edit.flag("options.quick_punch") {
+            let at = self.position();
+            if let Some(start) = self.quick_punch_start.take() {
+                if at > start {
+                    self.quick_punch_spans.push(Range::new(start, at));
+                }
+                self.ui.status = crate::localization::text("QuickPunch out").into();
+            } else {
+                self.quick_punch_start = Some(at);
+                self.ui.status = crate::localization::text("QuickPunch in").into();
+            }
+            return;
+        }
         if !self.track_punches.is_empty() {
             self.finish_track_punches();
             return;
@@ -831,6 +875,9 @@ impl SoundApp {
     }
 
     fn begin_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, wait_for_note: bool, start: RecordStart) {
+        if self.engine.session().edit.record_mode == "destructive" {
+            self.ui.status = crate::localization::text("Destructive Record will overwrite the selected clip's audio file.").into();
+        }
         self.lost_shown = 0;
         self.renderer_punch.clear();
         self.begin_midi_take(wait_for_note);
@@ -864,6 +911,8 @@ impl SoundApp {
             // Punch in on the fly at the current playhead.
             self.record_start = self.position();
             self.punch = None;
+            self.quick_punch_spans.clear();
+            self.quick_punch_start = self.engine.session().edit.flag("options.quick_punch").then_some(self.record_start);
             self.plan_recording(takes, None);
             return;
         }
@@ -910,7 +959,8 @@ impl SoundApp {
     /// autosave that plan with the session.
     fn plan_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, pass: Option<Samples>) {
         let rate = self.routed_recorder.as_ref().or(self.recorder.as_ref()).map_or(0, |r| r.take_rate());
-        self.take_plan = Some(soundcraft_engine::io::Recording { start: self.record_start, pass, punch: self.punch, rate, takes });
+        self.take_plan =
+            Some(soundcraft_engine::io::Recording { start: self.record_start, pass, punch: self.punch, rate, takes, regions: Vec::new() });
         if let Some(player) = &self.player {
             player.set_record_punch(self.punch);
         }
@@ -1092,6 +1142,16 @@ impl SoundApp {
         // The audio input stops taking in first: waiting for the MIDI below would otherwise add
         // what the input hears meanwhile to the audio takes. No input device is open when the
         // pass was MIDI only.
+        // Close the last QuickPunch region on the continuous pass.
+        if let Some(start) = self.quick_punch_start.take() {
+            let at = self.engine.transport.position;
+            if at > start {
+                self.quick_punch_spans.push(Range::new(start, at));
+            }
+        }
+        if let Some(plan) = self.take_plan.as_mut() {
+            plan.regions.clone_from(&self.quick_punch_spans);
+        }
         // The audio thread writes down what was played up to the stop; the clips wait for that.
         let plan = self.take_plan.take();
         self.punch = None;
@@ -1123,6 +1183,7 @@ impl SoundApp {
             punch: self.punch,
             rate: 0,
             takes: Vec::new(),
+            regions: Vec::new(),
         });
         let before = self.engine.messages.last().cloned();
         let motion = std::mem::take(&mut self.renderer_punch);
@@ -1155,6 +1216,7 @@ impl SoundApp {
         let (midi_range, midi_kind) =
             super::midi::midi_take_span(midi_loop, plan.punch, self.record_start, stopped_at, self.midi_pass_stopped_at(midi_pass));
         let (midi_clips, midi_problem) = self.finish_midi_take(midi_range, !ids.is_empty(), midi_confirmed, midi_kind.with_linear_stop(stopped_at));
+        self.quick_punch_spans.clear();
         self.ui.status = if plan.pass.is_some() && midi_clips == 0 {
             crate::localized_format!("Loop-recorded {} take(s)", ids.len() / tracks)
         } else if ids.is_empty() && midi_clips == 0 {
@@ -2949,6 +3011,10 @@ impl SoundApp {
                     self.trim_pass_tracks.clear();
                     self.clear_automation_pass();
                     self.edit_layout.follow_hold = false;
+                    self.primed_playback = None;
+                    self.shuttle_target = None;
+                    self.quick_punch_spans.clear();
+                    self.quick_punch_start = None;
                     self.meters.clear();
                     self.main_meter = MeterDisplay::default();
                 }
@@ -2988,6 +3054,12 @@ impl SoundApp {
                     } else {
                         self.start_local_play(at, end, looped);
                     }
+                }
+                TransportRequest::PrimePlayback => self.prime_playback(),
+                TransportRequest::AuditionRange { from, to } => {
+                    self.shuttle_target = Some(to);
+                    self.start_local_play(from, Some(to), None);
+                    self.ui.status = crate::localization::text("Auditioning the navigated span").into();
                 }
                 TransportRequest::Stop | TransportRequest::Pause => {
                     self.engine.cancel_deck_transport();
@@ -3173,6 +3245,10 @@ impl SoundApp {
             }
             feed_meter(&mut self.main_meter, snap.main.peak, &snap.main.peaks, 0.0, dt, &meter_config.profile(true));
             if ended {
+                if let Some(target) = self.shuttle_target.take() {
+                    self.engine.transport.position = target;
+                    self.engine.session_mut().edit.playhead = target;
+                }
                 self.stop_play();
             }
         } else if let Some((pos, end, looped)) = &mut self.sim {
@@ -4180,6 +4256,7 @@ mod tests {
                 punch: None,
                 rate,
                 takes: vec![soundcraft_engine::io::Take { track: t, path, channels: 1, split_mono: false }],
+                regions: Vec::new(),
             });
             app.engine.transport.recording = true;
             app.start_play(from, None, None);
@@ -4214,6 +4291,28 @@ mod tests {
     /// running, like QuickPunch: the punch clears, the take is placed inside the punch range,
     /// and playback continues from where it was.
     #[test]
+    fn quick_punch_records_two_regions_on_one_continuous_take() {
+        let mut app = crate::SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let (player, _) = crate::Player::callback_fixture(app.engine.session_arc());
+        app.player = Some(player);
+        app.engine.session_mut().edit.set_flag("options.quick_punch", true);
+        app.engine.transport.playing = true;
+        app.engine.transport.recording = true;
+        app.engine.transport.position = 1_000;
+        app.toggle_recording();
+        assert_eq!(app.quick_punch_start, Some(1_000));
+        app.engine.transport.position = 1_400;
+        app.toggle_recording();
+        assert_eq!(app.quick_punch_start, None);
+        assert_eq!(app.quick_punch_spans, [Range::new(1_000, 1_400)]);
+        app.engine.transport.position = 2_000;
+        app.toggle_recording();
+        app.engine.transport.position = 2_600;
+        app.toggle_recording();
+        assert_eq!(app.quick_punch_spans, [Range::new(1_000, 1_400), Range::new(2_000, 2_600)]);
+    }
+
+    #[test]
     fn punching_out_while_playing_keeps_the_transport_running() {
         let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
         app.run("track.new", json!({"count": 1, "format": "mono"})).unwrap();
@@ -4234,6 +4333,7 @@ mod tests {
             punch: app.punch,
             rate: 48_000,
             takes: vec![soundcraft_engine::io::Take { track, path: take.clone(), channels: 1, split_mono: false }],
+            regions: Vec::new(),
         });
         // Punch out two seconds in: the playhead must keep its place, not restart from the top.
         app.start_play(96_000, None, None);

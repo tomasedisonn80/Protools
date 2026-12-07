@@ -96,8 +96,8 @@ pub use movie_delivery::{
 };
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{
-    Recording, Take, add_recording, live_span, place_recording, place_recording_with_motion, place_recording_with_return_alignment,
-    take_file_samples, take_part,
+    Recording, Take, add_recording, destructive_overwrite, live_span, place_recording, place_recording_with_motion,
+    place_recording_with_return_alignment, take_file_samples, take_part,
 };
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options, commit_with_plugin_returns};
@@ -2571,6 +2571,7 @@ fn store_audio(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<(Strin
                     let _ = std::fs::remove_file(&path);
                     return Err(EngineError::Io(format!("{}: {err}", path.display())));
                 }
+                mark_support_folder(dir);
                 return Ok((name, true));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -2580,6 +2581,7 @@ fn store_audio(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<(Strin
                     && std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
                     && std::fs::read(&path).is_ok_and(|b| b == bytes)
                 {
+                    mark_support_folder(dir);
                     return Ok((name, false));
                 }
             }
@@ -2587,6 +2589,58 @@ fn store_audio(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> Result<(Strin
         }
     }
     Err(EngineError::Io(format!("{}: no free file name for {stem}", dir.display())))
+}
+
+/// The project-root manifest of support folders this application created, so closing a session can
+/// remove its own empty folders without touching folders the user made.
+pub(crate) const SESSION_FOLDER_MARKER: &str = ".soundcraft-owned-folders";
+
+pub(crate) fn is_support_folder_name(name: &str) -> bool {
+    matches!(name, "Audio Files" | "Video Files" | "Movies" | "Clip Groups" | "Session File Backups")
+}
+
+/// Record that this application wrote into a top-level support folder. The manifest lives in the
+/// project root, so it does not change the contents of the audio folder.
+fn mark_support_folder(dir: &Path) {
+    let mut current = dir;
+    while let Some(parent) = current.parent() {
+        if current.file_name().and_then(OsStr::to_str).is_some_and(is_support_folder_name) {
+            let marker = parent.join(SESSION_FOLDER_MARKER);
+            let mut names = std::fs::read_to_string(&marker).unwrap_or_default();
+            let name = current.file_name().and_then(OsStr::to_str).unwrap_or_default();
+            if !names.lines().any(|line| line == name) {
+                names.push_str(name);
+                names.push('\n');
+                let _ = std::fs::write(marker, names);
+            }
+            return;
+        }
+        if parent == current {
+            break;
+        }
+        current = parent;
+    }
+}
+
+/// Remove empty support folders this application created, when the preference is on. A folder not
+/// in the ownership manifest, or with any file, is left exactly as found.
+pub fn cleanup_empty_support_folders(session_path: Option<&Path>, enabled: bool) {
+    if !enabled {
+        return;
+    }
+    let Some(project) = session_path.and_then(Path::parent) else { return };
+    let marker = project.join(SESSION_FOLDER_MARKER);
+    let names = std::fs::read_to_string(&marker).unwrap_or_default();
+    for name in names.lines().filter(|name| is_support_folder_name(name)) {
+        let folder = project.join(name);
+        if !folder.is_dir() {
+            continue;
+        }
+        if std::fs::read_dir(&folder).is_ok_and(|mut entries| entries.next().is_none()) {
+            let _ = std::fs::remove_dir(&folder);
+        }
+    }
+    let _ = std::fs::remove_file(marker);
 }
 
 /// Audio files decoded so far, by path: a session may name one file thousands of times.

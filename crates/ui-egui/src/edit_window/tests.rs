@@ -2733,7 +2733,7 @@ fn recorded_loop_colors_are_drawn_in_their_own_playlist_lanes() {
     bytes.extend((0..36_000).flat_map(|sample| (0.125 * (sample as f32 * 0.01).sin()).to_le_bytes()));
     std::fs::write(&path, bytes).unwrap();
     let take = Take { track, path: path.clone(), channels: 1, split_mono: false };
-    let plan = Recording { start: 4_000, pass: Some(12_000), punch: None, rate: 48_000, takes: vec![take] };
+    let plan = Recording { start: 4_000, pass: Some(12_000), punch: None, rate: 48_000, takes: vec![take], regions: Vec::new() };
     assert_eq!(place_recording(&mut engine, &plan, vec![(track, path)]).len(), 3);
     std::fs::remove_dir_all(dir).unwrap();
     engine.session_mut().track_mut(track).unwrap().view = "playlists".into();
@@ -5328,4 +5328,168 @@ fn monitor_link_control_reads_and_writes_the_saved_link() {
     h.get_by_role_and_label(egui::Role::CheckBox, "Link Playback and Record").click();
     h.run_steps(2);
     assert!(!h.state().engine.session().edit.flag(&format!("monitor.link.{}", track.0)), "the unchecked link is saved");
+}
+
+fn fixture_audio(
+    engine: &mut soundcraft_engine::Engine,
+    track: TrackId,
+    name: &str,
+    source: soundcraft_model::SourceId,
+    channels: Vec<Vec<f32>>,
+) -> ClipId {
+    let frames = channels.first().map_or(0, Vec::len) as i64;
+    let hz = engine.session().sample_rate.hz();
+    let audio = soundcraft_model::SourceAudio::new(craft_audio::AudioBuffer { sample_rate: hz, channels });
+    engine.session_mut().pool.insert(source, std::sync::Arc::new(audio));
+    let id = engine.session_mut().new_clip_id();
+    let clip = Clip::audio(id, name, source, 0, 100, frames);
+    engine.session_mut().track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    id
+}
+
+#[test]
+fn a_grabber_drag_of_an_interior_selection_separates_and_moves_it_in_one_gesture() {
+    use soundcraft_model::ChannelFormat;
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let source_track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Take"));
+    let target = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Target"));
+    let source = soundcraft_model::SourceId(91_001);
+    let clip = fixture_audio(&mut engine, source_track, "Take", source, vec![(0..4_000).map(|i| i as f32 / 4_000.0).collect()]);
+    engine.session_mut().edit.selected_tracks = vec![source_track];
+    engine.session_mut().edit.selected_clips = vec![clip];
+    engine.session_mut().edit.selection = Range::new(500, 1_500);
+    engine.session_mut().edit.tool = soundcraft_model::Tool::Grabber;
+    let mut h = harness_with(engine);
+    let ids = row_ids(&h);
+    let a = ids.iter().position(|id| *id == source_track).unwrap();
+    let b = ids.iter().position(|id| *id == target).unwrap();
+    let tl = timeline(&h);
+    let lane_a = lane_rect(h.state().engine.session().track(source_track).unwrap(), row(&h, a), tl);
+    let lane_b = lane_rect(h.state().engine.session().track(target).unwrap(), row(&h, b), tl);
+    let from = pos2(x_of(h.state().engine.session(), tl, 900), lane_a.min.y + lane_a.height() * 0.6);
+    let to = pos2(x_of(h.state().engine.session(), tl, 3_000), lane_b.center().y);
+    drag(&mut h, from, to);
+    h.run_steps(2);
+    let s = h.state().engine.session();
+    assert_eq!(s.track(source_track).unwrap().clips().len(), 2, "the interior leaves two fragments");
+    assert_eq!(s.track(target).unwrap().clips().len(), 1, "the interior moved to the target");
+    assert_eq!(s.track(target).unwrap().clips()[0].length, 1_000);
+    assert!(h.state_mut().engine.undo());
+    assert_eq!(h.state().engine.session().track(source_track).unwrap().clips().len(), 1);
+    assert!(h.state().engine.session().track(target).unwrap().clips().is_empty());
+}
+
+#[test]
+fn a_trim_grab_on_an_overlap_moves_both_boundaries_and_restores_them_together() {
+    use soundcraft_model::ChannelFormat;
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Crossfade"));
+    let source = soundcraft_model::SourceId(91_002);
+    let clip = fixture_audio(&mut engine, track, "First", source, vec![vec![0.2; 4_000]]);
+    let second = engine.session_mut().new_clip_id();
+    let first = engine.session().find_clip(clip).unwrap().1.clone();
+    engine.session_mut().track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(second, "Second", source, 600, 800, 600));
+    engine.session_mut().track_mut(track).unwrap().playlist_mut().unwrap().sort();
+    engine.session_mut().edit.selected_tracks = vec![track];
+    engine.session_mut().edit.tool = soundcraft_model::Tool::Trim;
+    engine.execute("view.zoom_set", &json!({"samples_per_px": 10.0})).unwrap();
+    engine.execute("view.scroll", &json!({"to": 0})).unwrap();
+    let mut h = harness_with(engine);
+    let tl = timeline(&h);
+    let lane = lane_rect(h.state().engine.session().track(track).unwrap(), row(&h, row_ids(&h).iter().position(|id| *id == track).unwrap()), tl);
+    let press = pos2(x_of(h.state().engine.session(), tl, 800) + 2.0, lane.max.y - 8.0);
+    quick_drag(&mut h, press, press - vec2(40.0, 0.0));
+    h.run_steps(2);
+    let s = h.state().engine.session();
+    let after = s.find_clip(second).unwrap().1;
+    let other = s.find_clip(clip).unwrap().1;
+    assert!(after.start < 800, "the second clip's start moved");
+    assert!(other.end() < first.end(), "the first clip's end moved with it");
+    assert_eq!(other.end() - after.start, first.end() - 800, "the overlap width is unchanged");
+    assert!(h.state_mut().engine.undo());
+    let s = h.state().engine.session();
+    assert_eq!(s.find_clip(second).unwrap().1.start, 800);
+    assert_eq!(s.find_clip(clip).unwrap().1.end(), first.end());
+}
+
+#[test]
+fn dragging_a_stereo_clip_onto_two_selected_mono_tracks_spreads_its_channels() {
+    use soundcraft_model::ChannelFormat;
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let source_track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stereo"));
+    let left = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Left"));
+    let right = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Right"));
+    let source = soundcraft_model::SourceId(91_003);
+    let clip = fixture_audio(&mut engine, source_track, "Stereo", source, vec![vec![0.2; 1_000], vec![-0.2; 1_000]]);
+    engine.session_mut().edit.selected_tracks = vec![left, right];
+    engine.session_mut().edit.tool = soundcraft_model::Tool::Grabber;
+    let mut h = harness_with(engine);
+    let ids = row_ids(&h);
+    let a = ids.iter().position(|id| *id == source_track).unwrap();
+    let b = ids.iter().position(|id| *id == left).unwrap();
+    let tl = timeline(&h);
+    let lane_a = lane_rect(h.state().engine.session().track(source_track).unwrap(), row(&h, a), tl);
+    let lane_b = lane_rect(h.state().engine.session().track(left).unwrap(), row(&h, b), tl);
+    let from = pos2(x_of(h.state().engine.session(), tl, 500), lane_a.center().y);
+    let to = pos2(x_of(h.state().engine.session(), tl, 500), lane_b.center().y);
+    drag(&mut h, from, to);
+    h.run_steps(2);
+    let s = h.state().engine.session();
+    assert!(s.track(source_track).unwrap().clips().is_empty(), "the stereo clip left its old track");
+    assert_eq!(s.track(left).unwrap().clips()[0].length, 1_000);
+    assert_eq!(s.track(right).unwrap().clips()[0].length, 1_000);
+    assert_eq!(
+        s.track(left).unwrap().clips()[0].source(),
+        s.track(right).unwrap().clips()[0].source().map(|_| s.track(left).unwrap().clips()[0].source().unwrap()).or(None)
+    );
+    assert!(s.find_clip(clip).is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dropping_a_clip_list_file_inside_the_edit_selection_fits_it_to_both_boundaries() {
+    use soundcraft_model::ChannelFormat;
+
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let file = Fixture(std::env::temp_dir().join(format!("sc-fit-drop-{}.wav", std::process::id())));
+    let mut bytes = craft_audio::wav_float_header(48_000, 1, 96_000).unwrap();
+    bytes.extend((0..96_000).flat_map(|i| ((i as f32 * 0.06).sin() * 0.4).to_le_bytes()));
+    std::fs::write(&file.0, bytes).unwrap();
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let target = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Fit target"));
+    let imported =
+        engine.execute("file.import_audio", &json!({"path": file.0, "new_tracks": true})).unwrap_or_else(|error| panic!("import fixture: {error}"));
+    let source_id = imported["imported"][0]["source"].as_u64().unwrap();
+    let name = engine.session().source(soundcraft_model::SourceId(source_id)).unwrap().name.clone();
+    let selection = Range::new(240_000, 384_000);
+    engine.session_mut().edit.selected_tracks = vec![target];
+    engine.session_mut().edit.selection = selection;
+    engine.session_mut().edit.timeline_selection = selection;
+    engine.execute("view.zoom_set", &json!({"samples_per_px": 100.0})).unwrap();
+    engine.execute("view.scroll", &json!({"to": selection.start})).unwrap();
+    let mut h = harness_with(engine);
+    h.state_mut().ui.show_clip_list = true;
+    h.run_steps(3);
+    let from = h.get_by_role_and_label(Role::Button, &format!("Whole file {name} (1ch)")).rect().center();
+    let index = row_ids(&h).iter().position(|id| *id == target).unwrap();
+    let tl = timeline(&h);
+    let lane = lane_rect(h.state().engine.session().track(target).unwrap(), row(&h, index), tl);
+    let to = pos2(x_of(h.state().engine.session(), tl, selection.start + 20_000), lane.center().y);
+    drag(&mut h, from, to);
+    h.run_steps(2);
+    let s = h.state().engine.session();
+    let [clip] = s.track(target).unwrap().clips() else { panic!("expected one fitted clip") };
+    assert_eq!((clip.start, clip.end()), (selection.start, selection.end));
+    assert_ne!(clip.source().unwrap().0, source_id);
+    assert!(h.state_mut().engine.undo());
+    assert!(h.state().engine.session().track(target).unwrap().clips().is_empty());
 }

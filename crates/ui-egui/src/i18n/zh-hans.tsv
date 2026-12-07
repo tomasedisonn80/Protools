@@ -3139,3 +3139,42 @@ Sketch	Save Sketch	保存场景速写
 Sketch	Saved	已保存
 Sketch	Not saved	未保存
 Sketch	Sketch File	场景速写文件
+Transport	Stop the transport before priming playback.	停止走带后再准备播放。
+Transport	Playback prepared	播放已准备
+Transport	Playback priming needs an audio output engine.	准备播放需要音频输出引擎。
+Transport	QuickPunch out	QuickPunch 出点
+Transport	QuickPunch in	QuickPunch 入点
+Transport	Destructive Record will overwrite the selected clip's audio file.	破坏性录音将覆盖所选片段的音频文件。
+Transport	Auditioning the navigated span	正在试听所浏览的区段
+Transport	Playback Prepared	播放已准备
+Transport	Prime Playback	准备播放
+Toolbar	Grabber subtype	抓取器子类型
+Transport	Stop the transport before preparing a recording.	准备录音前请停止走带。
+Transport	Half-speed recording cannot be prepared in advance.	半速录音无法预先准备。
+Transport	Recording prepared: press Record to capture.	录音已准备：按录音键开始录制。
+Transport	Recording	录音
+Transport	Count-in canceled	预备拍已取消
+Transport	Recording preparation canceled	录音准备已取消
+Transport	Recording canceled: no take was placed.	录音已取消：未放置任何片段。
+Transport	Cannot prepare recording: {err}	无法准备录音：{err}
+Transport	Count-in: {} bar(s)	预备拍：{} 小节
+Transport	Prepare this track for TrackPunch before punching it.	在打入前请先为此轨道启用 TrackPunch。
+Tracks	Eligible for TrackPunch	可用于 TrackPunch
+Tracks	Monitor Levels	监听电平
+Tracks	Playback	播放
+Tracks	Recording	录音
+Tracks	Link Playback and Record	链接播放与录音
+Tracks	Clip overview for {} — active: {}	{} 的片段概览 — 活动：{}
+Tracks	Preroll marker	预卷标记
+Tracks	Postroll marker	后卷标记
+Tracks	Track punch ready for {}	{} 的轨道打入已就绪
+Transport	Cancel Take	取消录制
+Transport	Cancel Preparation	取消准备
+Transport	Prepare Record	准备录音
+Transport	Recording Prepared	录音已准备
+Transport	Audio During Fast Forward and Rewind	快进和倒带时播放音频
+Meters	Main Meter Source	主电平表来源
+Tracks	Track punch ready for {}	{} 的轨道打入已就绪
+Tracks	Track punch unavailable for {}	{} 的轨道打入不可用
+Meters	Gain reduction for {}: {:.0} dB ({})	{} 的增益衰减：{:.0} dB（{}）
+Elastic audio	Reset Analysis	重置分析

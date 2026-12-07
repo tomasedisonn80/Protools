@@ -180,6 +180,19 @@ pub(super) fn analyze(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"count": analysis.markers.len()}))
 }
 
+/// Discard every manual marker, suppression and confidence threshold, then run the detector again.
+/// The clip, its source audio and its warp anchors are untouched.
+pub(super) fn reset(e: &mut Engine, p: &Value) -> Result<Value> {
+    const RESET: &str = "clip.reset_elastic_analysis";
+    let clip = selected(e, p, RESET)?;
+    let id = clip.id;
+    let key = key(id);
+    if let Some(old) = entry(e.session(), &key).map(str::to_owned) {
+        e.session_mut().edit.flags.remove(&old);
+    }
+    analyze(e, p)
+}
+
 pub(super) fn edit(e: &mut Engine, p: &Value) -> Result<Value> {
     let clip = selected(e, p, EDIT)?;
     if clip.edit_locked || clip.time_locked {

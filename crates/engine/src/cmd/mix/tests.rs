@@ -910,6 +910,31 @@ fn grouped_panners_link_matching_channels_then_become_independent() {
 }
 
 #[test]
+fn stereo_pan_link_moves_the_other_channel_together_or_opposite() {
+    let mut e = Engine::default();
+    e.execute("track.new", &json!({"name": "Pad", "format": "stereo"})).unwrap();
+    let track = e.session().track_by_name("Pad").unwrap().id;
+    let pans = |e: &Engine| e.session().track(track).unwrap().mixer.pan.clone();
+
+    e.execute("mix.pan", &json!({"track": track, "index": 0, "pan": -0.5})).unwrap();
+    assert_eq!(pans(&e), [-0.5, 1.0], "independent panners keep the other channel");
+
+    e.execute("mix.pan_link", &json!({"track": track, "mode": "together"})).unwrap();
+    e.execute("mix.pan", &json!({"track": track, "index": 1, "pan": 0.25})).unwrap();
+    assert_eq!(pans(&e), [0.25, 0.25]);
+
+    e.execute("mix.pan_link", &json!({"track": track, "mode": "opposite"})).unwrap();
+    e.execute("mix.pan", &json!({"track": track, "index": 0, "pan": -0.75})).unwrap();
+    assert_eq!(pans(&e), [-0.75, 0.75], "opposite linking mirrors the moved channel");
+    assert_eq!(e.execute("mix.pan_link", &json!({"track": track})).unwrap()["mode"], "opposite");
+
+    assert!(e.execute("mix.pan_link", &json!({"track": track, "mode": "sideways"})).is_err());
+    e.execute("mix.pan_link", &json!({"track": track, "mode": "independent"})).unwrap();
+    e.execute("mix.pan", &json!({"track": track, "index": 1, "pan": -0.2})).unwrap();
+    assert_eq!(pans(&e), [-0.75, -0.2]);
+}
+
+#[test]
 fn panning_a_stereo_track_names_the_channel() {
     let mut e = Engine::default();
     e.execute("track.new", &json!({"name": "Pad", "format": "stereo"})).unwrap();
@@ -1489,4 +1514,52 @@ fn overlap_preservation_preferences_are_independent_and_default_off() {
     engine.execute("mix.overlap_to_playlist", &json!({"recording":true})).unwrap();
     assert_eq!(engine.execute("mix.overlap_to_playlist", &json!({})).unwrap(), json!({"editing":true,"recording":true}));
     assert!(engine.execute("mix.overlap_to_playlist", &json!({"editing": "yes"})).is_err());
+}
+
+#[test]
+fn a_two_voice_limit_follows_track_order_and_releases_a_disabled_voice() {
+    let mut session = Session::default();
+    let mut tracks = Vec::new();
+    for (index, (name, level)) in [("Low", 0.1f32), ("Mid", 0.2), ("High", 0.4)].into_iter().enumerate() {
+        let source = SourceId(920 + index as u64);
+        session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 512]] })));
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+        let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 512);
+        session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        tracks.push(track);
+    }
+    let [low, mid, high] = tracks.as_slice() else { panic!("three tracks") };
+    let mut engine = Engine::new(session);
+    engine.execute("mix.voice_limit", &json!({"limit":2})).unwrap();
+    let status = engine.execute("mix.voice_status", &json!({"at":0,"frames":128})).unwrap();
+    assert_eq!(status["assigned"], json!([low, mid]));
+    assert_eq!(status["waiting"], json!([high]));
+
+    let peak = |engine: &mut Engine| {
+        let out = soundcraft_mix::render_range(engine.session(), Range::new(0, 128), 128);
+        out.iter().flatten().fold(0.0f32, |peak, sample| peak.max(sample.abs()))
+    };
+    let limited = peak(&mut engine);
+    engine.execute("mix.voice_limit", &json!({"limit":0})).unwrap();
+    let unlimited = peak(&mut engine);
+    assert!(limited < unlimited, "the waitlisted track is silent: {limited} vs {unlimited}");
+    engine.execute("mix.voice_limit", &json!({"limit":2})).unwrap();
+
+    engine.execute("track.move", &json!({"track":high,"to":0})).unwrap();
+    let status = engine.execute("mix.voice_status", &json!({"at":0,"frames":128})).unwrap();
+    assert_eq!(status["assigned"], json!([high, low]));
+    assert_eq!(status["waiting"], json!([mid]));
+
+    let before = engine.session().track(*mid).unwrap().mixer.clone();
+    engine.execute("mix.voice_off", &json!({"tracks":[low],"value":true})).unwrap();
+    let status = engine.execute("mix.voice_status", &json!({"at":0,"frames":128})).unwrap();
+    assert_eq!(status["off"], json!([low]));
+    assert_eq!(status["assigned"], json!([high, mid]));
+    assert_eq!(status["waiting"], json!([]));
+    let after = engine.session().track(*mid).unwrap().mixer.clone();
+    assert_eq!(
+        (after.volume_db, after.input.clone(), after.output.clone(), after.inserts.len()),
+        (before.volume_db, before.input, before.output, before.inserts.len())
+    );
+    assert_eq!(before.record_arm, after.record_arm, "voice allocation does not change record arming");
 }

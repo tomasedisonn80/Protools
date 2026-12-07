@@ -110,7 +110,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Restore Performance...",
             ["Event", "MIDI Operations"],
             None,
-            "{clips?} — returns MIDI clips to their stored original performance",
+            "{attributes?: [timing|pitch|duration|velocity|channel|mute|controllers], clips?} — returns only the chosen attributes of a MIDI clip's stored original performance; omit to restore everything",
             has_selection,
             |e, p| performance(e, p, false)
         ),
@@ -597,6 +597,37 @@ fn step_input(e: &mut Engine, p: &Value) -> Result<Value> {
 }
 
 fn performance(e: &mut Engine, p: &Value, flatten: bool) -> Result<Value> {
+    const TIMING: u8 = 1 << 0;
+    const PITCH: u8 = 1 << 1;
+    const DURATION: u8 = 1 << 2;
+    const VELOCITY: u8 = 1 << 3;
+    const CHANNEL: u8 = 1 << 4;
+    const MUTE: u8 = 1 << 5;
+    const CONTROLLERS: u8 = 1 << 6;
+    const ALL: u8 = TIMING | PITCH | DURATION | VELOCITY | CHANNEL | MUTE | CONTROLLERS;
+    let attributes = match p.get("attributes") {
+        None => ALL,
+        Some(value) => {
+            let names = value.as_array().ok_or_else(|| bad("event.restore_performance", "`attributes` must be an array"))?;
+            let mut flags = 0;
+            for name in names {
+                flags |= match name.as_str() {
+                    Some("timing") => TIMING,
+                    Some("pitch") => PITCH,
+                    Some("duration") => DURATION,
+                    Some("velocity") => VELOCITY,
+                    Some("channel") => CHANNEL,
+                    Some("mute") => MUTE,
+                    Some("controllers") => CONTROLLERS,
+                    _ => return Err(bad("event.restore_performance", "choose timing, pitch, duration, velocity, channel, mute or controllers")),
+                };
+            }
+            if flags == 0 {
+                return Err(bad("event.restore_performance", "choose at least one performance attribute"));
+            }
+            flags
+        }
+    };
     let clips = midi_clip_ids(e, p);
     let s = e.session_mut();
     let mut n = 0;
@@ -609,10 +640,43 @@ fn performance(e: &mut Engine, p: &Value, flatten: bool) -> Result<Value> {
         } else if let Some(orig) = s.midi_originals.get(&cid.0).cloned()
             && let Some(c) = s.find_clip_mut(cid)
             && let ClipContent::Midi { sequence } = &mut c.content
-            && *sequence != orig
         {
-            *sequence = orig;
-            n += 1;
+            if sequence.notes.len() != orig.notes.len() {
+                return Err(bad(
+                    "event.restore_performance",
+                    "the edited clip has a different number of notes; restore performance needs matching notes",
+                ));
+            }
+            let before = sequence.clone();
+            for (note, original) in sequence.notes.iter_mut().zip(&orig.notes) {
+                if attributes & TIMING != 0 {
+                    note.start = original.start;
+                }
+                if attributes & PITCH != 0 {
+                    note.pitch = original.pitch;
+                }
+                if attributes & DURATION != 0 {
+                    note.length = original.length;
+                }
+                if attributes & VELOCITY != 0 {
+                    note.velocity = original.velocity;
+                    note.release_velocity = original.release_velocity;
+                }
+                if attributes & CHANNEL != 0 {
+                    note.channel = original.channel;
+                }
+                if attributes & MUTE != 0 {
+                    note.muted = original.muted;
+                }
+            }
+            if attributes & CONTROLLERS != 0 {
+                sequence.ctrls.clone_from(&orig.ctrls);
+                sequence.sysex.clone_from(&orig.sysex);
+            }
+            sequence.sort();
+            if *sequence != before {
+                n += 1;
+            }
         }
     }
     Ok(json!({"clips": n}))
@@ -1154,6 +1218,38 @@ mod tests {
         e.execute("event.restore_performance", &json!({})).unwrap();
         assert_eq!(notes(&e), vec![1010, 1930]);
         assert_eq!(e.execute("event.retrospective_record", &json!({})).unwrap()["recorded"], 0);
+    }
+
+    #[test]
+    fn restore_performance_can_limit_itself_to_chosen_attributes() {
+        let (mut e, t) = midi_engine();
+        let recorded = e
+            .execute(
+                "event.retrospective_record",
+                &json!({"track": t.0, "notes": [
+                    {"pitch": 60, "start_ticks": 1000, "velocity": 80},
+                    {"pitch": 64, "start_ticks": 2000, "velocity": 90}
+                ]}),
+            )
+            .unwrap();
+        let clip = recorded["clip"].as_u64().unwrap();
+        e.execute("edit.select", &json!({"clips": [clip]})).unwrap();
+        e.execute("event.flatten_performance", &json!({})).unwrap();
+        e.execute("event.transpose", &json!({"semitones": 2})).unwrap();
+        e.execute("event.quantize", &json!({"grid": "1/4"})).unwrap();
+        e.execute("event.change_velocity", &json!({"add": 10})).unwrap();
+        let notes = |e: &Engine| match &e.session().find_clip(ClipId(clip)).unwrap().1.content {
+            ClipContent::Midi { sequence } => sequence.notes.iter().map(|note| (note.pitch, note.start, note.velocity)).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        assert_eq!(notes(&e), [(62, 960, 90), (66, 1920, 100)]);
+
+        assert_eq!(e.execute("event.restore_performance", &json!({"attributes": ["pitch"]})).unwrap()["clips"], 1);
+        assert_eq!(notes(&e), [(60, 960, 90), (64, 1920, 100)], "only pitch is restored");
+        e.execute("event.restore_performance", &json!({"attributes": ["timing", "velocity"]})).unwrap();
+        assert_eq!(notes(&e), [(60, 1000, 80), (64, 2000, 90)], "the remaining chosen attributes are restored");
+        assert!(e.execute("event.restore_performance", &json!({"attributes": ["sideways"]})).is_err());
+        assert!(e.execute("event.restore_performance", &json!({"attributes": []})).is_err());
     }
 
     #[test]

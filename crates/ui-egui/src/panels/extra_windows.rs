@@ -146,6 +146,31 @@ fn renderer_monitor_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
 }
 
+/// Per-input status from the live bus meters and authored routes. An input with a routed track or
+/// a meter entry is connected; one with neither is disconnected but keeps its address for recall.
+fn renderer_input_status(app: &SoundApp, ui: &mut egui::Ui) {
+    let text = crate::localization::text;
+    let session = app.engine.session();
+    let inputs: Vec<_> = soundcraft_model::renderer_inputs::inputs(session).collect();
+    if inputs.is_empty() {
+        return;
+    }
+    ui.label(egui::RichText::new(text("Renderer Inputs")).small());
+    for (address, bus) in inputs {
+        let routed = session.tracks.iter().any(|track| !track.inactive && track.mixer.output == Route::Bus(bus.id));
+        let meter = app.meter_snapshot.busses.get(&bus.id);
+        let connected = routed || meter.is_some();
+        let level = meter.map_or(0.0, |meter| meter.peaks.iter().copied().fold(0.0f32, f32::max));
+        let state = if !connected { text("Disconnected").to_string() } else { format!("{level:.1}") };
+        ui.horizontal(|ui| {
+            ui.monospace(format!("{address} · {}", bus.name));
+            let response = ui.label(egui::RichText::new(&state).color(if connected { Tokens::current().text } else { Tokens::current().text_dim }));
+            let readout = format!("{address} · {}: {state}", bus.name);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &readout));
+        });
+    }
+}
+
 fn renderer_input_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
     let text = crate::localization::text;
     if ui.button(text("Create Renderer Inputs")).clicked() {
@@ -251,6 +276,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
         .resizable(true)
         .show(ctx, |ui| {
             ui.label(egui::RichText::new(crate::localized_format!("Monitor output: {}", fmt.label())).font(regular(11.0)).color(t.text));
+            renderer_input_status(app, ui);
             app.extra.renderer_view.controls(ui);
             renderer_monitor_controls(app, ui);
             renderer_monitor::source_controls(app, ui);
@@ -359,6 +385,30 @@ mod tests {
     use soundcraft_engine::Engine;
     use soundcraft_model::{Clip, FileFormat, Speaker};
     use soundcraft_time::Range;
+
+    #[test]
+    fn renderer_inputs_show_a_live_level_and_a_disconnected_input_separately() {
+        let mut engine = Engine::default();
+        engine.execute("setup.create_renderer_inputs", &json!({})).unwrap();
+        engine.execute("track.new", &json!({"name":"Object feed","format":"mono"})).unwrap();
+        let track = engine.session().track_by_name("Object feed").unwrap().id;
+        engine.execute("mix.assign_renderer_object", &json!({"track":track,"address":1})).unwrap();
+        let live = soundcraft_model::renderer_inputs::inputs(engine.session()).find(|(address, _)| *address == 1).unwrap().1.id;
+        let app = SoundApp::new(engine, None, Services::default());
+        let mut app = app;
+        app.meter_snapshot.busses.insert(live, soundcraft_mix::StripMeter { peaks: vec![0.5], ..Default::default() });
+        let mut harness = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                app.logic(&ui.ctx().clone());
+                app.ui(ui);
+            },
+            app,
+        );
+        harness.state_mut().run("window.renderer", json!({"value":true})).unwrap();
+        harness.run_steps(4);
+        assert!(harness.query_by_label("1 · Renderer Object 1: 0.5").is_some(), "the live input shows its level");
+        assert!(harness.query_by_label("2 · Renderer Object 2: Disconnected").is_some(), "the unrouted input reports its state");
+    }
 
     #[test]
     fn renderer_mutes_bed_and_object_pcm_independently_without_changing_the_document() {

@@ -17,6 +17,59 @@ pub fn stereo_pan_depth(edit: &EditState) -> Option<f64> {
     edit.values.get(STEREO_PAN_DEPTH).copied().filter(|depth| STEREO_PAN_DEPTHS.contains(depth))
 }
 
+/// How a stereo track's two panners follow the one being moved.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum StereoPanLink {
+    #[default]
+    Independent,
+    Together,
+    Opposite,
+}
+
+impl StereoPanLink {
+    pub const ALL: [Self; 3] = [Self::Independent, Self::Together, Self::Opposite];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Independent => "independent",
+            Self::Together => "together",
+            Self::Opposite => "opposite",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|mode| mode.id() == id)
+    }
+
+    fn value(self) -> f64 {
+        match self {
+            Self::Independent => 0.0,
+            Self::Together => 1.0,
+            Self::Opposite => 2.0,
+        }
+    }
+}
+
+fn stereo_pan_link_key(track: TrackId) -> String {
+    format!("mix.pan_link.{}", track.0)
+}
+
+pub fn stereo_pan_link(edit: &EditState, track: TrackId) -> StereoPanLink {
+    match edit.value(&stereo_pan_link_key(track), 0.0).round() as i32 {
+        1 => StereoPanLink::Together,
+        2 => StereoPanLink::Opposite,
+        _ => StereoPanLink::Independent,
+    }
+}
+
+pub fn set_stereo_pan_link(edit: &mut EditState, track: TrackId, mode: StereoPanLink) {
+    if mode == StereoPanLink::Independent {
+        edit.values.remove(&stereo_pan_link_key(track));
+    } else {
+        edit.values.insert(stereo_pan_link_key(track), mode.value());
+    }
+}
+
 /// ACN names in channel order. Loudspeaker paths have no Ambisonic components.
 pub fn ambisonic_component_labels(format: ChannelFormat) -> impl ExactSizeIterator<Item = String> {
     let count = if format.is_ambisonic() { format.channels() } else { 0 };

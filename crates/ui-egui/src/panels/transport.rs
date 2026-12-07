@@ -77,6 +77,33 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
                 status.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, prepared));
                 ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
             }
+            if !app.engine.transport.recording && !app.is_playing() {
+                if flags.contains("transport.play_prepared") {
+                    let prepared = crate::localization::text("Playback Prepared");
+                    let status = ui.label(prepared);
+                    status.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, prepared));
+                    ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
+                } else if ui.button(crate::localization::text("Prime Playback")).clicked() {
+                    let _ = app.run("transport.prime_playback", json!({}));
+                }
+            }
+            let mut quick_punch = flags.contains("options.quick_punch");
+            if ui
+                .add_enabled(!app.engine.transport.recording, egui::Checkbox::new(&mut quick_punch, crate::localization::text("QuickPunch")))
+                .changed()
+            {
+                let _ = app.run("options.quick_punch", json!({"value": quick_punch}));
+            }
+            let mut audio_navigation = flags.contains("options.audio_during_fast_forward");
+            if ui
+                .add_enabled(
+                    !app.engine.transport.recording,
+                    egui::Checkbox::new(&mut audio_navigation, crate::localization::text("Audio During Fast Forward and Rewind")),
+                )
+                .changed()
+            {
+                let _ = app.run("options.audio_during_fast_forward", json!({"value": audio_navigation}));
+            }
             let mut wait_for_note = flags.contains("options.midi_wait_for_note");
             if ui
                 .add_enabled(
@@ -280,6 +307,39 @@ mod transport_control_tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
     use soundcraft_time::Range;
+
+    #[test]
+    fn priming_prepares_playback_without_rolling_and_play_reuses_the_snapshot() {
+        let engine = soundcraft_engine::Engine::default();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        let (player, _) = crate::Player::callback_fixture(app.engine.session_arc());
+        let updates = player.session_updates();
+        app.player = Some(player);
+        app.ui.show_transport = true;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(egui::vec2(640.0, 480.0))
+            .build_ui_state(|ui, app| super::transport_window(app, ui.ctx()), app);
+        h.run_steps(4);
+        h.get_by_label("Prime Playback").click();
+        h.run_steps(2);
+        h.state_mut().handle_transport(0.0);
+        h.run_steps(2);
+        assert!(!h.state().is_playing(), "priming leaves the playhead stopped");
+        assert!(h.state().engine.session().edit.flag("transport.play_prepared"));
+        let prepared_updates = h.state().player.as_ref().unwrap().session_updates();
+        assert_eq!(prepared_updates, updates + 1, "priming hands the session to the player once");
+        h.get_by_role_and_label(egui::Role::Button, "transport.play").click();
+        h.run_steps(2);
+        h.state_mut().handle_transport(0.0);
+        h.run_steps(2);
+        assert!(h.state().is_playing(), "Play starts from the primed snapshot");
+        assert_eq!(h.state().player.as_ref().unwrap().session_updates(), prepared_updates, "Play does not prepare the session again");
+        assert!(!h.state().engine.session().edit.flag("transport.play_prepared"));
+    }
 
     #[test]
     fn prepare_and_roll_toggles_are_available_on_the_transport_panel() {

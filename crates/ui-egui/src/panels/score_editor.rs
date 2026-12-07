@@ -12,6 +12,7 @@ use soundcraft_engine::score::{
     EDITOR_FINAL_BAR, NATURAL_PITCHES, OverlapNotation, ScoreEditorCredits, ScoreKey, ScoreSetup, StaffTie, WrittenClef, WrittenRhythmGrid,
     WrittenTransposition, staff_ties, truncate_overlaps,
 };
+use soundcraft_engine::score_annotation::ChordAnnotation;
 use soundcraft_midi::Note;
 use soundcraft_model::{BeatUnit, Clip, ClipContent, ClipId, Session, SessionPosition, Tool, Track, TrackId};
 use soundcraft_time::{GridValue, NoteValue, Samples, TICKS_PER_QUARTER, TempoMap};
@@ -800,24 +801,54 @@ fn staff_bounds(clef: WrittenClef) -> (i32, i32) {
     }
 }
 
+/// How the score page fills its viewport.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ScorePageFit {
+    #[default]
+    Free,
+    Width,
+    Height,
+}
+
 struct StaffGeometry {
     rect: Rect,
     clef: WrittenClef,
+    scale: f32,
 }
 
 impl StaffGeometry {
     fn left(&self) -> f32 {
-        self.rect.min.x + 70.0
+        self.rect.min.x + 70.0 * self.scale
     }
 
     fn y(&self, step: i32) -> f32 {
         let (bottom, top) = staff_bounds(self.clef);
         let middle = (bottom + top) / 2;
-        self.rect.min.y + 115.0 - (step - middle) as f32 * STEP
+        self.rect.min.y + 115.0 * self.scale - (step - middle) as f32 * STEP * self.scale
     }
 
     fn x(&self, tick: i64) -> f32 {
-        self.left() + tick as f32 * PX_PER_TICK
+        self.left() + tick as f32 * PX_PER_TICK * self.scale
+    }
+}
+
+fn paint_chord_annotations(
+    p: &egui::Painter,
+    staff: &StaffGeometry,
+    measures: &[ScoreMeasure],
+    bar_offset: i64,
+    track: TrackId,
+    chords: &[ChordAnnotation],
+) {
+    let (_, top) = staff_bounds(staff.clef);
+    for chord in chords.iter().filter(|chord| chord.track == track) {
+        let Some(index) = usize::try_from(i64::from(chord.bar) - 1 - bar_offset).ok() else { continue };
+        let Some(measure) = measures.get(index) else { continue };
+        let x = staff.x(measure.start) + 4.0;
+        p.text(pos2(x, staff.y(top + 4)), Align2::LEFT_BOTTOM, &chord.symbol, bold(12.0), Color32::from_rgb(30, 30, 40));
+        if let Some(fingering) = &chord.fingering {
+            p.text(pos2(x, staff.y(top + 2)), Align2::LEFT_BOTTOM, fingering, regular(9.0), Color32::from_rgb(80, 80, 92));
+        }
     }
 }
 
@@ -916,7 +947,14 @@ impl ScorePlaybackScroll {
     }
 }
 
-#[derive(Default, Clone, Copy)]
+#[derive(Default, Clone)]
+struct ChordDraft {
+    bar: u32,
+    symbol: String,
+    fingering: String,
+}
+
+#[derive(Clone, Default)]
 struct ScorePlaybackViewport {
     was_playing: bool,
     left: f32,
@@ -957,7 +995,10 @@ struct SharedScore<'a> {
     revision: u64,
     base: i64,
     width: f32,
+    height: f32,
+    scale: f32,
     measures: &'a [ScoreMeasure],
+    chords: &'a [ChordAnnotation],
     final_bar: bool,
     playback_tick: Option<i64>,
 }
@@ -1218,13 +1259,14 @@ fn paint_secondary_score(
     let s = score.session;
     let title = part.clip.map_or_else(|| part.track.name.clone(), |clip| format!("{} — {}", part.track.name, clip.name));
     ui.label(egui::RichText::new(title).font(bold(13.0)));
-    let (rect, staff) = ui.allocate_exact_size(vec2(score.width, 230.0), Sense::hover());
+    let (rect, staff) = ui.allocate_exact_size(vec2(score.width, score.height), Sense::hover());
     staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, score_staff_label(&part.track.name)));
     let clef = WrittenClef::for_track(s, part.track.id);
-    let geometry = StaffGeometry { rect, clef };
+    let geometry = StaffGeometry { rect, clef, scale: score.scale };
     targets.bounds = targets.bounds.union(rect);
     let painter = ui.painter_at(rect);
     paint_staff(&painter, &geometry, score.measures, s.bar_number_offset(), score.final_bar);
+    paint_chord_annotations(&painter, &geometry, score.measures, s.bar_number_offset(), part.track.id, score.chords);
     paint_playback_cursor(&painter, &geometry, score.playback_tick);
     let Some(clip) = part.clip else {
         paint_rests(&painter, &geometry, score_rests(&[], score.measures));
@@ -1353,6 +1395,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut clef_change = None;
     let mut grid_change = None;
     let mut final_bar_change = None;
+    let mut chord_change = None;
     let mut note_change = None;
     let mut note_insert = None;
     let mut delete_notes = Vec::new();
@@ -1365,6 +1408,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     let mut always_on_top = app.ui.score_always_on_top;
     let mut follow_edit = app.ui.score_follow_edit;
     let mut playback_scroll = app.ui.score_playback_scroll;
+    let mut page_fit = app.ui.score_page_fit;
     let transport = app.engine.transport;
     let playing = transport.playing || transport.recording;
     // Preferences and command dialogs must remain available over any editing panel.
@@ -1425,6 +1469,30 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             if !multi {
                 ui.label(egui::RichText::new(&title).font(bold(13.0)));
             }
+            let draft_id = ui.scope_id().with(("score_chord_draft", document));
+            let mut draft = ui.ctx().data(|data| data.get_temp::<ChordDraft>(draft_id)).unwrap_or_default();
+            draft.bar = draft.bar.max(1);
+            ui.horizontal_wrapped(|ui| {
+                let bar_label = ui.label(text("Bar"));
+                ui.add(egui::DragValue::new(&mut draft.bar).range(1..=100_000)).labelled_by(bar_label.id).accessible_name(text("Bar"));
+                let symbol_label = ui.label(text("Chord symbol"));
+                ui.add(egui::TextEdit::singleline(&mut draft.symbol).desired_width(80.0))
+                    .labelled_by(symbol_label.id)
+                    .accessible_name(text("Chord symbol"));
+                let fingering_label = ui.label(text("Fingering diagram"));
+                ui.add(egui::TextEdit::singleline(&mut draft.fingering).desired_width(80.0))
+                    .labelled_by(fingering_label.id)
+                    .accessible_name(text("Fingering diagram"));
+                if ui.button(text("Set chord annotation")).clicked() {
+                    chord_change = Some((
+                        tid,
+                        draft.bar,
+                        draft.symbol.clone(),
+                        if draft.fingering.trim().is_empty() { None } else { Some(draft.fingering.clone()) },
+                    ));
+                }
+            });
+            ui.ctx().data_mut(|data| data.insert_temp(draft_id, draft));
             let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
             let len_ticks = s.tempo.samples_to_ticks(clip.end(), s.sample_rate).saturating_sub(base).max(1);
             let overlap = OverlapNotation::for_track(s, tid);
@@ -1501,6 +1569,11 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 if app.ui.score_straight_swing {
                     ui.label(text("Swing display: straight"));
                 }
+                ui.separator();
+                ui.label(text("Page fit"));
+                ui.selectable_value(&mut page_fit, ScorePageFit::Free, text("Free"));
+                ui.selectable_value(&mut page_fit, ScorePageFit::Width, text("Fit width"));
+                ui.selectable_value(&mut page_fit, ScorePageFit::Height, text("Fit height"));
             });
             let transposition = WrittenTransposition::for_track(s, tid);
             let clef = WrittenClef::for_track(s, tid);
@@ -1530,18 +1603,33 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 tool_change = next;
                 pencil
             };
-            let width = (page_length as f32 * PX_PER_TICK + 120.0).max(ui.available_width());
+            let natural_width = (page_length as f32 * PX_PER_TICK + 120.0).max(1.0);
+            let visible_parts = parts.iter().filter(|part| !hidden.contains(&part.track.id)).count().max(1) as f32;
+            let natural_height = (visible_parts * 230.0 + 20.0).max(1.0);
+            let available_height = if multi { 520.0 } else { ui.available_height().max(230.0) };
+            let scale = match page_fit {
+                ScorePageFit::Free => 1.0,
+                ScorePageFit::Width => ui.available_width() / natural_width,
+                ScorePageFit::Height => available_height / natural_height,
+            }
+            .clamp(0.25, 4.0);
+            let width = if page_fit == ScorePageFit::Free { natural_width.max(ui.available_width()) } else { natural_width * scale };
+            let height = 230.0 * scale;
             let local_playback_tick =
                 s.tempo.samples_to_ticks(transport.position, s.sample_rate).saturating_sub(span_start).saturating_sub(page_tick);
             let playback_in_score = (0..=span_length).contains(&local_playback_tick);
             let playback_tick = (playing && playback_in_score).then_some(local_playback_tick);
+            let chords = soundcraft_engine::score_annotation::annotations(s);
             let shared = SharedScore {
                 session: s,
                 document,
                 revision,
                 base: span_start.saturating_add(page_tick),
                 width,
+                height,
+                scale,
                 measures: &measures,
+                chords: &chords,
                 final_bar,
                 playback_tick,
             };
@@ -1565,17 +1653,18 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         ui.label(egui::RichText::new(&title).font(bold(13.0)));
                     }
                     let sense = if pencil { Sense::click() } else { Sense::hover() };
-                    let (r, staff) = ui.allocate_exact_size(vec2(width, 230.0), sense);
+                    let (r, staff) = ui.allocate_exact_size(vec2(width, height), sense);
                     targets.bounds = targets.bounds.union(r);
                     let label = if multi { score_staff_label(track_name) } else { text("Score staff").into() };
                     staff.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, &label));
                     let p = ui.painter_at(r);
-                    let geometry = StaffGeometry { rect: r, clef };
+                    let geometry = StaffGeometry { rect: r, clef, scale };
                     let ink = Color32::from_rgb(20, 20, 24);
                     let left = geometry.x(offset);
                     let c4_y = geometry.y(0);
                     let y_of = |step| geometry.y(step);
                     paint_staff(&p, &geometry, &measures, s.bar_number_offset(), final_bar);
+                    paint_chord_annotations(&p, &geometry, &measures, s.bar_number_offset(), tid, &chords);
                     paint_playback_cursor(&p, &geometry, playback_tick);
                     paint_rests(&p, &geometry, score_rests_at(&notes, &measures, offset, len_ticks));
                     let ties = score_clip_ties(ui, cid, &notes, len_ticks, offset, &shared, selected);
@@ -1691,6 +1780,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     app.ui.show_score = open;
     app.ui.score_always_on_top = always_on_top;
     app.ui.score_follow_edit = follow_edit;
+    app.ui.score_page_fit = page_fit;
     app.ui.score_playback_scroll = playback_scroll;
     if app.ui.score_entry.audition && (!entry.audition || !open) {
         score_audition(app, ctx, None);
@@ -1723,6 +1813,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     }
     if let Some(show) = final_bar_change {
         let _ = app.run("file.score_final_bar", serde_json::json!({"show": show}));
+    }
+    if let Some((track, bar, symbol, fingering)) = chord_change {
+        let _ = app.run("score.chord", serde_json::json!({"track": track, "bar": bar, "symbol": symbol, "fingering": fingering}));
     }
     if let Some(tool) = tool_change {
         let _ = app.run("edit.tool", serde_json::json!({"tool": tool.id()}));
@@ -1885,6 +1978,39 @@ mod tests {
             .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
         harness.run_steps(3);
         harness
+    }
+
+    fn fit_fixture(fit: super::ScorePageFit) -> egui_kittest::Harness<'static, crate::SoundApp> {
+        use soundcraft_engine::Engine;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Part"));
+        let clip = s.new_clip_id();
+        let sequence = soundcraft_midi::Sequence { notes: vec![glyph_note(0, 960, 60)], ..Default::default() };
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(Clip::midi(clip, "Phrase", 0, 12_000, sequence));
+        s.edit.selected_clips.push(clip);
+        let mut app = crate::SoundApp::new(Engine::new(s), None, crate::Services::default());
+        app.ui.show_score = true;
+        app.ui.score_page_fit = fit;
+        let mut harness = egui_kittest::Harness::builder()
+            .with_context_setup(setup_score_test)
+            .with_size(egui::vec2(1200.0, 800.0))
+            .build_ui_state(|ui, app| super::show(app, ui.ctx()), app);
+        harness.run_steps(3);
+        harness
+    }
+
+    #[test]
+    fn score_page_fit_keeps_the_intended_dimension_inside_the_viewport() {
+        use egui_kittest::kittest::Queryable;
+        let width = fit_fixture(super::ScorePageFit::Width);
+        let width_rect = width.get_by_label("Score staff").rect();
+        let height = fit_fixture(super::ScorePageFit::Height);
+        let height_rect = height.get_by_label("Score staff").rect();
+        assert!(width_rect.width() <= 1200.0 + 1.0, "fit width stays inside the viewport: {width_rect:?}");
+        assert!(height_rect.height() <= 800.0 + 1.0, "fit height stays inside the viewport: {height_rect:?}");
+        let ratio = |rect: egui::Rect| rect.width() / rect.height();
+        assert!((ratio(width_rect) - ratio(height_rect)).abs() < 0.05, "aspect ratio stays constant");
     }
 
     fn glyph_note(start: i64, length: i64, pitch: u8) -> Note {

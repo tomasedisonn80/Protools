@@ -42,6 +42,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             output_channels
         ),
         cmd!(
+            "setup.io_output_active",
+            "Deactivate Output Path",
+            ["Setup"],
+            None,
+            "{name, active?: bool} — silence a shared output path without changing any track assignment",
+            always,
+            output_active
+        ),
+        cmd!(
             "setup.io_output_share",
             "Share Output Channels",
             ["Setup"],
@@ -404,6 +413,25 @@ fn output_channels(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(path_report(&s.outputs[index]))
 }
 
+/// Silence one output path while every track keeps its assignment. Reactivation restores audio
+/// from the same sends and monitor route without touching either.
+fn output_active(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_active";
+    let name = path_name(p, ID)?;
+    let s = e.session_mut();
+    let Some(path) = s.outputs.iter().find(|path| path.name.eq_ignore_ascii_case(&name)) else {
+        return Err(bad(ID, format!("no output path `{name}`")));
+    };
+    let name = path.name.clone();
+    let current = paths::output_active(&s.edit, &name);
+    let active = match p.get("active") {
+        Some(value) => value.as_bool().ok_or_else(|| bad(ID, "`active` must be true or false"))?,
+        None => !current,
+    };
+    paths::set_output_active(&mut s.edit, &name, active);
+    Ok(json!({"name":name,"active":active}))
+}
+
 /// Add a second output path on the same physical pair as an existing one.
 fn output_share(e: &mut Engine, p: &Value) -> Result<Value> {
     const ID: &str = "setup.io_output_share";
@@ -517,6 +545,9 @@ fn paths_reset(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     let s = e.session_mut();
     paths::clear_output_orders(&mut s.edit);
+    for path in &s.outputs {
+        paths::set_output_active(&mut s.edit, &path.name, true);
+    }
     for path in &s.outputs {
         if !path.name.eq_ignore_ascii_case("Out 1-2") {
             RoutePath::Output(&path.name).set(&mut s.edit, None);
@@ -1281,6 +1312,34 @@ mod tests {
         assert_eq!(soundcraft_model::io_paths::output_order(&e.session().edit, "Six", 6).unwrap()[0], 5);
         assert!(e.execute("setup.io_output_order", &json!({"name":"Six","order":[0,1]})).is_err(), "a short order is refused");
         assert!(e.execute("setup.io_output_order", &json!({"name":"Six","order":[0,0,2,3,4,5]})).is_err(), "a repeated channel is refused");
+    }
+
+    #[test]
+    fn an_output_path_deactivates_and_reactivates_with_its_track_assignments_intact() {
+        let mut e = engine_with_outputs(&[("Cue", 0, ChannelFormat::Stereo)]);
+        e.execute("track.new", &json!({"rows":[{"name":"Click"},{"name":"Guide"}]})).unwrap();
+        for track in ["Click", "Guide"] {
+            e.execute("mix.send", &json!({"track":track,"slot":0,"output":"Cue"})).unwrap();
+        }
+        let before: Vec<_> = e.session().tracks.iter().map(|track| track.mixer.sends[0].as_ref().map(|send| send.target.clone())).collect();
+        let off = e.execute("setup.io_output_active", &json!({"name":"cue","active":false})).unwrap();
+        assert_eq!((off["name"].as_str(), off["active"].as_bool()), (Some("Cue"), Some(false)));
+        assert!(!soundcraft_model::io_paths::output_active(&e.session().edit, "Cue"));
+        let after: Vec<_> = e.session().tracks.iter().map(|track| track.mixer.sends[0].as_ref().map(|send| send.target.clone())).collect();
+        assert_eq!(before, after, "deactivation never edits the sends");
+        e.execute("setup.io", &json!({"action":"rename_output","name":"Cue","new_name":"Cue A"})).unwrap();
+        assert!(!soundcraft_model::io_paths::output_active(&e.session().edit, "Cue A"), "the inactive state follows the path name");
+        assert!(soundcraft_model::io_paths::output_active(&e.session().edit, "Cue"));
+        e.execute("setup.io", &json!({"action":"rename_output","name":"Cue A","new_name":"Cue"})).unwrap();
+
+        let path = save(&mut e, "inactive-path");
+        let mut reopened = reopen(&path);
+        assert!(!soundcraft_model::io_paths::output_active(&reopened.session().edit, "Cue"));
+        assert_eq!(reopened.session().tracks.len(), 2, "both assignments survive reopen");
+        reopened.execute("setup.io_output_active", &json!({"name":"Cue"})).unwrap();
+        assert!(soundcraft_model::io_paths::output_active(&reopened.session().edit, "Cue"));
+        reopened.execute("setup.io", &json!({"action":"delete_output","name":"Cue"})).unwrap();
+        assert!(soundcraft_model::io_paths::output_active(&reopened.session().edit, "Cue"), "a deleted path leaves no stale inactive flag");
     }
 
     #[test]

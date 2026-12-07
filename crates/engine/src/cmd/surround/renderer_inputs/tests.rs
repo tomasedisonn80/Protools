@@ -126,3 +126,60 @@ fn shared_object_audio_sums_while_metadata_follows_exactly_one_controller() {
     assert_eq!(renderer_inputs::object_controller(reopened.session(), 1), Some(*second));
     assert_eq!(monitor(&reopened), initial);
 }
+
+#[test]
+fn renderer_metadata_import_moves_only_named_assignments_and_rejects_duplicate_objects() {
+    use soundcraft_model::Route;
+
+    let mut engine = Engine::default();
+    engine.execute("setup.create_renderer_inputs", &json!({})).unwrap();
+    for (name, format) in [("Bed stem", "stereo"), ("Object stem", "mono"), ("Private stem", "mono"), ("Other object", "mono")] {
+        engine.execute("track.new", &json!({"name":name,"format":format})).unwrap();
+    }
+    let bed = engine.session().track_by_name("Bed stem").unwrap().id;
+    let object = engine.session().track_by_name("Object stem").unwrap().id;
+    let private = engine.session().track_by_name("Private stem").unwrap().id;
+    let other = engine.session().track_by_name("Other object").unwrap().id;
+    engine.execute("mix.volume", &json!({"track":private,"db":-6.0})).unwrap();
+    engine.execute("track.output", &json!({"track":private,"output":"Main"})).unwrap();
+    let private_before = engine.session().track(private).unwrap().mixer.clone();
+
+    let imported =
+        engine.execute("setup.import_renderer_metadata", &json!({"assignments":[{"track":bed,"address":0},{"track":object,"address":1}]})).unwrap();
+    assert_eq!(imported["imported"], 2);
+    let session = engine.session();
+    let bed_track = session.track(bed).unwrap();
+    let bed_bus = renderer_inputs::inputs(session).find_map(|(address, bus)| (address == 0).then_some(bus.id)).unwrap();
+    assert_eq!(bed_track.mixer.output, Route::Bus(bed_bus));
+    assert!(!session.edit.flag(&format!("object.{}", bed.0)));
+    let object_track = session.track(object).unwrap();
+    let object_bus = renderer_inputs::inputs(session).find_map(|(address, bus)| (address == 1).then_some(bus.id)).unwrap();
+    assert_eq!(object_track.mixer.output, Route::Bus(object_bus));
+    assert!(session.edit.flag(&format!("object.{}", object.0)));
+    assert_eq!(renderer_inputs::object_controller(session, 1), Some(object));
+    assert_eq!(session.track(private).unwrap().mixer, private_before, "unrelated tracks keep their route, inserts and level");
+
+    let before = session.track(other).unwrap().mixer.clone();
+    assert!(
+        engine.execute("setup.import_renderer_metadata", &json!({"assignments":[{"track":object,"address":2},{"track":other,"address":2}]})).is_err(),
+        "two tracks cannot claim one object ID"
+    );
+    assert_eq!(engine.session().track(other).unwrap().mixer, before);
+    assert_eq!(renderer_inputs::object_controller(engine.session(), 1), Some(object), "a failed import changes nothing");
+}
+
+#[test]
+fn renderer_input_status_separates_a_connected_feed_from_an_unavailable_one() {
+    let mut engine = Engine::default();
+    engine.execute("setup.create_renderer_inputs", &json!({})).unwrap();
+    engine.execute("track.new", &json!({"name":"Live object","format":"mono"})).unwrap();
+    let track = engine.session().track_by_name("Live object").unwrap().id;
+    engine.execute("mix.assign_renderer_object", &json!({"track":track,"address":1})).unwrap();
+    let status = engine.execute("setup.renderer_input_status", &json!({})).unwrap();
+    let inputs = status["inputs"].as_array().unwrap();
+    let by_address = |address: u64| inputs.iter().find(|input| input["address"] == address).unwrap();
+    assert_eq!(by_address(1)["connected"], true);
+    assert_eq!(by_address(1)["tracks"], json!([track]));
+    assert_eq!(by_address(2)["connected"], false);
+    assert_eq!(by_address(2)["available"], true, "an idle input remains available for routing");
+}

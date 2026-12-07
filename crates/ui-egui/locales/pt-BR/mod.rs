@@ -1,6 +1,19 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Reset Analysis" => "Redefinir análise",
+        "Stop the transport before priming playback." => "Pare o transporte antes de preparar a reprodução.",
+        "Playback prepared" => "Reprodução preparada",
+        "Playback priming needs an audio output engine." => "Preparar a reprodução requer um mecanismo de saída de áudio.",
+        "QuickPunch out" => "QuickPunch fora",
+        "QuickPunch in" => "QuickPunch dentro",
+        "Destructive Record will overwrite the selected clip's audio file." => {
+            "A Gravação Destrutiva substituirá o arquivo de áudio do clipe selecionado."
+        }
+        "Auditioning the navigated span" => "A audicionar o trecho navegado",
+        "Playback Prepared" => "Reprodução Preparada",
+        "Prime Playback" => "Preparar Reprodução",
+        "Grabber subtype" => "Subtipo de Grabber",
         "Close the track punches before moving the transport." => "Encerre as inserções nas faixas antes de mover o transporte.",
         "Track punch for {}" => "Inserção de gravação em {}",
         "Track punch: {problem}" => "Inserção na faixa: {problem}",

@@ -3,7 +3,7 @@ use crate::cmd::always;
 use soundcraft_model::{ChannelFormat, Route, TrackKind, renderer_inputs};
 use std::collections::BTreeSet;
 
-pub(super) fn specs() -> [CommandSpec; 5] {
+pub(super) fn specs() -> [CommandSpec; 7] {
     [
         cmd!("setup.create_renderer_inputs", "Create Renderer Inputs", [], None, "{}", always, create),
         cmd!(query "setup.renderer_inputs", "List Renderer Inputs", [], None, "{}", always, list),
@@ -18,6 +18,16 @@ pub(super) fn specs() -> [CommandSpec; 5] {
             assign_object
         ),
         cmd!("mix.renderer_object_controller", "Choose Renderer Metadata Controller", [], None, "{track?}", has_selection, set_controller),
+        cmd!(query "setup.renderer_input_status", "Renderer Input Status", [], None, "{}", always, status),
+        cmd!(
+            "setup.import_renderer_metadata",
+            "Import Renderer Metadata",
+            [],
+            None,
+            "{assignments: [{track: id|name, address: 0|positive, object?: bool, shared?: bool}]}",
+            always,
+            import_metadata
+        ),
     ]
 }
 
@@ -52,6 +62,27 @@ fn list(engine: &mut Engine, _: &Value) -> Result<Value> {
         .collect();
     inputs.sort_unstable_by_key(|(address, _)| *address);
     Ok(json!({"inputs":inputs.into_iter().map(|(_,input)| input).collect::<Vec<_>>() }))
+}
+
+fn status(engine: &mut Engine, _: &Value) -> Result<Value> {
+    let session = engine.session();
+    let mut inputs: Vec<_> = renderer_inputs::inputs(session)
+        .map(|(address, bus)| {
+            let tracks: Vec<_> =
+                session.tracks.iter().filter(|track| !track.inactive && track.mixer.output == Route::Bus(bus.id)).map(|track| track.id).collect();
+            json!({
+                "address":address,
+                "bus":bus.id,
+                "name":bus.name,
+                "channels":bus.format.channels(),
+                "available":true,
+                "connected":!tracks.is_empty(),
+                "tracks":tracks,
+            })
+        })
+        .collect();
+    inputs.sort_unstable_by_key(|input| input["address"].as_u64());
+    Ok(json!({"inputs":inputs}))
 }
 
 fn import(engine: &mut Engine, args: &Value) -> Result<Value> {
@@ -102,6 +133,77 @@ fn import(engine: &mut Engine, args: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"imported":count,"reused":reused,"conflicts":conflicts}))
+}
+
+/// Bring bed and object assignments from a donor metadata packet. Only the named tracks move; all
+/// other routing and the destination's existing object IDs are left alone.
+fn import_metadata(engine: &mut Engine, args: &Value) -> Result<Value> {
+    const ID: &str = "setup.import_renderer_metadata";
+    let assignments = args
+        .get("assignments")
+        .and_then(Value::as_array)
+        .filter(|values| !values.is_empty() && values.len() <= 256)
+        .ok_or_else(|| bad(ID, "supply between one and 256 renderer assignments"))?;
+    let session = engine.session();
+    let mut tracks = BTreeSet::new();
+    let mut objects = BTreeSet::new();
+    let mut validated = Vec::with_capacity(assignments.len());
+    for value in assignments {
+        let track = match value.get("track") {
+            Some(Value::Number(number)) => number.as_u64().map(soundcraft_model::TrackId),
+            Some(Value::String(name)) => session.track_by_name(name).map(|track| track.id),
+            _ => None,
+        }
+        .ok_or_else(|| bad(ID, "each assignment needs a known track id or name"))?;
+        let address = value
+            .get("address")
+            .and_then(Value::as_u64)
+            .and_then(|address| u16::try_from(address).ok())
+            .ok_or_else(|| bad(ID, "each assignment needs a renderer input address"))?;
+        let bus = renderer_inputs::inputs(session)
+            .find_map(|(current, bus)| (current == address).then_some(bus))
+            .ok_or_else(|| bad(ID, format!("no renderer input at address {address}")))?;
+        let source = session.track(track).ok_or_else(|| bad(ID, "unknown destination track"))?;
+        if !source.kind.is_audio_path() || source.kind == TrackKind::Master {
+            return Err(bad(ID, "renderer assignments need audio tracks"));
+        }
+        let object = value
+            .get("object")
+            .map(|object| object.as_bool().ok_or_else(|| bad(ID, "`object` must be a boolean")))
+            .transpose()?
+            .unwrap_or(address > 0);
+        if object != (address > 0) {
+            return Err(bad(ID, "address 0 is the bed and positive addresses are objects"));
+        }
+        if object && bus.format.channels() != source.channels() {
+            return Err(bad(ID, "an object input must match the track's channel width"));
+        }
+        let shared = value.get("shared").and_then(Value::as_bool).unwrap_or(false);
+        if object && !shared && (!objects.insert(address) || renderer_inputs::object_controller(session, address).is_some_and(|owner| owner != track))
+        {
+            return Err(bad(ID, "renderer object IDs must be unique unless the assignment is shared"));
+        }
+        if !tracks.insert(track) {
+            return Err(bad(ID, "each destination track may appear only once"));
+        }
+        validated.push((track, address, bus.id, object, shared));
+    }
+    let session = engine.session_mut();
+    for (track, address, bus, object, _) in &validated {
+        let current = renderer_inputs::object_controller(session, *address);
+        if let Some(source) = session.track_mut(*track) {
+            source.mixer.output = Route::Bus(*bus);
+        }
+        session.edit.set_flag(&format!("object.{}", track.0), *object);
+        if *object {
+            if current.is_none() {
+                renderer_inputs::set_object_controller(session, *address, Some(*track));
+            }
+        } else {
+            renderer_inputs::set_object_controller(session, *address, None);
+        }
+    }
+    Ok(json!({"imported":validated.len(),"addresses":validated.iter().map(|(_,address,_,_,_)| *address).collect::<Vec<_>>()}))
 }
 
 fn assign_object(engine: &mut Engine, params: &Value) -> Result<Value> {

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const EXTENSION: &str = "scsketch";
+/// Marks a session copy whose editable Sketch is stored beside it.
+pub const ATTACHED_FLAG: &str = "copy.sketch_attached";
 const SCHEMA: u32 = 1;
 const MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_TRACKS: usize = 64;

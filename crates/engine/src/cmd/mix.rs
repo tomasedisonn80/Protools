@@ -97,6 +97,34 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             pan
         ),
+        cmd!(
+            "mix.pan_link",
+            "Stereo Pan Link",
+            [],
+            None,
+            "{tracks?, mode?: independent|together|opposite} (omitted: read the first track's link)",
+            has_selection,
+            pan_link
+        ),
+        cmd!(
+            "mix.voice_limit",
+            "Playback Voice Limit",
+            ["Options"],
+            None,
+            "{limit: 0..256} (0 leaves every eligible track a voice)",
+            always,
+            voice_limit
+        ),
+        cmd!("mix.voice_off", "Voice Off", ["Track"], None, "{tracks?, value?: bool} (omitted: toggle)", has_selection, voice_off),
+        cmd!(
+            query "mix.voice_status",
+            "Playback Voice Status",
+            [],
+            None,
+            "{at?: position, frames?: 1..16384}",
+            always,
+            voice_status
+        ),
         cmd!("mix.mute", "Mute", [], Some("Shift+M"), "{tracks?, value?: bool}", has_selection, |e, p| toggle(
             e,
             p,
@@ -949,10 +977,25 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
         for (id, value) in targets {
             let writing = soundcraft_model::automation_lane_enabled(&s.edit, soundcraft_model::AutomationLaneAccess::Write, id, &param)
                 && !soundcraft_model::automation_write_safe(&s.edit, id);
+            let link = soundcraft_model::stereo_pan_link(&s.edit, id);
             if let Some(track) = s.track_mut(id)
                 && let Some(slot) = track.mixer.pan.get_mut(idx)
             {
                 *slot = value;
+                let other = 1 - idx;
+                match link {
+                    soundcraft_model::StereoPanLink::Independent => {}
+                    soundcraft_model::StereoPanLink::Together => {
+                        if let Some(slot) = track.mixer.pan.get_mut(other) {
+                            *slot = value;
+                        }
+                    }
+                    soundcraft_model::StereoPanLink::Opposite => {
+                        if let Some(slot) = track.mixer.pan.get_mut(other) {
+                            *slot = -value;
+                        }
+                    }
+                }
                 if let Some(at) = writes.filter(|_| {
                     writing
                         && !track.inactive
@@ -974,6 +1017,27 @@ fn pan(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"pan": v, "automation_at": writes, "written_tracks": written_tracks}))
 }
 
+fn pan_link(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "mix.pan_link";
+    let tracks = tracks_required(e, ID, p)?;
+    let Some(mode) = p.get("mode") else {
+        let Some(track) = tracks.first().and_then(|id| e.session().track(*id)) else {
+            return Err(bad(ID, "select a track"));
+        };
+        return Ok(json!({"track": track.id, "mode": soundcraft_model::stereo_pan_link(&e.session().edit, track.id).id()}));
+    };
+    let mode = mode.as_str().and_then(soundcraft_model::StereoPanLink::from_id).ok_or_else(|| bad(ID, "choose independent, together or opposite"))?;
+    let stereo: Vec<_> =
+        tracks.iter().filter_map(|id| e.session().track(*id)).filter(|track| track.mixer.pan.len() == 2).map(|track| track.id).collect();
+    if stereo.is_empty() {
+        return Err(bad(ID, "select a stereo track"));
+    }
+    for id in &stereo {
+        soundcraft_model::set_stereo_pan_link(&mut e.session_mut().edit, *id, mode);
+    }
+    Ok(json!({"tracks": stereo, "mode": mode.id()}))
+}
+
 fn group_pan_values(s: &Session, tracks: &[TrackId], index: usize, pan: f32, absolute: bool) -> std::collections::HashMap<TrackId, f32> {
     let direct = tracks.iter().filter_map(|id| {
         let track = s.track(*id)?;
@@ -993,6 +1057,68 @@ fn group_pan_values(s: &Session, tracks: &[TrackId], index: usize, pan: f32, abs
         }
     }
     values
+}
+
+fn voice_limit(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.voice_limit";
+    let limit = p.get("limit").and_then(Value::as_u64).filter(|limit| *limit <= 256).ok_or_else(|| bad(CMD, "give a whole `limit` from 0 to 256"))?;
+    let s = e.session_mut();
+    if limit == 0 {
+        s.edit.values.remove(soundcraft_mix::VOICE_LIMIT);
+    } else {
+        s.edit.values.insert(soundcraft_mix::VOICE_LIMIT.into(), limit as f64);
+    }
+    Ok(json!({"limit":limit}))
+}
+
+fn voice_off(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.voice_off";
+    let tracks = tracks_required(e, CMD, p)?;
+    let s = e.session_mut();
+    let requested = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))).transpose()?;
+    let mut changed = Vec::new();
+    let mut value = false;
+    for track in tracks {
+        let key = soundcraft_mix::voice_off_flag(track);
+        let next = requested.unwrap_or(!s.edit.flag(&key));
+        value = next;
+        if s.edit.flag(&key) != next {
+            s.edit.set_flag(&key, next);
+            changed.push(track);
+        }
+    }
+    Ok(json!({"tracks":changed, "value":value}))
+}
+
+fn voice_status(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.voice_status";
+    let at = match p.get("at") {
+        None => e.transport.position.max(0),
+        Some(_) => position_param(e, CMD, p, "at")?.unwrap_or(0),
+    };
+    let frames = p.get("frames").and_then(Value::as_u64).map_or(512, |frames| frames.clamp(1, 16_384) as usize);
+    let s = e.session();
+    let (assigned, waiting, off) = soundcraft_mix::voice_slots(s, at, frames);
+    let entries: Vec<_> = s
+        .tracks
+        .iter()
+        .filter(|track| track.kind != TrackKind::Master && track.kind != TrackKind::Vca)
+        .map(|track| {
+            let off = off.contains(&track.id);
+            let armed = track.mixer.record_arm;
+            json!({
+                "track":track.id,
+                "name":track.name,
+                "assigned":assigned.contains(&track.id),
+                "waiting":waiting.contains(&track.id),
+                "voice_off":off,
+                "record_armed":armed,
+                "record_eligible":armed && !off,
+            })
+        })
+        .collect();
+    let limit = s.edit.values.get(soundcraft_mix::VOICE_LIMIT).copied().unwrap_or(0.0);
+    Ok(json!({"limit":limit,"assigned":assigned,"waiting":waiting,"off":off,"tracks":entries}))
 }
 
 fn solo(e: &mut Engine, p: &Value) -> Result<Value> {

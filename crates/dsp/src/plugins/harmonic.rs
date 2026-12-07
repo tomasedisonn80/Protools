@@ -6,12 +6,15 @@ use crate::params::{Params, choice, lin, log, param_plumbing, toggle};
 use crate::util::{DcBlocker, Rng, Smoother, flush, frames_in, sane_channels, sane_sr, time_coef};
 use crate::{Category, ParamInfo, Plugin, PluginInfo, Unit, db_to_gain};
 
-static SAT_PARAMS: [ParamInfo; 5] = [
+static SAT_PARAMS: [ParamInfo; 6] = [
     lin("drive", "Drive", 0.0, 36.0, 6.0, Unit::Db),
     lin("bias", "Asymmetry", 0.0, 100.0, 0.0, Unit::Percent),
     log("tone", "Tone", 1000.0, 20000.0, 20000.0, Unit::Hz),
     lin("mix", "Mix", 0.0, 100.0, 100.0, Unit::Percent),
     lin("output", "Output", -24.0, 12.0, 0.0, Unit::Db),
+    // Slower tape loses high frequencies before the record head saturates. Speed is independent of
+    // drive and output, so changing it changes the frequency response without changing level.
+    log("speed", "Tape Speed", 3.75, 30.0, 15.0, Unit::None),
 ];
 
 pub static SAT_INFO: PluginInfo = PluginInfo {
@@ -66,7 +69,7 @@ impl Saturator {
         self.bias.set(self.p.v(1) / 100.0 * 0.5);
         self.mix.set(self.p.v(3) / 100.0);
         self.out.set(db_to_gain(self.p.v(4)));
-        let f = self.p.v(2);
+        let f = (self.p.v(2) * (self.p.v(5) / 15.0).sqrt()).min(self.sr * 0.49);
         self.tone = if f >= 19_999.0 { 0.0 } else { (-std::f32::consts::TAU * f / self.sr).exp() };
     }
 }

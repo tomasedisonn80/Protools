@@ -241,6 +241,8 @@ pub struct MixEngine {
     retired: Vec<Box<dyn Plugin>>,
     /// Ownership workspace reused for parallel strip processing.
     work: Vec<(usize, Strip)>,
+    /// Tracks without a playback voice in the current block, silenced before routing.
+    voice_muted: std::collections::HashSet<TrackId>,
 }
 
 impl MixEngine {
@@ -289,6 +291,7 @@ impl MixEngine {
             adopt: HashMap::new(),
             retired: Vec::new(),
             work: Vec::new(),
+            voice_muted: std::collections::HashSet::new(),
         }
     }
 
@@ -736,6 +739,18 @@ impl MixEngine {
                 process_strip(s, t, st, &busses, &live_in, blk);
             }
         });
+        let (_, waiting, off) = voice_slots(s, pos, frames);
+        self.voice_muted.clear();
+        self.voice_muted.extend(waiting);
+        self.voice_muted.extend(off);
+        for (i, st) in &mut work {
+            let Some(track) = s.tracks.get(*i) else { continue };
+            if self.voice_muted.contains(&track.id) {
+                for channel in &mut st.buf {
+                    channel.iter_mut().take(frames).for_each(|sample| *sample = 0.0);
+                }
+            }
+        }
         self.busses = busses;
         // Delay compensation: align every strip to the slowest. Direct-to-main outputs also wait
         // for the slowest aux return. Aux latency has to be read before those outputs are routed,
@@ -1508,6 +1523,38 @@ fn process_master_path(
 
 fn is_live(t: &Track) -> bool {
     !(t.kind == TrackKind::Master || t.inactive || t.kind == TrackKind::Vca)
+}
+
+/// Saved playback-voice limit. Zero (or absent) means every eligible track gets a voice.
+pub const VOICE_LIMIT: &str = "mix.voice_limit";
+
+/// Flag that keeps a track's voice off independently of its routing, inserts and record arm.
+pub fn voice_off_flag(track: TrackId) -> String {
+    format!("mix.voice_off.{}", track.0)
+}
+
+/// Allocate the limited playback voices to the first eligible tracks in session order. A track is
+/// eligible when a clip is under the block or its input is record-armed; disabled voices are
+/// reported separately. Returns `(assigned, waiting, off)`.
+pub fn voice_slots(s: &Session, pos: Samples, frames: usize) -> (Vec<TrackId>, Vec<TrackId>, Vec<TrackId>) {
+    let limit = s.edit.values.get(VOICE_LIMIT).copied().filter(|limit| limit.is_finite() && *limit >= 1.0).map_or(0, |limit| limit as usize);
+    let end = pos.saturating_add(frames as i64);
+    let range = Range::new(pos, end);
+    let (mut assigned, mut waiting, mut off) = (Vec::new(), Vec::new(), Vec::new());
+    for track in s.tracks.iter().filter(|track| is_live(track)) {
+        let active = track.mixer.record_arm || track.clips().iter().any(|clip| clip.range().intersect(&range).is_some());
+        if !active {
+            continue;
+        }
+        if s.edit.flag(&voice_off_flag(track.id)) {
+            off.push(track.id);
+        } else if limit == 0 || assigned.len() < limit {
+            assigned.push(track.id);
+        } else {
+            waiting.push(track.id);
+        }
+    }
+    (assigned, waiting, off)
 }
 
 fn is_aux(t: &Track) -> bool {

@@ -137,7 +137,26 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             width::change_width
         ),
-        cmd!("track.delete", "Delete", ["Track"], None, "{tracks?, include_members?: false}", has_selection, delete),
+        cmd!("track.delete", "Delete", ["Track"], None, "{tracks?, include_members?: false, preserve_playlists?: false}", has_selection, delete),
+        cmd!(
+            "track.delete_keep_playlists",
+            "Delete and Keep Playlists",
+            ["Track"],
+            None,
+            "{tracks?, include_members?: false}",
+            has_selection,
+            |e, p| delete_impl(e, p, true)
+        ),
+        cmd!(query "track.retained_playlists", "List Retained Track Playlists", [], None, "{}", always, retained_playlists),
+        cmd!(
+            "track.reassign_playlist",
+            "Reassign Retained Playlist",
+            ["Track"],
+            None,
+            "{from, to, playlist?: index (defaults to the retained track's active playlist), remove_source?: true}",
+            always,
+            reassign_playlist
+        ),
         cmd!("track.rename", "Rename Track", [], None, "{track, name}", has_tracks, rename),
         cmd!(
             "track.rename_batch",
@@ -1433,6 +1452,10 @@ fn reroute_deleted_bus(s: &mut Session, bus: soundcraft_model::BusId, replacemen
 }
 
 fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
+    delete_impl(e, p, bool_or(p, "preserve_playlists", false))
+}
+
+fn delete_impl(e: &mut Engine, p: &Value, preserve_playlists: bool) -> Result<Value> {
     let mut tracks = tracks_required(e, "track.delete", p)?;
     let include = match p.get("include_members") {
         Some(value) => value.as_bool().ok_or_else(|| bad("track.delete", "`include_members` must be true or false"))?,
@@ -1445,6 +1468,9 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
     if soundcraft_model::metronome::routed_track(s).is_some_and(|click| tracks.contains(&click)) {
         soundcraft_model::metronome::set_routed_track(s, None);
         s.edit.click = false;
+    }
+    if preserve_playlists {
+        return retain_tracks(e, &tracks);
     }
     let removed_busses: Vec<_> = tracks
         .iter()
@@ -1505,6 +1531,102 @@ fn delete(e: &mut Engine, p: &Value) -> Result<Value> {
         reroute_deleted_bus(s, bus, &replacement);
     }
     Ok(json!({"deleted": tracks.len()}))
+}
+
+/// Hide a deleted track and its playlists instead of dropping them. The track is inactive and muted,
+/// so it neither sounds nor appears, but its takes survive a save and reopen for reassignment.
+fn retain_tracks(e: &mut Engine, tracks: &[TrackId]) -> Result<Value> {
+    let s = e.session_mut();
+    let mut retained = Vec::new();
+    for &track in tracks {
+        let Some(entry) = s.track_mut(track) else { continue };
+        if !entry.kind.has_playlist() || entry.playlists.is_empty() {
+            continue;
+        }
+        entry.hidden = true;
+        entry.inactive = true;
+        entry.mixer.mute = true;
+        entry.mixer.solo = false;
+        entry.mixer.record_arm = false;
+        s.edit.set_flag(&format!("track.retained.{}", track.0), true);
+        retained.push(track);
+    }
+    let retained_clips: std::collections::HashSet<_> = s
+        .tracks
+        .iter()
+        .filter(|track| retained.contains(&track.id))
+        .flat_map(|track| track.playlists.iter())
+        .flat_map(|playlist| playlist.clips.iter().map(|clip| clip.id))
+        .collect();
+    s.edit.selected_tracks.retain(|track| !retained.contains(track));
+    s.edit.selected_clips.retain(|clip| !retained_clips.contains(clip));
+    for group in &mut s.groups {
+        group.members.retain(|track| !retained.contains(track));
+    }
+    Ok(json!({"deleted": retained.len(), "retained": retained}))
+}
+
+fn retained_playlists(e: &mut Engine, _: &Value) -> Result<Value> {
+    let session = e.session();
+    let tracks: Vec<_> = session
+        .tracks
+        .iter()
+        .filter(|track| session.edit.flag(&format!("track.retained.{}", track.id.0)))
+        .map(|track| {
+            let playlists: Vec<_> = track
+                .playlists
+                .iter()
+                .enumerate()
+                .map(|(index, playlist)| json!({"index":index,"name":playlist.name,"clips":playlist.clips.len()}))
+                .collect();
+            json!({"track":track.id,"name":track.name,"active":track.active_playlist,"playlists":playlists})
+        })
+        .collect();
+    Ok(json!({"tracks":tracks}))
+}
+
+fn reassign_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "track.reassign_playlist";
+    let from = track_param(e, CMD, p, "from")?.ok_or_else(|| bad(CMD, "`from` required"))?;
+    let to = track_param(e, CMD, p, "to")?.ok_or_else(|| bad(CMD, "`to` required"))?;
+    if from == to {
+        return Err(bad(CMD, "choose different source and destination tracks"));
+    }
+    let remove_source = bool_or(p, "remove_source", true);
+    let index = match p.get("playlist").and_then(Value::as_u64) {
+        Some(index) => usize::try_from(index).map_err(|_| bad(CMD, "`playlist` is too large"))?,
+        None => e.session().track(from).map_or(0, |track| track.active_playlist),
+    };
+    let s = e.session_mut();
+    let source = s.track(from).ok_or_else(|| bad(CMD, "unknown source track"))?;
+    if !s.edit.flag(&format!("track.retained.{}", from.0)) {
+        return Err(bad(CMD, "the source track is not a retained deleted track"));
+    }
+    let playlist = source.playlists.get(index).ok_or_else(|| bad(CMD, "no such playlist"))?;
+    let mut clips = playlist.clips.clone();
+    let ids: Vec<_> = (0..clips.len()).map(|_| s.new_clip_id()).collect();
+    let target = s.track_mut(to).ok_or_else(|| bad(CMD, "unknown destination track"))?;
+    if !target.kind.has_playlist() {
+        return Err(bad(CMD, "the destination track cannot hold clips"));
+    }
+    for (clip, id) in clips.iter_mut().zip(ids) {
+        clip.id = id;
+        clip.muted = false;
+    }
+    let count = clips.len();
+    if let Some(playlist) = target.playlist_mut() {
+        playlist.clips.extend(clips);
+        playlist.sort();
+    }
+    if remove_source {
+        s.tracks.retain(|track| track.id != from);
+        s.edit.set_flag(&format!("track.retained.{}", from.0), false);
+        s.edit.selected_tracks.retain(|track| *track != from);
+        for group in &mut s.groups {
+            group.members.retain(|track| *track != from);
+        }
+    }
+    Ok(json!({"clips":count, "removed":remove_source}))
 }
 
 fn unpitched(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -3074,6 +3196,54 @@ mod tests {
         assert_eq!(vca(&e), None);
         assert!(e.undo());
         assert_eq!(vca(&e), Some(master.0));
+    }
+
+    #[test]
+    fn a_deleted_tracks_playlists_survive_reopen_and_reassign_to_another_track() {
+        use craft_audio::AudioBuffer;
+        use soundcraft_model::{Clip, ClipContent, SourceAudio, SourceId};
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!("soundcraft-retained-playlists-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Kept.scraft");
+        let mut e = Engine::default();
+        e.execute("track.new", &json!({"name":"Take","format":"mono"})).unwrap();
+        e.execute("track.new", &json!({"name":"Target","format":"mono"})).unwrap();
+        let take = e.session().track_by_name("Take").unwrap().id;
+        let target = e.session().track_by_name("Target").unwrap().id;
+        e.execute("mix.volume", &json!({"track":target,"db":-6.0})).unwrap();
+        e.session_mut().pool.insert(SourceId(7), Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0; 1_024]] })));
+        let clip = Clip::audio(e.session_mut().new_clip_id(), "Kept Take", SourceId(7), 32, 480, 960);
+        let clip_id = clip.id;
+        e.session_mut().track_mut(take).unwrap().playlist_mut().unwrap().clips.push(clip);
+        e.session_mut().edit.selected_tracks.push(take);
+        e.session_mut().edit.selected_clips.push(clip_id);
+
+        e.execute("track.delete_keep_playlists", &json!({"tracks":[take]})).unwrap();
+        let kept = e.session().track(take).unwrap();
+        assert!(kept.hidden && kept.inactive, "the deleted track is retained but not shown or audible");
+        assert!(e.session().edit.flag(&format!("track.retained.{}", take.0)));
+        assert!(!e.session().edit.selected_tracks.contains(&take), "the retained track is no longer selected");
+        assert_eq!(e.execute("track.retained_playlists", &json!({})).unwrap()["tracks"][0]["playlists"][0]["clips"], 1);
+
+        let mut reopened = Engine::default();
+        crate::io::save_session(&mut e, path.to_str().unwrap()).unwrap();
+        crate::io::open_session(&mut reopened, &path).unwrap();
+        let kept = reopened.session().track(take).unwrap();
+        assert!(kept.hidden && kept.inactive, "the retained playlists survive reopen");
+
+        let before = reopened.session().track(target).unwrap().mixer.clone();
+        reopened.execute("track.reassign_playlist", &json!({"from":take,"to":target})).unwrap();
+        assert!(reopened.session().track(take).is_none(), "reassigning does not resurrect the deleted track");
+        let target = reopened.session().track(target).unwrap();
+        assert_eq!(target.mixer.volume_db, before.volume_db);
+        assert_eq!(target.mixer.output, before.output);
+        let moved = target.clips().last().unwrap();
+        assert_eq!((moved.start, moved.length), (480, 960));
+        assert_eq!(moved.content, ClipContent::Audio { source: SourceId(7), offset: 32 });
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

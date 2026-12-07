@@ -50,6 +50,10 @@ pub(super) fn menu(app: &mut SoundApp, ui: &mut Ui, id: soundcraft_model::ClipId
         ui.close();
     }
     let Some(events) = elastic_events(&s, clip) else { return };
+    if ui.button(crate::localization::text("Reset Analysis")).clicked() {
+        let _ = app.run("clip.reset_elastic_analysis", json!({"clip": id}));
+        ui.close();
+    }
     if let Some(threshold) = elastic_event_threshold(&s, clip) {
         ui.menu_button(crate::localization::text("Event Confidence"), |ui| {
             for (value, label) in [(0.0, "All Events"), (0.4, "At Least 40%"), (0.6, "At Least 60%"), (0.8, "At Least 80%")] {

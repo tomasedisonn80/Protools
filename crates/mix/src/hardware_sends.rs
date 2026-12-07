@@ -30,6 +30,9 @@ impl HardwareSends {
         self.paths.clear();
         let mut width = 0;
         for output in &session.outputs {
+            if !soundcraft_model::io_paths::output_active(&session.edit, &output.name) {
+                continue;
+            }
             let first = usize::from(output.first_channel);
             let count = output.format.channels().clamp(1, MAX_CHANNELS);
             if first + count > self.channels
@@ -126,5 +129,34 @@ mod tests {
             );
         }
         assert_eq!(session.track(session.tracks[0].id).unwrap().mixer.sends[0].as_ref().unwrap().target, Route::Hardware("Six".into()));
+    }
+
+    #[test]
+    fn deactivating_a_shared_output_path_silences_it_and_reactivating_restores_both_sends() {
+        let mut session = six_channel_session();
+        let second = session.add_track(TrackKind::Audio, ChannelFormat::Surround51, Some("Aux"));
+        session.track_mut(second).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Hardware("Six".into())));
+        let mut sends = HardwareSends::default();
+        sends.set_channels(6);
+        sends.sync(&session, 4);
+        for channel in sends.target("Six").unwrap().1.iter_mut() {
+            channel.fill(0.5);
+        }
+        sends.sum(4);
+        assert!(sends.audio().iter().all(|channel| channel[..4].iter().all(|sample| (*sample - 0.5).abs() < 1e-6)));
+
+        soundcraft_model::io_paths::set_output_active(&mut session.edit, "Six", false);
+        sends.sync(&session, 4);
+        assert!(sends.target("Six").is_none(), "the deactivated path takes no signal");
+        sends.clear(4);
+        sends.sum(4);
+        assert!(sends.audio().iter().all(|channel| channel[..4].iter().all(|sample| *sample == 0.0)));
+        for track in &session.tracks {
+            assert_eq!(track.mixer.sends[0].as_ref().unwrap().target, Route::Hardware("Six".into()), "the assignment survives deactivation");
+        }
+
+        soundcraft_model::io_paths::set_output_active(&mut session.edit, "Six", true);
+        sends.sync(&session, 4);
+        assert!(sends.target("Six").is_some(), "reactivation restores the same two assignments");
     }
 }

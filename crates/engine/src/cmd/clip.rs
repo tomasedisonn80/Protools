@@ -193,6 +193,15 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("clip.analyze_elastic_events", "Analyze Elastic Events", ["Clip"], None, "{clip?}", has_selection, super::clip_analysis::analyze),
         cmd!(
+            "clip.reset_elastic_analysis",
+            "Reset Elastic Analysis",
+            ["Clip"],
+            None,
+            "{clip?} — discard manual markers and confidence filtering, then redetect at source defaults",
+            has_selection,
+            super::clip_analysis::reset
+        ),
+        cmd!(
             "clip.edit_elastic_event",
             "Edit Elastic Event",
             [],

@@ -1017,6 +1017,135 @@ fn repeated_consolidate_keeps_distinct_audio_files() {
 }
 
 #[test]
+fn close_removes_only_the_application_owned_empty_support_folder_when_asked() {
+    let (mut e, _) = tone_engine();
+    let dir = std::env::temp_dir().join(format!("sc-close-cleanup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Cleanup.scraft");
+    e.execute("session.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
+    let audio = dir.join("Audio Files");
+    assert!(dir.join(crate::io::SESSION_FOLDER_MARKER).is_file(), "saving records the folder it made");
+    for entry in std::fs::read_dir(&audio).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    let preexisting = dir.join("Preexisting");
+    std::fs::create_dir(&preexisting).unwrap();
+    let nonempty = dir.join("Nonempty");
+    std::fs::create_dir(&nonempty).unwrap();
+    std::fs::write(nonempty.join("keep.txt"), b"keep").unwrap();
+    let user_audio = dir.join("Audio Files (copy)");
+    std::fs::create_dir(&user_audio).unwrap();
+
+    e.execute("session.close", &json!({})).unwrap();
+    assert!(audio.is_dir(), "retain is the default");
+    let mut retain = Engine::default();
+    retain.execute("session.open", &json!({"path": path.to_string_lossy()})).unwrap();
+    retain.execute("options.cleanup_empty_support_folders", &json!({"value": true})).unwrap();
+    retain.execute("session.close", &json!({})).unwrap();
+    assert!(!audio.exists(), "the application-owned empty folder is removed");
+    assert!(preexisting.is_dir(), "a user folder is untouched");
+    assert!(nonempty.join("keep.txt").is_file(), "a nonempty folder is untouched");
+    assert!(user_audio.is_dir(), "an unmarked support-named folder is untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_copy_packages_selected_presets_and_installs_them_into_a_clean_profile() {
+    let (mut e, _) = tone_engine();
+    let dir = std::env::temp_dir().join(format!("sc-preset-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let profile = dir.join("profile/EQ");
+    let clean = dir.join("clean");
+    std::fs::create_dir_all(&profile).unwrap();
+    let preset = profile.join("Vocal.json");
+    std::fs::write(&preset, b"{\"gain\":-3}").unwrap();
+    let copy = dir.join("Copy.scraft");
+    let response = e.execute("session.save_copy", &json!({"path": copy.to_string_lossy(), "preset_files": [preset]})).unwrap();
+    assert!(Path::new(response["preset_bundle"].as_str().unwrap()).join("Vocal.json").is_file());
+    e.execute("session.install_copy_presets", &json!({"copy": copy.to_string_lossy(), "destination": clean.to_string_lossy()})).unwrap();
+    assert_eq!(std::fs::read(clean.join("Vocal.json")).unwrap(), b"{\"gain\":-3}");
+    assert_eq!(std::fs::read(&preset).unwrap(), b"{\"gain\":-3}", "the original profile is untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cloud_backup_copies_the_project_and_media_then_disable_leaves_the_local_copy() {
+    let (mut e, _) = tone_engine();
+    let dir = std::env::temp_dir().join(format!("sc-cloud-backup-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let project = dir.join("Local");
+    std::fs::create_dir_all(&project).unwrap();
+    let path = project.join("Local.scraft");
+    e.execute("session.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
+    let root = dir.join("sync");
+    let status = e.execute("session.cloud_backup", &json!({"root": root.to_string_lossy()})).unwrap();
+    assert_eq!(status["enabled"], false);
+    let enabled = e.execute("session.cloud_backup", &json!({"root": root.to_string_lossy(), "enabled": true})).unwrap();
+    assert_eq!(enabled["enabled"], true);
+    assert!(root.join("Local/Local.scraft").is_file(), "the project is backed up");
+    assert!(root.join("Local/Audio Files").is_dir(), "media is backed up");
+
+    let disabled = e.execute("session.cloud_backup", &json!({"root": root.to_string_lossy(), "enabled": false})).unwrap();
+    assert_eq!(disabled["enabled"], false);
+    assert!(!root.join("Local").exists(), "remote backup is removed");
+    assert!(path.is_file(), "the local project stays");
+    assert!(e.session().tracks[0].clips().len() == 1, "local edits stay accessible");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn safe_mode_open_disables_plugin_instances_and_normal_open_restores_them() {
+    let (mut e, _) = tone_engine();
+    let track = e.session().tracks[0].id;
+    e.execute("mix.insert", &json!({"track": track, "slot": 0, "plugin": "gain"})).unwrap();
+    let dir = std::env::temp_dir().join(format!("sc-safe-mode-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("Safe.scraft");
+    e.execute("session.save_as", &json!({"path": path.to_string_lossy()})).unwrap();
+
+    let mut safe = Engine::default();
+    let opened = safe.execute("session.open", &json!({"path": path.to_string_lossy(), "safe_mode": true})).unwrap();
+    assert_eq!(opened["safe_mode"], true);
+    assert_eq!(opened["plugins_disabled"], 1);
+    assert!(safe.session().tracks[0].mixer.inserts[0].as_ref().is_some_and(|insert| !insert.active));
+    assert_eq!(safe.session().tracks[0].clips().len(), 1, "audio stays in the edit");
+
+    let mut normal = Engine::default();
+    normal.execute("session.open", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert!(normal.session().tracks[0].mixer.inserts[0].as_ref().is_some_and(|insert| insert.active));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn save_copy_attaches_the_current_sketch_only_when_requested() {
+    let (mut e, _) = tone_engine();
+    let dir = std::env::temp_dir().join(format!("sc-sketch-copy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    e.execute("scene.new", &json!({"name":"Copy Sketch","tracks":["A"],"scenes":["Scene 1"]})).unwrap();
+
+    let attached = dir.join("Attached.scraft");
+    e.execute("session.save_copy", &json!({"path": attached.to_string_lossy(), "include_sketch": true})).unwrap();
+    assert!(attached.with_extension(crate::scene_sketch::EXTENSION).exists());
+    assert!(!e.session().edit.flag(crate::scene_sketch::ATTACHED_FLAG), "the open session is unchanged");
+    let mut opened = Engine::default();
+    opened.execute("session.open", &json!({"path": attached.to_string_lossy()})).unwrap();
+    assert_eq!(opened.sketch.as_ref().map(|sketch| sketch.name.as_str()), Some("Copy Sketch"));
+    assert!(opened.sketch_path.as_deref().is_some_and(|path| path.ends_with("Attached.scsketch")));
+
+    let plain = dir.join("Plain.scraft");
+    e.execute("session.save_copy", &json!({"path": plain.to_string_lossy()})).unwrap();
+    assert!(!plain.with_extension(crate::scene_sketch::EXTENSION).exists());
+    let mut without = Engine::default();
+    without.execute("session.open", &json!({"path": plain.to_string_lossy()})).unwrap();
+    assert!(without.sketch.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn save_copy_leaves_the_open_session_alone() {
     let (mut e, _) = tone_engine();
     let dir = std::env::temp_dir().join(format!("sc-save-copy-{}", std::process::id()));

@@ -235,7 +235,8 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     let cur = if app.edit_layout.zoom_once { Tool::Zoom } else { app.engine.session().edit.tool };
     let pencil = cur == Tool::Pencil;
-    let width = 7.0 * 36.0 + 6.0 * 2.0 + 10.0 + if pencil { 125.0 } else { 0.0 };
+    let grabber = cur == Tool::Grabber;
+    let width = 7.0 * 36.0 + 6.0 * 2.0 + 10.0 + if pencil || grabber { 125.0 } else { 0.0 };
     group(ui, width, 52.0, |ui, r| {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 3.0);
@@ -286,6 +287,28 @@ fn tools(app: &mut SoundApp, ui: &mut Ui) {
                         .accessible_name(crate::localization::text("Pencil pattern"));
                     if pattern != app.ui.pencil_pattern {
                         let _ = app.run("ui.set", json!({"pencil_pattern": pattern}));
+                    }
+                }
+                if grabber {
+                    let mut subtype = soundcraft_engine::cmd::grabber_subtype(app.engine.session());
+                    let before = subtype;
+                    let label = match subtype {
+                        1 => "Separation Grabber",
+                        2 => "Object Grabber",
+                        _ => "Time Grabber",
+                    };
+                    let _ = egui::ComboBox::from_id_salt("grabber-subtype")
+                        .width(98.0)
+                        .selected_text(crate::localization::text(label))
+                        .show_ui(ui, |ui| {
+                            for (index, name) in ["Time Grabber", "Separation Grabber", "Object Grabber"].into_iter().enumerate() {
+                                ui.selectable_value(&mut subtype, index, crate::localization::text(name));
+                            }
+                        })
+                        .response
+                        .accessible_name(crate::localization::text("Grabber subtype"));
+                    if subtype != before {
+                        let _ = app.run("edit.tool_subtype", json!({"subtype": soundcraft_engine::cmd::grabber_subtype_id(subtype)}));
                     }
                 }
             });

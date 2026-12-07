@@ -36,6 +36,9 @@ mod drum_pattern_export;
 mod drum_pattern_step;
 mod drum_samples;
 mod edit;
+pub use edit::{GRABBER_SUBTYPES, grabber_subtype, grabber_subtype_id};
+pub use edit_gestures::overlap_trim_edges;
+mod edit_gestures;
 mod edit_more;
 mod elastic_transfer;
 mod event;
@@ -64,6 +67,7 @@ mod query;
 mod room_tone;
 pub(crate) mod sampler;
 pub mod sampler_macro;
+mod score_annotation;
 mod setup_more;
 pub use setup_more::{
     ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, MidiTimecodeFreewheel, MidiTimecodeLoss, OnlineRecordPolicy, RecordLocks,
@@ -246,6 +250,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(aaf::specs());
         v.extend(adm::specs());
         v.extend(edit::specs());
+        v.extend(edit_gestures::specs());
         v.extend(edit_more::specs());
         v.extend(view::specs());
         v.extend(track::specs());
@@ -290,6 +295,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(strip_silence::specs());
         v.extend(room_tone::specs());
         v.extend(transcript::specs());
+        v.extend(score_annotation::specs());
         v.extend(crate::scene_sketch::specs());
         #[cfg(test)]
         v.extend(panic_probe::specs());

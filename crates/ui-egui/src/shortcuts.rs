@@ -293,7 +293,16 @@ fn fixed(app: &mut SoundApp, key: Key, m: Modifiers, mac: bool) -> bool {
             true
         }
         Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 if plain => {
-            let _ = app.run("edit.tool", json!({"tool": tool_key(app, key)}));
+            let tool = tool_key(app, key);
+            if key == Key::F8
+                && tool == "grabber"
+                && app.engine.session().edit.tool == soundcraft_model::Tool::Grabber
+                && !app.engine.session().edit.flag("options.edit_tool_mode_keyboard_lock")
+            {
+                let next = (soundcraft_engine::cmd::grabber_subtype(app.engine.session()) + 1) % soundcraft_engine::cmd::GRABBER_SUBTYPES.len();
+                let _ = app.run("edit.tool_subtype", json!({"subtype": soundcraft_engine::cmd::grabber_subtype_id(next)}));
+            }
+            let _ = app.run("edit.tool", json!({"tool": tool}));
             true
         }
         // Cmd+6 / Cmd+7 (Ctrl off macOS) are Pencil and the Smart Tool. Cmd+1–5 keep their window and Session
@@ -747,5 +756,22 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn grabber_shortcut_cycles_subtypes_until_the_keyboard_lock_is_on() {
+        let mut app = crate::SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        super::fixed(&mut app, Key::F8, Modifiers::NONE, false);
+        assert_eq!(app.engine.session().edit.tool, soundcraft_model::Tool::Grabber);
+        assert_eq!(soundcraft_engine::cmd::grabber_subtype(app.engine.session()), 0);
+        super::fixed(&mut app, Key::F8, Modifiers::NONE, false);
+        assert_eq!(soundcraft_engine::cmd::grabber_subtype(app.engine.session()), 1, "a repeated Grab shortcut cycles the subtype");
+        app.engine.session_mut().edit.set_flag("options.edit_tool_mode_keyboard_lock", true);
+        super::fixed(&mut app, Key::F8, Modifiers::NONE, false);
+        assert_eq!(soundcraft_engine::cmd::grabber_subtype(app.engine.session()), 1, "the lock keeps the chosen subtype");
+        super::fixed(&mut app, Key::F7, Modifiers::NONE, false);
+        app.run("edit.tool_subtype", serde_json::json!({"subtype": "object"})).unwrap();
+        super::fixed(&mut app, Key::F8, Modifiers::NONE, false);
+        assert_eq!(soundcraft_engine::cmd::grabber_subtype(app.engine.session()), 2, "the menu can still change it");
     }
 }

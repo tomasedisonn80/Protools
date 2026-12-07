@@ -191,6 +191,13 @@ pub(super) fn drive_drag(app: &mut SoundApp, ctx: &egui::Context) {
             let plan = drag_plan(ctx, &s, app.engine.revision, clips, (*from_track, *tt), *grab_at);
             *delta = move_delta(&plan, &s, *from_track, at - *grab_at, ctx.input(|i| i.modifiers.command));
         }
+        Some(Gesture::SeparateMove { clip, range, from_track, to_track: destination, to }) => {
+            if let Some(t2) = to_track {
+                *destination = t2;
+            }
+            *to = drag_snap(&s, at, flip).max(0);
+            let _ = (clip, range, from_track);
+        }
         Some(Gesture::RenderMidiClip { clip, offset, landing }) => {
             *landing = midi_render_landing(&s, *clip, *offset, to_track, at, flip);
             ctx.set_cursor_icon(if landing.is_some() { egui::CursorIcon::Copy } else { egui::CursorIcon::NotAllowed });
@@ -347,6 +354,14 @@ fn finish_drag(app: &mut SoundApp, ctx: &egui::Context, s: &Session, tl: Rect, p
             } else {
                 drop_clips(app, clips, delta, from_track, to_track);
             }
+        }
+        Some(Gesture::SeparateMove { clip, range, from_track, to_track, to }) => {
+            if let Some(point) = p.filter(|point| tl.contains(*point)) {
+                let track = app.edit_layout.nearest_track(point.y).unwrap_or(to_track);
+                let _ = app
+                    .run("edit.separate_selection_move", json!({"clip": clip.0, "start": range.start, "end": range.end, "track": track.0, "to": to}));
+            }
+            let _ = (from_track, to_track);
         }
         Some(Gesture::RenderMidiClip { clip, offset, .. }) => {
             if let Some(p) = p.filter(|point| tl.contains(*point)) {
@@ -552,6 +567,19 @@ fn grabbed_first(s: &Session, clips: &[ClipId], from: TrackId) -> Vec<ClipId> {
 
 fn drop_clips(app: &mut SoundApp, clips: Vec<ClipId>, delta: Samples, from: TrackId, to: TrackId) {
     let s = app.engine.session();
+    if let [clip] = clips.as_slice() {
+        let source = s.find_clip(*clip).map(|(_, clip)| clip.clone()).filter(|clip| clip.is_audio());
+        if let Some(clip) = source
+            && s.track(to).is_some_and(|track| track.format.channels() == 1)
+            && let Some(selected) = s.edit.selected_tracks.iter().copied().find(|track| *track != to)
+            && s.track(selected).is_some_and(|track| track.format.channels() == 1)
+            && s.pool.get(clip.source().unwrap_or(soundcraft_model::SourceId(u64::MAX))).is_some_and(|audio| audio.buffer.channels.len() == 2)
+        {
+            let tracks = [to, selected];
+            let _ = app.run("edit.spread_channels", json!({"clip": clip.id, "tracks": tracks.map(|track| track.0), "at": clip.start + delta}));
+            return;
+        }
+    }
     let spot = Spot::clips(s, grabbed_first(s, &clips, from), (to != from).then_some(to), delta);
     spot_or_run(app, spot);
 }
@@ -593,6 +621,13 @@ fn midi_render_landing(s: &Session, id: ClipId, offset: Samples, track: Option<T
 }
 
 fn trim_clip(app: &mut SoundApp, clip: ClipId, to: Samples, start: bool) {
+    if let Some((current, neighbor)) = soundcraft_engine::cmd::overlap_trim_edges(app.engine.session(), clip, start) {
+        if to != current {
+            let _ = app.run("edit.trim_overlap", json!({"clip": clip, "edge": if start { "start" } else { "end" }, "by": to - current}));
+        }
+        let _ = neighbor;
+        return;
+    }
     if soundcraft_engine::cmd::is_clip_group_trim_member(app.engine.session(), clip) {
         let edge = if start { "start" } else { "end" };
         let _ = app.run("clip.trim_group", json!({"clip": clip, "edge": edge, "to": to}));

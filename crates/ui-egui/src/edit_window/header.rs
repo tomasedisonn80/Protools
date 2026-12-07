@@ -932,6 +932,27 @@ fn pan_sliders(app: &mut SoundApp, ui: &mut Ui, track: &Track) {
             app.set_pan_merged(track.id, i, pan, &format!("pan:{}:{i}", track.id.0));
         }
     }
+    if stereo {
+        let link = soundcraft_model::stereo_pan_link(&app.engine.session().edit, track.id);
+        let label = |mode| crate::localization::text(mode_label(mode));
+        let mut selected = link;
+        egui::ComboBox::from_id_salt(("stereo_pan_link", track.id.0)).selected_text(label(link)).show_ui(ui, |ui| {
+            for mode in soundcraft_model::StereoPanLink::ALL {
+                ui.selectable_value(&mut selected, mode, label(mode));
+            }
+        });
+        if selected != link {
+            let _ = app.run("mix.pan_link", serde_json::json!({"track": track.id, "mode": selected.id()}));
+        }
+    }
+}
+
+fn mode_label(mode: soundcraft_model::StereoPanLink) -> &'static str {
+    match mode {
+        soundcraft_model::StereoPanLink::Independent => "Independent pan",
+        soundcraft_model::StereoPanLink::Together => "Link panners together",
+        soundcraft_model::StereoPanLink::Opposite => "Link panners opposite",
+    }
 }
 
 /// Inserts, sends or the instrument, laid out as Pro Tools does: 15-point cells every 18 points

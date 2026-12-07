@@ -327,6 +327,20 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"tool": t}))
         }),
         cmd!(
+            "edit.tool_subtype",
+            "Edit Tool Subtype",
+            [],
+            None,
+            "{subtype: time|separate|object} — the Grabber subtype kept while the tool changes",
+            always,
+            |e, p| {
+                let subtype =
+                    str_param(p, "subtype").and_then(grabber_subtype_from_id).ok_or_else(|| bad("edit.tool_subtype", "unknown Grabber subtype"))?;
+                e.session_mut().edit.values.insert(GRABBER_SUBTYPE_KEY.into(), f64::from(subtype));
+                Ok(json!({"subtype": grabber_subtype_id(usize::from(subtype))}))
+            }
+        ),
+        cmd!(
             "edit.move_clips",
             "Move Clips",
             [],
@@ -346,6 +360,22 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         cmd!("edit.consolidate", "Consolidate", ["Edit"], Some("Alt+Shift+3"), "{tracks?, start?, end?}", has_range, consolidate),
     ]
+}
+
+/// Saved Grabber subtype, in menu order. Stored as a session value so it reopens with the project.
+pub const GRABBER_SUBTYPES: [&str; 3] = ["time", "separate", "object"];
+pub const GRABBER_SUBTYPE_KEY: &str = "edit.grabber_subtype";
+
+pub fn grabber_subtype(s: &Session) -> usize {
+    usize::try_from(s.edit.value(GRABBER_SUBTYPE_KEY, 0.0) as i64).map_or(0, |value| value.min(GRABBER_SUBTYPES.len() - 1))
+}
+
+pub fn grabber_subtype_id(index: usize) -> &'static str {
+    GRABBER_SUBTYPES.get(index).copied().unwrap_or(GRABBER_SUBTYPES[0])
+}
+
+pub fn grabber_subtype_from_id(id: &str) -> Option<u8> {
+    GRABBER_SUBTYPES.iter().position(|name| *name == id).and_then(|index| u8::try_from(index).ok())
 }
 
 fn redo_steps(e: &mut Engine, p: &Value) -> Result<Value> {

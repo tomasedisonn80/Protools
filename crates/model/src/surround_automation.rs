@@ -1,5 +1,5 @@
-use crate::{AUTOMATION_SUSPENDED, AutoParam, AutomationLaneAccess::Read, EditState, SurroundPan, Track, automation_lane_enabled};
 use crate::soundcraft_time::Samples;
+use crate::{AUTOMATION_SUSPENDED, AutoParam, AutomationLaneAccess::Read, EditState, SurroundPan, Track, automation_lane_enabled};
 
 // The session format carries extensible automation parameters in this variant.
 // This reserved address sits outside both insert slots and the existing fader trim addresses.

@@ -108,6 +108,7 @@ pub fn specs() -> Vec<CommandSpec> {
         option!("options.record_half_speed", "Record at Half Speed", "options.record_half_speed"),
         option!("options.auto_spot_clips", "Auto-Spot Clips", "options.auto_spot_clips"),
         option!("options.keyboard_lock", "Edit/Tool Mode Keyboard Lock", "options.edit_tool_mode_keyboard_lock"),
+        option!("options.cleanup_empty_support_folders", "Remove Empty Session Subfolders on Close", "options.cleanup_empty_support_folders"),
         option!("options.calibration_mode", "Calibration Mode", "options.calibration_mode"),
         option!("options.midi_live_mode", "MIDI Live Mode", "options.midi_live_mode"),
         cmd!(noundo "options.record_locks", "Record Locks", [], None,
@@ -377,17 +378,24 @@ fn prepare_dpe(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(id, "record-enable (or pass) the audio tracks to prepare"));
     }
     let min = s.edit.value("options.dpe_min_length_samples", 0.0).max(0.0) as i64;
-    let end = s.content_end().max(min);
-    if end <= 0 {
+    let session_end = s.content_end().max(min);
+    if session_end <= 0 {
         return Err(bad(id, "there is no audio to prepare"));
     }
-    let r = soundcraft_time::Range::new(0, end);
-    if tracks.iter().any(|&t| crate::edit::holds_locked(e.session(), t, r)) {
+    let slop = s.sample_rate.samples(1.0);
+    let ends: Vec<(TrackId, i64)> = tracks
+        .iter()
+        .map(|&t| {
+            let own = s.track(t).and_then(|track| track.clips().iter().map(|clip| clip.end()).max()).unwrap_or(0);
+            (t, own.saturating_add(slop).max(min).min(session_end))
+        })
+        .collect();
+    if ends.iter().any(|(t, end)| crate::edit::holds_locked(s, *t, soundcraft_time::Range::new(0, *end))) {
         return Err(bad(id, crate::edit::LOCKED_IN_RANGE));
     }
     let mut n = 0;
-    for t in tracks {
-        if crate::io::consolidate(e, id, t, r)? {
+    for (t, end) in ends {
+        if crate::io::consolidate(e, id, t, soundcraft_time::Range::new(0, end))? {
             n += 1;
         }
     }
@@ -1084,7 +1092,10 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             let index = s.outputs.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
             let old = s.outputs[index].name.clone();
             let order = soundcraft_model::io_paths::output_order(&s.edit, &old, s.outputs[index].format.channels());
+            let active = soundcraft_model::io_paths::output_active(&s.edit, &old);
             s.outputs[index].name = to.clone();
+            soundcraft_model::io_paths::set_output_active(&mut s.edit, &old, true);
+            soundcraft_model::io_paths::set_output_active(&mut s.edit, &to, active);
             rename_output(&mut s.edit, &old, &to);
             soundcraft_model::io_paths::remove_output_order(&mut s.edit, &old);
             soundcraft_model::io_paths::remove_output_order(&mut s.edit, &to);
@@ -1106,6 +1117,7 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         "delete_output" => {
             let index = s.outputs.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
             let removed = s.outputs.remove(index);
+            soundcraft_model::io_paths::set_output_active(&mut s.edit, &removed.name, true);
             soundcraft_model::io_paths::remove_output_order(&mut s.edit, &removed.name);
             Path::Output(&removed.name).set(&mut s.edit, None);
             for track in &mut s.tracks {

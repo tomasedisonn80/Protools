@@ -17,6 +17,7 @@ impl TrackPunch {
             punch: None,
             rate: self.recorder.sample_rate,
             takes: vec![self.take.clone()],
+            regions: Vec::new(),
         }
     }
 }

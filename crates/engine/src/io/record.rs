@@ -14,6 +14,9 @@ pub struct Recording {
     /// The input's sample rate, which the take files are written at.
     pub rate: u32,
     pub takes: Vec<Take>,
+    /// Separate punched regions recorded from one continuous take. Empty for an ordinary pass.
+    #[serde(default)]
+    pub regions: Vec<Range>,
 }
 
 /// One track's take file.
@@ -86,7 +89,7 @@ pub fn place_recording_with_return_alignment(
 ) -> Vec<soundcraft_model::ClipId> {
     let motion = if plan.punch.is_some() { motion } else { &[] };
     if !plan.takes.iter().any(|take| take.split_mono) {
-        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch, motion, alignment);
+        return add_recording_in(e, plan.start, takes, plan.pass, plan.punch, &plan.regions, motion, alignment);
     }
     let mut tracks = Vec::new();
     for take in &plan.takes {
@@ -106,7 +109,7 @@ pub fn place_recording_with_return_alignment(
         }
         tracks.push((take.track, groups));
     }
-    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch, motion, alignment)
+    place_recording_tracks(e, plan.start, tracks, plan.pass, plan.punch, &plan.regions, motion, alignment)
 }
 
 /// Turn recorded take files into clips at `start`, as one undo step ("Record"); each file is the
@@ -117,7 +120,7 @@ pub fn place_recording_with_return_alignment(
 /// `pass` (loop recording), a take becomes one clip per pass (at most 1000), each pass after the
 /// first on a new playlist.
 pub fn add_recording(e: &mut Engine, start: Samples, takes: Vec<(TrackId, PathBuf)>, pass: Option<Samples>) -> Vec<soundcraft_model::ClipId> {
-    add_recording_in(e, start, takes, pass, None, &[], &[])
+    add_recording_in(e, start, takes, pass, None, &[], &[], &[])
 }
 
 /// [`add_recording`] limited to the `punch` range: each clip is cut to it before it's placed, so
@@ -128,6 +131,7 @@ fn add_recording_in(
     takes: Vec<(TrackId, PathBuf)>,
     pass: Option<Samples>,
     punch: Option<Range>,
+    regions: &[Range],
     motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
     alignment: &[(TrackId, Samples)],
 ) -> Vec<soundcraft_model::ClipId> {
@@ -138,7 +142,7 @@ fn add_recording_in(
             None => tracks.push((tid, vec![vec![path]])),
         }
     }
-    place_recording_tracks(e, start, tracks, pass, punch, motion, alignment)
+    place_recording_tracks(e, start, tracks, pass, punch, regions, motion, alignment)
 }
 
 fn place_recording_tracks(
@@ -147,6 +151,7 @@ fn place_recording_tracks(
     tracks: Vec<(TrackId, Vec<Vec<PathBuf>>)>,
     pass: Option<Samples>,
     punch: Option<Range>,
+    regions: &[Range],
     motion: &[soundcraft_model::renderer_inputs::PositionUpdate],
     alignment: &[(TrackId, Samples)],
 ) -> Vec<soundcraft_model::ClipId> {
@@ -177,7 +182,7 @@ fn place_recording_tracks(
             continue;
         }
         let delay = alignment.iter().find(|(track, _)| *track == tid).map_or(0, |&(_, delay)| delay.max(0));
-        let (clips, problems) = place_take(e.session_mut(), tid, files, start, pass, punch, delay);
+        let (clips, problems) = place_take(e.session_mut(), tid, files, start, pass, punch, delay, regions);
         for problem in problems {
             e.message(problem);
         }
@@ -188,6 +193,54 @@ fn place_recording_tracks(
         e.push_undo("Record", before);
     }
     out
+}
+
+/// Replace a clip's source samples with a recorded take, writing the source file in place. The
+/// samples outside the clip keep their old values. Returns the number of frames replaced.
+pub fn destructive_overwrite(e: &mut Engine, clip: soundcraft_model::ClipId, take: &Path) -> Result<usize, EngineError> {
+    let (_, target) = e.session().find_clip(clip).ok_or_else(|| EngineError::Io("choose an audio clip to overwrite".into()))?;
+    let soundcraft_model::ClipContent::Audio { source: source_id, offset } = target.content else {
+        return Err(EngineError::Io("destructive overwrite needs an audio clip".into()));
+    };
+    let source = e
+        .session()
+        .sources
+        .iter()
+        .find(|source| source.id == source_id)
+        .cloned()
+        .ok_or_else(|| EngineError::Io("the clip's source is missing".into()))?;
+    let audio = e.session().pool.get(source_id).cloned().ok_or_else(|| EngineError::Io("the clip's audio is unavailable".into()))?;
+    let hz = e.session().sample_rate.hz();
+    let (take_audio, _, _) = decode_take(take, hz)?;
+    let start = usize::try_from(offset.max(0)).unwrap_or(usize::MAX);
+    let count = (target.length.max(0) as usize).min(take_audio.frames()).min(audio.buffer.frames().saturating_sub(start));
+    if count == 0 {
+        return Err(EngineError::Io("the take or clip has no samples to overwrite".into()));
+    }
+    let mut buffer = audio.buffer.clone();
+    for (channel, destination) in buffer.channels.iter_mut().enumerate() {
+        let Some(replacement) = take_audio.channels.get(channel.min(take_audio.channels.len().saturating_sub(1))) else { continue };
+        let end = start.saturating_add(count).min(destination.len());
+        for (slot, value) in destination[start..end].iter_mut().zip(replacement.iter()) {
+            *slot = *value;
+        }
+    }
+    let root = e.path.as_deref().and_then(|path| Path::new(path).parent()).map(Path::to_path_buf);
+    let path = Path::new(&source.path);
+    let path = if path.is_absolute() { path.to_path_buf() } else { root.unwrap_or_default().join(path) };
+    let encoding = match source.format {
+        FileFormat::Wav => craft_audio::EncodeFormat::Wav,
+        FileFormat::Aiff => craft_audio::EncodeFormat::Aiff,
+        _ => return Err(EngineError::Io("destructive overwrite supports WAV and AIFF sources".into())),
+    };
+    let options = craft_audio::EncodeOptions::new(encoding).with_bit_depth(craft_audio::BitDepth::Float32);
+    let bytes = craft_audio::encode(&buffer, &options).map_err(|error| EngineError::Io(error.to_string()))?;
+    super::write_file(&path.to_string_lossy(), &bytes)?;
+    if let Some(row) = e.session_mut().sources.iter_mut().find(|row| row.id == source_id) {
+        row.frames = buffer.frames() as u64;
+    }
+    e.session_mut().pool.insert(source_id, std::sync::Arc::new(soundcraft_model::SourceAudio::new(buffer)));
+    Ok(count)
 }
 
 /// One file of a take: its length at the session's rate (`hz`), whether it is recorded at
@@ -267,6 +320,7 @@ fn place_take(
     pass: Option<Samples>,
     punch: Option<Range>,
     return_delay: Samples,
+    regions: &[Range],
 ) -> (Vec<soundcraft_model::ClipId>, Vec<String>) {
     let mut problems = Vec::new();
     let Some(track) = s.track(tid) else {
@@ -288,7 +342,16 @@ fn place_take(
     let pass = pass.unwrap_or(len).max(1);
     // Work out what each pass keeps first, so a file nothing is placed from isn't read or registered.
     let mut kept_passes = Vec::new();
-    for offset in (0..len).step_by(usize::try_from(pass).unwrap_or(usize::MAX)).take(1_000) {
+    if !regions.is_empty() {
+        let take = Range::new(start, start.saturating_add(len));
+        for region in regions {
+            let Some(kept) = region.intersect(&take) else { continue };
+            let offset = kept.start.saturating_sub(start).saturating_add(return_delay);
+            let source_start = offset.max(0);
+            kept_passes.push((source_start, Range::new(source_start, source_start.saturating_add(kept.len())), kept.start));
+        }
+    }
+    for offset in (0..len).step_by(usize::try_from(pass).unwrap_or(usize::MAX)).take(1_000).filter(|_| regions.is_empty()) {
         let n = pass.min(len - offset);
         if offset > 0 && n < pass / 8 {
             break;
@@ -339,7 +402,8 @@ fn place_take(
         sources.push((src, name, span));
     }
     let last_offset = kept_passes.iter().map(|(offset, _, _)| *offset).max().unwrap_or(0);
-    let single_playlist = s.edit.flag("options.loop_takes_single_playlist");
+    let single_playlist = !regions.is_empty() || s.edit.flag("options.loop_takes_single_playlist");
+    let mute_earlier = regions.is_empty();
     let punch_fade = s.edit.value("edit.punch_crossfade_samples", 0.0).max(0.0) as Samples;
     let mut out = Vec::new();
     for (offset, kept, clip_start) in kept_passes {
@@ -367,7 +431,7 @@ fn place_take(
                     clip.fade_out.len = len;
                 }
             }
-            let earlier = single_playlist && offset < last_offset;
+            let earlier = mute_earlier && single_playlist && offset < last_offset;
             if single_playlist && offset > 0 {
                 if let Some(pl) = s.track_mut(tid).and_then(|t| t.playlist_mut()) {
                     pl.clips.push(clip);
@@ -589,7 +653,7 @@ mod record_tests {
                 let bytes = craft_audio::encode(&AudioBuffer { sample_rate: 48_000, channels }, &opts).unwrap();
                 std::fs::write(path, bytes).unwrap();
             }
-            let plan = Recording { start: 24_000, pass: None, punch: None, rate: 48_000, takes: vec![take] };
+            let plan = Recording { start: 24_000, pass: None, punch: None, rate: 48_000, takes: vec![take], regions: Vec::new() };
             if split {
                 assert!(place_recording(&mut engine, &plan, vec![(track, paths[0].clone())]).is_empty());
                 assert!(engine.messages.last().unwrap().contains("a split take channel is missing"));
@@ -669,12 +733,82 @@ mod record_tests {
         );
         e.execute("setup.punch_crossfade", &json!({"length":50})).unwrap();
         let take = Take { track: vox, path: path.clone(), channels: 1, split_mono: false };
-        let plan = Recording { start: 1_000, pass: None, punch: Some(Range::new(1_200, 1_400)), rate: 48_000, takes: vec![take] };
+        let plan =
+            Recording { start: 1_000, pass: None, punch: Some(Range::new(1_200, 1_400)), rate: 48_000, takes: vec![take], regions: Vec::new() };
         let clips = place_recording(&mut e, &plan, vec![(vox, path)]);
         assert_eq!(clips.len(), 1);
         let clip = e.session().find_clip(clips[0]).unwrap().1;
         assert_eq!((clip.start, clip.length), (1_200, 200), "the fade does not move the take");
         assert_eq!((clip.fade_in.len, clip.fade_out.len), (50, 50), "both punch edges get the configured fade");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn destructive_overwrite_replaces_only_the_clip_samples_and_requires_confirmation() {
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("soundcraft-destructive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source_path = dir.join("Take.wav");
+        let source = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1, 0.2, 0.3]] };
+        std::fs::write(&source_path, craft_audio::encode(&source, &craft_audio::EncodeOptions::default()).unwrap()).unwrap();
+        let take_path = dir.join("Punch.wav");
+        let take = AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.9]] };
+        std::fs::write(&take_path, craft_audio::encode(&take, &craft_audio::EncodeOptions::default()).unwrap()).unwrap();
+
+        let mut e = Engine::default();
+        let track = e.session_mut().add_track(soundcraft_model::TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Take"));
+        let src = add_source(e.session_mut(), "Take", source, Some(&source_path.to_string_lossy()), FileFormat::Wav);
+        let clip = Clip::audio(e.session_mut().new_clip_id(), "Take", src, 1, 0, 1);
+        let clip_id = clip.id;
+        e.session_mut().track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        let no_mode = e.execute("transport.destructive_overwrite", &json!({"clip":clip_id.0,"take":take_path,"confirm":true}));
+        assert!(no_mode.is_err(), "destructive mode has to be explicit");
+        e.execute("options.destructive_record", &json!({"value":true})).unwrap();
+        let no_confirm = e.execute("transport.destructive_overwrite", &json!({"clip":clip_id.0,"take":take_path}));
+        assert!(no_confirm.is_err(), "the consequence must be confirmed first");
+        let untouched = craft_audio::decode(&std::fs::read(&source_path).unwrap(), None).unwrap().1.channels[0][1];
+        assert!((untouched - 0.2).abs() < 1e-6, "a refused overwrite changes nothing: {untouched}");
+        let report = e.execute("transport.destructive_overwrite", &json!({"clip":clip_id.0,"take":take_path,"confirm":true})).unwrap();
+        assert_eq!(report["frames"], 1);
+        let audio = craft_audio::decode(&std::fs::read(&source_path).unwrap(), None).unwrap().1.channels[0].clone();
+        assert!((audio[0] - 0.1).abs() < 1e-6 && (audio[1] - 0.9).abs() < 1e-6 && (audio[2] - 0.3).abs() < 1e-6, "{audio:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_quick_punch_regions_share_one_continuous_source_with_their_handles() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-quickpunch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Audio Files/Vox_01.wav");
+        write_take(&path, 1_200);
+        let mut e = Engine::default();
+        let vox = armed(&mut e, "Vox", "mono", "In 1");
+        let take = Take { track: vox, path: path.clone(), channels: 1, split_mono: false };
+        let plan = Recording {
+            start: 1_000,
+            pass: None,
+            punch: None,
+            rate: 48_000,
+            takes: vec![take],
+            regions: vec![Range::new(1_000, 1_200), Range::new(1_500, 1_900)],
+        };
+        let clips = place_recording(&mut e, &plan, vec![(vox, path)]);
+        assert_eq!(clips.len(), 2);
+        let track = e.session().track(vox).unwrap();
+        let placed = &track.playlists[0].clips;
+        assert_eq!(placed.iter().map(|clip| clip.range()).collect::<Vec<_>>(), [Range::new(1_000, 1_200), Range::new(1_500, 1_900)]);
+        let source = |clip: &soundcraft_model::Clip| match &clip.content {
+            soundcraft_model::ClipContent::Audio { source, offset } => (*source, *offset),
+            _ => panic!("audio"),
+        };
+        let (first_source, first_offset) = source(&placed[0]);
+        let (second_source, second_offset) = source(&placed[1]);
+        assert_eq!((first_source, first_offset), (second_source, second_offset.saturating_sub(500)));
+        assert_eq!(e.session().pool.get(first_source).unwrap().frames(), 1_200, "both edits keep the one pass source and its handles");
+        assert!(e.undo());
+        assert!(e.session().track(vox).unwrap().clips().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -727,7 +861,7 @@ mod record_tests {
         write_take(&second, 600);
         assert_eq!(e.execute("options.color_loop_takes", &json!({"value": true})).unwrap()["value"], true);
         let take = Take { track, path: first.clone(), channels: 1, split_mono: false };
-        let plan = Recording { start: 1_000, pass: Some(400), punch: None, rate: 48_000, takes: vec![take] };
+        let plan = Recording { start: 1_000, pass: Some(400), punch: None, rate: 48_000, takes: vec![take], regions: Vec::new() };
         let clips = place_recording(&mut e, &plan, vec![(track, first), (track, second)]);
         assert_eq!(clips.len(), 4);
         let colors = |session: &Session| {
@@ -779,6 +913,7 @@ mod record_tests {
             punch: Some(Range::new(1_400, 1_600)),
             rate: 48_000,
             takes: vec![Take { track: vox, path: take.clone(), channels: 1, split_mono: false }],
+            regions: Vec::new(),
         };
         place_recording(&mut e, &plan, vec![(vox, take)]);
         let clips: Vec<_> = e.session().track(vox).unwrap().clips().iter().map(|c| (c.start, c.length, c.source_offset())).collect();
@@ -809,6 +944,7 @@ mod record_tests {
             punch: Some(Range::new(5_000, 6_000)),
             rate: 48_000,
             takes: vec![Take { track: vox, path: take.clone(), channels: 1, split_mono: false }],
+            regions: Vec::new(),
         };
         let placed = place_recording(&mut e, &plan, vec![(vox, take)]);
         assert!(placed.is_empty());
@@ -848,7 +984,8 @@ mod record_tests {
         e.execute("edit.undo", &json!({})).unwrap();
 
         let sources = e.session().sources.len();
-        let plan = Recording { start: 1_000, pass: None, punch: Some(Range::new(1_800, 2_200)), rate: 48_000, takes: Vec::new() };
+        let plan =
+            Recording { start: 1_000, pass: None, punch: Some(Range::new(1_800, 2_200)), rate: 48_000, takes: Vec::new(), regions: Vec::new() };
         place_recording(&mut e, &plan, takes);
         assert_eq!(passes(&e, vox), [vec![("Vox_01".into(), 1_800, 200, 800), ("Vox_01-2".into(), 2_000, 200, 0)]]);
         assert_eq!(e.session().sources.len(), sources + 2, "the third file holds nothing inside the punch");
@@ -922,7 +1059,7 @@ mod record_tests {
         e.execute("edit.undo", &json!({})).unwrap();
         // a punch over the second and third files: only they are read and placed
         let sources = e.session().sources.len();
-        let plan = Recording { start: 0, pass: None, punch: Some(Range::new(1_500, 1_900)), rate: 48_000, takes: Vec::new() };
+        let plan = Recording { start: 0, pass: None, punch: Some(Range::new(1_500, 1_900)), rate: 48_000, takes: Vec::new(), regions: Vec::new() };
         place_recording(&mut e, &plan, takes);
         assert_eq!(heard(&e, vox), [vec![0.2, 0.3]]);
         assert_eq!(passes(&e, vox), [vec![("Vox_01-2".into(), 1_500, 200, 500), ("Vox_01-3".into(), 1_700, 200, 0)]]);
@@ -947,7 +1084,7 @@ mod record_tests {
         add_recording(&mut e, 0, takes.clone(), None);
         assert_eq!(heard(&e, vox), [vec![0.1]]);
         e.execute("edit.undo", &json!({})).unwrap();
-        let plan = Recording { start: 0, pass: None, punch: Some(Range::new(500, 5_000)), rate: 48_000, takes: Vec::new() };
+        let plan = Recording { start: 0, pass: None, punch: Some(Range::new(500, 5_000)), rate: 48_000, takes: Vec::new(), regions: Vec::new() };
         place_recording(&mut e, &plan, takes);
         assert_eq!(passes(&e, vox), [vec![("Vox_01".into(), 500, 500, 500)]]);
         let _ = std::fs::remove_dir_all(&dir);
@@ -990,7 +1127,7 @@ mod record_tests {
         let measured = |f: &PathBuf| measure_take_file(f, 48_000).unwrap();
         let mut take: Vec<_> = files.iter().map(measured).collect();
         std::fs::remove_file(&files[2]).unwrap();
-        let (clips, problems) = place_take(e.session_mut(), vox, std::mem::take(&mut take), 0, None, Some(Range::new(100, 500)), 0);
+        let (clips, problems) = place_take(e.session_mut(), vox, std::mem::take(&mut take), 0, None, Some(Range::new(100, 500)), 0, &[]);
         assert_eq!((clips.len(), problems), (2, Vec::<String>::new()), "the third file is outside the punch: never read");
         assert_eq!(heard(&e, vox), [vec![0.1, 0.2]]);
 
@@ -999,7 +1136,7 @@ mod record_tests {
         write_take_of(&files[2], 300, 0.3);
         let take: Vec<_> = files.iter().map(measured).collect();
         std::fs::remove_file(&files[1]).unwrap();
-        let (clips, problems) = place_take(e.session_mut(), vox, take, 0, None, Some(Range::new(100, 800)), 0);
+        let (clips, problems) = place_take(e.session_mut(), vox, take, 0, None, Some(Range::new(100, 800)), 0, &[]);
         assert_eq!(clips.len(), 1, "the take ends at the file that can't be decoded");
         assert!(problems.len() == 1 && problems[0].contains("Vox_01-2.wav"), "{problems:?}");
         assert_eq!(heard(&e, vox), [vec![0.1]]);

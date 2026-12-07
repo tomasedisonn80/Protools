@@ -66,7 +66,15 @@ pub(crate) fn create_saved_session(e: &mut Engine, session: Session, root: &str)
     let mut project = MediaWrites::default();
     project.mkdir(&dir, true)?;
     let pictures = session.edit.flag(picture_copy::PORTABLE_PICTURE);
-    let (saved, _, path) = write_session_files(&session, path, SaveOptions { exclusive: true, pictures, ..Default::default() })?;
+    let (saved, _, path) = match write_session_files(&session, path, SaveOptions { exclusive: true, pictures, ..Default::default() }) {
+        Ok(written) => written,
+        Err(error) => {
+            // The folder ownership manifest is written before the first audio file exists; remove
+            // it so a failed first save also removes the project folder it created.
+            let _ = super::remove_file_checked(&dir.join(super::SESSION_FOLDER_MARKER));
+            return Err(error);
+        }
+    };
     project.commit();
     e.replace_session(saved);
     e.path = path.to_str().map(str::to_owned);
@@ -84,6 +92,8 @@ pub(crate) struct PortableSessionOptions {
     pub compact_handles: Option<soundcraft_time::Samples>,
     pub omit_elastic_renders: bool,
     pub sample_rate: Option<soundcraft_time::SampleRate>,
+    /// Mark the copy as carrying its editable Sketch beside it.
+    pub attach_sketch: bool,
 }
 
 pub(crate) struct PortableSessionSave {
@@ -110,6 +120,9 @@ pub(crate) fn save_portable_session(e: &Engine, path: &str, options: PortableSes
         return Err(EngineError::Io("Keeping the original audio format and sample rate is required to regenerate matching Elastic renders".into()));
     }
     let mut filtered = super::range_copy::copy_filtered(source, options.range, options.active_playlists_only);
+    if options.attach_sketch {
+        filtered.get_or_insert_with(|| source.clone()).edit.set_flag(crate::scene_sketch::ATTACHED_FLAG, true);
+    }
     let (compaction, rebuilt_audio) = match options.compact_handles {
         Some(handles) => {
             let report = super::compact_copy::compact(filtered.get_or_insert_with(|| source.clone()), handles)?;
@@ -239,7 +252,16 @@ fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec
     let links = links.or(backup.as_deref()).unwrap_or(path);
     let mut peaks = PeakLoad::new(SessionPeakCache::new(links), e.progressive_waveforms);
     let (session, missing) = load_session_media(s, backup.as_deref().unwrap_or(path), links, &mut peaks);
+    let attached_sketch = session.edit.flag(crate::scene_sketch::ATTACHED_FLAG);
     e.replace_session(session);
+    if attached_sketch {
+        let mut sketch_path = path.to_path_buf();
+        sketch_path.set_extension(crate::scene_sketch::EXTENSION);
+        match super::read_file(&sketch_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
+            Some(sketch) => e.set_sketch(sketch, Some(sketch_path)),
+            None => e.message(format!("the attached Sketch is missing or invalid: {}", sketch_path.display())),
+        }
+    }
     e.shared_cache_lease = lease;
     e.session_waveforms = peaks.waveforms.unwrap_or_default();
     if let Some(trace) = peaks.cache.as_ref().and_then(SessionPeakCache::trace) {

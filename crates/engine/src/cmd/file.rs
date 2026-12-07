@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), io_profile?: SoundCraft profile file, location?: existing parent folder, create_click_track?: false, renderer_monitor_default?: profile}", always, new_session),
-        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, playback_root?: parent folder for a new playback copy, recover_to?: new folder for safe media copies and rename report}", always, |e, p| {
+        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, playback_root?: parent folder for a new playback copy, recover_to?: new folder for safe media copies and rename report, safe_mode?: false (disable every plug-in instance after opening)}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             if let Some(root) = p.get("playback_root") {
                 if p.get("recover_to").is_some() {
@@ -35,12 +35,21 @@ pub fn specs() -> Vec<CommandSpec> {
             }
             let missing = crate::io::open_session(e, &path)?;
             let missing_plugins = crate::io::missing_plugins(e.session());
+            let safe_mode = bool_or(p, "safe_mode", false);
+            let plugins_disabled = if safe_mode { disable_plugin_instances(e.session_mut()) } else { 0 };
             let io_problems = super::io_paths::diagnose(e.session(), 1024);
             if io_problems["complete"] == false {
                 e.message("I/O setup has routing problems to check before playback");
             }
-            Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing, "missing_plugins": missing_plugins, "io_problems": io_problems}))
+            let mut response = json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing, "missing_plugins": missing_plugins, "io_problems": io_problems});
+            if safe_mode {
+                response["safe_mode"] = json!(true);
+                response["plugins_disabled"] = json!(plugins_disabled);
+            }
+            Ok(response)
         }),
+        cmd!(noundo "session.cloud_backup", "Cloud Backup", ["File"], None, "{root: backup folder, enabled?: bool (omit for status)} — copies the saved project folder and its media into a local test sync root; disabling removes only the backup copy", always, cloud_backup),
+        cmd!(noundo "session.install_copy_presets", "Install Presets from Session Copy", [], None, "{copy: session copy path, destination: preset profile folder}", always, install_copy_presets),
         cmd!(query "session.missing_plugins", "Missing Plug-ins", ["File"], None, "{} — lists unavailable plug-in IDs, tracks and slots", always, |e, _| {
             Ok(json!({"missing_plugins": crate::io::missing_plugins(e.session())}))
         }),
@@ -119,7 +128,13 @@ pub fn specs() -> Vec<CommandSpec> {
                 crate::io::collect_audio_source(e, source)
             }
         ),
-        cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| { e.replace_session(Session::default()); e.path = None; Ok(json!({})) }),
+        cmd!(noundo "session.close", "Close Session", ["File"], Some("Cmd+Shift+W"), "{}", always, |e, _| {
+            let cleanup = e.session().edit.flag("options.cleanup_empty_support_folders");
+            crate::io::cleanup_empty_support_folders(e.path.as_deref().map(Path::new), cleanup);
+            e.replace_session(Session::default());
+            e.path = None;
+            Ok(json!({}))
+        }),
         cmd!(noundo "session.save", "Save Session", ["File"], Some("Cmd+S"), "{path?, replace?: false}", always, |e, p| {
             let path = str_param(p, "path").map(str::to_string).or_else(|| e.path.clone()).ok_or_else(|| bad("session.save", "no path yet: pass `path` (Save As)"))?;
             refuse_replacing(e, "session.save", &crate::io::session_file(&path), p)?;
@@ -134,7 +149,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let written = crate::io::save_session_with_import_jobs(e, &path, p.get("pending_audio_imports"))?;
             Ok(json!({"path": path, "audio_files_written": written}))
         }),
-        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), active_playlists_only?: false (omit inactive playlists and unused media), compact_handles_ms?: number (copy used audio with this much trim padding on each side), omit_elastic_renders?: false (rebuild reproducible Warp audio on open), include_picture?: false, preserve_folders?: false, sample_rate?: integer Hz (defaults to session rate), format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
+        cmd!(noundo "session.save_copy", "Save Session Copy In...", ["File"], None, "{path, replace?: false, start?, end? or length? (copies only that range at original positions), active_playlists_only?: false (omit inactive playlists and unused media), compact_handles_ms?: number (copy used audio with this much trim padding on each side), omit_elastic_renders?: false (rebuild reproducible Warp audio on open), include_picture?: false, include_sketch?: false, preset_files?: [profile preset files to package with the copy], preserve_folders?: false, sample_rate?: integer Hz (defaults to session rate), format?: wav|aiff (enables conversion), bit_depth?: 16|24|32f (default: session depth), dither?: true (integer audio only)}", always, save_session_copy),
         cmd!(noundo "session.save_template", "Save As Template...", ["File"], None, "{path, replace?: false, include_media?: false}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.save_template", "`path` required"))?.to_string();
             let file = crate::io::session_file(&path);
@@ -637,6 +652,123 @@ fn relink_source(engine: &Engine, params: &Value, command: &str) -> Result<Sourc
     }
 }
 
+/// Copy the preset bundle shipped with a session copy into a clean profile directory.
+fn install_copy_presets(_: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "session.install_copy_presets";
+    let copy = crate::io::session_file(str_param(p, "copy").ok_or_else(|| bad(ID, "`copy` required"))?);
+    let bundle = copy.parent().unwrap_or(Path::new(".")).join("Session Settings/Presets");
+    let destination = PathBuf::from(str_param(p, "destination").ok_or_else(|| bad(ID, "`destination` required"))?);
+    let manifest_path = bundle.join("manifest.json");
+    let manifest: Value = serde_json::from_slice(
+        &crate::io::read_file(&manifest_path).map_err(|error| EngineError::Io(format!("{}: {error}", manifest_path.display())))?,
+    )
+    .map_err(|error| EngineError::Io(format!("{}: invalid preset manifest: {error}", bundle.display())))?;
+    let files = manifest["files"].as_array().ok_or_else(|| bad(ID, "the preset manifest has no file list"))?;
+    crate::io::make_dir(&destination)?;
+    let mut installed = Vec::new();
+    for file in files {
+        let name = file.as_str().ok_or_else(|| bad(ID, "the preset manifest has a non-string file name"))?;
+        let name = Path::new(name).file_name().ok_or_else(|| bad(ID, "the preset manifest has an invalid file name"))?;
+        copy_checked(&bundle.join(name), &destination.join(name))?;
+        installed.push(name.to_string_lossy().into_owned());
+    }
+    Ok(json!({"destination":destination,"installed":installed}))
+}
+
+/// Local, file-backed test sync service for the cloud-backup workflow. The session's project
+/// folder is the source of truth; enabling copies it under `root`, disabling removes only that copy.
+fn cloud_backup(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "session.cloud_backup";
+    let root = str_param(p, "root").map(PathBuf::from).ok_or_else(|| bad(ID, "`root` required"))?;
+    let path = e.path.clone().ok_or_else(|| bad(ID, "save the project before enabling cloud backup"))?;
+    let source = Path::new(&path).parent().ok_or_else(|| bad(ID, "the session path has no project folder"))?.to_path_buf();
+    let name = crate::io::sanitize_name(&e.session().name);
+    let destination = root.join(&name);
+    let enabled = match p.get("enabled") {
+        None => path_is_dir(&destination),
+        Some(value) => value.as_bool().ok_or_else(|| bad(ID, "`enabled` must be a boolean"))?,
+    };
+    if p.get("enabled").is_some() {
+        if enabled {
+            if source == destination {
+                return Err(bad(ID, "choose a backup folder outside the project folder"));
+            }
+            if path_exists(&destination) {
+                crate::io::remove_tree_checked(&destination).map_err(|error| EngineError::Io(format!("{}: {error}", destination.display())))?;
+            }
+            copy_backup_folder(&source, &destination)?;
+            let files = count_files(&destination);
+            let manifest = json!({"schema":1,"project":name,"source":source,"files":files});
+            let manifest_path = destination.join(".soundcraft-backup.json");
+            crate::io::write_file(&manifest_path.to_string_lossy(), &serde_json::to_vec_pretty(&manifest).unwrap_or_default())?;
+        } else if path_exists(&destination) {
+            crate::io::remove_tree_checked(&destination).map_err(|error| EngineError::Io(format!("{}: {error}", destination.display())))?;
+        }
+    }
+    Ok(
+        json!({"root":root,"project":name,"remote":destination,"enabled":path_is_dir(&destination),"files":count_files(&destination),"local_path":path}),
+    )
+}
+
+fn copy_checked(source: &Path, destination: &Path) -> Result<()> {
+    let bytes = crate::io::read_file(source)?;
+    crate::io::write_file(&destination.to_string_lossy(), &bytes)
+}
+
+fn path_kind(path: &Path) -> Option<crate::io::PathKind> {
+    crate::io::path_kind(path).ok()
+}
+
+fn path_exists(path: &Path) -> bool {
+    path_kind(path).is_some()
+}
+
+fn path_is_dir(path: &Path) -> bool {
+    matches!(path_kind(path), Some(crate::io::PathKind::Directory))
+}
+
+fn path_is_file(path: &Path) -> bool {
+    matches!(path_kind(path), Some(crate::io::PathKind::File))
+}
+
+fn copy_backup_folder(source: &Path, destination: &Path) -> Result<()> {
+    crate::io::make_dir(destination)?;
+    for entry in crate::io::read_dir_checked(source).map_err(|error| EngineError::Io(format!("{}: {error}", source.display())))? {
+        let entry = entry.map_err(|error| EngineError::Io(error.to_string()))?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        match path_kind(&from) {
+            Some(crate::io::PathKind::Directory) => copy_backup_folder(&from, &to)?,
+            Some(crate::io::PathKind::File) => copy_checked(&from, &to)?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn count_files(path: &Path) -> usize {
+    crate::io::read_dir_checked(path)
+        .map(|entries| entries.flatten().map(|entry| if path_is_dir(&entry.path()) { count_files(&entry.path()) } else { 1 }).sum())
+        .unwrap_or(0)
+}
+
+/// Safe mode keeps the document's audio and routing but stops every plug-in from loading.
+fn disable_plugin_instances(s: &mut Session) -> usize {
+    let mut disabled = 0;
+    for track in &mut s.tracks {
+        for insert in track.mixer.inserts.iter_mut().flatten() {
+            if insert.active {
+                insert.active = false;
+                disabled += 1;
+            }
+        }
+        if track.instrument.take().is_some() {
+            disabled += 1;
+        }
+    }
+    disabled
+}
+
 fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
     use craft_audio::{BitDepth, EncodeFormat, EncodeOptions};
     use soundcraft_model::BitDepthSetting;
@@ -680,6 +812,33 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
         None
     };
     let pictures = bool_or(p, "include_picture", false);
+    let include_sketch = p
+        .get("include_sketch")
+        .map(|value| value.as_bool().ok_or_else(|| bad(id, "`include_sketch` must be a boolean")))
+        .transpose()?
+        .unwrap_or(false);
+    let sketch = e.sketch.clone();
+    if include_sketch && sketch.is_none() {
+        return Err(bad(id, "create or open a Sketch before attaching it to a session copy"));
+    }
+    let preset_files = p
+        .get("preset_files")
+        .map(|value| {
+            value
+                .as_array()
+                .ok_or_else(|| bad(id, "`preset_files` must be an array of file paths"))?
+                .iter()
+                .map(|path| path.as_str().filter(|path| !path.trim().is_empty()).map(PathBuf::from))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| bad(id, "`preset_files` must contain file paths"))
+        })
+        .transpose()?
+        .unwrap_or_default();
+    for preset in &preset_files {
+        if !path_is_file(preset) {
+            return Err(bad(id, format!("{}: preset file not found", preset.display())));
+        }
+    }
     let folders = p
         .get("preserve_folders")
         .map(|value| value.as_bool().ok_or_else(|| bad(id, "`preserve_folders` must be a boolean")))
@@ -721,7 +880,9 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
         || active_playlists_only
         || compact_handles.is_some()
         || sample_rate.is_some()
-        || omit_elastic_renders;
+        || omit_elastic_renders
+        || include_sketch
+        || !preset_files.is_empty();
     let written = if portable {
         let options = crate::io::PortableSessionOptions {
             replace: bool_or(p, "replace", false),
@@ -733,19 +894,50 @@ fn save_session_copy(e: &mut Engine, p: &Value) -> Result<Value> {
             compact_handles,
             omit_elastic_renders,
             sample_rate,
+            attach_sketch: include_sketch,
         };
-        let saved = crate::io::save_portable_session(e, path, options)?;
-        if let Some((sources, frames)) = saved.compaction {
-            response["sources_compacted"] = json!(sources);
-            response["source_frames_removed"] = json!(frames);
+        let saved = crate::io::save_portable_session(e, path, options);
+        match saved {
+            Ok(saved) => {
+                if let Some((sources, frames)) = saved.compaction {
+                    response["sources_compacted"] = json!(sources);
+                    response["source_frames_removed"] = json!(frames);
+                }
+                if omit_elastic_renders {
+                    response["elastic_renders_omitted"] = json!(saved.omitted_elastic_renders);
+                }
+                saved.audio_files_written
+            }
+            Err(error) => return Err(error.into()),
         }
-        if omit_elastic_renders {
-            response["elastic_renders_omitted"] = json!(saved.omitted_elastic_renders);
-        }
-        saved.audio_files_written
     } else {
         crate::io::save_session_copy(e, path)?
     };
+    if include_sketch {
+        let session_file = crate::io::session_file(path);
+        let mut sketch_path = session_file.clone();
+        sketch_path.set_extension(crate::scene_sketch::EXTENSION);
+        let sketch = sketch.expect("checked above");
+        let bytes = serde_json::to_vec_pretty(&sketch).map_err(|error| EngineError::Io(error.to_string()))?;
+        crate::io::write_file(&sketch_path.to_string_lossy(), &bytes)?;
+        response["sketch"] = json!(sketch_path);
+    }
+    if !preset_files.is_empty() {
+        let session_file = crate::io::session_file(path);
+        let folder = session_file.parent().unwrap_or(Path::new(".")).join("Session Settings/Presets");
+        crate::io::make_dir(&folder)?;
+        let mut names = Vec::new();
+        for preset in preset_files {
+            let name = preset.file_name().and_then(|name| name.to_str()).ok_or_else(|| bad(id, "preset file name is not UTF-8"))?;
+            let destination = folder.join(name);
+            copy_checked(&preset, &destination)?;
+            names.push(name.to_string());
+        }
+        let manifest = json!({"schema":1,"files":names});
+        let manifest_path = folder.join("manifest.json");
+        crate::io::write_file(&manifest_path.to_string_lossy(), &serde_json::to_vec_pretty(&manifest).unwrap_or_default())?;
+        response["preset_bundle"] = json!(folder);
+    }
     if let Some(rate) = sample_rate {
         response["sample_rate"] = json!(rate.hz());
     }

@@ -1101,6 +1101,15 @@ impl Dialogs {
                 Dialog::TrackBounce { track: *track, path: path.to_string_lossy().into_owned(), include_mix_controls: false }
             }
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
+            "session.open_safe_mode" => {
+                Dialog::PathPrompt { cmd: id.into(), title: "Open Session in Safe Mode".into(), path: home, key: "path".into() }
+            }
+            "session.cloud_backup_enable" | "session.cloud_backup_disable" => {
+                Dialog::PathPrompt { cmd: id.into(), title: "Cloud Backup Folder".into(), path: home, key: "path".into() }
+            }
+            "session.save_copy_sketch" => {
+                Dialog::PathPrompt { cmd: id.into(), title: "Save Session Copy with Sketch".into(), path: home, key: "path".into() }
+            }
             "session.missing_plugins" => {
                 self.open_missing_plugins(e, soundcraft_engine::io::missing_plugins(e.session()));
                 return true;
@@ -3029,6 +3038,30 @@ fn save_changes_form(ui: &mut egui::Ui, name: &str, then: &DialogCommand, enter:
 
 /// Runs the command accepted by a dialog. Returns whether its draft should remain open.
 fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Value) -> bool {
+    if cmd == "session.open_safe_mode" {
+        let mut params = params;
+        if let Some(object) = params.as_object_mut() {
+            object.insert("safe_mode".into(), serde_json::Value::Bool(true));
+        }
+        return run_dialog_action(app, dialog, "session.open", params);
+    }
+    if cmd == "session.cloud_backup_enable" || cmd == "session.cloud_backup_disable" {
+        let mut params = params;
+        if let Some(object) = params.as_object_mut() {
+            if let Some(path) = object.remove("path") {
+                object.insert("root".into(), path);
+            }
+            object.insert("enabled".into(), serde_json::Value::Bool(cmd == "session.cloud_backup_enable"));
+        }
+        return run_dialog_action(app, dialog, "session.cloud_backup", params);
+    }
+    if cmd == "session.save_copy_sketch" {
+        let mut params = params;
+        if let Some(object) = params.as_object_mut() {
+            object.insert("include_sketch".into(), serde_json::Value::Bool(true));
+        }
+        return run_dialog_action(app, dialog, "session.save_copy", params);
+    }
     if cmd == "file.import_audio" {
         // Decoded in the background so a long file doesn't freeze the app (#597).
         crate::import::start(app, params);

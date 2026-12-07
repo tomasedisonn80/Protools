@@ -313,6 +313,7 @@ pub struct UiState {
     pub score_page: usize,
     /// Draw swung eighth pairs as straight eighths without changing MIDI timing.
     pub score_straight_swing: bool,
+    pub score_page_fit: crate::panels::score_editor::ScorePageFit,
     pub show_search: bool,
     /// Window › Video, Window › Video Universe, timecode burn-in in the Video window.
     pub show_video: bool,
@@ -479,6 +480,7 @@ impl Default for UiState {
             score_additional_bars: 0,
             score_page: 0,
             score_straight_swing: false,
+            score_page_fit: Default::default(),
             show_search: false,
             show_video: false,
             show_video_universe: false,
@@ -562,6 +564,13 @@ pub enum Gesture {
         from_track: TrackId,
         to_track: TrackId,
         midi_drop: Option<(TrackId, Range)>,
+    },
+    SeparateMove {
+        clip: soundcraft_model::ClipId,
+        range: Range,
+        from_track: TrackId,
+        to_track: TrackId,
+        to: Samples,
     },
     RenderMidiClip {
         clip: soundcraft_model::ClipId,
@@ -767,6 +776,13 @@ pub struct SoundApp {
     /// The MIDI input each record-enabled track had when the current pass started: the pass
     /// records from it even if the track is switched to another device meanwhile.
     midi_take_inputs: Vec<(TrackId, soundcraft_model::Route)>,
+    /// The session snapshot prepared for the next Play, if playback was primed.
+    primed_playback: Option<std::sync::Arc<soundcraft_model::Session>>,
+    /// Where an audible fast-forward or rewind should stop.
+    shuttle_target: Option<Samples>,
+    /// QuickPunch regions recorded from the current continuous take, and the open punch start.
+    quick_punch_spans: Vec<Range>,
+    quick_punch_start: Option<Samples>,
     /// The loop the transport is playing round, when it was started with one.
     play_loop: Option<Range>,
     last_pulled_picture_position: Option<Samples>,

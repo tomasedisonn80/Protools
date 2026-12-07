@@ -166,6 +166,27 @@ fn generated_analysis() -> (Engine, Clip) {
 }
 
 #[test]
+fn resetting_analysis_restores_source_events_and_default_sensitivity_without_touching_audio() {
+    let (mut engine, clip) = generated_analysis();
+    let original = elastic_events(engine.session(), &clip).unwrap();
+    let before = engine.session_arc();
+    let pcm = soundcraft_mix::render_range(&before, clip.range(), 512);
+    engine.execute("clip.edit_elastic_event", &json!({"clip":clip.id,"source":original[1].source})).unwrap();
+    engine.execute("clip.edit_elastic_event", &json!({"clip":clip.id,"at":31_234})).unwrap();
+    engine.execute("clip.elastic_event_confidence", &json!({"clip":clip.id,"threshold":0.9})).unwrap();
+    assert_ne!(elastic_events(engine.session(), &clip).unwrap().len(), original.len());
+
+    engine.execute("clip.reset_elastic_analysis", &json!({"clip":clip.id})).unwrap();
+    let reset = elastic_events(engine.session(), &clip).unwrap();
+    assert_eq!(reset.iter().map(|event| event.source).collect::<Vec<_>>(), original.iter().map(|event| event.source).collect::<Vec<_>>());
+    assert!(reset.iter().all(|event| event.confidence.is_some()), "manual markers are discarded");
+    assert_eq!(engine.execute("clip.elastic_events", &json!({"clip":clip.id})).unwrap()["threshold"], 0.0);
+    assert_eq!(engine.session().find_clip(clip.id), before.find_clip(clip.id));
+    assert_eq!(engine.session().sources, before.sources);
+    assert_eq!(soundcraft_mix::render_range(engine.session(), clip.range(), 512), pcm);
+}
+
+#[test]
 fn manually_added_analysis_marker_reopens_without_becoming_a_warp_anchor() {
     let (mut engine, clip) = generated_analysis();
     let before = engine.session_arc();
