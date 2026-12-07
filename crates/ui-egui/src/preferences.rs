@@ -2898,12 +2898,28 @@ mod tests {
         h.run_steps(4);
         h.get_by_label("Send Fully Overlapped Clips to a Playlist While Editing").click();
         h.get_by_label("Send Fully Overlapped Clips to a Playlist While Recording").click();
+        h.get_by_role_and_label(egui::Role::SpinButton, "Punch Recording Crossfade Length").focus();
+        h.key_press(egui::Key::ArrowUp);
         h.run_steps(2);
         h.get_by_label("OK").click();
         h.run_steps(3);
         let edit = &h.state().engine.session().edit;
         assert!(edit.flag(soundcraft_engine::edit::PRESERVE_OVERLAP_EDIT), "editing preservation is applied");
         assert!(edit.flag(soundcraft_engine::edit::PRESERVE_OVERLAP_RECORD), "recording preservation is applied");
+        assert!(edit.value("edit.punch_crossfade_samples", 0.0) > 0.0, "the crossfade widget applies its command");
+
+        h.state_mut().ui.show_preferences = true;
+        h.state_mut().ui.preferences_page = PreferencesPage::Operation;
+        h.run_steps(3);
+        h.get_by_label("Create New Playlists when Loop Recording").click();
+        h.get_by_role_and_label(egui::Role::SpinButton, "Destructive Punch File Length").focus();
+        h.key_press(egui::Key::ArrowUp);
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        let edit = &h.state().engine.session().edit;
+        assert!(edit.flag("options.loop_takes_single_playlist"), "the loop playlist widget applies its command");
+        assert!(edit.value("options.dpe_min_length_samples", 0.0) > 0.0, "the DPE length widget applies its command");
     }
 
     #[test]

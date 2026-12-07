@@ -1861,7 +1861,7 @@ mod tests {
         assert_eq!(session.track(clips[0].0).unwrap().folder, None, "hiding a part does not move its track into a closed folder");
         assert!(!session.track(clips[0].0).unwrap().inactive, "the track stays visible in the Edit and Mix windows");
 
-        let mut edit_app = SoundApp::new(Engine::new(session.clone()), None, crate::Services::default());
+        let edit_app = SoundApp::new(Engine::new(session.clone()), None, crate::Services::default());
         let mut edit = Harness::builder()
             .with_context_setup(|ctx| {
                 crate::framework::install_headless(ctx);
