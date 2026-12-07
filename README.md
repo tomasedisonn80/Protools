@@ -288,16 +288,16 @@ exercised MIDI and Score range selection, tiled the native Edit and Mix windows,
 
 | Platform | Source commit | Artifact |
 | --- | --- | --- |
-| Windows x86 (32-bit) | `08e77b23` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47794300085/artifacts/16050501229) |
-| Intel macOS | `08e77b23` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47794300085/artifacts/16051555784) |
-| Apple Silicon | `08e77b23` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47794300062/artifacts/16050582855) |
+| Windows x86 (32-bit) | `078eb188` | [MSI installer and portable ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47841657428/artifacts/16072706814) |
+| Intel macOS | `078eb188` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47841657428/artifacts/16071923119) |
+| Apple Silicon | `078eb188` | [App disk image and CLI ZIP](https://github.com/tomasedisonn80/Protools/actions/runs/47841657413/artifacts/16073363082) |
 
 Each bundle includes `SOURCE-COMMIT` and `SHA256SUMS`. The Windows packages are unsigned. The
 macOS apps use ad-hoc signing and are unnotarized. Windows and Intel macOS came from the
-[three-platform downloads run](https://github.com/tomasedisonn80/Protools/actions/runs/47794300085);
-Apple Silicon came from the [cross-build run](https://github.com/tomasedisonn80/Protools/actions/runs/47794300062), all at `08e77b23`.
+[three-platform downloads run](https://github.com/tomasedisonn80/Protools/actions/runs/47841657428);
+Apple Silicon came from the [cross-build run](https://github.com/tomasedisonn80/Protools/actions/runs/47841657413), all at `078eb188`.
 
-An earlier packaging run used commit `12af9656`.
+An earlier packaging run used commit `12af9656`; the `08e77b23` packages remain in their original runs.
 [Windows and native macOS jobs](https://github.com/tomasedisonn80/Protools/actions/runs/47227615131) · [Apple Silicon cross-build job](https://github.com/tomasedisonn80/Protools/actions/runs/47227615124)
 
 ## Status and roadmap
