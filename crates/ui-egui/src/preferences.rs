@@ -744,7 +744,8 @@ impl PreferencesDraft {
         }
         self.sync_unedited_mixing(&app.ui);
         self.sync_unedited_edit_view(&app.ui);
-        self.sync_unedited_layout(&app.engine.session().edit);
+        let hz = app.engine.session().sample_rate.as_f64();
+        self.sync_unedited_layout(&app.engine.session().edit, hz);
         self.sync_unedited_playback(app);
         self.sync_unedited_startup(app);
         if !self.launcher_after_close_edited {
@@ -800,7 +801,7 @@ impl PreferencesDraft {
         }
     }
 
-    fn sync_unedited_layout(&mut self, edit: &soundcraft_model::EditState) {
+    fn sync_unedited_layout(&mut self, edit: &soundcraft_model::EditState, hz: f64) {
         if !self.pinned_track_height_edited {
             self.pinned_track_height = pinned_height_label(edit);
         }
@@ -818,6 +819,21 @@ impl PreferencesDraft {
         }
         if !self.clip_color_rule_edited {
             self.clip_color_rule = if edit.flag("view.clip_color_rule.source") { "Source" } else { "Track Color" };
+        }
+        if !self.overlap_editing_edited {
+            self.overlap_editing = edit.flag(soundcraft_engine::edit::PRESERVE_OVERLAP_EDIT);
+        }
+        if !self.overlap_recording_edited {
+            self.overlap_recording = edit.flag(soundcraft_engine::edit::PRESERVE_OVERLAP_RECORD);
+        }
+        if !self.loop_take_playlists_edited {
+            self.loop_take_playlists = !edit.flag("options.loop_takes_single_playlist");
+        }
+        if !self.punch_crossfade_edited {
+            self.punch_crossfade_ms = edit.value("edit.punch_crossfade_samples", 0.0) / hz * 1000.0;
+        }
+        if !self.dpe_min_length_edited {
+            self.dpe_min_length_minutes = edit.value("options.dpe_min_length_samples", 0.0) / hz / 60.0;
         }
     }
 

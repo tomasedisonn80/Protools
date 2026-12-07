@@ -254,7 +254,7 @@ that made Windows checkouts of every build fail.
 | DX-265 | Prepare armed tracks for recording without starting transport | `preparing_a_recording_parks_the_takes_until_record_starts_the_pass` |
 | DX-266 | Cancel an active take without placing it in the edit | `canceling_a_take_leaves_the_edit_and_undo_history_untouched` |
 | DX-267 | Protect an individual track from accidental record arming | `record_safe_protects_direct_and_group_arming_while_the_other_track_records_pcm` |
-| DX-268 | Use independent monitoring levels for playback and recording | `playback_and_record_monitor_levels_change_the_monitor_without_touching_the_input` · `monitor_levels_leave_captured_take_pcm_unchanged` |
+| DX-268 | Use independent monitoring levels for playback and recording | `playback_and_record_monitor_levels_change_the_monitor_without_touching_the_input` · `independent_monitor_levels_leave_callback_captured_pcm_unchanged` |
 | DX-269 | Recall linked monitoring levels when requested | `linked_monitor_levels_follow_each_other_until_unlinked` · `monitor_link_control_reads_and_writes_the_saved_link` |
 | DX-272 | Capture an unrecorded performance retrospectively from live MIDI | `retrospective_capture_places_recent_live_notes_with_performance_timing` |
 | DX-273 | Record supported incoming system-exclusive MIDI packets into a clip | `sysex_packets_are_recorded_with_their_timestamp_and_survive_reopen` · `a_complete_sysex_packet_is_queued_and_a_truncated_one_is_ignored` |

@@ -680,6 +680,7 @@ mod record_tests {
 
     #[test]
     fn loop_passes_stay_on_one_playlist_with_earlier_passes_muted_when_asked() {
+        use soundcraft_model::ClipContent;
         let dir = std::env::temp_dir().join(format!("soundcraft-loop-single-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("Audio Files/Vox_01.wav");
@@ -692,6 +693,17 @@ mod record_tests {
         assert_eq!((track.playlists.len(), track.active_playlist), (1, 0));
         let clips = &track.playlists[0].clips;
         assert_eq!(clips.len(), 3, "all three passes stay available on the active playlist");
+        assert_eq!(clips.iter().map(|clip| (clip.start, clip.length)).collect::<Vec<_>>(), [(1_000, 400), (1_000, 400), (1_000, 250)]);
+        assert_eq!(
+            clips
+                .iter()
+                .map(|clip| match clip.content {
+                    ClipContent::Audio { offset, .. } => offset,
+                    _ => panic!("audio"),
+                })
+                .collect::<Vec<_>>(),
+            [0, 400, 800]
+        );
         assert_eq!(clips.iter().filter(|clip| !clip.muted).count(), 1, "only the last pass is active");
         assert!(clips.last().is_some_and(|clip| !clip.muted));
 
@@ -1015,28 +1027,5 @@ mod record_tests {
         let punch = Some(Range::new(1_200, 1_400));
         assert_eq!(live_span(1_000, None, punch, 150), None);
         assert_eq!(live_span(1_000, None, punch, 500), Some((1_000, Range::new(1_200, 1_400))));
-    }
-
-    #[test]
-    fn monitor_levels_leave_captured_take_pcm_unchanged() {
-        use soundcraft_model::ClipContent;
-
-        let dir = std::env::temp_dir().join(format!("soundcraft-monitor-take-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("Audio Files/Vox_01.wav");
-        let mut bytes = craft_audio::wav_float_header(48_000, 1, 400).unwrap();
-        bytes.extend((0..400).flat_map(|_| 0.25f32.to_le_bytes()));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, bytes).unwrap();
-
-        let mut e = Engine::default();
-        let vox = armed(&mut e, "Vox", "mono", "In 1");
-        e.execute("mix.monitor_level", &json!({"tracks":[vox],"playback_db":-6.0,"record_db":-12.0,"linked":false})).unwrap();
-        let clips = add_recording(&mut e, 0, vec![(vox, path)], None);
-        let clip = e.session().find_clip(clips[0]).unwrap().1;
-        let ClipContent::Audio { source, .. } = &clip.content else { panic!("expected audio") };
-        let audio = &e.session().pool.get(*source).unwrap().buffer.channels[0];
-        assert!(audio.iter().all(|sample| (*sample - 0.25).abs() < 1e-6), "the captured PCM keeps the input level");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -531,7 +531,7 @@ impl Recorder {
     }
 
     /// A native test recorder whose input callback is advanced by the caller without a device.
-    #[cfg(all(feature = "test-support", not(target_arch = "wasm32")))]
+    #[cfg(all(any(test, feature = "test-support"), not(target_arch = "wasm32")))]
     #[doc(hidden)]
     pub fn callback_fixture(sample_rate: u32, channels: usize) -> (Self, impl FnMut(&[f32])) {
         let shared = Arc::new(Shared::new(CaptureRing::new(65_536)));
@@ -1039,6 +1039,41 @@ mod tests {
             assert_eq!(recorder.finish(), (vec![(track, file.clone())], None));
             assert_eq!(decode(&file), std::slice::from_ref(&input));
         }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn independent_monitor_levels_leave_callback_captured_pcm_unchanged() {
+        use soundcraft_model::{ChannelFormat, Route, Session, TrackKind};
+
+        const FRAMES: usize = 480;
+        let input: Vec<f32> = (0..FRAMES).map(|frame| (frame as f32 * 0.05).sin() * 0.3).collect();
+        let folder = std::env::temp_dir().join(format!("soundcraft-monitor-levels-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Generated In"));
+        session.track_mut(track).unwrap().mixer.input = Route::Hardware("In 1".into());
+        session.track_mut(track).unwrap().mixer.record_arm = true;
+        session.edit.values.insert(format!("monitor.playback.{}", track.0), -6.0);
+        session.edit.values.insert(format!("monitor.record.{}", track.0), -24.0);
+        let mut mixer = soundcraft_mix::MixEngine::new(48_000.0, FRAMES);
+        mixer.input = vec![input.clone()];
+        mixer.recording = true;
+        let mut output = vec![vec![0.0; FRAMES]; 2];
+
+        let (mut recorder, mut callback) = Recorder::callback_fixture(48_000, 1);
+        let file = folder.join("Vox_01.wav");
+        recorder.arm(vec![(track, vec![0], file.clone())], ONE_FILE).unwrap();
+        callback(&input);
+        mixer.render(&session, 0, FRAMES, &mut output);
+        let peak = output.iter().flatten().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+        assert!(
+            peak > 0.0 && peak < input.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs())) * 0.1,
+            "the record monitor level trims the mix"
+        );
+
+        assert_eq!(recorder.finish(), (vec![(track, file.clone())], None));
+        assert_eq!(decode(&file), std::slice::from_ref(&input), "the callback capture keeps the input PCM");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
