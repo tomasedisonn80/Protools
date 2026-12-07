@@ -438,6 +438,16 @@ mod record_tests {
         assert_eq!(inputs(left), [4], "the left subpath starts at the explicit device channel");
         assert_eq!(inputs(right), [5], "the right subpath is the next device channel");
         assert_eq!(inputs(pair), [4, 5], "the parent captures the named stereo pair");
+
+        armed(&mut e, "Wide", "stereo", "In 5-6 L");
+        let error = plan_takes(&e, &dir, 8).unwrap_err().to_string();
+        assert!(error.contains("is 1 channel(s) wide"), "a track wider than its named path is refused: {error}");
+
+        let mut narrow = Engine::default();
+        narrow.execute("setup.io_inputs", &json!({"action":"create","name":"In 5-6","format":"stereo","first_channel":4})).unwrap();
+        armed(&mut narrow, "Pair", "stereo", "In 5-6");
+        let error = plan_takes(&narrow, &dir, 5).unwrap_err().to_string();
+        assert!(error.contains("needs device channels 5-6"), "a path beyond the device is refused: {error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

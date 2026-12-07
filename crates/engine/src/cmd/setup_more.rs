@@ -1032,9 +1032,16 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             if s.outputs.iter().any(|output| !output.name.eq_ignore_ascii_case(&name) && output.name.eq_ignore_ascii_case(&to)) {
                 return Err(bad(id, format!("an output named `{to}` exists")));
             }
-            let o = s.outputs.iter_mut().find(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
-            let old = std::mem::replace(&mut o.name, to.clone());
+            let index = s.outputs.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
+            let old = s.outputs[index].name.clone();
+            let order = soundcraft_model::io_paths::output_order(&s.edit, &old, s.outputs[index].format.channels());
+            s.outputs[index].name = to.clone();
             rename_output(&mut s.edit, &old, &to);
+            soundcraft_model::io_paths::remove_output_order(&mut s.edit, &old);
+            if let Some(order) = order {
+                let order: Vec<u16> = order.into_iter().map(|channel| u16::try_from(channel).unwrap_or(0)).collect();
+                soundcraft_model::io_paths::set_output_order(&mut s.edit, &to, &order);
+            }
             for t in &mut s.tracks {
                 if matches!(&t.mixer.output, Route::Hardware(name) if *name == old) {
                     t.mixer.output = Route::Hardware(to.clone());
@@ -1049,6 +1056,7 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
         "delete_output" => {
             let index = s.outputs.iter().position(|o| o.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(id, format!("no output `{name}`")))?;
             let removed = s.outputs.remove(index);
+            soundcraft_model::io_paths::remove_output_order(&mut s.edit, &removed.name);
             Path::Output(&removed.name).set(&mut s.edit, None);
             for track in &mut s.tracks {
                 for (slot, send) in track.mixer.sends.iter_mut().enumerate() {
@@ -1527,6 +1535,17 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&before, &e.session_arc()));
         assert_eq!(e.revision, revision);
         assert!(e.journal.is_empty());
+    }
+
+    #[test]
+    fn output_channel_orders_follow_rename_and_disappear_with_the_path() {
+        let mut e = Engine::default();
+        e.session_mut().outputs = vec![OutputPath { name: "Six".into(), first_channel: 0, format: ChannelFormat::Surround51 }];
+        e.execute("setup.io_output_order", &json!({"name":"Six","order":[2,0,1,5,4,3]})).unwrap();
+        e.execute("setup.io", &json!({"action":"rename_output","name":"Six","new_name":"Film"})).unwrap();
+        assert_eq!(soundcraft_model::io_paths::output_order(&e.session().edit, "Film", 6), Some(vec![2, 0, 1, 5, 4, 3]));
+        e.execute("setup.io", &json!({"action":"delete_output","name":"Film"})).unwrap();
+        assert_eq!(soundcraft_model::io_paths::output_order(&e.session().edit, "Film", 6), None);
     }
 
     #[test]

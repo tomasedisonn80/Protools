@@ -943,7 +943,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Find memory locations" => "查找记忆位置",
         "Finish or cancel the bounce first" => "请先完成或取消当前导出",
         "First Device Channel" => "设备起始通道",
-        "First Input Device Channel" => "第一个输入设备声道",
+        "First Input Channel" => "第一个输入声道",
         "First Note" => "首个音符",
         "First Order" => "一阶",
         "First clip: {name}" => "首个片段：{name}",

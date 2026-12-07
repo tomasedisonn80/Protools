@@ -90,7 +90,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Inputs" => "Entradas",
         "Add Input Path" => "Adicionar caminho de entrada",
         "Input Path Name" => "Nome do caminho de entrada",
-        "First Input Device Channel" => "Primeiro canal de entrada do dispositivo",
+        "First Input Channel" => "Primeiro canal de entrada",
         "The session has routing problems. Review them in Setup › I/O." => "A sessão tem problemas de roteamento. Revise em Configuração › I/O.",
         "{} · {} ch" => "{} · {} canais",
         "Routing Problems" => "Problemas de roteamento",

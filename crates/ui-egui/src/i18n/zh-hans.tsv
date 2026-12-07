@@ -3090,7 +3090,7 @@ I/O setup	Default New Input Width	新输入路径默认宽度
 I/O setup	Inputs	输入
 I/O setup	Add Input Path	添加输入路径
 I/O setup	Input Path Name	输入路径名称
-I/O setup	First Input Device Channel	第一个输入设备声道
+I/O setup	First Input Channel	第一个输入声道
 I/O setup	Routing Problems	路由问题
 I/O setup	All track, send and bus routes reach a live destination.	所有轨道、发送和总线路由都到达有效目标。
 I/O setup	{} — mono subpath of {} at channel {}	{} — {} 的单声道子路径，声道 {}

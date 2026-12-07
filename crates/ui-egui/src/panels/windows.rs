@@ -2111,10 +2111,11 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             ui.ctx().memory(|memory| memory.data.get_temp::<String>(input_first_key)).unwrap_or_else(|| next_input.saturating_add(1).to_string());
         let first = input_first.trim().parse::<u64>().ok().filter(|channel| (1..=1024).contains(channel)).map(|channel| channel - 1);
         ui.horizontal(|ui| {
-            let channel_name = crate::localization::text("First Input Device Channel");
-            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut input_first).desired_width(45.0)), &channel_name);
+            let channel_name = crate::localization::text("First Input Channel");
+            ui.label(channel_name);
+            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut input_first).desired_width(35.0).hint_text("1")), channel_name);
             let label = crate::localization::text("Input Path Name");
-            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut input_name).hint_text(label).desired_width(130.0)), &label);
+            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut input_name).hint_text(label).desired_width(130.0)), label);
             if ui
                 .add_enabled(!input_name.trim().is_empty() && first.is_some(), egui::Button::new(crate::localization::text("Add Input Path")))
                 .clicked()
@@ -2173,8 +2174,11 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                         let _ = app.run("setup.io", json!({"action":"assign_output","name":name,"first_channel":first - 1}));
                     }
                     let natural: String = (1..=output.format.channels()).map(|channel| channel.to_string()).collect::<Vec<_>>().join(",");
+                    let saved = soundcraft_model::io_paths::output_order(&app.engine.session().edit, name, output.format.channels());
+                    let shown = saved
+                        .map_or_else(|| natural.clone(), |order| order.iter().map(|channel| (channel + 1).to_string()).collect::<Vec<_>>().join(","));
                     let order_key = ui.scope_id().with(("io_output_order", name.clone()));
-                    let mut order = ui.ctx().memory(|memory| memory.data.get_temp::<String>(order_key)).unwrap_or_else(|| natural.clone());
+                    let mut order = ui.ctx().memory(|memory| memory.data.get_temp::<String>(order_key)).unwrap_or(shown);
                     let order_label = crate::localized_format!("Channel order for {}", name);
                     let field = ui.add(egui::TextEdit::singleline(&mut order).desired_width(90.0).hint_text("1,2,…"));
                     crate::widgets::named_text_field(field, &order_label);
@@ -2961,10 +2965,10 @@ mod io_setup_tests {
         h.run_steps(2);
         h.get_by_label("Stereo").click();
         h.run_steps(2);
-        h.get_by_label("First Input Device Channel").click();
+        h.get_by_role_and_label(egui::Role::TextInput, "First Input Channel").click();
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.get_by_label("First Input Device Channel").type_text("5");
-        h.get_by_label("First Input Device Channel").click();
+        h.get_by_role_and_label(egui::Role::TextInput, "First Input Channel").type_text("5");
+        h.get_by_role_and_label(egui::Role::TextInput, "First Input Channel").click();
         h.get_by_label("Input Path Name").click();
         h.get_by_label("Input Path Name").type_text("In 5-6");
         h.get_by_label("Add Input Path").click();
@@ -2979,7 +2983,16 @@ mod io_setup_tests {
         let mut session = session_with(&[("Six", 0, ChannelFormat::Surround51)]);
         let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stems"));
         session.track_mut(track).unwrap().mixer.output = Route::Hardware("Six".into());
+        soundcraft_model::io_paths::set_output_order(&mut session.edit, "Six", &[2, 0, 1, 5, 4, 3]);
         let mut h = harness(session);
+        h.run_steps(4);
+        h.get_by_label("Apply Channel Order for Six").click();
+        h.run_steps(2);
+        assert_eq!(
+            soundcraft_model::io_paths::output_order(&h.state().engine.session().edit, "Six", 6),
+            Some(vec![2, 0, 1, 5, 4, 3]),
+            "the field starts from the saved order instead of resetting it"
+        );
         h.run_steps(4);
         h.get_by_label("Channel order for Six").click();
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);

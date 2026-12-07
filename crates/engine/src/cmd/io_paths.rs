@@ -209,6 +209,12 @@ fn input_paths(e: &mut Engine, p: &Value) -> Result<Value> {
             if removed.is_empty() {
                 return Err(bad(ID, format!("no input path `{name}`")));
             }
+            let gone: Vec<String> = removed.iter().map(|path| path.name.to_lowercase()).collect();
+            for track in &mut e.session_mut().tracks {
+                if matches!(&track.mixer.input, Route::Hardware(name) if gone.iter().any(|removed| removed == &name.to_lowercase())) {
+                    track.mixer.input = Route::None;
+                }
+            }
             Ok(json!({"removed": removed.iter().map(input_path_report).collect::<Vec<_>>()}))
         }
         "create" => {
@@ -1258,8 +1264,11 @@ mod tests {
         assert_eq!(names, ["Cam 1-2 L", "Cam 1-2 R"]);
         assert_eq!(created["subpaths"][1]["first_channel"], 1);
         assert!(e.execute("setup.io_inputs", &json!({"action":"create","name":"Cam 1-2"})).is_err(), "a duplicate name is refused");
+        let track = TrackId(e.execute("track.new", &json!({"name":"Camera"})).unwrap()["tracks"][0].as_u64().unwrap());
+        e.execute("track.input", &json!({"tracks":[track.0],"input":"Cam 1-2 L","create_bus":false})).unwrap();
 
         let removed = e.execute("setup.io_inputs", &json!({"action":"delete","name":"Cam 1-2"})).unwrap();
+        assert_eq!(e.session().track(track).unwrap().mixer.input, Route::None, "deleting the path clears tracks that used it");
         assert_eq!(removed["removed"].as_array().unwrap().len(), 3, "the parent and both subpaths go together");
         assert_eq!(e.execute("setup.io_inputs", &json!({"action":"list"})).unwrap()["paths"], json!([]));
     }
