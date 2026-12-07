@@ -9,6 +9,7 @@ use super::{CommandSpec, always, bad, str_param};
 use crate::{Engine, Result, cmd};
 use serde::Serialize;
 use serde_json::{Value, json};
+use soundcraft_model::io_paths as paths;
 use soundcraft_model::route_color::Path as RoutePath;
 use soundcraft_model::{Bus, ChannelFormat, EditState, OutputPath, Route, Session, TrackKind};
 
@@ -16,6 +17,8 @@ use soundcraft_model::{Bus, ChannelFormat, EditState, OutputPath, Route, Session
 const ROUTE_ORDER: &str = "io.route_menu_order";
 /// The format a new path gets when the command does not name one.
 const DEFAULT_FORMAT: &str = "io.default_format";
+/// The format a new named input path gets when the command does not name one.
+const DEFAULT_INPUT_FORMAT: &str = "io.default_input_format";
 /// The mixer bus new audio paths route to when they are created.
 const NEW_TRACK_BUS: &str = "io.new_track_bus";
 /// The session's designated monitor output path.
@@ -46,6 +49,24 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "{name, new_name} — add a second output path on the same physical channels",
             always,
             output_share
+        ),
+        cmd!(
+            "setup.io_output_order",
+            "Output Channel Order",
+            ["Setup"],
+            None,
+            "{name, order: [physical position of each logical channel]} — reassign an existing path's channel order",
+            always,
+            output_order
+        ),
+        cmd!(
+            "setup.io_inputs",
+            "Input Paths",
+            ["Setup"],
+            None,
+            "{action?: list|create|delete, name?, format?, first_channel?, subpaths?: true} — named recording inputs and their generated mono subpaths",
+            always,
+            input_paths
         ),
         cmd!(
             "setup.io_output_automatic",
@@ -97,7 +118,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "I/O Path Defaults",
             ["Setup"],
             None,
-            "{default_format?: mono|stereo|5.1…|null, new_track_bus?: name|null} (omitted: read current defaults)",
+            "{default_format?: mono|stereo|5.1…|null, default_input_format?: mono|stereo|5.1…|null, new_track_bus?: name|null} (omitted: read current defaults)",
             always,
             io_defaults
         ),
@@ -158,6 +179,112 @@ fn find_output<'a>(session: &'a Session, name: &str) -> Option<&'a OutputPath> {
 /// The width a path gets when its command does not name one.
 pub(super) fn default_path_format(session: &Session) -> ChannelFormat {
     text(&session.edit, DEFAULT_FORMAT).and_then(|id| ChannelFormat::from_id(&id)).unwrap_or(ChannelFormat::Stereo)
+}
+
+fn default_input_format(session: &Session) -> ChannelFormat {
+    text(&session.edit, DEFAULT_INPUT_FORMAT).and_then(|id| ChannelFormat::from_id(&id)).unwrap_or(ChannelFormat::Stereo)
+}
+
+fn input_path_report(path: &paths::InputPath) -> Value {
+    json!({
+        "name": path.name,
+        "first_channel": path.first_channel,
+        "channels": path.channels,
+        "end_channel": usize::from(path.first_channel) + usize::from(path.channels),
+        "parent": path.parent,
+        "format_id": ChannelFormat::ALL.iter().find(|format| format.channels() == usize::from(path.channels)).map(|format| format.label()),
+    })
+}
+
+/// Named input paths and generated mono subpaths. A parent stereo path is the capture default;
+/// its subpaths let mono tracks choose either physical side.
+fn input_paths(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_inputs";
+    let action = str_param(p, "action").unwrap_or("list");
+    match action {
+        "list" => Ok(json!({"paths": paths::input_paths(&e.session().edit).iter().map(input_path_report).collect::<Vec<_>>()})),
+        "delete" => {
+            let name = path_name(p, ID)?;
+            let removed = paths::remove_input_path(&mut e.session_mut().edit, &name);
+            if removed.is_empty() {
+                return Err(bad(ID, format!("no input path `{name}`")));
+            }
+            Ok(json!({"removed": removed.iter().map(input_path_report).collect::<Vec<_>>()}))
+        }
+        "create" => {
+            let name = path_name(p, ID)?;
+            let format = format_param(p, ID)?.unwrap_or_else(|| default_input_format(e.session()));
+            let channels = u16::try_from(format.channels()).map_err(|_| bad(ID, "the input width is too large"))?;
+            let existing = paths::input_paths(&e.session().edit);
+            if paths::find_input(&existing, &name).is_some() {
+                return Err(bad(ID, format!("an input path named `{name}` exists")));
+            }
+            let first = match p.get("first_channel") {
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|first| u16::try_from(first).ok())
+                    .ok_or_else(|| bad(ID, "`first_channel` must be a whole number from 0 to 1023"))?,
+                None => existing.iter().map(|path| path.first_channel.saturating_add(path.channels)).max().unwrap_or(0),
+            };
+            let end = usize::from(first) + usize::from(channels);
+            if end > usize::from(MAX_CHANNELS) {
+                return Err(bad(ID, format!("the path would end at channel {end}; inputs stop at {MAX_CHANNELS}")));
+            }
+            let subpaths = channels > 1 && p.get("subpaths").and_then(Value::as_bool).unwrap_or(true);
+            let mut generated = Vec::new();
+            if subpaths {
+                for offset in 0..channels {
+                    let suffix = match (channels, offset) {
+                        (2, 0) => " L".to_string(),
+                        (2, 1) => " R".to_string(),
+                        _ => format!(" {}", offset + 1),
+                    };
+                    let child = format!("{name}{suffix}");
+                    if child.chars().count() > 128 || paths::find_input(&existing, &child).is_some() {
+                        return Err(bad(ID, format!("the generated subpath `{child}` is too long or already exists")));
+                    }
+                    generated.push((child, first + offset));
+                }
+            }
+            let edit = &mut e.session_mut().edit;
+            paths::set_input_path(edit, &name, first, channels, None);
+            for (child, channel) in &generated {
+                paths::set_input_path(edit, child, *channel, 1, Some(&name));
+            }
+            let all = paths::input_paths(edit);
+            Ok(json!({
+                "path": all.iter().find(|path| path.name == name).map(input_path_report),
+                "subpaths": generated.iter().filter_map(|(child, _)| all.iter().find(|path| &path.name == child)).map(input_path_report).collect::<Vec<_>>(),
+            }))
+        }
+        other => Err(bad(ID, format!("unknown action `{other}`; choose list, create or delete"))),
+    }
+}
+
+/// Reassign physical channels inside one existing output path without changing its width or the
+/// route names tracks store.
+fn output_order(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_order";
+    let name = path_name(p, ID)?;
+    let order: Vec<u16> = p
+        .get("order")
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad(ID, "`order` must list one physical position per channel"))?
+        .iter()
+        .map(|value| {
+            value.as_u64().and_then(|value| u16::try_from(value).ok()).ok_or_else(|| bad(ID, "every order entry must be a whole channel position"))
+        })
+        .collect::<Result<_>>()?;
+    let s = e.session_mut();
+    let path = s.outputs.iter().find(|path| path.name.eq_ignore_ascii_case(&name)).ok_or_else(|| bad(ID, format!("no output path `{name}`")))?;
+    let width = path.format.channels();
+    let mut sorted = order.clone();
+    sorted.sort_unstable();
+    if order.len() != width || sorted != (0..width as u16).collect::<Vec<_>>() {
+        return Err(bad(ID, format!("`{name}` has {width} channels; `order` must be a permutation of 0..{width}")));
+    }
+    paths::set_output_order(&mut s.edit, &path.name, &order);
+    Ok(json!({"name": path.name, "channels": width, "order": order}))
 }
 
 /// The first `count` hardware channels no output path uses, or none when the range would pass the
@@ -383,6 +510,7 @@ fn paths_reset(e: &mut Engine, p: &Value) -> Result<Value> {
         return Err(bad(ID, format!("unknown path category `{category}`")));
     }
     let s = e.session_mut();
+    paths::clear_output_orders(&mut s.edit);
     for path in &s.outputs {
         if !path.name.eq_ignore_ascii_case("Out 1-2") {
             RoutePath::Output(&path.name).set(&mut s.edit, None);
@@ -485,6 +613,13 @@ fn io_defaults(e: &mut Engine, p: &Value) -> Result<Value> {
     } else if p.get("default_format").is_some_and(Value::is_null) {
         set_text(&mut s.edit, DEFAULT_FORMAT, None);
     }
+    if p.get("default_input_format").is_some_and(|value| !value.is_null()) {
+        let id = str_param(p, "default_input_format").ok_or_else(|| bad(ID, "`default_input_format` must name a channel format"))?;
+        let format = ChannelFormat::from_id(id).ok_or_else(|| bad(ID, format!("unknown channel format `{id}`")))?;
+        set_text(&mut s.edit, DEFAULT_INPUT_FORMAT, Some(format.label()));
+    } else if p.get("default_input_format").is_some_and(Value::is_null) {
+        set_text(&mut s.edit, DEFAULT_INPUT_FORMAT, None);
+    }
     match p.get("new_track_bus") {
         None => {}
         Some(Value::Null) => set_text(&mut s.edit, NEW_TRACK_BUS, None),
@@ -497,7 +632,14 @@ fn io_defaults(e: &mut Engine, p: &Value) -> Result<Value> {
         Some(_) => return Err(bad(ID, "`new_track_bus` must name a bus or be null")),
     }
     let format = default_path_format(s);
-    Ok(json!({"default_format":format,"default_format_id":format.label(),"new_track_bus":text(&s.edit, NEW_TRACK_BUS)}))
+    let input = default_input_format(s);
+    Ok(json!({
+        "default_format":format,
+        "default_format_id":format.label(),
+        "default_input_format":input,
+        "default_input_format_id":input.label(),
+        "new_track_bus":text(&s.edit, NEW_TRACK_BUS),
+    }))
 }
 
 /// Apply the session's new-track output bus to one freshly created audio path.
@@ -655,6 +797,7 @@ struct OutOfRange {
 #[derive(Serialize)]
 struct MissingOutput {
     track: u64,
+    track_name: String,
     name: String,
 }
 
@@ -718,7 +861,7 @@ pub(super) fn diagnose(session: &Session, available: u16) -> Value {
             if let Route::Hardware(name) = route {
                 routed_names.insert(name.to_lowercase());
                 if find_output(s, name).is_none() {
-                    missing_outputs.push(MissingOutput { track: track.id.0, name: name.clone() });
+                    missing_outputs.push(MissingOutput { track: track.id.0, track_name: track.name.clone(), name: name.clone() });
                 }
             }
         }
@@ -1084,6 +1227,51 @@ mod tests {
         let report = e.execute("setup.io_output_diagnostics", &json!({})).unwrap();
         assert_eq!(report["unmapped_busses"][0]["name"], "Verb");
         assert_eq!(report["complete"], false);
+    }
+
+    #[test]
+    fn independent_input_and_output_defaults_drive_named_paths() {
+        let mut e = Engine::default();
+        e.execute("setup.io_defaults", &json!({"default_input_format":"mono","default_format":"5.1"})).unwrap();
+        let report = e.execute("setup.io_defaults", &json!({})).unwrap();
+        assert_eq!((report["default_input_format_id"].as_str(), report["default_format_id"].as_str()), (Some("Mono"), Some("5.1")));
+
+        let talk = e.execute("setup.io_inputs", &json!({"action":"create","name":"Talk"})).unwrap();
+        assert_eq!(talk["path"]["channels"], 1, "the input default creates a mono input path");
+        let music = e.execute("setup.io_inputs", &json!({"action":"create","name":"Music","format":"stereo"})).unwrap();
+        assert_eq!(music["path"]["channels"], 2, "an explicit width overrides the input default");
+        assert_eq!(music["subpaths"].as_array().unwrap().len(), 2);
+
+        let film = e.execute("setup.io_output_automatic", &json!({"name":"Film"})).unwrap();
+        assert_eq!(film["format_id"], "5.1", "the output default creates a wide output path");
+        let explicit = e.execute("setup.io_output_automatic", &json!({"name":"Stereo Stem","format":"stereo"})).unwrap();
+        assert_eq!(explicit["format_id"], "Stereo", "an explicit output width still wins");
+    }
+
+    #[test]
+    fn named_input_paths_generate_mono_subpaths_and_delete_as_a_family() {
+        let mut e = Engine::default();
+        let created = e.execute("setup.io_inputs", &json!({"action":"create","name":"Cam 1-2","format":"stereo"})).unwrap();
+        assert_eq!(created["path"]["first_channel"], 0);
+        assert_eq!(created["subpaths"].as_array().unwrap().len(), 2);
+        let names: Vec<_> = created["subpaths"].as_array().unwrap().iter().map(|path| path["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["Cam 1-2 L", "Cam 1-2 R"]);
+        assert_eq!(created["subpaths"][1]["first_channel"], 1);
+        assert!(e.execute("setup.io_inputs", &json!({"action":"create","name":"Cam 1-2"})).is_err(), "a duplicate name is refused");
+
+        let removed = e.execute("setup.io_inputs", &json!({"action":"delete","name":"Cam 1-2"})).unwrap();
+        assert_eq!(removed["removed"].as_array().unwrap().len(), 3, "the parent and both subpaths go together");
+        assert_eq!(e.execute("setup.io_inputs", &json!({"action":"list"})).unwrap()["paths"], json!([]));
+    }
+
+    #[test]
+    fn output_channel_order_is_a_checked_permutation_of_the_existing_path() {
+        let mut e = engine_with_outputs(&[("Six", 0, ChannelFormat::Surround51)]);
+        let ordered = e.execute("setup.io_output_order", &json!({"name":"Six","order":[5,4,3,2,1,0]})).unwrap();
+        assert_eq!(ordered["channels"], 6);
+        assert_eq!(soundcraft_model::io_paths::output_order(&e.session().edit, "Six", 6).unwrap()[0], 5);
+        assert!(e.execute("setup.io_output_order", &json!({"name":"Six","order":[0,1]})).is_err(), "a short order is refused");
+        assert!(e.execute("setup.io_output_order", &json!({"name":"Six","order":[0,0,2,3,4,5]})).is_err(), "a repeated channel is refused");
     }
 
     #[test]

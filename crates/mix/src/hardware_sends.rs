@@ -13,6 +13,7 @@ struct Path {
     name: String,
     first: usize,
     format: ChannelFormat,
+    order: Vec<usize>,
     audio: Vec<Vec<f32>>,
 }
 
@@ -40,7 +41,8 @@ impl HardwareSends {
             {
                 continue;
             }
-            self.paths.push(Path { name: output.name.clone(), first, format: output.format, audio: vec![vec![0.0; block]; count] });
+            let order = soundcraft_model::io_paths::output_order(&session.edit, &output.name, count).unwrap_or_else(|| (0..count).collect());
+            self.paths.push(Path { name: output.name.clone(), first, format: output.format, order, audio: vec![vec![0.0; block]; count] });
             width = width.max(first + count);
         }
         self.audio.resize_with(width, || vec![0.0; block]);
@@ -64,7 +66,8 @@ impl HardwareSends {
 
     pub(super) fn sum(&mut self, frames: usize) {
         for path in &self.paths {
-            for (channel, input) in self.audio.iter_mut().skip(path.first).zip(&path.audio) {
+            for (logical, input) in path.audio.iter().enumerate() {
+                let Some(channel) = self.audio.get_mut(path.first + path.order.get(logical).copied().unwrap_or(logical)) else { continue };
                 for (sum, &sample) in channel.iter_mut().zip(input).take(frames) {
                     if sample.is_finite() {
                         *sum += sample;
@@ -76,5 +79,52 @@ impl HardwareSends {
 
     pub(super) fn audio(&self) -> &[Vec<f32>] {
         &self.audio
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soundcraft_model::{ChannelFormat, OutputPath, SendSlot, TrackKind};
+
+    fn six_channel_session() -> Session {
+        let mut session =
+            Session { outputs: vec![OutputPath { name: "Six".into(), first_channel: 0, format: ChannelFormat::Surround51 }], ..Session::default() };
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Surround51, Some("Stems"));
+        session.track_mut(track).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Hardware("Six".into())));
+        session
+    }
+
+    #[test]
+    fn a_saved_channel_order_moves_each_signal_to_its_physical_connector() {
+        let mut session = six_channel_session();
+        let mut sends = HardwareSends::default();
+        sends.set_channels(6);
+        sends.sync(&session, 4);
+        for (logical, channel) in sends.target("Six").unwrap().1.iter_mut().enumerate() {
+            channel.fill((logical + 1) as f32 * 0.1);
+        }
+        sends.sum(4);
+        assert_eq!(sends.audio().len(), 6, "reordering never changes the output width");
+        for (physical, channel) in sends.audio().iter().enumerate() {
+            assert!((channel[0] - (physical + 1) as f32 * 0.1).abs() < 1e-6, "the natural order reaches connector {physical}");
+        }
+
+        soundcraft_model::io_paths::set_output_order(&mut session.edit, "Six", &[2, 0, 1, 5, 4, 3]);
+        sends.sync(&session, 4);
+        sends.clear(4);
+        for (logical, channel) in sends.target("Six").unwrap().1.iter_mut().enumerate() {
+            channel.fill((logical + 1) as f32 * 0.1);
+        }
+        sends.sum(4);
+        let expected = [0.2, 0.3, 0.1, 0.6, 0.5, 0.4];
+        let actual: Vec<f32> = sends.audio().iter().map(|channel| channel[0]).collect();
+        for (physical, channel) in sends.audio().iter().enumerate() {
+            assert!(
+                (channel[0] - expected[physical]).abs() < 1e-6,
+                "logical signals reach their reassigned connectors: {actual:?}, expected {expected:?}"
+            );
+        }
+        assert_eq!(session.track(session.tracks[0].id).unwrap().mixer.sends[0].as_ref().unwrap().target, Route::Hardware("Six".into()));
     }
 }

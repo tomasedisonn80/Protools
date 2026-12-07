@@ -91,6 +91,7 @@ impl AutomationWriteType {
     }
 }
 
+pub mod io_paths;
 pub mod linear_timecode_input;
 pub mod meter_timing;
 pub mod metering;

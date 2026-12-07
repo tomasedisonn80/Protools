@@ -242,6 +242,10 @@ impl SoundApp {
         if let Some(path) = result["transfer_copy"].as_str() {
             self.ui.status = crate::localized_format!("Copied and opened the session at {path}.", path = path);
         }
+        if result["io_problems"]["complete"].as_bool() == Some(false) {
+            self.ui.show_io_setup = true;
+            self.ui.status = crate::localization::text("The session has routing problems. Review them in Setup › I/O.").into();
+        }
         let plugins = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(result["missing_plugins"].clone()).unwrap_or_default();
         if let Some(path) = result["recovery"]["path"].as_str() {
             let rows = result["recovery"]["audio"]

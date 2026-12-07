@@ -2034,6 +2034,7 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
         // Defaults for paths created from this panel and from the New Track commands.
         let defaults = app.run("setup.io_defaults", json!({})).unwrap_or_else(|_| json!({}));
         let default_format = defaults["default_format_id"].as_str().unwrap_or("Stereo").to_string();
+        let default_input_format = defaults["default_input_format_id"].as_str().unwrap_or("Stereo").to_string();
         let new_track_bus = defaults["new_track_bus"].as_str().unwrap_or("").to_string();
         ui.horizontal(|ui| {
             let label = ui.label(crate::localization::text("Default New Path Width"));
@@ -2051,6 +2052,22 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             label.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, "Default New Path Width"));
         });
         ui.horizontal(|ui| {
+            let label = ui.label(crate::localization::text("Default New Input Width"));
+            let combo = egui::ComboBox::from_id_salt("io_default_input_format")
+                .selected_text(crate::localization::text(&default_input_format))
+                .show_ui(ui, |ui| {
+                    for format in soundcraft_model::ChannelFormat::ALL {
+                        if ui.selectable_label(format.label() == default_input_format, crate::localization::text(format.label())).clicked()
+                            && format.label() != default_input_format
+                        {
+                            let _ = app.run("setup.io_defaults", json!({"default_input_format": format.label()}));
+                        }
+                    }
+                });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "Default New Input Width"));
+            label.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, "Default New Input Width"));
+        });
+        ui.horizontal(|ui| {
             let label = ui.label(crate::localization::text("New Audio Tracks Route To"));
             let combo = egui::ComboBox::from_id_salt("io_new_track_bus")
                 .selected_text(if new_track_bus.is_empty() { "Main".to_string() } else { new_track_bus.clone() })
@@ -2066,6 +2083,55 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 });
             combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "New Audio Tracks Route To"));
             label.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, "New Audio Tracks Route To"));
+        });
+        ui.separator();
+        ui.label(egui::RichText::new(crate::localization::text("Inputs")).strong());
+        let input_paths =
+            app.run("setup.io_inputs", json!({"action": "list"})).ok().and_then(|report| report["paths"].as_array().cloned()).unwrap_or_default();
+        for path in &input_paths {
+            let name = path["name"].as_str().unwrap_or_default();
+            let first = path["first_channel"].as_u64().unwrap_or(0) + 1;
+            let channels = path["channels"].as_u64().unwrap_or(1);
+            let detail = match path["parent"].as_str() {
+                Some(parent) => crate::localized_format!("{} — mono subpath of {} at channel {}", name, parent, first),
+                None => crate::localized_format!("{} — {} ch from channel {}", name, channels, first),
+            };
+            ui.horizontal(|ui| {
+                ui.label(detail);
+                if ui.small_button(crate::localized_format!("Delete input path {}", name)).clicked() {
+                    let _ = app.run("setup.io_inputs", json!({"action": "delete", "name": name}));
+                }
+            });
+        }
+        let input_key = ui.scope_id().with("io_new_input");
+        let input_first_key = ui.scope_id().with("io_new_input_first");
+        let mut input_name = ui.ctx().memory(|memory| memory.data.get_temp::<String>(input_key)).unwrap_or_default();
+        let next_input = input_paths.iter().filter_map(|path| path["end_channel"].as_u64()).max().unwrap_or(0);
+        let mut input_first =
+            ui.ctx().memory(|memory| memory.data.get_temp::<String>(input_first_key)).unwrap_or_else(|| next_input.saturating_add(1).to_string());
+        let first = input_first.trim().parse::<u64>().ok().filter(|channel| (1..=1024).contains(channel)).map(|channel| channel - 1);
+        ui.horizontal(|ui| {
+            let channel_name = crate::localization::text("First Input Device Channel");
+            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut input_first).desired_width(45.0)), &channel_name);
+            let label = crate::localization::text("Input Path Name");
+            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut input_name).hint_text(label).desired_width(130.0)), &label);
+            if ui
+                .add_enabled(!input_name.trim().is_empty() && first.is_some(), egui::Button::new(crate::localization::text("Add Input Path")))
+                .clicked()
+                && let Some(first) = first
+                && app.run("setup.io_inputs", json!({"action": "create", "name": input_name.trim(), "first_channel": first})).is_ok()
+            {
+                let width = soundcraft_model::ChannelFormat::ALL
+                    .iter()
+                    .find(|format| format.label() == default_input_format)
+                    .map_or(1, |format| format.channels());
+                input_name.clear();
+                input_first = first.saturating_add(width as u64).saturating_add(1).to_string();
+            }
+        });
+        ui.ctx().memory_mut(|memory| {
+            memory.data.insert_temp(input_key, input_name);
+            memory.data.insert_temp(input_first_key, input_first);
         });
         ui.label(egui::RichText::new(crate::localization::text("Outputs")).strong());
         // Main output format: stereo, or a surround format (the mix and master faders follow).
@@ -2106,6 +2172,21 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                     if ui.add(egui::DragValue::new(&mut first).range(1..=last)).labelled_by(label.id).changed() {
                         let _ = app.run("setup.io", json!({"action":"assign_output","name":name,"first_channel":first - 1}));
                     }
+                    let natural: String = (1..=output.format.channels()).map(|channel| channel.to_string()).collect::<Vec<_>>().join(",");
+                    let order_key = ui.scope_id().with(("io_output_order", name.clone()));
+                    let mut order = ui.ctx().memory(|memory| memory.data.get_temp::<String>(order_key)).unwrap_or_else(|| natural.clone());
+                    let order_label = crate::localized_format!("Channel order for {}", name);
+                    let field = ui.add(egui::TextEdit::singleline(&mut order).desired_width(90.0).hint_text("1,2,…"));
+                    crate::widgets::named_text_field(field, &order_label);
+                    if ui
+                        .add_enabled(!order.trim().is_empty(), egui::Button::new(crate::localized_format!("Apply Channel Order for {}", name)))
+                        .clicked()
+                    {
+                        let values: Vec<u16> =
+                            order.split(',').filter_map(|value| value.trim().parse::<u16>().ok()).map(|channel| channel.saturating_sub(1)).collect();
+                        let _ = app.run("setup.io_output_order", json!({"name": name, "order": values}));
+                    }
+                    ui.ctx().memory_mut(|memory| memory.data.insert_temp(order_key, order));
                     ambisonic_components(ui, name, output.format);
                 });
                 io_path_color::show(app, ui, soundcraft_model::route_color::Path::Output(name), name, "set_output_color");
@@ -2116,18 +2197,25 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
         }
         let width = soundcraft_playback::required_output_channels(app.engine.session());
         let key = ui.scope_id().with("new_output");
+        let format_edited_key = ui.scope_id().with("io_new_output_format_edited");
+        let mut format_edited = ui.ctx().memory(|memory| memory.data.get_temp(format_edited_key).unwrap_or(false));
         let (mut name, mut first, mut format) = ui
             .ctx()
             .memory(|memory| memory.data.get_temp::<(String, u16, String)>(key))
             .unwrap_or_else(|| (String::new(), width.saturating_add(1).clamp(1, 1024), default_format.clone()));
+        if !format_edited {
+            format = default_format.clone();
+        }
         ui.horizontal(|ui| {
             let name_label = crate::localization::text("Output Path Name");
             crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut name).hint_text(name_label).desired_width(130.0)), name_label);
+            let before = format.clone();
             let combo = egui::ComboBox::from_id_salt("new_output_format").selected_text(crate::localization::text(&format)).show_ui(ui, |ui| {
                 for candidate in soundcraft_model::ChannelFormat::ALL {
                     ui.selectable_value(&mut format, candidate.label().to_string(), candidate.label());
                 }
             });
+            format_edited |= format != before;
             combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "New Output Path Width"));
             let channel = ui.label(crate::localization::text("First Device Channel"));
             ui.add(egui::DragValue::new(&mut first).range(1..=1024)).labelled_by(channel.id);
@@ -2163,10 +2251,12 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 if result.is_ok() {
                     name.clear();
                     first = 1;
+                    format_edited = false;
                     ui.ctx().memory_mut(|memory| {
                         memory.data.remove::<(String, u16, String)>(key);
                         memory.data.remove::<bool>(automatic_key);
                         memory.data.remove::<bool>(bus_key);
+                        memory.data.remove::<bool>(format_edited_key);
                     });
                 }
             }
@@ -2174,6 +2264,7 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
         ui.ctx().memory_mut(|memory| {
             memory.data.insert_temp(automatic_key, automatic);
             memory.data.insert_temp(bus_key, with_bus);
+            memory.data.insert_temp(format_edited_key, format_edited);
             memory.data.insert_temp(key, (name, first, format));
         });
         // A second output path may deliberately share one physical pair; this is the supported
@@ -2235,8 +2326,14 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             });
             combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "Monitor Through"));
-            if ui.add_enabled(!monitor.is_empty(), egui::Button::new(crate::localization::text("Remap Monitor Path"))).clicked() {
-                let _ = app.run("setup.io_monitor_remap", json!({"output": monitor}));
+            if ui.add_enabled(!monitor.is_empty(), egui::Button::new(crate::localization::text("Remap Monitor Path"))).clicked()
+                && let Ok(report) = app.run("setup.io_monitor_remap", json!({"output": monitor}))
+            {
+                if let (Some(from), Some(to)) = (report["conversion"]["from"].as_str(), report["conversion"]["to"].as_str()) {
+                    app.ui.status = crate::localized_format!("Monitor conversion: {} to {}", from, to);
+                } else {
+                    app.ui.status = crate::localized_format!("Monitoring through {}", report["monitor"].as_str().unwrap_or(&monitor));
+                }
             }
             if ui.button(crate::localization::text("Restore Monitor Path")).clicked() {
                 let _ = app.run("setup.io_monitor_remap", json!({"restore": true}));
@@ -2260,9 +2357,59 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
         ui.ctx().memory_mut(|memory| memory.data.insert_temp(engine_key, engine));
+        io_routing_problems(app, ui);
         session_output_map_controls(app, ui);
     });
     app.ui.show_io_setup = open;
+}
+
+/// The route review the open flow points at: every physical destination that is missing, every
+/// accidental path overlap and every fed bus no input consumes, with a direct repair action.
+fn io_routing_problems(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let report = app.run("setup.io_output_diagnostics", json!({})).unwrap_or_else(|_| json!({}));
+    ui.separator();
+    ui.label(egui::RichText::new(crate::localization::text("Routing Problems")).strong());
+    if report["complete"].as_bool().unwrap_or(true) {
+        ui.label(crate::localization::text("All track, send and bus routes reach a live destination."));
+        return;
+    }
+    for missing in report["missing_outputs"].as_array().cloned().unwrap_or_default() {
+        let Some(track) = missing["track"].as_u64() else { continue };
+        let track_name = missing["track_name"].as_str().unwrap_or("Track");
+        let output = missing["name"].as_str().unwrap_or("output");
+        ui.horizontal(|ui| {
+            ui.label(crate::localized_format!("{} routes to missing output {}", track_name, output));
+            if ui.small_button(crate::localized_format!("Select {}", track_name)).clicked() {
+                let _ = app.run("edit.select", json!({"tracks": [track]}));
+            }
+            if ui.small_button(crate::localized_format!("Repair {} to Main", track_name)).clicked() {
+                let _ = app.run("track.output", json!({"tracks": [track], "output": "main"}));
+            }
+        });
+    }
+    for overlap in report["partial_overlaps"].as_array().cloned().unwrap_or_default() {
+        let first = overlap["first"].as_str().unwrap_or("path");
+        let second = overlap["second"].as_str().unwrap_or("path");
+        ui.label(crate::localized_format!("{} and {} share only part of their hardware channels", first, second));
+    }
+    for path in report["out_of_range"].as_array().cloned().unwrap_or_default() {
+        let name = path["name"].as_str().unwrap_or("path");
+        let end = path["end_channel"].as_u64().unwrap_or(0);
+        let available = path["available_channels"].as_u64().unwrap_or(0);
+        ui.label(crate::localized_format!("{} ends at channel {} but the device has {} channels", name, end, available));
+    }
+    for bus in report["unmapped_busses"].as_array().cloned().unwrap_or_default() {
+        let name = bus["name"].as_str().unwrap_or("bus");
+        let fed_by = bus["fed_by"].as_u64().unwrap_or(0);
+        ui.horizontal(|ui| {
+            ui.label(crate::localized_format!("Bus {} is fed by {} track(s) but no input returns it", name, fed_by));
+            if ui.small_button(crate::localized_format!("Show tracks using {}", name)).clicked()
+                && let Some(id) = bus["bus"].as_u64()
+            {
+                let _ = app.run("view.bus_users", json!({"bus": id}));
+            }
+        });
+    }
 }
 
 /// The width conversions of the tracks assigned to one output path, grouped by layout pair.
@@ -2730,7 +2877,8 @@ mod io_setup_tests {
     use super::io_setup;
     use crate::SoundApp;
     use egui_kittest::{Harness, kittest::Queryable};
-    use soundcraft_model::{ChannelFormat, OutputPath, Route, Session, TrackKind};
+    use serde_json::json;
+    use soundcraft_model::{ChannelFormat, OutputPath, Route, Session, TrackId, TrackKind};
 
     fn harness(session: Session) -> Harness<'static, SoundApp> {
         let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, crate::Services::default());
@@ -2750,11 +2898,11 @@ mod io_setup_tests {
 
     #[test]
     fn monitor_remap_moves_only_the_master_and_restores_it() {
-        let mut session = session_with(&[("Studio 1-2", 0, ChannelFormat::Stereo), ("Laptop", 2, ChannelFormat::Mono)]);
-        let master = session.add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Monitor Master"));
+        let mut session = session_with(&[("Studio 5.1", 0, ChannelFormat::Surround51), ("Laptop", 6, ChannelFormat::Stereo)]);
+        let master = session.add_track(TrackKind::Master, ChannelFormat::Surround51, Some("Monitor Master"));
         let delivery = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Delivery"));
-        session.track_mut(master).unwrap().mixer.output = Route::Hardware("Studio 1-2".into());
-        session.track_mut(delivery).unwrap().mixer.output = Route::Hardware("Studio 1-2".into());
+        session.track_mut(master).unwrap().mixer.output = Route::Hardware("Studio 5.1".into());
+        session.track_mut(delivery).unwrap().mixer.output = Route::Hardware("Studio 5.1".into());
         let mut h = harness(session);
         h.run_steps(4);
         h.get_by_role_and_label(egui::Role::ComboBox, "Monitor Through").click();
@@ -2765,10 +2913,123 @@ mod io_setup_tests {
         h.run_steps(2);
         let session = h.state().engine.session();
         assert_eq!(session.track(master).unwrap().mixer.output, Route::Hardware("Laptop".into()));
-        assert_eq!(session.track(delivery).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()), "delivery routing is preserved");
+        assert_eq!(session.track(delivery).unwrap().mixer.output, Route::Hardware("Studio 5.1".into()), "delivery routing is preserved");
+        assert_eq!(h.state().ui.status, "Monitor conversion: 5.1 to Stereo", "the panel states the layout conversion");
         h.get_by_label("Restore Monitor Path").click();
         h.run_steps(2);
-        assert_eq!(h.state().engine.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 1-2".into()));
+        assert_eq!(h.state().engine.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 5.1".into()));
+    }
+
+    #[test]
+    fn input_and_output_defaults_create_paths_from_the_panel() {
+        let mut h = harness(Session::default());
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Default New Input Width").click();
+        h.run_steps(2);
+        h.get_by_label("Mono").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Default New Path Width").click();
+        h.run_steps(2);
+        h.get_by_label("5.1").click();
+        h.run_steps(2);
+
+        h.get_by_label("Input Path Name").click();
+        h.get_by_label("Input Path Name").type_text("In 3");
+        h.get_by_label("Add Input Path").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Automatic Device Channels").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("Add Output Automatically").is_some(), "the automatic action follows the checkbox");
+        h.get_by_label("Output Path Name").click();
+        h.get_by_label("Output Path Name").type_text("Film");
+        h.get_by_label("Add Output Automatically").click();
+        h.run_steps(2);
+
+        let session = h.state().engine.session();
+        let inputs = soundcraft_model::io_paths::input_paths(&session.edit);
+        let input = soundcraft_model::io_paths::find_input(&inputs, "In 3").unwrap();
+        assert_eq!((input.first_channel, input.channels), (0, 1), "the mono input default sizes the new path");
+        let output = session.outputs.iter().find(|path| path.name == "Film").unwrap();
+        assert_eq!(output.format, ChannelFormat::Surround51, "the wide output default sizes the new path");
+    }
+
+    #[test]
+    fn named_input_paths_offer_generated_mono_subpaths_in_the_panel() {
+        let mut h = harness(Session::default());
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Default New Input Width").click();
+        h.run_steps(2);
+        h.get_by_label("Stereo").click();
+        h.run_steps(2);
+        h.get_by_label("First Input Device Channel").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_label("First Input Device Channel").type_text("5");
+        h.get_by_label("First Input Device Channel").click();
+        h.get_by_label("Input Path Name").click();
+        h.get_by_label("Input Path Name").type_text("In 5-6");
+        h.get_by_label("Add Input Path").click();
+        h.run_steps(2);
+        assert!(h.query_by_label("In 5-6 — 2 ch from channel 5").is_some());
+        assert!(h.query_by_label("In 5-6 L — mono subpath of In 5-6 at channel 5").is_some());
+        assert!(h.query_by_label("In 5-6 R — mono subpath of In 5-6 at channel 6").is_some());
+    }
+
+    #[test]
+    fn output_channel_order_is_applied_from_the_panel_without_changing_assignments() {
+        let mut session = session_with(&[("Six", 0, ChannelFormat::Surround51)]);
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stems"));
+        session.track_mut(track).unwrap().mixer.output = Route::Hardware("Six".into());
+        let mut h = harness(session);
+        h.run_steps(4);
+        h.get_by_label("Channel order for Six").click();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.get_by_label("Channel order for Six").type_text("3,1,2,6,5,4");
+        h.get_by_label("Apply Channel Order for Six").click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        assert_eq!(soundcraft_model::io_paths::output_order(&session.edit, "Six", 6), Some(vec![2, 0, 1, 5, 4, 3]));
+        assert_eq!(session.outputs[0].format, ChannelFormat::Surround51, "the path width stays intact");
+        assert_eq!(session.track(track).unwrap().mixer.output, Route::Hardware("Six".into()), "the stored route name does not move");
+    }
+
+    #[test]
+    fn opening_a_session_with_missing_routes_opens_the_repair_report() {
+        let root = std::env::temp_dir().join(format!("soundcraft-io-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut engine = soundcraft_engine::Engine::default();
+        let track = TrackId(engine.execute("track.new", &json!({"name":"Dialogue"})).unwrap()["tracks"][0].as_u64().unwrap());
+        let music = TrackId(engine.execute("track.new", &json!({"name":"Music"})).unwrap()["tracks"][0].as_u64().unwrap());
+        let send = TrackId(engine.execute("track.new", &json!({"name":"Send"})).unwrap()["tracks"][0].as_u64().unwrap());
+        engine.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"stereo"})).unwrap();
+        let verb = engine.session().bus_by_name("Verb").unwrap().id;
+        engine.execute("track.output", &json!({"tracks":[track],"output":"Missing 5-6","create_bus":false})).unwrap();
+        engine.execute("track.output", &json!({"tracks":[music],"output":"Gone 7-8","create_bus":false})).unwrap();
+        engine.execute("track.output", &json!({"tracks":[send],"output":"Verb"})).unwrap();
+        let path = root.join("Missing.scraft").to_string_lossy().into_owned();
+        engine.execute("session.save_as", &json!({"path":path})).unwrap();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("session.open", json!({"path": path})).unwrap();
+        assert!(app.ui.show_io_setup, "the open flow brings the routing report up");
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(1_300.0, 900.0))
+            .build_ui_state(|ui, app: &mut SoundApp| io_setup(app, ui.ctx()), app);
+        h.run_steps(4);
+        assert!(h.query_by_label("Dialogue routes to missing output Missing 5-6").is_some());
+        assert!(h.query_by_label("Bus Verb is fed by 1 track(s) but no input returns it").is_some());
+        h.get_by_label("Show tracks using Verb").click();
+        h.run_steps(2);
+        assert_eq!(h.state().bus_users_filter, Some(verb), "the report reveals the bus users for inspection");
+        h.get_by_label("Select Music").click();
+        h.run_steps(2);
+        assert_eq!(h.state().engine.session().edit.selected_tracks, [music], "the report selects the affected track");
+        h.get_by_label("Repair Dialogue to Main").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Dialogue routes to missing output Missing 5-6").is_none(), "the repaired route clears its warning");
+        assert!(h.query_by_label("Music routes to missing output Gone 7-8").is_some(), "another broken route keeps its warning");
+        assert_eq!(h.state().engine.session().track(track).unwrap().mixer.output, Route::Main);
+        assert_eq!(h.state().engine.session().track(music).unwrap().mixer.output, Route::Hardware("Gone 7-8".into()));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

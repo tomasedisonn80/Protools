@@ -272,6 +272,17 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
     let search = MenuSearch::show(ui, selector.with(("route-search", id.0, input)), hint);
     let menu = if input { None } else { app.run("setup.io_route_menu", json!({})).ok() };
     let order = menu.as_ref().and_then(|report| report["order"].as_str()).unwrap_or("type").to_string();
+    let named_inputs: Vec<(String, u64)> = if input {
+        app.run("setup.io_inputs", json!({"action": "list"}))
+            .ok()
+            .and_then(|report| report["paths"].as_array().cloned())
+            .into_iter()
+            .flatten()
+            .filter_map(|path| Some((path["name"].as_str()?.to_string(), path["channels"].as_u64().unwrap_or(1))))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let session = app.engine.session();
     let colors = |route| soundcraft_model::route_color::for_route(session, &route);
     let bus_count = session.busses.len();
@@ -283,6 +294,13 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
             let name = crate::localized_format!("In {}", i);
             (name.clone(), format!("In {i}"), None, name)
         }));
+        for (name, detail) in &named_inputs {
+            if fixed.iter().any(|(_, value, _, _)| value == name) {
+                continue;
+            }
+            let label = crate::localized_format!("{} · {} ch", name, detail);
+            fixed.push((label, name.clone(), None, name.clone()));
+        }
     }
     // Output menus list exactly the destinations the engine reports, in the saved organization.
     // Input menus keep their input pairs and busses.
@@ -853,5 +871,55 @@ mod rename_path_tests {
         assert!(h.state_mut().engine.undo());
         assert_eq!(h.state().engine.session().bus(bus).unwrap().name, "Shared old name");
         assert_eq!(measure(h.state().engine.session()), original);
+    }
+
+    #[test]
+    fn generated_input_subpaths_route_mono_tracks_and_parent_captures_stereo() {
+        use crate::Services;
+        use egui::accesskit::Role;
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, Session, TrackKind};
+
+        let _palette = crate::theme::lock_test_palette();
+        let mut session = Session::default();
+        let left = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Left"));
+        let right = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Right"));
+        let pair = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Pair"));
+        for track in [left, right, pair] {
+            session.track_mut(track).unwrap().mixer.record_arm = true;
+        }
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(session), None, Services::default());
+        app.run("setup.io_inputs", json!({"action":"create","name":"In 1-2","format":"stereo","first_channel":4})).unwrap();
+        assert_eq!(app.run("setup.io_inputs", json!({"action":"list"})).unwrap()["paths"].as_array().unwrap().len(), 3);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(egui::vec2(1600.0, 1000.0))
+            .build_ui_state(|ui, app| super::super::content(app, ui), app);
+        h.run_steps(4);
+        for (track, label) in [(left, "In 1-2 L"), (right, "In 1-2 R"), (pair, "In 1-2")] {
+            let name = h.state().engine.session().track(track).unwrap().name.clone();
+            h.get_by_role_and_label(Role::ComboBox, &format!("Input for {name}")).click();
+            h.run_steps(2);
+            h.event(egui::Event::Text(label.to_string()));
+            h.run_steps(2);
+            h.get_by_label(label).click();
+            h.run_steps(2);
+        }
+        let session = h.state().engine.session();
+        assert_eq!(session.track(left).unwrap().mixer.input, soundcraft_model::Route::Hardware("In 1-2 L".into()));
+        assert_eq!(session.track(right).unwrap().mixer.input, soundcraft_model::Route::Hardware("In 1-2 R".into()));
+        assert_eq!(session.track(pair).unwrap().mixer.input, soundcraft_model::Route::Hardware("In 1-2".into()));
+
+        let dir = std::env::temp_dir().join(format!("soundcraft-input-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let plan = soundcraft_engine::io::plan_takes(&h.state().engine, &dir, 6).unwrap();
+        let inputs = |track| plan.iter().find(|(id, _, _)| *id == track).unwrap().1.clone();
+        assert_eq!(inputs(left), [4], "the named path starts at the explicit device channel");
+        assert_eq!(inputs(right), [5]);
+        assert_eq!(inputs(pair), [4, 5], "the parent records the matching stereo pair");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

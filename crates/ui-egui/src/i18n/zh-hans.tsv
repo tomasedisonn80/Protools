@@ -3084,3 +3084,58 @@ Sketch	Create a sketch to play clip cells outside the edit timeline.	创建场�
 Sketch	Empty cell	空单元格
 Sketch	Clear Sequence	清除场景序列
 Sketch	Play Scene Sequence	播放场景序列
+I/O setup	The session has routing problems. Review them in Setup › I/O.	会话存在路由问题。请在“设置 › I/O”中检查。
+I/O setup	{} · {} ch	{} · {} 声道
+I/O setup	Default New Input Width	新输入路径默认宽度
+I/O setup	Inputs	输入
+I/O setup	Add Input Path	添加输入路径
+I/O setup	Input Path Name	输入路径名称
+I/O setup	First Input Device Channel	第一个输入设备声道
+I/O setup	Routing Problems	路由问题
+I/O setup	All track, send and bus routes reach a live destination.	所有轨道、发送和总线路由都到达有效目标。
+I/O setup	{} — mono subpath of {} at channel {}	{} — {} 的单声道子路径，声道 {}
+I/O setup	{} — {} ch from channel {}	{} — {} 声道，起始声道 {}
+I/O setup	Delete input path {}	删除输入路径 {}
+I/O setup	Channel order for {}	{} 的声道顺序
+I/O setup	Apply Channel Order for {}	应用 {} 的声道顺序
+I/O setup	Monitor conversion: {} to {}	监听格式转换：{} 到 {}
+I/O setup	Monitoring through {}	通过 {} 监听
+I/O setup	{} routes to missing output {}	{} 路由到缺失的输出 {}
+I/O setup	Select {}	选择 {}
+I/O setup	Repair {} to Main	将 {} 修复到主输出
+I/O setup	{} and {} share only part of their hardware channels	{} 和 {} 仅共享部分硬件声道
+I/O setup	{} ends at channel {} but the device has {} channels	{} 结束于声道 {}，但设备只有 {} 个声道
+I/O setup	Bus {} is fed by {} track(s) but no input returns it	总线 {} 由 {} 个轨道馈送，但没有输入返回它
+Misc	Integrating	积分
+Misc	Destinations	目标
+Misc	 %	 %
+Matching takes	Split Matching Takes	拆分匹配片段
+Matching takes	Expand Matching Takes	展开匹配片段
+MIDI editor	MIDI Parts	MIDI 部分
+I/O setup	Main	主输出
+I/O setup	Default New Path Width	新路径默认宽度
+I/O setup	New Audio Tracks Route To	新音频轨道输出至
+I/O setup	Automatic Device Channels	自动设备通道
+I/O setup	Create Matching Bus	创建匹配总线
+I/O setup	Add Output Automatically	自动添加输出
+I/O setup	Add Output with Matching Bus	添加输出并创建匹配总线
+I/O setup	Share Physical Channels	共享物理通道
+I/O setup	Restore Output Paths to Defaults	将输出路径恢复为默认
+I/O setup	Monitor Through	监听通过
+I/O setup	Remap Monitor Path	重新映射监听路径
+I/O setup	Restore Monitor Path	恢复监听路径
+I/O setup	Playback Engine I/O	播放引擎输入输出
+I/O setup	Recall Engine I/O	调用引擎输入输出
+I/O setup	Add Stereo Output	添加立体声输出
+I/O setup	Organize by	排序方式
+I/O setup	{} to {} for {} track(s)	{} 至 {}，共 {} 条轨道
+Meters	Meter Settings	电平表设置
+Meters	Track and Master Meter Types, Advanced Settings and Peak / Clip	轨道与主控电平表类型、高级设置与峰值/削波
+Elastic audio	Elastic Audio for New Audio Tracks	新音频轨道的弹性音频
+Sketch	Sketch	场景速写
+Sketch	New Sketch	新建场景速写
+Sketch	Open Sketch	打开场景速写
+Sketch	Save Sketch	保存场景速写
+Sketch	Saved	已保存
+Sketch	Not saved	未保存
+Sketch	Sketch File	场景速写文件

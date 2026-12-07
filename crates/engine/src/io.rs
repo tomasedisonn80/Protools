@@ -102,11 +102,11 @@ pub use record::{
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options, commit_with_plugin_returns};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
+pub(crate) use session::save_session_with_import_jobs;
 pub(crate) use session::{
     DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, open_transfer_session,
     save_portable_session,
 };
-pub(crate) use session::save_session_with_import_jobs;
 pub use session::{open_session, save_copy, save_session, save_session_copy};
 pub(crate) use strip::transients_in_band;
 pub use strip::{
@@ -2827,9 +2827,15 @@ fn volume_space(_path: &Path) -> std::io::Result<VolumeSpace> {
     Err(std::io::ErrorKind::Unsupported.into())
 }
 
-fn take_inputs(track: &soundcraft_model::Track, input_channels: usize) -> Vec<usize> {
+fn take_inputs(session: &soundcraft_model::Session, track: &soundcraft_model::Track, input_channels: usize) -> Vec<usize> {
     if track.mixer.input == soundcraft_model::Route::None {
         return vec![crate::no_input::NO_INPUT_CHANNEL; track.channels()];
+    }
+    if let soundcraft_model::Route::Hardware(name) = &track.mixer.input
+        && let Some(path) = soundcraft_model::io_paths::find_input(&soundcraft_model::io_paths::input_paths(&session.edit), name)
+    {
+        let first = usize::from(path.first_channel);
+        return (0..track.channels()).map(|k| first.saturating_add(k) % input_channels.max(1)).collect();
     }
     let first = match &track.mixer.input {
         soundcraft_model::Route::Hardware(h) => {
@@ -2999,7 +3005,7 @@ fn take_paths(s: &Session, destinations: Vec<(&soundcraft_model::Track, PathBuf)
                     !reserved.contains(file) && (crate::file_access::check_read(file).is_err() || std::fs::symlink_metadata(file).is_err())
                 }) {
                     reserved.extend(files);
-                    return Ok((track.id, take_inputs(track, input_channels), take.path));
+                    return Ok((track.id, take_inputs(s, track, input_channels), take.path));
                 }
             }
             Err(EngineError::Io(format!("{}: no unused recording file name in {}", track.name, dir.display())))

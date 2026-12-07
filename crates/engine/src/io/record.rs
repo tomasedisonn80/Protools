@@ -425,6 +425,23 @@ mod record_tests {
     }
 
     #[test]
+    fn named_input_parent_and_mono_subpaths_choose_their_device_channels() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-named-inputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut e = Engine::default();
+        e.execute("setup.io_inputs", &json!({"action":"create","name":"In 5-6","format":"stereo","first_channel":4})).unwrap();
+        let left = armed(&mut e, "Left", "mono", "In 5-6 L");
+        let right = armed(&mut e, "Right", "mono", "In 5-6 R");
+        let pair = armed(&mut e, "Pair", "stereo", "In 5-6");
+        let plan = plan_takes(&e, &dir, 8).unwrap();
+        let inputs = |track| plan.iter().find(|(id, _, _)| *id == track).unwrap().1.clone();
+        assert_eq!(inputs(left), [4], "the left subpath starts at the explicit device channel");
+        assert_eq!(inputs(right), [5], "the right subpath is the next device channel");
+        assert_eq!(inputs(pair), [4, 5], "the parent captures the named stereo pair");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn tracks_capture_to_allocated_folders_and_reopen_with_their_takes_and_settings() {
         let root = crate::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Allocation").unwrap();
         let root = crate::file_access::plain(std::fs::canonicalize(root).unwrap());
