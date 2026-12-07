@@ -91,9 +91,18 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Input Paths",
             ["Setup"],
             None,
-            "{action?: list|create|delete, name?, format?, first_channel?, subpaths?: true} — named recording inputs and their generated mono subpaths",
+            "{action?: list|create|rename|delete, name?, new_name?, format?, first_channel?, subpaths?: true} — named recording inputs and their generated mono subpaths",
             always,
             input_paths
+        ),
+        cmd!(
+            "setup.io_audition_output",
+            "Audition Output Path",
+            ["Setup"],
+            None,
+            "{output?: path name or null} — send offline auditions to a dedicated mono or stereo output",
+            always,
+            audition_output
         ),
         cmd!(
             "setup.io_output_automatic",
@@ -225,16 +234,68 @@ fn input_path_report(path: &paths::InputPath) -> Value {
 
 /// Named input paths and generated mono subpaths. A parent stereo path is the capture default;
 /// its subpaths let mono tracks choose either physical side.
+fn audition_output(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_audition_output";
+    let report = |e: &Engine| {
+        let session = e.session();
+        let path = paths::audition_output_name(&session.edit)
+            .and_then(|name| session.outputs.iter().find(|output| output.name.eq_ignore_ascii_case(name)).map(|output| (name.to_owned(), output)));
+        json!({
+            "output": path.as_ref().map(|(name, _)| name.clone()),
+            "first_channel": path.as_ref().map(|(_, output)| output.first_channel),
+            "channels": path.as_ref().map(|(_, output)| output.format.channels()),
+        })
+    };
+    match p.get("output") {
+        None => Ok(report(e)),
+        Some(Value::Null) => {
+            paths::set_audition_output(&mut e.session_mut().edit, None);
+            Ok(report(e))
+        }
+        Some(Value::String(name)) => {
+            let name = name.trim();
+            let path = e
+                .session()
+                .outputs
+                .iter()
+                .find(|output| output.name.eq_ignore_ascii_case(name))
+                .filter(|output| (1..=2).contains(&output.format.channels()))
+                .ok_or_else(|| bad(ID, "choose an existing mono or stereo output path"))?;
+            let name = path.name.clone();
+            paths::set_audition_output(&mut e.session_mut().edit, Some(&name));
+            Ok(report(e))
+        }
+        Some(_) => Err(bad(ID, "`output` must be an output path name or null")),
+    }
+}
+
 fn input_paths(e: &mut Engine, p: &Value) -> Result<Value> {
     const ID: &str = "setup.io_inputs";
     let action = str_param(p, "action").unwrap_or("list");
     match action {
         "list" => Ok(json!({"paths": paths::input_paths(&e.session().edit).iter().map(input_path_report).collect::<Vec<_>>()})),
+        "rename" => {
+            let name = path_name(p, ID)?;
+            let new_name = new_name(p, ID)?;
+            let changed = paths::rename_input_path(&mut e.session_mut().edit, &name, &new_name);
+            if changed.is_empty() {
+                return Err(bad(ID, format!("no input path `{name}`, or `{new_name}` is already used")));
+            }
+            for track in &mut e.session_mut().tracks {
+                if matches!(&track.mixer.input, Route::Hardware(current) if current.eq_ignore_ascii_case(&name)) {
+                    track.mixer.input = Route::Hardware(new_name.to_owned());
+                }
+            }
+            Ok(json!({"path": input_path_report(&changed[0]), "renamed": changed.iter().map(input_path_report).collect::<Vec<_>>()}))
+        }
         "delete" => {
             let name = path_name(p, ID)?;
             let removed = paths::remove_input_path(&mut e.session_mut().edit, &name);
             if removed.is_empty() {
                 return Err(bad(ID, format!("no input path `{name}`")));
+            }
+            for path in &removed {
+                soundcraft_model::preamp::remove_input(&mut e.session_mut().edit, &path.name);
             }
             let gone: Vec<String> = removed.iter().map(|path| path.name.to_lowercase()).collect();
             for track in &mut e.session_mut().tracks {
@@ -290,7 +351,7 @@ fn input_paths(e: &mut Engine, p: &Value) -> Result<Value> {
                 "subpaths": generated.iter().filter_map(|(child, _)| all.iter().find(|path| &path.name == child)).map(input_path_report).collect::<Vec<_>>(),
             }))
         }
-        other => Err(bad(ID, format!("unknown action `{other}`; choose list, create or delete"))),
+        other => Err(bad(ID, format!("unknown action `{other}`; choose list, create, rename or delete"))),
     }
 }
 
@@ -1247,6 +1308,32 @@ mod tests {
         let tone = TrackId(e.execute("track.new", &json!({"name":"Centre tone"})).unwrap()["tracks"][0].as_u64().unwrap());
         e.session_mut().track_mut(tone).unwrap().playlist_mut().unwrap().clips.push(clip);
         (e, master)
+    }
+
+    #[test]
+    fn a_dedicated_audition_path_survives_rename_and_reopen() {
+        let mut e = engine_with_outputs(&[("Studio 1-2", 0, ChannelFormat::Stereo), ("Cue", 2, ChannelFormat::Mono)]);
+        let selected = e.execute("setup.io_audition_output", &json!({"output":"Cue"})).unwrap();
+        assert_eq!(selected, json!({"output":"Cue","first_channel":2,"channels":1}));
+        e.execute("setup.io", &json!({"action":"rename_output","name":"Cue","new_name":"Cue A"})).unwrap();
+        assert_eq!(e.execute("setup.io_audition_output", &json!({})).unwrap()["output"], "Cue A", "the destination follows its renamed path");
+        let (bundle, _) = crate::io::session_bundle(e.session()).unwrap();
+        let mut reopened = Engine::default();
+        crate::io::open_session_bytes(&mut reopened, "Audition path", &bundle).unwrap();
+        assert_eq!(reopened.execute("setup.io_audition_output", &json!({})).unwrap(), json!({"output":"Cue A","first_channel":2,"channels":1}));
+        assert_eq!(
+            reopened.execute("setup.io_audition_output", &json!({"output":null})).unwrap(),
+            json!({"output":null,"first_channel":null,"channels":null})
+        );
+        assert!(reopened.execute("setup.io_audition_output", &json!({"output":"Studio 1-2"})).is_ok());
+        assert!(reopened.execute("setup.io_audition_output", &json!({"output":"Missing"})).is_err());
+        reopened.execute("setup.io_audition_output", &json!({"output":"Cue A"})).unwrap();
+        reopened.execute("setup.io", &json!({"action":"delete_output","name":"Cue A"})).unwrap();
+        assert_eq!(
+            reopened.execute("setup.io_audition_output", &json!({})).unwrap()["output"],
+            Value::Null,
+            "deleting the path withdraws the audition instead of leaving a stale destination"
+        );
     }
 
     #[test]

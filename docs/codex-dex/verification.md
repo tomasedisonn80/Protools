@@ -1,8 +1,10 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **919** of the [1,000 inventoried workflows](parity.md).
-**80** inventory entries remain open.
-This pass adds Linux evidence for nineteen rows: `DX-029`, `DX-032`, `DX-033`, `DX-196`, `DX-213`, `DX-270`, `DX-419`, `DX-427`, `DX-464`, `DX-549`, `DX-550`, `DX-650`, `DX-886`, `DX-901`, `DX-903`, `DX-937`, `DX-944`, `DX-945` and `DX-995`. The engine, mix, playback and egui-kittest suites cover explicit stereo input-path capture and reopen, direct-monitoring capture suppression, interface and MIDI record-delay compensation, pre-punch material extension, split-mono bounce isolation, non-destructive waveform repairs, two-track shuttle auditioning with keyboard-selected speeds, independent second piano rolls, delivery-group monitoring, monitor-path remapping, automatic output-channel assignment, output fan-out and lower-order Ambisonics subpaths, track-preset media and placement offsets, multiple MIDI surfaces, mappings and bank fill. UI preferences and Setup panels drive the delay and fan-out controls; the surface panel selects which bound surface to edit, changes its chart and strip range, and can bind another port at the next free range. Surface binding evidence comes from engine, simulated-device and egui-kittest tests, not a physical controller. `DX-034` and `DX-943` stay open: the Linux runner has no ALSA sequencer, so their simulated receivers and clock destinations do not prove a real virtual MIDI port. `DX-547` was reopened after review: `setup.io_monitor_remap` stores the local designation and moves the master route, but playback does not consume `io.monitor_output`, so no monitored render is routed through the designated pair yet.
+The Codex-Dex branch has Linux regression evidence for **925** of the [1,000 inventoried workflows](parity.md).
+**75** inventory entries remain open.
+This pass adds Linux evidence for six rows: `DX-093`, `DX-421`, `DX-467`, `DX-469`, `DX-470` and `DX-474`. Setup › I/O now has a dedicated audition path, input rows bind and release the simulated preamp, the mixer strip exposes linked preamp gain beside digital trim, and the MIDI surface panel banks a limited surface and names the tracks in the current bank. Playback tests prove dedicated audition output, independent stereo and 5.1 monitor layouts, and height automation in playback and bounce; the height trajectory points are drawn through the automation command, and engine and egui-kittest tests drive the audition, preamp and bank controls. `DX-499` and `DX-589` remain backed by `take_placement_preferences_apply_overlap_preservation`, which moves their actual preference controls and applies the resulting commands. `DX-418` stays open because the mixer has no timed bed/object renderer switch lane; `DX-840` stays open because renderer output feeds are not implemented; `DX-943` stays open because this runner has no ALSA sequencer or virtual MIDI port to prove two live destinations. The download table still points at `078eb188`; refreshing it belongs to the parity-completion packaging pass.
+
+The previous pass added Linux evidence for nineteen rows: `DX-029`, `DX-032`, `DX-033`, `DX-196`, `DX-213`, `DX-270`, `DX-419`, `DX-427`, `DX-464`, `DX-549`, `DX-550`, `DX-650`, `DX-886`, `DX-901`, `DX-903`, `DX-937`, `DX-944`, `DX-945` and `DX-995`. The engine, mix, playback and egui-kittest suites cover explicit stereo input-path capture and reopen, direct-monitoring capture suppression, interface and MIDI record-delay compensation, pre-punch material extension, split-mono bounce isolation, non-destructive waveform repairs, two-track shuttle auditioning with keyboard-selected speeds, independent second piano rolls, delivery-group monitoring, monitor-path remapping, automatic output-channel assignment, output fan-out and lower-order Ambisonics subpaths, track-preset media and placement offsets, multiple MIDI surfaces, mappings and bank fill. UI preferences and Setup panels drive the delay and fan-out controls; the surface panel selects which bound surface to edit, changes its chart and strip range, and can bind another port at the next free range. Surface binding evidence comes from engine, simulated-device and egui-kittest tests, not a physical controller. `DX-034` and `DX-943` stay open: the Linux runner has no ALSA sequencer, so their simulated receivers and clock destinations do not prove a real virtual MIDI port. `DX-547` was reopened after review: `setup.io_monitor_remap` stores the local designation and moves the master route, but playback does not consume `io.monitor_output`, so no monitored render is routed through the designated pair yet.
 
 An earlier pass closed thirty previously open workflows across transport capture, take preservation, metering, edit navigation and MIDI/score structure. The count-in, prepare/cancel recording, independent rolls, draggable pre/post-roll timeline markers, punch crossfades, loop-pass playlists, fully covered material, TrackPunch eligibility and arming, Auto Input punch boundaries, per-insert gain reduction, selectable meter source, per-track monitor levels and their link, all eight pinned-height policies, color rules, fast navigation, wheel snapping, retrospective MIDI, SysEx capture, per-editor MIDI hiding and note-accurate collapsed-folder activity all have local Linux tests. The compiled egui-kittest UI tests exercise the transport panel, mix strip, edit layout and roll markers, TrackPunch eligibility, meter source, monitor link, MIDI/score editors and collapsed folder; the engine, mix and playback tests use generated audio and synthetic MIDI. Preference widgets for punch crossfades and DestructivePunch minimum length share the command payloads covered by those engine tests. Monitor trims are applied only to listening paths, so offline bounces and track captures keep the delivered levels. No hardware device, download build or CI run is claimed by this batch.
 
@@ -120,6 +122,7 @@ that made Windows checkouts of every build fail.
 | DX-090 | Move linked stereo track panners together or in opposite directions | `stereo_pan_link_moves_the_other_channel_together_or_opposite` |
 | DX-091 | Assign a track output directly to multiple paths | `direct_output_chooser_fans_out_compensated_pcm_and_removes_only_the_clicked_path` |
 | DX-092 | Route a source as an individually addressable audio object | `two_addressed_objects_render_separate_dry_pcm_and_reopen_on_the_same_inputs` · `renderer_object_output_selector_routes_two_tracks_to_distinct_inputs` |
+| DX-093 | Edit a 3D trajectory over time for one audio object | `height_trajectory_points_are_drawn_through_the_automation_command` · `height_automation_trajectory_moves_energy_upward_in_playback_and_bounce` |
 | DX-094 | Organize immersive beds and objects into delivery groups | `a_named_delivery_group_keeps_its_bed_object_and_adm_identity_through_save_and_rename` |
 | DX-095 | Monitor a spatial mix binaurally on headphones | `binaural_headphones_render_distinct_directions_without_altering_the_authored_mix` · `renderer_headphone_downmix_is_available_in_the_monitor_and_persists_on_reopen` |
 | DX-096 | Store a per-object binaural render setting for delivery | `adm_round_trips_independent_headphone_metadata_for_two_object_channels` · `the_panner_sets_and_clears_headphone_delivery_modes_independently` |
@@ -421,6 +424,7 @@ that made Windows checkouts of every build fail.
 | DX-417 | Select top or bottom notes of each chord as a voice | `select_chord_voice_then_velocity_edits_only_the_chosen_extremes` |
 | DX-419 | Solo or mute an immersive delivery group while monitoring | `renderer_monitor_soloes_one_delivery_group_without_changing_delivery_data` · `the_renderer_delivery_group_selector_drives_the_monitor_solo` |
 | DX-420 | Inspect individual renderer inputs for signal and availability | `renderer_input_status_separates_a_connected_feed_from_an_unavailable_one` · `renderer_inputs_show_a_live_level_and_a_disconnected_input_separately` |
+| DX-421 | Recall renderer monitoring layouts independently of the project output | `selecting_a_renderer_monitor_layout_leaves_the_project_output_alone` · `stereo_and_multichannel_monitor_layouts_change_device_pcm_without_changing_the_project_output` |
 | DX-423 | Import renderer-specific metadata from another session | `renderer_metadata_import_moves_only_named_assignments_and_rejects_duplicate_objects` |
 | DX-427 | Create lower-order Ambisonics subpaths within a parent path | `a_lower_order_subpath_receives_only_its_parent_coefficients` · `output_fanout_and_lower_order_subpath_are_checked_and_saved` |
 | DX-428 | Chase linear timecode received on a supported audio or hardware input | `hardware_ltc_input_locks_to_adjacent_frames_and_surfaces_a_discontinuity` |
@@ -455,7 +459,11 @@ that made Windows checkouts of every build fail.
 | DX-464 | Bind one physical output pair to multiple hardware destinations in setup | `a_fanout_feeds_two_physical_pairs_from_one_track_send` · `output_fanouts_and_subpaths_survive_rename_and_are_removed_with_their_paths` |
 | DX-465 | Restore session-specific I/O configuration without replacing all application settings | `saved_session_output_map_restores_compatible_channels_and_reports_unavailable_ports` |
 | DX-466 | Identify width conversion at an output path before playback | `diagnostics_follow_the_audio_path_and_clear_when_widths_match` · `conversion_notes_follow_the_engine_report_and_clear_when_matching` · `io_setup_shows_and_clears_a_live_width_conversion_note` |
+| DX-467 | Select a dedicated audition output path | `a_dedicated_audition_path_survives_rename_and_reopen` · `a_generated_asset_is_auditioned_through_the_dedicated_output` · `a_generated_asset_preview_from_the_engine_reaches_only_its_cue_pair` · `a_queued_audition_carries_the_dedicated_output_pair` · `a_dedicated_audition_output_plays_on_its_pair_while_the_main_mix_keeps_playing` · `the_audition_selector_keeps_previews_off_the_main_output` |
 | DX-468 | Route newly created audio paths to a chosen default bus | `defaults_drive_new_paths_and_new_track_routing` |
+| DX-469 | Bind supported microphone preamps to hardware input paths | `two_mock_preamps_follow_renamed_input_paths_through_reopen` · `the_input_rows_bind_and_release_a_mock_preamp` |
+| DX-470 | Adjust the linked hardware preamp's gain from its track | `linked_gain_reaches_the_mock_preamp_and_leaves_digital_trim_alone` · `the_linked_preamp_gain_widget_commands_the_mock_device_and_keeps_digital_trim` |
+| DX-474 | Change which tracks a limited surface bank controls | `banking_a_limited_surface_moves_its_eight_strips_to_the_next_tracks` · `a_master_track_does_not_create_a_blank_surface_page` · `banking_clamps_to_the_last_page_inside_the_strip_map` · `the_bank_buttons_move_a_limited_surface_to_the_next_tracks` |
 | DX-482 | Correct a recorded channel name without changing the channel index | `workspace_renames_one_recorded_bwf_channel_without_changing_indices_metadata_or_pcm` |
 | DX-483 | Search selected source roots for production-channel candidates without importing them | `workspace_finds_production_channels_only_in_selected_folders_without_importing_media` |
 | DX-484 | Choose production metadata criteria used to match audio against a guide | `selected_guide_criteria_filter_overlapping_takes_and_guard_channel_replacement` |
@@ -952,3 +960,83 @@ that made Windows checkouts of every build fail.
 | DX-998 | Keep or remove unused session subfolders on close according to a preference | `close_removes_only_the_application_owned_empty_support_folder_when_asked` |
 | DX-999 | Show a coarse waveform while full detail loads | `a_session_waveform_refines_in_place_while_the_edit_tools_stay_available` |
 | DX-1000 | Optionally mute severe overrange bursts during playback | `playback_mutes_only_overrange_frames_when_peak_protection_is_enabled` |
+
+## Open inventory
+
+Each row stays open for a stated prerequisite; none is counted as verified above.
+
+- `DX-025` — Transcription needs a permitted speech model; the session only stores transcription settings and a lane flag.
+- `DX-034` — External MIDI playback needs a real ALSA sequencer receiver; this Linux runner has none.
+- `DX-048` — Source separation needs an openly licensed separation model; no separation workflow exists.
+- `DX-049` — Stem audition depends on source separation (DX-048).
+- `DX-050` — Placing separated stems depends on source separation (DX-048).
+- `DX-098` — No importer or processor applies a program-level immersive trim and downmix configuration.
+- `DX-123` — Video is drawn in the desktop viewport; no selectable video output device exists.
+- `DX-162` — External hardware insert loopback routing is absent from the insert signal path.
+- `DX-163` — Per-path hardware insert latency needs a loopback with a known delay; no hardware insert path exists.
+- `DX-164` — Low-latency DSP offload needs a supported backend or an instrumented DSP implementation.
+- `DX-165` — Host/DSP split returns depend on low-latency DSP offload (DX-164).
+- `DX-175` — Collaboration needs an account, membership and invitation service plus independent identities.
+- `DX-176` — Pending invitations and revocation need a collaboration service.
+- `DX-177` — Project membership removal needs a collaboration service.
+- `DX-178` — Shared-project transaction history needs a collaboration service.
+- `DX-179` — Project-scoped messaging needs a collaboration service.
+- `DX-180` — Per-track sharing needs a persistent collaboration service.
+- `DX-181` — Publishing track revisions needs a collaboration endpoint.
+- `DX-182` — Selective incoming track revisions need a collaboration service.
+- `DX-183` — Edit-ownership transfer needs a collaboration service.
+- `DX-184` — Divergent-edit reconciliation needs remote revisions from a collaboration service.
+- `DX-185` — Publishing conductor changes needs a shared timeline endpoint.
+- `DX-199` — A dedicated real-time bounce execution mode is not implemented; bounces are offline jobs.
+- `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
+- `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
+- `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
+- `DX-203` — Random-access editor integration needs the ARA SDK and a compatible editor.
+- `DX-204` — Integrated editor state depends on ARA integration (DX-203).
+- `DX-263` — Beat-phase synchronization needs authorized local peer applications and a network protocol.
+- `DX-333` — REX slice import needs a documented or otherwise authorized REX reader.
+- `DX-418` — The mixer stores the object flag but has no timed bed/object renderer switch lane for playback.
+- `DX-422` — No personalized headphone profile can be loaded and applied independently of session output.
+- `DX-424` — No MPEG-H writer or renderer adapter exists for a production master.
+- `DX-425` — No MPEG-H program metadata reader exists for import.
+- `DX-426` — No Audio Vivid production renderer or delivery interface exists.
+- `DX-430` — External sample-clock selection and lock reporting need supported or instrumented hardware.
+- `DX-435` — Transport linking needs authorized peer sessions and a documented network mechanism.
+- `DX-436` — Sharing playback selections needs linked peer sessions (DX-435).
+- `DX-437` — Coordinating solo across systems needs linked peer sessions (DX-435).
+- `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
+- `DX-443` — The score view uses a fixed stave split; no configurable split preference exists.
+- `DX-444` — Score printing needs a desktop print dialog; the engine only exports SVG.
+- `DX-471` — Preserving connected preamp state on open needs device integration and a retention preference.
+- `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
+- `DX-473` — No outbound surface-feedback path exists for software fader changes.
+- `DX-475` — No per-track transcription analysis policy exists; only project settings and a lane flag are stored.
+- `DX-476` — Transcription has no word model or timed word editor.
+- `DX-477` — Transcription has no channel-selective analysis option.
+- `DX-478` — Transcript phrase spotting has no timed-text source range model.
+- `DX-479` — Sentence and speaker boundary splitting needs a timed transcript model.
+- `DX-480` — The workspace browser has no project-free transcription path.
+- `DX-481` — The workspace browser has no spoken-word text index.
+- `DX-547` — `setup.io_monitor_remap` stores the designation, but playback does not consume `io.monitor_output`.
+- `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
+- `DX-672` — Leaving low-latency DSP mode needs mode-aware insert eligibility and saved bypass state (DX-164).
+- `DX-673` — Automatic DSP propagation needs a fixture backend and per-path allocation state (DX-164).
+- `DX-674` — DSP-capable insert identification needs authorized backend metadata (DX-164).
+- `DX-675` — Reporting exhausted DSP resources needs backend allocation state (DX-164).
+- `DX-711` — REX slice fades depend on REX import (DX-333).
+- `DX-752` — Project-free stem separation needs a separation model (DX-048).
+- `DX-753` — Synchronized stem audition depends on separated results (DX-049).
+- `DX-754` — Dragging separated stems depends on separated results (DX-048).
+- `DX-755` — Clearing a stem result cache depends on a stem result workflow (DX-048).
+- `DX-779` — An external video device color transform needs a selectable video output (DX-123).
+- `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
+- `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.
+- `DX-840` — Bus inputs cannot subscribe to renderer output profiles; renderer feed routing is not implemented.
+- `DX-842` — Bounce has no program-metadata source selector or immersive metadata writer.
+- `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.
+- `DX-943` — Two live clock destinations need an ALSA sequencer or virtual MIDI ports; this runner has none.
+- `DX-956` — Leaving a shared project needs a collaboration membership service.
+- `DX-975` — DSP eligibility badges in the insert chooser need backend metadata (DX-164).
+- `DX-976` — Reporting DSP allocation reasons needs a backend allocator (DX-673).
+- `DX-977` — Reporting DSP-deactivated sends and outputs needs a backend allocator (DX-673).
+- `DX-994` — Cooperative multi-writer session locking is not implemented in session open or close.

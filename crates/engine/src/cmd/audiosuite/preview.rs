@@ -84,8 +84,53 @@ fn audition_pair(e: &mut Engine, params: &Value, bypass: bool) -> Result<Value> 
 
 fn queue_audio(e: &mut Engine, dry: AudioBuffer, processed: AudioBuffer, bypass: bool) -> Result<Value> {
     let frames = processed.frames();
-    e.transport_requests.push(TransportRequest::OfflinePreview(Arc::new(OfflinePreview { dry, processed, bypass })));
-    Ok(json!({"queued": true, "frames": frames, "bypass": bypass}))
+    let audition = soundcraft_model::io_paths::audition_output_name(&e.session().edit).and_then(|name| {
+        e.session()
+            .outputs
+            .iter()
+            .find(|output| output.name.eq_ignore_ascii_case(name))
+            .map(|output| (output.first_channel, output.format.channels() as u16))
+    });
+    e.transport_requests.push(TransportRequest::OfflinePreview(Arc::new(OfflinePreview { dry, processed, bypass, audition })));
+    Ok(
+        json!({"queued": true, "frames": frames, "bypass": bypass, "audition": audition.map(|(first, channels)| json!({"first_channel": first, "channels": channels})).unwrap_or(Value::Null)}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use soundcraft_model::{ChannelFormat, OutputPath};
+
+    #[test]
+    fn a_generated_asset_is_auditioned_through_the_dedicated_output() {
+        let mut e = Engine::default();
+        let track = e.session_mut().add_track(soundcraft_model::TrackKind::Audio, ChannelFormat::Mono, Some("Generated tone"));
+        e.session_mut().outputs.push(OutputPath { name: "Cue".into(), first_channel: 2, format: ChannelFormat::Mono });
+        soundcraft_model::io_paths::set_audition_output(&mut e.session_mut().edit, Some("Cue"));
+        e.execute("edit.select", &json!({"tracks":[track.0],"start":0,"end":4_800})).unwrap();
+        let report = e.execute("audiosuite.preview", &json!({"process":"signal_generator","params":{"freq":440.0}})).unwrap();
+        assert_eq!(report["audition"], json!({"first_channel":2,"channels":1}), "the generated preview is sent to the cue path");
+        let Some(TransportRequest::OfflinePreview(preview)) = e.transport_requests.last() else { panic!("the audition was queued") };
+        assert_eq!(preview.audition, Some((2, 1)));
+        assert_eq!(preview.processed.frames(), 4_800);
+        assert!(
+            preview.processed.channels.iter().flatten().any(|sample| sample.abs() > 1e-4),
+            "the generated tone carries audible PCM to the audition"
+        );
+    }
+
+    #[test]
+    fn a_queued_audition_carries_the_dedicated_output_pair() {
+        let mut e = Engine::default();
+        e.session_mut().outputs.push(OutputPath { name: "Cue".into(), first_channel: 2, format: ChannelFormat::Mono });
+        soundcraft_model::io_paths::set_audition_output(&mut e.session_mut().edit, Some("Cue"));
+        let buffer = || AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 32], vec![-0.25; 32]] };
+        let report = queue_audio(&mut e, buffer(), buffer(), false).unwrap();
+        assert_eq!(report["audition"], json!({"first_channel":2,"channels":1}));
+        let Some(TransportRequest::OfflinePreview(preview)) = e.transport_requests.last() else { panic!("the audition was queued") };
+        assert_eq!(preview.audition, Some((2, 1)), "playback receives the dedicated path, not the main output");
+    }
 }
 
 fn source_id(s: &Session, id: ClipId) -> Option<soundcraft_model::SourceId> {

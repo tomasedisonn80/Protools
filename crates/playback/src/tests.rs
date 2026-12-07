@@ -980,6 +980,116 @@ fn renderer_monitor_device_and_bus_bounce_share_the_master_filter_and_fader() {
 }
 
 #[test]
+fn height_automation_trajectory_moves_energy_upward_in_playback_and_bounce() {
+    use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, Speaker, SurroundPan, TrackKind, surround_automation::SurroundLane};
+
+    let format = ChannelFormat::from_id("7.1.4").unwrap();
+    let mut session = Session::default();
+    session.outputs[0].format = format;
+    session.edit.click = false;
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Flying object"));
+    session.pool.insert(SourceId(30), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.4; 4096]] })));
+    let clip = Clip::audio(session.new_clip_id(), "Flying object", SourceId(30), 0, 0, 4096);
+    let height = SurroundLane::Height.id();
+    {
+        let track = session.track_mut(track).unwrap();
+        track.mixer.surround = Some(SurroundPan { x: 0.5, y: -0.25, z: 0.0, ..SurroundPan::default() });
+        track.playlist_mut().unwrap().clips.push(clip);
+    }
+    let mut engine = soundcraft_engine::Engine::new(session);
+    for (at, value) in [(0, 0.0), (1024, 1.0)] {
+        engine.execute("automation.set_point", &serde_json::json!({"track":track,"param":height,"at":at,"value":value})).unwrap();
+    }
+    let session = engine.session().clone();
+    let low = SurroundLane::read_position(session.track(track).unwrap(), &session.edit, 0);
+    let high = SurroundLane::read_position(session.track(track).unwrap(), &session.edit, 1024);
+    assert_eq!((low.x, low.y), (high.x, high.y), "the trajectory keeps the lateral position");
+    assert!(low.z < 0.05 && high.z > 0.95, "the height lane changes elevation: {low:?} {high:?}");
+
+    let speakers = format.speakers();
+    let heights: Vec<usize> = speakers
+        .iter()
+        .enumerate()
+        .filter(|(_, speaker)| matches!(speaker, Speaker::Ltf | Speaker::Rtf | Speaker::Ltr | Speaker::Rtr))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(heights.len(), 4);
+    let energy = |pcm: &[Vec<f32>], frame: usize| heights.iter().map(|channel| pcm[*channel][frame].abs()).sum::<f32>();
+    let range = Range::new(0, 2048);
+    let bounce = soundcraft_mix::render_range(&session, range, 256);
+    let floor = energy(&bounce, 64);
+    assert!(energy(&bounce, 1088) > floor * 2.5 + 0.1, "the bounced object rises from {floor} to {}", energy(&bounce, 1088));
+
+    let (tx, rx) = channel();
+    let mut audio = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(session), 48_000.0, channel().0);
+    tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+    let mut device = vec![0.0; format.channels() * 2048];
+    audio.fill(&mut device, format.channels());
+    let playback = |frame: usize| (0..format.channels()).map(|channel| device[frame * format.channels() + channel].abs()).collect::<Vec<_>>();
+    let low_energy: f32 = heights.iter().map(|channel| playback(64)[*channel]).sum();
+    let high_energy: f32 = heights.iter().map(|channel| playback(1088)[*channel]).sum();
+    assert!(high_energy > low_energy * 2.5 + 0.1, "playback follows the height trajectory: {low_energy} to {high_energy}");
+    assert!((high_energy - energy(&bounce, 1088)).abs() < 1e-5, "playback and bounce evaluate the same trajectory");
+}
+
+#[test]
+fn stereo_and_multichannel_monitor_layouts_change_device_pcm_without_changing_the_project_output() {
+    use soundcraft_model::{ChannelFormat, Clip, Route, SourceAudio, SourceId, SurroundPan, TrackKind, renderer_monitor};
+
+    let mut s = Session::default();
+    s.outputs[0].format = ChannelFormat::Surround51;
+    let stereo = s.add_bus("Stereo Monitor", ChannelFormat::Stereo);
+    let wide = s.add_bus("Wide Monitor", ChannelFormat::Surround51);
+    for (index, (level, route)) in [(0.2, Route::Bus(stereo)), (0.4, Route::Bus(wide))].into_iter().enumerate() {
+        s.pool.insert(
+            SourceId(20 + index as u64),
+            Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![level; 512]] })),
+        );
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(&format!("Monitor source {index}")));
+        let clip = Clip::audio(s.new_clip_id(), "Monitor source", SourceId(20 + index as u64), 0, 0, 512);
+        let track = s.track_mut(track).unwrap();
+        track.mixer.output = route;
+        track.playlist_mut().unwrap().clips.push(clip);
+    }
+    // The same object session also carries a height-panned object to the project output.
+    s.pool.insert(SourceId(22), Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.3; 512]] })));
+    let object = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Height object"));
+    let object_clip = Clip::audio(s.new_clip_id(), "Height object", SourceId(22), 0, 0, 512);
+    {
+        let track = s.track_mut(object).unwrap();
+        track.mixer.surround = Some(SurroundPan { x: 0.5, y: 0.0, z: 1.0, ..SurroundPan::default() });
+        track.playlist_mut().unwrap().clips.push(object_clip);
+    }
+    let project_output = s.outputs.clone();
+    let bounce = soundcraft_mix::render_range(&s, Range::new(0, 256), 256);
+
+    let device_pcm = |session: &mut Session, layout| {
+        renderer_monitor::set_bus(&mut session.edit, Some(layout));
+        let (tx, rx) = channel();
+        let mut audio = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(session.clone()), 48_000.0, channel().0);
+        tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
+        let mut out = [0.0; 512];
+        audio.fill(&mut out, 2);
+        out
+    };
+    let stereo_pcm = device_pcm(&mut s, stereo);
+    let wide_pcm = device_pcm(&mut s, wide);
+    let centre = std::f32::consts::FRAC_1_SQRT_2;
+    assert!((stereo_pcm[200] - 0.2 * centre).abs() < 1e-3, "the stereo monitor plays its own bus: {}", stereo_pcm[200]);
+    assert!((wide_pcm[200] - 0.4 * centre).abs() < 1e-3, "the multichannel monitor plays its own bus and folds to the device: {}", wide_pcm[200]);
+    s.outputs[0].format = ChannelFormat::Stereo;
+    assert_eq!(s.main_format(), ChannelFormat::Stereo, "the project output switches to stereo");
+    assert_eq!(renderer_monitor::bus(&s).map(|bus| bus.format), Some(ChannelFormat::Surround51), "the monitor stays 5.1");
+    assert_eq!(device_pcm(&mut s, wide), wide_pcm, "the object session's monitor feed does not follow the project output");
+    assert_eq!(soundcraft_mix::render_range(&s, Range::new(0, 256), 256).len(), 2, "the program bounce follows the stereo project output");
+    s.outputs[0].format = ChannelFormat::Surround51;
+    assert_eq!(s.main_format(), ChannelFormat::Surround51, "the project output returns to 5.1");
+    assert_eq!(soundcraft_mix::render_range(&s, Range::new(0, 256), 256), bounce, "the 5.1 bounce returns unchanged");
+    assert_eq!(s.outputs, project_output, "the delivery paths are unchanged by monitor selection");
+    assert_eq!(soundcraft_mix::render_range(&s, Range::new(0, 256), 256), bounce, "the project bounce is unaffected by the monitor layout");
+}
+
+#[test]
 fn instances_arrive_with_the_session_and_leave_through_the_return_channel() {
     use soundcraft_model::{ChannelFormat, Insert, TrackKind};
     let mut s = soundcraft_model::Session::default();
@@ -2712,4 +2822,76 @@ fn stopping_or_locating_releases_notes_held_on_an_external_program_destination()
         released.contains(&vec![0xB0, 64, 0]) && released.contains(&vec![0xB0, 123, 0]),
         "muting the sounding track releases its notes before the port closes: {released:?}"
     );
+}
+
+#[test]
+fn a_generated_asset_preview_from_the_engine_reaches_only_its_cue_pair() {
+    use soundcraft_engine::TransportRequest;
+    use soundcraft_model::{ChannelFormat, Clip, OutputPath, SourceAudio, SourceId, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Program"));
+    session.pool.insert(
+        SourceId(7),
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.2; 512], vec![0.2; 512]] })),
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Program", SourceId(7), 0, 0, 512);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    session.outputs.push(OutputPath { name: "Cue".into(), first_channel: 2, format: ChannelFormat::Stereo });
+    let mut engine = soundcraft_engine::Engine::new(session);
+    engine.execute("setup.io_audition_output", &serde_json::json!({"output":"Cue"})).unwrap();
+    engine.execute("edit.select", &serde_json::json!({"tracks":[track],"start":0,"end":256})).unwrap();
+    engine.execute("audiosuite.preview", &serde_json::json!({"process":"signal_generator","params":{"freq":440.0}})).unwrap();
+    let Some(TransportRequest::OfflinePreview(preview)) = engine.transport_requests.last() else { panic!("the generated preview is queued") };
+    assert_eq!(preview.audition, Some((2, 2)));
+    assert!(preview.processed.channels.iter().flatten().any(|sample| sample.abs() > 1e-4));
+
+    let session = Arc::new(engine.session().clone());
+    let (player, mut callback) = Player::callback_fixture_with_channels(Arc::clone(&session), 4);
+    player.play(0, None, None);
+    let mut out = [0.0; 4 * 256];
+    callback(&mut out);
+    assert!((out[0] - 0.2).abs() < 1e-5 && (out[1] - 0.2).abs() < 1e-5, "the program is on the main output");
+    assert_eq!((out[2], out[3]), (0.0, 0.0));
+
+    assert!(player.play_offline_preview_on(&preview.processed, &preview.dry, preview.bypass, preview.audition));
+    callback(&mut out);
+    let at = 4 * 200;
+    assert!((out[at] - 0.2).abs() < 1e-5 && (out[at + 1] - 0.2).abs() < 1e-5, "the generated audition leaves the main output alone");
+    assert!(out[at + 2].abs() > 0.01 && out[at + 3].abs() > 0.01, "the generated tone is audible on its cue pair");
+    let bounce = soundcraft_mix::render_range(&session, Range::new(0, 256), 256);
+    assert!(bounce[0].iter().all(|sample| (sample - 0.2).abs() < 1e-5), "the project bounce contains no audition");
+}
+
+#[test]
+fn a_dedicated_audition_output_plays_on_its_pair_while_the_main_mix_keeps_playing() {
+    use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
+    use soundcraft_time::Range;
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Tone"));
+    session.pool.insert(
+        SourceId(1),
+        Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.2; 512], vec![0.2; 512]] })),
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Tone", SourceId(1), 0, 0, 512);
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let session = Arc::new(session);
+    let (player, mut callback) = Player::callback_fixture_with_channels(Arc::clone(&session), 4);
+    player.play(0, None, None);
+    let mut out = [0.0; 4 * 256];
+    callback(&mut out);
+    assert!((out[0] - 0.2).abs() < 1e-5 && (out[1] - 0.2).abs() < 1e-5, "the main mix is on output 1-2: {out:?}");
+    assert_eq!((out[2], out[3]), (0.0, 0.0));
+
+    let preview = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.4; 256], vec![-0.3; 256]] };
+    assert!(player.play_offline_preview_on(&preview, &preview, false, Some((2, 2))));
+    callback(&mut out);
+    let at = 4 * 200;
+    assert!((out[at] - 0.2).abs() < 1e-5 && (out[at + 1] - 0.2).abs() < 1e-5, "the audition leaves the main mix alone");
+    assert!((out[at + 2] - 0.4).abs() < 1e-5 && (out[at + 3] + 0.3).abs() < 1e-5, "the preview is on the dedicated pair");
+
+    let bounce = soundcraft_mix::render_range(&session, Range::new(0, 256), 256);
+    assert!(bounce[0].iter().all(|sample| (sample - 0.2).abs() < 1e-5), "the bounce contains the project, not the preview");
 }

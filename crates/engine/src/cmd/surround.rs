@@ -184,6 +184,7 @@ pub fn set_main_format(s: &mut Session, fmt: ChannelFormat) {
             if default_style && o.name != new_name {
                 let old = std::mem::replace(&mut o.name, new_name.clone());
                 soundcraft_model::route_color::rename_output(&mut s.edit, &old, &new_name);
+                soundcraft_model::io_paths::rename_output_links(&mut s.edit, &old, &new_name);
                 for t in &mut s.tracks {
                     if t.mixer.output == Route::Hardware(old.clone()) {
                         t.mixer.output = Route::Hardware(new_name.clone());
@@ -351,6 +352,24 @@ mod tests {
     }
 
     #[test]
+    fn height_trajectory_points_are_drawn_through_the_automation_command() {
+        use soundcraft_model::surround_automation::SurroundLane;
+        let mut engine = Engine::default();
+        engine.execute("setup.main_format", &json!({"format":"7.1.4"})).unwrap();
+        engine.execute("track.new", &json!({"name":"Flying object","format":"mono"})).unwrap();
+        let track = engine.session().track_by_name("Flying object").unwrap().id;
+        engine.execute("mix.surround_pan", &json!({"track":track,"x":0.5,"y":-0.25,"z":0.0})).unwrap();
+        for (at, height) in [(0, 0.0), (1024, 1.0)] {
+            engine.execute("automation.set_point", &json!({"track":track,"param":SurroundLane::Height.id(),"at":at,"value":height})).unwrap();
+        }
+        let low = SurroundLane::read_position(engine.session().track(track).unwrap(), &engine.session().edit, 0);
+        let high = SurroundLane::read_position(engine.session().track(track).unwrap(), &engine.session().edit, 1024);
+        assert_eq!((low.x, low.y), (0.5, -0.25));
+        assert_eq!((high.x, high.y), (low.x, low.y), "the drawn trajectory keeps the lateral position");
+        assert!(low.z < 0.05 && high.z > 0.95, "the points move the object upward: {low:?} {high:?}");
+    }
+
+    #[test]
     fn side_contribution_replaces_the_discrete_side_channel_with_a_power_matched_phantom() {
         use soundcraft_model::{FileFormat, Speaker};
         let mut engine = Engine::default();
@@ -389,6 +408,46 @@ mod tests {
         let mut reopened = Engine::default();
         crate::io::open_session_bytes(&mut reopened, "Side contribution.scraftz", &bytes).unwrap();
         assert_eq!(measure(&reopened), phantom);
+    }
+
+    #[test]
+    fn selecting_a_renderer_monitor_layout_leaves_the_project_output_alone() {
+        use soundcraft_model::renderer_monitor;
+        let mut e = Engine::default();
+        e.execute("setup.main_format", &json!({"format":"5.1"})).unwrap();
+        let outputs = e.session().outputs.clone();
+        let stereo = e.execute("mix.new_bus", &json!({"name":"Stereo Monitor","format":"stereo"})).unwrap()["bus"].as_u64().unwrap();
+        let surround = e.execute("mix.new_bus", &json!({"name":"Wide Monitor","format":"5.1"})).unwrap()["bus"].as_u64().unwrap();
+
+        let report = e.execute("setup.renderer_monitor_bus", &json!({"bus":stereo})).unwrap();
+        assert_eq!(report["bus"], stereo);
+        assert_eq!(renderer_monitor::bus(e.session()).map(|bus| bus.format), Some(ChannelFormat::Stereo));
+        assert_eq!(e.session().main_format(), ChannelFormat::Surround51, "the project output keeps its 5.1 format");
+        assert_eq!(e.session().outputs, outputs, "the stored delivery paths are unchanged");
+
+        e.execute("setup.renderer_monitor_bus", &json!({"bus":surround})).unwrap();
+        assert_eq!(renderer_monitor::bus(e.session()).map(|bus| bus.format), Some(ChannelFormat::Surround51));
+        assert_eq!(e.session().main_format(), ChannelFormat::Surround51);
+        assert_eq!(
+            soundcraft_mix::render_range(e.session(), soundcraft_time::Range::new(0, 64), 64).len(),
+            6,
+            "bounce still renders the project layout"
+        );
+
+        e.execute("setup.main_format", &json!({"format":"stereo"})).unwrap();
+        assert_eq!(e.session().main_format(), ChannelFormat::Stereo, "the project output switches to stereo");
+        assert_eq!(renderer_monitor::bus(e.session()).map(|bus| bus.format), Some(ChannelFormat::Surround51), "the monitor stays 5.1");
+        assert_eq!(
+            soundcraft_mix::render_range(e.session(), soundcraft_time::Range::new(0, 64), 64).len(),
+            2,
+            "the bounce follows the stereo project output"
+        );
+        e.execute("setup.main_format", &json!({"format":"5.1"})).unwrap();
+        assert_eq!(e.session().main_format(), ChannelFormat::Surround51, "the project output returns to 5.1");
+
+        e.execute("setup.renderer_monitor_bus", &json!({"bus":null})).unwrap();
+        assert!(renderer_monitor::bus(e.session()).is_none());
+        assert!(e.execute("setup.renderer_monitor_bus", &json!({"bus":9999})).is_err());
     }
 }
 

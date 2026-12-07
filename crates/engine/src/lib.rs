@@ -167,6 +167,8 @@ pub struct OfflinePreview {
     pub dry: craft_audio::AudioBuffer,
     pub processed: craft_audio::AudioBuffer,
     pub bypass: bool,
+    /// Dedicated audition path: physical first channel and width. `None` uses the main output.
+    pub audition: Option<(u16, u16)>,
 }
 
 /// Snapshot of the transport reported back by the host (playback position etc.).
@@ -343,6 +345,8 @@ pub struct Engine {
     session_waveforms: io::session_peaks::SessionWaveforms,
     /// Recently used source frame timestamps, independent of undoable session data.
     video_timing: Vec<(SourceId, String, io::VideoTiming)>,
+    /// Simulated preamp gains keyed by (device, one-based channel). Hardware state, not document state.
+    preamp_gains: std::collections::BTreeMap<(String, u16), f32>,
     /// Standalone scene sketch, kept out of the edit document and saved in its own file.
     pub sketch: Option<scene_sketch::SceneSketch>,
     pub sketch_path: Option<String>,
@@ -363,7 +367,7 @@ impl Engine {
         soundcraft_model::header_selection::initialize(&mut session.edit);
         let pending_audio_imports = pending_audio_imports::take(&mut session);
         let doc = Arc::new(session);
-        Engine {
+        let mut engine = Engine {
             saved: Arc::clone(&doc),
             doc,
             undo: Vec::new(),
@@ -394,10 +398,35 @@ impl Engine {
             progressive_waveforms: false,
             session_waveforms: Default::default(),
             video_timing: Vec::new(),
+            preamp_gains: std::collections::BTreeMap::new(),
             sketch: None,
             sketch_path: None,
             scene_launch: None,
             scene_recording: None,
+        };
+        engine.sync_preamp_hardware();
+        engine
+    }
+
+    /// The gain last sent to a simulated preamp channel.
+    pub fn preamp_hardware_gain(&self, device: &str, channel: u16) -> Option<f32> {
+        self.preamp_gains.get(&(device.to_owned(), channel)).copied()
+    }
+
+    pub(crate) fn set_preamp_gain(&mut self, device: &str, channel: u16, gain_db: f32) {
+        self.preamp_gains.insert((device.to_owned(), channel), gain_db);
+    }
+
+    pub(crate) fn clear_preamp_gain(&mut self, device: &str, channel: u16) {
+        self.preamp_gains.remove(&(device.to_owned(), channel));
+    }
+
+    /// Bring the simulated hardware back to the gains stored in the document after a reopen or undo.
+    pub(crate) fn sync_preamp_hardware(&mut self) {
+        let bindings = soundcraft_model::preamp::bindings(&self.session().edit);
+        self.preamp_gains.retain(|(device, channel), _| bindings.iter().any(|binding| binding.device == *device && binding.channel == *channel));
+        for binding in bindings {
+            self.preamp_gains.insert((binding.device, binding.channel), binding.gain_db);
         }
     }
 
@@ -600,6 +629,7 @@ impl Engine {
         self.transport_requests.clear();
         self.transport_requests.push(TransportRequest::ResetSession);
         self.doc = Arc::new(s);
+        self.sync_preamp_hardware();
         self.saved = Arc::clone(&self.doc);
         self.clear_history();
         self.last_selection = None;
@@ -702,6 +732,7 @@ impl Engine {
         std::mem::swap(&mut self.doc, &mut h.doc);
         self.keep_edit_mode(&h.doc);
         self.keep_runtime_track_states(&h.doc);
+        self.sync_preamp_hardware();
         self.redo.push(h);
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;
@@ -715,6 +746,7 @@ impl Engine {
         std::mem::swap(&mut self.doc, &mut h.doc);
         self.keep_edit_mode(&h.doc);
         self.keep_runtime_track_states(&h.doc);
+        self.sync_preamp_hardware();
         self.undo.push(h);
         self.revision = self.revision.wrapping_add(1);
         self.dirty = true;

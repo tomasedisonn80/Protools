@@ -1459,6 +1459,7 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
     let (mut first_strip, mut strips) = current.map_or((0, 8), |surface| (surface.first_strip, surface.strips));
     let mut selected = source.map(str::to_owned);
     let mut added = None;
+    let mut bank = None;
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         egui::ComboBox::from_label(crate::localization::text("Control Surface Source"))
@@ -1483,9 +1484,14 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
             .response
             .labelled_by(mapping_label.id);
         let first_label = ui.label(crate::localization::text("First Strip"));
-        changed |= ui.add(egui::DragValue::new(&mut first_strip).range(0..=255)).labelled_by(first_label.id).changed();
+        changed |= ui.add(egui::DragValue::new(&mut first_strip).range(0..=120)).labelled_by(first_label.id).changed();
         let strips_label = ui.label(crate::localization::text("Strips"));
-        changed |= ui.add(egui::DragValue::new(&mut strips).range(1..=255)).labelled_by(strips_label.id).changed();
+        changed |= ui.add(egui::DragValue::new(&mut strips).range(1..=8)).labelled_by(strips_label.id).changed();
+        let max_first = 128u8.saturating_sub(strips);
+        if first_strip > max_first {
+            first_strip = max_first;
+            changed = true;
+        }
         let open_ports: Vec<String> = app
             .midi_inputs
             .iter()
@@ -1494,15 +1500,21 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
             .map(|port| port.name.clone())
             .collect();
         if !open_ports.is_empty() {
-            egui::ComboBox::from_id_salt("midi_surface_add")
-                .selected_text(crate::localization::text("Add Surface"))
-                .show_ui(ui, |ui| {
-                    for port in open_ports {
-                        if ui.selectable_label(false, &port).clicked() {
-                            added = Some(port);
-                        }
+            egui::ComboBox::from_id_salt("midi_surface_add").selected_text(crate::localization::text("Add Surface")).show_ui(ui, |ui| {
+                for port in open_ports {
+                    if ui.selectable_label(false, &port).clicked() {
+                        added = Some(port);
                     }
-                });
+                }
+            });
+        }
+        if current.is_some() {
+            if ui.button(crate::localization::text("Bank Previous")).clicked() {
+                bank = Some("previous");
+            }
+            if ui.button(crate::localization::text("Bank Next")).clicked() {
+                bank = Some("next");
+            }
         }
     });
     let mut fill = app.engine.session().edit.flag("options.surface_bank_fill");
@@ -1510,11 +1522,33 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
         let _ = app.run("options.surface_bank_fill", json!({"value": fill}));
     }
     ui.label(crate::localization::text("CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop."));
-    if let Some(source) = added {
+    if let Some(surface) = current {
+        let session = app.engine.session();
+        let names: Vec<String> = (0..surface.strips)
+            .filter_map(|strip| soundcraft_engine::cmd::surface_fader_track(session, surface, strip))
+            .filter_map(|track| session.track(track).map(|track| track.name.clone()))
+            .collect();
+        let mapping = if names.is_empty() {
+            crate::localization::text("Bank: no tracks").to_owned()
+        } else {
+            crate::localized_format!("Bank: {}", names.join(" · "))
+        };
+        ui.label(mapping);
+    }
+    if let Some(direction) = bank {
+        let _ = app.run("setup.midi_surface_bank", json!({"source": current.map(|surface| surface.source.clone()), "direction": direction}));
+    } else if let Some(source) = added {
         // Bind another port to its own strip range so several surfaces can share the session.
         let mut list = surfaces.clone();
         let first_strip = list.iter().map(|surface| surface.first_strip.saturating_add(surface.strips)).max().unwrap_or(0);
-        list.push(soundcraft_engine::cmd::MidiSurfaceBinding { source, channel: 1, first_strip, strips: 8, mapping: "faders".into(), bank_fill: false });
+        list.push(soundcraft_engine::cmd::MidiSurfaceBinding {
+            source,
+            channel: 1,
+            first_strip,
+            strips: 8,
+            mapping: "faders".into(),
+            bank_fill: false,
+        });
         let _ = app.run("setup.midi_surface", json!({"surfaces": list}));
     } else if changed && surfaces.len() > 1 {
         // Edit the selected binding in place and send the whole list back, so every surface keeps
@@ -2184,8 +2218,29 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                     Some(parent) => crate::localized_format!("{} — mono subpath of {} at channel {}", name, parent, first),
                     None => crate::localized_format!("{} — {} ch from channel {}", name, channels, first),
                 };
+                let bound = soundcraft_model::preamp::binding_for_input(&app.engine.session().edit, name);
                 ui.horizontal(|ui| {
                     ui.label(detail);
+                    match &bound {
+                        Some(binding) => {
+                            ui.label(crate::localized_format!("{} ch {}", binding.device, binding.channel));
+                            if ui.small_button(crate::localized_format!("Unbind preamp from {}", name)).clicked() {
+                                let _ = app.run("setup.preamp_bindings", json!({"action":"remove","input":name}));
+                            }
+                        }
+                        None => {
+                            if ui.small_button(crate::localized_format!("Bind preamp to {}", name)).clicked() {
+                                let used: Vec<u16> =
+                                    soundcraft_model::preamp::bindings(&app.engine.session().edit).iter().map(|binding| binding.channel).collect();
+                                if let Some(channel) = (1..=soundcraft_model::preamp::MOCK_CHANNELS).find(|channel| !used.contains(channel)) {
+                                    let _ = app.run(
+                                        "setup.preamp_bindings",
+                                        json!({"action":"bind","input":name,"device":soundcraft_model::preamp::MOCK_DEVICE,"channel":channel}),
+                                    );
+                                }
+                            }
+                        }
+                    }
                     if ui.small_button(crate::localized_format!("Delete input path {}", name)).clicked() {
                         let _ = app.run("setup.io_inputs", json!({"action": "delete", "name": name}));
                     }
@@ -2501,6 +2556,45 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             });
             ui.ctx().memory_mut(|memory| memory.data.insert_temp(monitor_key, monitor));
+            // Auditions can leave the main output for their own mono or stereo path.
+            let current_audition = {
+                let session = app.engine.session();
+                soundcraft_model::io_paths::audition_output_name(&session.edit)
+                    .and_then(|name| session.outputs.iter().find(|output| output.name.eq_ignore_ascii_case(name)))
+                    .map_or_else(String::new, |output| output.name.clone())
+            };
+            let audition_key = ui.scope_id().with("io_audition_output");
+            let mut audition = ui.ctx().memory(|memory| memory.data.get_temp::<String>(audition_key)).unwrap_or_else(|| current_audition.clone());
+            if audition != current_audition {
+                audition = current_audition.clone();
+            }
+            let previous_audition = audition.clone();
+            let audition_paths: Vec<String> =
+                app.engine.session().outputs.iter().filter(|path| (1..=2).contains(&path.format.channels())).map(|path| path.name.clone()).collect();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(crate::localization::text("Audition Through"));
+                let main = ui
+                    .add(egui::Button::new(crate::localization::text("Main Output")).selected(audition.is_empty()))
+                    .on_hover_text(crate::localization::text("Play auditions on the main output"));
+                main.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, audition.is_empty(), "Audition Main Output"));
+                if main.clicked() {
+                    audition.clear();
+                }
+                for candidate in &audition_paths {
+                    let response = ui.add(egui::Button::new(candidate).selected(&audition == candidate));
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, &audition == candidate, format!("Audition {candidate}"))
+                    });
+                    if response.clicked() {
+                        audition.clone_from(candidate);
+                    }
+                }
+                if audition != previous_audition {
+                    let output = (!audition.is_empty()).then(|| audition.clone());
+                    let _ = app.run("setup.io_audition_output", json!({"output": output}));
+                }
+            });
+            ui.ctx().memory_mut(|memory| memory.data.insert_temp(audition_key, audition));
             io_routing_problems(app, ui);
             session_output_map_controls(app, ui);
         });
@@ -3066,6 +3160,39 @@ mod io_setup_tests {
     }
 
     #[test]
+    fn the_input_rows_bind_and_release_a_mock_preamp() {
+        let mut session = Session::default();
+        soundcraft_model::io_paths::set_input_path(&mut session.edit, "Mic A", 0, 1, None);
+        let mut h = harness(session);
+        h.run_steps(4);
+        h.get_by_label("Bind preamp to Mic A").click();
+        h.run_steps(2);
+        let binding = soundcraft_model::preamp::binding_for_input(&h.state().engine.session().edit, "Mic A").unwrap();
+        assert_eq!((binding.device.as_str(), binding.channel), (soundcraft_model::preamp::MOCK_DEVICE, 1));
+        h.get_by_label("Unbind preamp from Mic A").click();
+        h.run_steps(2);
+        assert!(soundcraft_model::preamp::binding_for_input(&h.state().engine.session().edit, "Mic A").is_none());
+    }
+
+    #[test]
+    fn the_audition_selector_keeps_previews_off_the_main_output() {
+        let session =
+            session_with(&[("Studio 5.1", 0, ChannelFormat::Surround51), ("Laptop", 6, ChannelFormat::Stereo), ("Cue", 8, ChannelFormat::Mono)]);
+        let mut h = harness(session);
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::Button, "Audition Cue").click_accesskit();
+        h.run_steps(2);
+        assert_eq!(
+            h.state_mut().engine.execute("setup.io_audition_output", &json!({})).unwrap(),
+            json!({"output":"Cue","first_channel":8,"channels":1}),
+            "the widget applies the dedicated audition path"
+        );
+        h.get_by_role_and_label(egui::Role::Button, "Audition Main Output").click_accesskit();
+        h.run_steps(2);
+        assert_eq!(h.state_mut().engine.execute("setup.io_audition_output", &json!({})).unwrap()["output"], serde_json::Value::Null);
+    }
+
+    #[test]
     fn input_and_output_defaults_create_paths_from_the_panel() {
         let mut h = harness(Session::default());
         h.run_steps(4);
@@ -3395,5 +3522,34 @@ mod surface_ui_tests {
         assert_eq!((surfaces[1].source.as_str(), surfaces[1].mapping.as_str()), ("Right console", "pan"));
         assert_eq!((surfaces[1].first_strip, surfaces[1].strips), (8, 8), "the chosen surface keeps its strip range");
         assert_eq!((surfaces[0].source.as_str(), surfaces[0].mapping.as_str()), ("Left console", "faders"), "the other surface keeps its chart");
+    }
+
+    #[test]
+    fn the_bank_buttons_move_a_limited_surface_to_the_next_tracks() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        for index in 0..10 {
+            app.run("track.new", json!({"name":format!("Track {index}")})).unwrap();
+        }
+        app.run("setup.midi_surface", json!({"source":"Bank console","strips":8,"first_strip":0})).unwrap();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(900.0, 400.0))
+            .build_ui_state(|ui, app: &mut SoundApp| midi_surface(app, ui), app);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Button, "Bank Next").click_accesskit();
+        h.run_steps(3);
+        assert!(h.query_by_label("Bank: Track 8 · Track 9").is_some(), "the panel names the tracks in the new bank");
+        let surface = soundcraft_engine::cmd::midi_surfaces(h.state().engine.session()).remove(0);
+        assert_eq!((surface.first_strip, surface.strips), (8, 8));
+        let session = h.state().engine.session();
+        assert_eq!(
+            soundcraft_engine::cmd::surface_fader_track(session, &surface, 0),
+            session.tracks.get(8).map(|track| track.id),
+            "the first strip addresses the first track in the new bank"
+        );
+        h.get_by_role_and_label(egui::Role::Button, "Bank Previous").click_accesskit();
+        h.run_steps(3);
+        assert_eq!(soundcraft_engine::cmd::midi_surfaces(h.state().engine.session())[0].first_strip, 0);
+        assert!(h.query_by_label("Bank: Track 0 · Track 1 · Track 2 · Track 3 · Track 4 · Track 5 · Track 6 · Track 7").is_some());
     }
 }

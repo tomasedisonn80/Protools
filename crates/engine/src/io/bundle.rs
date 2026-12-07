@@ -49,6 +49,7 @@ pub(super) fn save_session_bundle(e: &mut Engine, path: &str) -> Result<usize> {
     write_file(&file, &bytes)?;
     let written = fresh.sources.iter().filter(|x| fresh.pool.get(x.id).is_some()).count();
     *e.session_mut() = fresh;
+    e.sync_preamp_hardware();
     e.path = Some(file);
     e.mark_clean();
     Ok(written)

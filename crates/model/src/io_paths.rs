@@ -10,6 +10,7 @@ const ORDER_PREFIX: &str = "io.output_order.";
 const INACTIVE_OUTPUT_PREFIX: &str = "io.output_inactive.";
 const FANOUT_PREFIX: &str = "io.output_fanout.";
 const SUBPATH_PREFIX: &str = "io.output_subpath.";
+const AUDITION_PREFIX: &str = "io.audition_output.";
 
 /// A named hardware input path. A parent path and its generated mono subpaths share a name prefix;
 /// `parent` is set on each subpath.
@@ -73,6 +74,36 @@ pub fn set_input_path(edit: &mut EditState, name: &str, first: u16, channels: u1
     let prefix = format!("{INPUT_PREFIX}{}.", hex(name));
     edit.flags.retain(|key| !key.starts_with(&prefix));
     edit.flags.insert(input_key(name, first, channels, parent));
+}
+
+/// Rename one input path. Generated subpaths keep their names but follow the new parent name,
+/// so a track routed to the parent or a child resolves the same physical channel afterwards.
+pub fn rename_input_path(edit: &mut EditState, old: &str, new: &str) -> Vec<InputPath> {
+    let name = new.trim();
+    let paths = input_paths(edit);
+    let Some(target) = find_input(&paths, old) else { return Vec::new() };
+    if name.is_empty()
+        || name.chars().count() > 128
+        || name.chars().any(char::is_control)
+        || paths.iter().any(|path| !path.name.eq_ignore_ascii_case(old) && path.name.eq_ignore_ascii_case(name))
+    {
+        return Vec::new();
+    }
+    let mut changed = Vec::new();
+    let mut updated = target.clone();
+    updated.name = name.to_owned();
+    remove_input_path(edit, old);
+    set_input_path(edit, &updated.name, updated.first_channel, updated.channels, updated.parent.as_deref());
+    changed.push(updated.clone());
+    for child in paths.iter().filter(|path| path.parent.as_deref().is_some_and(|parent| parent.eq_ignore_ascii_case(old))) {
+        let mut updated = child.clone();
+        updated.parent = Some(name.to_owned());
+        remove_input_path(edit, &child.name);
+        set_input_path(edit, &updated.name, updated.first_channel, updated.channels, updated.parent.as_deref());
+        changed.push(updated);
+    }
+    crate::preamp::rename_input(edit, old, name);
+    changed
 }
 
 /// Remove a path and any generated subpaths that name it as their parent.
@@ -181,8 +212,24 @@ pub fn set_output_subpath(edit: &mut EditState, name: &str, parent: &str, offset
     edit.flags.insert(subpath_key(&subpath));
 }
 
+/// A dedicated preview path for auditions. The name is resolved against the session's paths when the
+/// preview starts, so a missing path falls back to the main output instead of silencing audition.
+pub fn audition_output_name(edit: &EditState) -> Option<&str> {
+    edit.flags.iter().find_map(|key| key.strip_prefix(AUDITION_PREFIX)).filter(|name| !name.is_empty())
+}
+
+pub fn set_audition_output(edit: &mut EditState, name: Option<&str>) {
+    edit.flags.retain(|key| !key.starts_with(AUDITION_PREFIX));
+    if let Some(name) = name.filter(|name| !name.is_empty()) {
+        edit.flags.insert(format!("{AUDITION_PREFIX}{name}"));
+    }
+}
+
 /// Keep fanout and subpath names attached to their paths when a path is renamed.
 pub fn rename_output_links(edit: &mut EditState, old: &str, new: &str) {
+    if audition_output_name(edit).is_some_and(|name| name.eq_ignore_ascii_case(old)) {
+        set_audition_output(edit, Some(new));
+    }
     let fanouts = output_fanouts(edit);
     let subpaths = output_subpaths(edit);
     let keys: Vec<_> = edit.flags.iter().filter(|key| key.starts_with(FANOUT_PREFIX) || key.starts_with(SUBPATH_PREFIX)).cloned().collect();
@@ -211,6 +258,9 @@ pub fn rename_output_links(edit: &mut EditState, old: &str, new: &str) {
 
 /// Drop every destination link that names a removed output path.
 pub fn remove_output_links(edit: &mut EditState, name: &str) {
+    if audition_output_name(edit).is_some_and(|audition| audition.eq_ignore_ascii_case(name)) {
+        set_audition_output(edit, None);
+    }
     let keys: Vec<_> = edit
         .flags
         .iter()

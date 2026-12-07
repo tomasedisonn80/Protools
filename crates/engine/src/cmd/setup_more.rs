@@ -200,6 +200,15 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "setup.midi_surface", "MIDI Control Surface...", ["Setup", "MIDI"], None, "{source?: port name or null, channel?: 1..16} — bind the open MIDI surface map", always, configure_midi_surface),
         cmd!(
+            noundo "setup.midi_surface_bank",
+            "Bank MIDI Control Surface",
+            [],
+            None,
+            "{source?: bound port, direction: next|previous} — shift the surface by its strip count and report the mapped tracks",
+            always,
+            bank_midi_surface
+        ),
+        cmd!(
             noundo "setup.midi_surface_parameter",
             "Assign MIDI Surface Parameter",
             [],
@@ -946,14 +955,19 @@ pub fn midi_surfaces(session: &Session) -> Vec<MidiSurfaceBinding> {
     source.map(|source| vec![MidiSurfaceBinding::legacy(source, channel)]).unwrap_or_default()
 }
 
+/// Tracks a control-surface fader can address. Master and VCA tracks have no channel strip in the
+/// surface map, so bank paging and strip lookup must count the same set.
+fn mappable_fader_tracks(session: &Session) -> Vec<TrackId> {
+    session.tracks.iter().filter(|track| !matches!(track.kind, TrackKind::Master | TrackKind::Vca)).map(|track| track.id).collect()
+}
+
 /// The track a fader strip controls. The last bank backfills from the end when the surface asks
 /// for it, so a short final bank uses every available strip instead of trailing empty ones.
 pub fn surface_fader_track(session: &Session, binding: &MidiSurfaceBinding, strip: u8) -> Option<TrackId> {
     if strip >= binding.strips {
         return None;
     }
-    let tracks: Vec<TrackId> =
-        session.tracks.iter().filter(|track| !matches!(track.kind, TrackKind::Master | TrackKind::Vca)).map(|track| track.id).collect();
+    let tracks = mappable_fader_tracks(session);
     let fill = binding.bank_fill || session.edit.flag("options.surface_bank_fill");
     let start = if fill && usize::from(binding.first_strip) + usize::from(binding.strips) > tracks.len() {
         tracks.len().saturating_sub(usize::from(binding.strips))
@@ -1138,6 +1152,47 @@ pub fn midi_surface_parameter(session: &Session, cc: u8) -> Option<MidiSurfacePa
     }
     let parameter = soundcraft_dsp::plugin_info(plugin)?.param(param)?;
     soundcraft_dsp::insert_automation_eligible(plugin, parameter).then_some(MidiSurfaceParameter { track, slot, parameter })
+}
+
+/// Move a limited surface to the next or previous bank, keeping its strip width and reporting the
+/// track now under each strip so a display can follow the bank.
+fn bank_midi_surface(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.midi_surface_bank";
+    let direction = str_param(p, "direction").ok_or_else(|| bad(ID, "`direction` must be next or previous"))?;
+    let next = match direction {
+        "next" => true,
+        "previous" => false,
+        _ => return Err(bad(ID, "`direction` must be next or previous")),
+    };
+    let source = p.get("source").and_then(Value::as_str);
+    let mut surfaces = midi_surfaces(e.session());
+    if surfaces.is_empty() {
+        return Err(bad(ID, "bind a MIDI control surface first"));
+    }
+    let index = match source {
+        Some(source) => surfaces.iter().position(|surface| surface.source == source).ok_or_else(|| bad(ID, "no bound surface has that source"))?,
+        None => 0,
+    };
+    let width = usize::from(surfaces[index].strips.max(1));
+    let mappable = mappable_fader_tracks(e.session()).len();
+    let last_page = (mappable.saturating_sub(1) / width * width).min(128usize.saturating_sub(width));
+    let current = usize::from(surfaces[index].first_strip).min(last_page);
+    let shifted = if next { current.saturating_add(width).min(last_page) } else { current.saturating_sub(width) };
+    surfaces[index].first_strip = u8::try_from(shifted).unwrap_or(u8::MAX);
+    let binding = surfaces[index].clone();
+    store_midi_surfaces(&mut e.session_mut().edit, &surfaces)?;
+    let tracks: Vec<_> = (0..binding.strips)
+        .filter_map(|strip| {
+            let track = surface_fader_track(e.session(), &binding, strip)?;
+            Some(json!({"strip": strip, "track": track, "name": e.session().track(track)?.name}))
+        })
+        .collect();
+    Ok(json!({
+        "source": binding.source,
+        "first_strip": binding.first_strip,
+        "strips": binding.strips,
+        "tracks": tracks,
+    }))
 }
 
 fn configure_midi_surface_parameter(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1336,6 +1391,7 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             soundcraft_model::io_paths::set_output_active(&mut s.edit, &old, true);
             soundcraft_model::io_paths::set_output_active(&mut s.edit, &to, active);
             rename_output(&mut s.edit, &old, &to);
+            soundcraft_model::io_paths::rename_output_links(&mut s.edit, &old, &to);
             soundcraft_model::io_paths::remove_output_order(&mut s.edit, &old);
             soundcraft_model::io_paths::remove_output_order(&mut s.edit, &to);
             if let Some(order) = order {
@@ -1358,6 +1414,7 @@ fn io_setup(e: &mut Engine, p: &Value) -> Result<Value> {
             let removed = s.outputs.remove(index);
             soundcraft_model::io_paths::set_output_active(&mut s.edit, &removed.name, true);
             soundcraft_model::io_paths::remove_output_order(&mut s.edit, &removed.name);
+            soundcraft_model::io_paths::remove_output_links(&mut s.edit, &removed.name);
             Path::Output(&removed.name).set(&mut s.edit, None);
             for track in &mut s.tracks {
                 for (slot, send) in track.mixer.sends.iter_mut().enumerate() {
@@ -2149,6 +2206,54 @@ mod tests {
         binding.bank_fill = true;
         assert_eq!(surface_fader_track(e.session(), &binding, 0), e.session().tracks.get(2).map(|track| track.id));
         assert_eq!(surface_fader_track(e.session(), &binding, 7), e.session().tracks.get(9).map(|track| track.id));
+    }
+
+    #[test]
+    fn banking_a_limited_surface_moves_its_eight_strips_to_the_next_tracks() {
+        let mut e = Engine::default();
+        for index in 0..10 {
+            e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some(&format!("Track {index}")));
+        }
+        e.execute("setup.midi_surface", &json!({"source":"Bank console","strips":8,"first_strip":0})).unwrap();
+        let names =
+            |report: &Value| report["tracks"].as_array().unwrap().iter().map(|track| track["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let next = e.execute("setup.midi_surface_bank", &json!({"direction":"next"})).unwrap();
+        assert_eq!((next["first_strip"].as_u64(), next["strips"].as_u64()), (Some(8), Some(8)));
+        assert_eq!(names(&next), ["Track 8", "Track 9"], "the last bank exposes only the remaining tracks");
+        assert_eq!(surface_fader_track(e.session(), &midi_surfaces(e.session())[0], 0), e.session().tracks.get(8).map(|track| track.id));
+
+        let last = e.execute("setup.midi_surface_bank", &json!({"direction":"next"})).unwrap();
+        assert_eq!(last["first_strip"], 8, "the last page stays put instead of wrapping to the first tracks");
+
+        let previous = e.execute("setup.midi_surface_bank", &json!({"direction":"previous"})).unwrap();
+        assert_eq!(previous["first_strip"], 0);
+        assert_eq!(names(&previous), (0..8).map(|index| format!("Track {index}")).collect::<Vec<_>>());
+        assert!(e.execute("setup.midi_surface_bank", &json!({"direction":"sideways"})).is_err());
+        assert!(e.execute("setup.midi_surface_bank", &json!({"source":"Missing","direction":"next"})).is_err());
+    }
+
+    #[test]
+    fn a_master_track_does_not_create_a_blank_surface_page() {
+        let mut e = Engine::default();
+        e.session_mut().add_track(TrackKind::Master, ChannelFormat::Stereo, Some("Master"));
+        for index in 0..8 {
+            e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some(&format!("Track {index}")));
+        }
+        e.execute("setup.midi_surface", &json!({"source":"Console","strips":8,"first_strip":0})).unwrap();
+        let report = e.execute("setup.midi_surface_bank", &json!({"direction":"next"})).unwrap();
+        assert_eq!(report["first_strip"], 0, "the eight fader tracks are already the last page");
+        assert_eq!(report["tracks"].as_array().unwrap().len(), 8);
+    }
+
+    #[test]
+    fn banking_clamps_to_the_last_page_inside_the_strip_map() {
+        let mut e = Engine::default();
+        for index in 0..260 {
+            e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some(&format!("Track {index}")));
+        }
+        e.execute("setup.midi_surface", &json!({"source":"Long console","strips":8,"first_strip":120})).unwrap();
+        let report = e.execute("setup.midi_surface_bank", &json!({"direction":"next"})).unwrap();
+        assert_eq!(report["first_strip"], 120, "the last page is a clamp, not an 8-bit wrap");
     }
 
     #[test]

@@ -63,6 +63,8 @@ mod more_util;
 mod options;
 mod playlist_groups;
 mod plugin_state;
+mod preamp;
+pub use preamp::linked_preamp;
 mod query;
 mod room_tone;
 pub(crate) mod sampler;
@@ -278,6 +280,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(event_more::specs());
         v.extend(setup_more::specs());
         v.extend(io_paths::specs());
+        v.extend(preamp::specs());
         v.extend(metering::specs());
         v.extend(io_profiles::specs());
         v.extend(clap::specs());

@@ -158,6 +158,7 @@ pub mod output_fanout;
 pub mod playlist_generation;
 pub mod playlist_lane;
 pub mod plugin_aux;
+pub mod preamp;
 pub mod recording;
 pub mod renderer_inputs;
 pub mod renderer_monitor;

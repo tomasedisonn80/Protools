@@ -61,11 +61,13 @@ struct OfflineSamples {
     dry: Vec<[f32; 2]>,
     cursor: usize,
     bypass: bool,
+    /// Dedicated audition path: first device channel and width. `None` replaces the main output.
+    target: Option<(usize, usize)>,
 }
 
 impl OfflineAudition {
-    pub(crate) fn replace(&self, processed: Vec<[f32; 2]>, dry: Vec<[f32; 2]>, bypass: bool) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = OfflineSamples { processed, dry, cursor: 0, bypass };
+    pub(crate) fn replace(&self, processed: Vec<[f32; 2]>, dry: Vec<[f32; 2]>, bypass: bool, target: Option<(usize, usize)>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = OfflineSamples { processed, dry, cursor: 0, bypass, target };
     }
 
     pub(crate) fn clear(&self) {
@@ -88,12 +90,32 @@ impl OfflineAudition {
             let Some(&processed) = audition.processed.get(cursor) else { break };
             let [left, right] = if audition.bypass { audition.dry.get(cursor).copied().unwrap_or_default() } else { processed };
             audition.cursor += 1;
-            frame.fill(0.0);
-            if let [mono] = frame {
-                *mono = super::callback::out_sample(0.5 * left + 0.5 * right);
-            } else if let [l, r, ..] = frame {
-                *l = left;
-                *r = right;
+            if let Some((first, width)) = audition.target {
+                // A dedicated pair leaves the main mix and every other device channel untouched.
+                match width {
+                    0 => {}
+                    1 => {
+                        if let Some(sample) = frame.get_mut(first) {
+                            *sample = super::callback::out_sample(0.5 * left + 0.5 * right);
+                        }
+                    }
+                    _ => {
+                        if let Some(sample) = frame.get_mut(first) {
+                            *sample = left;
+                        }
+                        if let Some(sample) = frame.get_mut(first + 1) {
+                            *sample = right;
+                        }
+                    }
+                }
+            } else {
+                frame.fill(0.0);
+                if let [mono] = frame {
+                    *mono = super::callback::out_sample(0.5 * left + 0.5 * right);
+                } else if let [l, r, ..] = frame {
+                    *l = left;
+                    *r = right;
+                }
             }
         }
     }
@@ -191,7 +213,7 @@ mod offline_audition_tests {
         let audition = OfflineAudition::default();
         let dry = vec![[0.1, 0.3], [0.2, 0.4], [0.3, 0.5]];
         let wet = dry.iter().map(|&[l, r]| [-l, -r]).collect::<Vec<_>>();
-        audition.replace(wet.clone(), dry.clone(), false);
+        audition.replace(wet.clone(), dry.clone(), false, None);
         let mut frame = [0.8; 2];
         audition.monitor(&mut frame, 2);
         assert_eq!(frame, wet[0]);

@@ -476,6 +476,21 @@ fn console_track_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: 
     y + 59.0
 }
 
+/// Digital trim shared by a plain input strip and the linked-preamp layout.
+fn digital_trim_control(app: &mut SoundApp, ui: &mut Ui, rect: Rect, id: TrackId, trim_db: f32) {
+    let mut db = trim_db;
+    let mut c = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let resp = c
+        .add_sized(rect.size(), egui::DragValue::new(&mut db).range(-24.0..=24.0).speed(0.1).suffix(" dB").max_decimals(1))
+        .accessible_name(crate::localization::text("Input trim (dB)"));
+    if resp.changed() {
+        let _ = app.engine.execute_merged("mix.trim", &json!({"tracks": [id.0], "db": db}), &format!("trim:{}", id.0));
+    }
+    if resp.drag_stopped() || resp.lost_focus() {
+        app.engine.end_merge();
+    }
+}
+
 /// Input gain stage ahead of the inserts (the track's trim).
 fn preamp_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -> f32 {
     let StripCtx { track, id, narrow, x0, inner_w, .. } = *cx;
@@ -487,17 +502,35 @@ fn preamp_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32
         inset(ui.painter(), sec, t.strip_section);
         section_label(ui, sec, "PREAMP", narrow);
         if has_input {
-            let kr = Rect::from_min_size(pos2(x0 + 6.0, sec.min.y + 15.0), vec2(inner_w - 12.0, 16.0));
-            let mut db = track.mixer.trim_db;
-            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(kr));
-            let resp = c
-                .add_sized(kr.size(), egui::DragValue::new(&mut db).range(-24.0..=24.0).speed(0.1).suffix(" dB").max_decimals(1))
-                .accessible_name(crate::localization::text("Input trim (dB)"));
-            if resp.changed() {
-                let _ = app.engine.execute_merged("mix.trim", &json!({"tracks": [id.0], "db": db}), &format!("trim:{}", id.0));
-            }
-            if resp.drag_stopped() || resp.lost_focus() {
-                app.engine.end_merge();
+            let linked = soundcraft_engine::cmd::linked_preamp(&app.engine, id);
+            let row = Rect::from_min_size(pos2(x0 + 6.0, sec.min.y + 15.0), vec2(inner_w - 12.0, 16.0));
+            if let Some((binding, hardware_gain, _)) = linked {
+                // The linked hardware gain sits beside the digital trim so both stay visible.
+                let field = (row.width() - 4.0) * 0.5;
+                let trim_rect = Rect::from_min_size(row.min, vec2(field, row.height()));
+                let gain_rect = Rect::from_min_size(pos2(row.min.x + field + 4.0, row.min.y), vec2(field, row.height()));
+                digital_trim_control(app, ui, trim_rect, id, track.mixer.trim_db);
+                let mut gain = hardware_gain.unwrap_or(binding.gain_db);
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(gain_rect));
+                let resp = c
+                    .add_sized(
+                        gain_rect.size(),
+                        egui::DragValue::new(&mut gain)
+                            .range(*soundcraft_model::preamp::GAIN_RANGE.start()..=*soundcraft_model::preamp::GAIN_RANGE.end())
+                            .speed(0.2)
+                            .suffix(" dB")
+                            .max_decimals(1),
+                    )
+                    .on_hover_text(crate::localized_format!("{} channel {}", binding.device, binding.channel))
+                    .accessible_name(crate::localization::text("Preamp gain (dB)"));
+                if resp.changed() {
+                    let _ = app.engine.execute_merged("mix.preamp_gain", &json!({"track": id.0, "db": gain}), &format!("preamp-gain:{}", id.0));
+                }
+                if resp.drag_stopped() || resp.lost_focus() {
+                    app.engine.end_merge();
+                }
+            } else {
+                digital_trim_control(app, ui, row, id, track.mixer.trim_db);
             }
         }
         y = sec.max.y + 4.0;
@@ -1554,4 +1587,36 @@ fn insert_slots_show_their_own_gain_reduction_and_the_rule_switches_the_track_re
     h.get_by_label("Gain reduction for Comp: 4 dB (compressor)").click();
     h.run_steps(2);
     assert!(h.query_by_label("Gain reduction for Comp: 9 dB (combined)").is_some(), "the chosen rule drives the track reading");
+}
+
+#[test]
+fn the_linked_preamp_gain_widget_commands_the_mock_device_and_keeps_digital_trim() {
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+    app.run("window.mix", json!({})).unwrap();
+    app.run("setup.io_inputs", json!({"action":"create","name":"Host Mic","format":"mono","first_channel":0})).unwrap();
+    let track = TrackId(app.run("track.new", json!({"name":"Host","format":"mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+    app.run("track.input", json!({"tracks":[track],"input":"Host Mic","create_bus":false})).unwrap();
+    app.run("setup.preamp_bindings", json!({"action":"bind","input":"Host Mic","channel":2,"gain_db":12.0})).unwrap();
+    app.run("view.mix_section", json!({"section":"mic_preamps"})).unwrap();
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1_280.0, 900.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::Role::SpinButton, "Preamp gain (dB)").set_value_accesskit(23.5);
+    h.run_steps(3);
+    assert_eq!(h.state().engine.preamp_hardware_gain("Mock Preamp", 2), Some(23.5));
+    assert_eq!(h.state().engine.session().track(track).unwrap().mixer.trim_db, 0.0, "the linked gain does not move digital trim");
+
+    h.get_by_role_and_label(egui::Role::SpinButton, "Input trim (dB)").set_value_accesskit(-6.0);
+    h.run_steps(3);
+    assert_eq!(h.state().engine.session().track(track).unwrap().mixer.trim_db, -6.0);
+    assert_eq!(h.state().engine.preamp_hardware_gain("Mock Preamp", 2), Some(23.5), "digital trim does not move the hardware");
 }

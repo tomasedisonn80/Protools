@@ -827,6 +827,17 @@ impl Player {
 
     /// Monitor an offline render without changing the project transport.
     pub fn play_offline_preview(&self, processed: &craft_audio::AudioBuffer, dry: &craft_audio::AudioBuffer, bypass: bool) -> bool {
+        self.play_offline_preview_on(processed, dry, bypass, None)
+    }
+
+    /// Audition through the main output, or through a dedicated mono/stereo physical path.
+    pub fn play_offline_preview_on(
+        &self,
+        processed: &craft_audio::AudioBuffer,
+        dry: &craft_audio::AudioBuffer,
+        bypass: bool,
+        audition: Option<(u16, u16)>,
+    ) -> bool {
         if self.silent {
             return false;
         }
@@ -835,7 +846,7 @@ impl Player {
             return false;
         }
         let dry = scrub::file_preview_frames(dry, self.device_rate);
-        self.shared.offline_preview.replace(processed, dry, bypass);
+        self.shared.offline_preview.replace(processed, dry, bypass, audition.map(|(first, channels)| (usize::from(first), usize::from(channels))));
         true
     }
 
