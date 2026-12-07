@@ -741,6 +741,9 @@ fn engine_paths(e: &mut Engine, p: &Value) -> Result<Value> {
         match saved {
             Some(paths) => {
                 restored = paths != s.outputs;
+                for path in s.outputs.iter().chain(paths.iter()) {
+                    paths::set_output_active(&mut s.edit, &path.name, true);
+                }
                 s.outputs = paths;
             }
             None if save => store_snapshot(&mut s.edit, engine, &live),
@@ -1148,6 +1151,7 @@ mod tests {
             path.first_channel = index as u16 * 2;
         }
         e.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"stereo"})).unwrap();
+        soundcraft_model::io_paths::set_output_active(&mut e.session_mut().edit, "Long A", false);
         e.execute("setup.io_engine_paths", &json!({"engine":"core_audio"})).unwrap();
         let asio = e.execute("setup.io_engine_paths", &json!({"engine":"asio"})).unwrap();
         assert_eq!(asio["restored"], false);
@@ -1159,6 +1163,7 @@ mod tests {
         assert_eq!(back["restored"], true);
         assert_eq!(e.session().outputs.len(), 6, "a long assignment map is not truncated");
         assert_eq!(e.session().outputs[0].name, "Long A");
+        assert!(soundcraft_model::io_paths::output_active(&e.session().edit, "Long A"), "a recalled path starts from a clean active state");
         assert!(e.session().bus_by_name("Verb").is_some(), "logical buses survive an engine switch");
         assert_eq!(track_output(&e, "Kick"), Route::Hardware("Interface 1-2".into()));
 

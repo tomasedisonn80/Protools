@@ -2161,7 +2161,8 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.vertical(|ui| {
                     ui.label(crate::localized_format!("{} — {} from channel {}", name, output.format.label(), output.first_channel + 1));
                     let mut active = soundcraft_model::io_paths::output_active(&app.engine.session().edit, name);
-                    if ui.checkbox(&mut active, crate::localization::text("Active")).changed() {
+                    let active_label = format!("{}: {name}", crate::localization::text("Active"));
+                    if ui.checkbox(&mut active, active_label).changed() {
                         let _ = app.run("setup.io_output_active", json!({"name": name, "active": active}));
                     }
                     for (from, to, tracks) in width_conversion_notes(&diagnostics, name) {
@@ -3011,17 +3012,18 @@ mod io_setup_tests {
 
     #[test]
     fn an_output_path_toggles_active_from_its_setup_row_without_moving_the_route() {
-        let mut session = session_with(&[("Cue", 0, ChannelFormat::Stereo)]);
+        let mut session = session_with(&[("Cue", 0, ChannelFormat::Stereo), ("Aux", 2, ChannelFormat::Stereo)]);
         let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Click"));
         session.track_mut(track).unwrap().mixer.output = Route::Hardware("Cue".into());
         let mut h = harness(session);
         h.run_steps(4);
-        h.get_by_role_and_label(egui::Role::CheckBox, "Active").click();
+        h.get_by_role_and_label(egui::Role::CheckBox, "Active: Cue").click();
         h.run_steps(2);
         let session = h.state().engine.session();
         assert!(!soundcraft_model::io_paths::output_active(&session.edit, "Cue"));
+        assert!(soundcraft_model::io_paths::output_active(&session.edit, "Aux"), "the other path rows keep their own state");
         assert_eq!(session.track(track).unwrap().mixer.output, Route::Hardware("Cue".into()));
-        h.get_by_role_and_label(egui::Role::CheckBox, "Active").click();
+        h.get_by_role_and_label(egui::Role::CheckBox, "Active: Cue").click();
         h.run_steps(2);
         assert!(soundcraft_model::io_paths::output_active(&h.state().engine.session().edit, "Cue"));
     }

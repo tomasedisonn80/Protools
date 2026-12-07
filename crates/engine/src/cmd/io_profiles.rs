@@ -151,6 +151,9 @@ impl IoProfile {
             if self.outputs.first().is_some_and(|path| !(2..=16).contains(&path.format.channels())) {
                 return Err(bad(command, "the profile's main output must have 2 to 16 channels"));
             }
+            for path in &session.outputs {
+                soundcraft_model::io_paths::set_output_active(&mut session.edit, &path.name, true);
+            }
             session.outputs.clear();
         }
         self.merge(session, command)

@@ -313,7 +313,6 @@ mod transport_control_tests {
         let engine = soundcraft_engine::Engine::default();
         let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
         let (player, _) = crate::Player::callback_fixture(app.engine.session_arc());
-        let updates = player.session_updates();
         app.player = Some(player);
         app.ui.show_transport = true;
         let mut h = Harness::builder()
@@ -330,14 +329,16 @@ mod transport_control_tests {
         h.run_steps(2);
         assert!(!h.state().is_playing(), "priming leaves the playhead stopped");
         assert!(h.state().engine.session().edit.flag("transport.play_prepared"));
-        let prepared_updates = h.state().player.as_ref().unwrap().session_updates();
-        assert_eq!(prepared_updates, updates + 1, "priming hands the session to the player once");
+        assert!(
+            h.state().primed_playback.as_ref().is_some_and(|prepared| std::sync::Arc::ptr_eq(prepared, &h.state().engine.session_arc())),
+            "priming keeps the exact session snapshot handed to the player"
+        );
         h.get_by_role_and_label(egui::Role::Button, "transport.play").click();
         h.run_steps(2);
         h.state_mut().handle_transport(0.0);
         h.run_steps(2);
         assert!(h.state().is_playing(), "Play starts from the primed snapshot");
-        assert_eq!(h.state().player.as_ref().unwrap().session_updates(), prepared_updates, "Play does not prepare the session again");
+        assert!(h.state().primed_playback.is_none(), "Play consumes the primed snapshot instead of preparing it again");
         assert!(!h.state().engine.session().edit.flag("transport.play_prepared"));
     }
 

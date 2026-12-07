@@ -136,6 +136,11 @@ mod tests {
         let mut session = six_channel_session();
         let second = session.add_track(TrackKind::Audio, ChannelFormat::Surround51, Some("Aux"));
         session.track_mut(second).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Hardware("Six".into())));
+        // A second live path keeps the physical buffer at six channels while `Six` is off, so a
+        // zero-width buffer cannot make the silence assertion pass by accident.
+        session.outputs.push(OutputPath { name: "Cue".into(), first_channel: 4, format: ChannelFormat::Stereo });
+        let cue = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Cue"));
+        session.track_mut(cue).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Hardware("Cue".into())));
         let mut sends = HardwareSends::default();
         sends.set_channels(6);
         sends.sync(&session, 4);
@@ -143,20 +148,29 @@ mod tests {
             channel.fill(0.5);
         }
         sends.sum(4);
-        assert!(sends.audio().iter().all(|channel| channel[..4].iter().all(|sample| (*sample - 0.5).abs() < 1e-6)));
+        assert!(sends.audio().iter().take(6).all(|channel| channel[..4].iter().all(|sample| (*sample - 0.5).abs() < 1e-6)));
 
         soundcraft_model::io_paths::set_output_active(&mut session.edit, "Six", false);
         sends.sync(&session, 4);
         assert!(sends.target("Six").is_none(), "the deactivated path takes no signal");
+        assert_eq!(sends.audio().len(), 6, "the live path keeps the physical width");
         sends.clear(4);
         sends.sum(4);
-        assert!(sends.audio().iter().all(|channel| channel[..4].iter().all(|sample| *sample == 0.0)));
+        assert!(sends.audio().iter().take(6).all(|channel| channel[..4].iter().all(|sample| *sample == 0.0)));
         for track in &session.tracks {
-            assert_eq!(track.mixer.sends[0].as_ref().unwrap().target, Route::Hardware("Six".into()), "the assignment survives deactivation");
+            let sends = &track.mixer.sends;
+            let six = sends.iter().flatten().any(|send| send.target == Route::Hardware("Six".into()));
+            let cue = sends.iter().flatten().any(|send| send.target == Route::Hardware("Cue".into()));
+            assert!(six || cue, "every assignment survives deactivation");
         }
 
         soundcraft_model::io_paths::set_output_active(&mut session.edit, "Six", true);
         sends.sync(&session, 4);
-        assert!(sends.target("Six").is_some(), "reactivation restores the same two assignments");
+        let six = sends.target("Six").expect("reactivation restores the path");
+        for channel in six.1.iter_mut() {
+            channel.fill(0.25);
+        }
+        sends.sum(4);
+        assert!(sends.audio().iter().take(6).all(|channel| channel[..4].iter().all(|sample| (*sample - 0.25).abs() < 1e-6)));
     }
 }

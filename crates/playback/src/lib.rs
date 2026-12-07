@@ -227,8 +227,6 @@ struct Shared {
     beat_clock: Arc<midi_output::Output>,
     timecode_output: Arc<midi_output::Output>,
     clip_midi_blocks: AtomicU32,
-    /// Session snapshots prepared for playback, for the playback-prime test.
-    session_updates: AtomicU64,
     file_preview: file_preview::FilePreview,
 }
 
@@ -251,7 +249,6 @@ impl Default for Shared {
             beat_clock: Default::default(),
             timecode_output: Default::default(),
             clip_midi_blocks: AtomicU32::new(0),
-            session_updates: AtomicU64::new(0),
             file_preview: file_preview::FilePreview::default(),
         }
     }
@@ -586,16 +583,10 @@ impl Player {
             let monitor = side.external_monitor.prepare(&soundcraft_model::midi_external_monitor(&s));
             (side.prepare(&s), side.gone_tracks(&s), programs, monitor)
         };
-        self.shared.session_updates.fetch_add(1, Ordering::Relaxed);
         let _ = self.tx.send(Cmd::Session(s, instances, programs, monitor));
         if !gone.is_empty() {
             let _ = self.tx.send(Cmd::Forget(gone));
         }
-    }
-
-    /// How many session snapshots this player has prepared, including the initial one.
-    pub fn session_updates(&self) -> u64 {
-        self.shared.session_updates.load(Ordering::Relaxed)
     }
 
     /// Reads the state of every live third-party plugin, for saving the session.
