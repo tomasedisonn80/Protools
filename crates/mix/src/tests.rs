@@ -2122,6 +2122,34 @@ fn input_monitoring_replaces_clips() {
 }
 
 #[test]
+fn direct_monitoring_suppresses_automatic_software_monitoring_without_disarming_record() {
+    let (mut session, track) = session_with_dc(0.5, 4_800);
+    let owner = session.track_mut(track).unwrap();
+    owner.mixer.input = Route::Hardware("In 1".into());
+    owner.mixer.record_arm = true;
+    session.edit.set_flag("options.low_latency_monitoring", false);
+    session.edit.click = false;
+    let mut mix = MixEngine::new(48_000.0, 512);
+    mix.input = vec![vec![0.25; 512]];
+    mix.recording = true;
+    let mut out = vec![vec![0.0; 512]; 2];
+    mix.render(&session, 0, 512, &mut out);
+    assert!(mix.meters[&track].peak[0] > 0.1, "software monitoring hears the armed input");
+    session.track_mut(track).unwrap().mixer.input_monitor = true;
+    session.edit.set_flag("options.low_latency_monitoring", true);
+    mix.render(&session, 0, 512, &mut out);
+    assert!(
+        (out[0][100] - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3,
+        "hardware-direct monitoring removes the duplicate live input and leaves clip playback: {}",
+        out[0][100]
+    );
+    assert!(session.track(track).unwrap().mixer.record_arm, "recording stays armed");
+    session.edit.set_flag("options.low_latency_monitoring", false);
+    mix.render(&session, 0, 512, &mut out);
+    assert!(mix.meters[&track].peak[0] > 0.1, "turning direct monitoring off restores software monitoring");
+}
+
+#[test]
 fn deactivated_hardware_input_silences_monitoring_while_clip_playback_still_works() {
     let (mut session, id) = session_with_dc(0.5, 8192);
     let track = session.track_mut(id).unwrap();

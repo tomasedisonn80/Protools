@@ -529,6 +529,13 @@ fn lane_click(app: &mut SoundApp, ui: &mut Ui, c: &LaneCtx<'_>, resp: &egui::Res
                         }
                         None => new_midi_clip(app, s, track.id, at, at),
                     }
+                } else if s.edit.zoom.samples_per_px <= 0.5
+                    && let Some(c) = hit.as_ref().filter(|clip| clip.is_audio())
+                    && let ClipContent::Audio { offset, .. } = c.content
+                {
+                    // At sample-level zoom the pencil repairs the one sample under the pointer.
+                    let sample = offset.saturating_add((at - c.start).clamp(0, c.length.saturating_sub(1)));
+                    let _ = app.run("clip.repair_sample", json!({"clip": c.id.0, "sample": sample, "channel": 0}));
                 }
             }
             _ if !selector_press => place_insertion(app, ui, s, track.id, at, mods.shift),

@@ -502,6 +502,28 @@ pub(crate) fn sync_sample(strip: &mut Strip, want: Option<&soundcraft_model::Ins
 
 /// Clip bank and program events for a track's external patch destination. Controller timing
 /// follows the same clip boundaries, tempo and real-time playback offset as instrument playback.
+/// Every note the track plays through its external program output, in absolute session samples.
+/// The returned pitch and velocity already include the track and clip real-time properties.
+pub fn midi_program_notes(s: &Session, track: &Track) -> Vec<(Samples, Samples, u8, u8)> {
+    let transform = MidiPlaybackTransform::new(s, track);
+    let shift = crate::midi_transposer(s, track.id).map_or(0, crate::MidiTransposer::shift);
+    let mut notes = Vec::new();
+    for clip in track.clips().iter().filter(|clip| !clip.muted) {
+        let ClipContent::Midi { sequence } = &clip.content else { continue };
+        let base = s.tempo.samples_to_ticks(clip.start, s.sample_rate);
+        let end_tick = transform.end_tick(s, clip, base);
+        let clip_transform = midi_clip_rtp(s, clip.id);
+        for note in sequence.notes.iter().filter(|note| !note.muted) {
+            let mut note = clip_transform.map_note(transform.map_note(*note, base, end_tick));
+            let Some(pitch) = crate::midi_transposer::transpose(note.pitch, shift) else { continue };
+            note.pitch = pitch;
+            let Some((on, off)) = MidiPlaybackTransform::span(s, clip, note, base) else { continue };
+            notes.push((on.saturating_add(transform.offset), off.saturating_add(transform.offset), note.pitch, note.velocity));
+        }
+    }
+    notes
+}
+
 pub fn midi_patch_changes(s: &Session, track: &Track) -> impl Iterator<Item = (Samples, [u8; 3])> {
     let (offset, delay) = rtp_offset(s, track);
     let rate = s.sample_rate;

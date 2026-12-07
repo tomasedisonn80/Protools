@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Select a MIDI clip for the second editor." => "Selecione um clipe MIDI para o segundo editor.",
+        "MIDI EDITOR 2" => "EDITOR MIDI 2",
+        "Record Input Delay" => "Atraso de entrada da gravação",
+        "MIDI Record Offset" => "Deslocamento de gravação MIDI",
         "Active output path {name}" => "Caminho de saída ativo {name}",
         "Playback Voice Limit" => "Limite de vozes da reprodução",
         "Reset Analysis" => "Redefinir análise",
@@ -2141,6 +2145,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "MIDI Timecode synchronized" => "Código de tempo MIDI sincronizado",
         "MIDI Control Surface..." => "Superfície de controle MIDI...",
         "Control Surface Source" => "Fonte da superfície de controle",
+        "Control Surface Mapping" => "Mapeamento da superfície de controle",
         "Control Surface Channel" => "Canal da superfície de controle",
         "CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop." => {
             "Os CCs 16–23 controlam os faders das primeiras oito faixas. As notas 60 e 61 iniciam e param a reprodução."
@@ -3583,6 +3588,7 @@ fn menu_translate(source: &str) -> Option<&'static str> {
         "Show Sound Libraries in Workspace Locations" => "Mostrar bibliotecas de sons nos locais do espaço de trabalho",
         "Show Target Playlists after Sending a Clip Selection" => "Mostrar playlists de destino após enviar uma seleção de clipes",
         "Show Track Gain Reduction Meter" => "Mostrar o medidor de redução de ganho da pista",
+        "Shuttling the first two selected tracks at {}x" => "Alternando as duas primeiras faixas selecionadas a {}x",
         "Shuttle" => "Shuttle",
         "Slewing" => "Slewing",
         "Small" => "Pequena",

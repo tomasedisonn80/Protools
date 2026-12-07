@@ -50,6 +50,42 @@ pub fn settings(session: &Session) -> (bool, Option<&str>, Samples) {
     (edit.flag("midi.beat_clock"), destination, edit.value("midi.beat_clock.offset", 0.0) as Samples)
 }
 
+/// One enabled clock destination and its independent sample offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClockDestination {
+    pub destination: String,
+    pub offset: Samples,
+}
+
+/// Every configured clock destination. A session saved before multiple destinations were
+/// supported keeps its single destination; a newer list overrides it.
+pub fn clock_destinations(session: &Session) -> Vec<ClockDestination> {
+    if !session.edit.flag("midi.beat_clock") {
+        return Vec::new();
+    }
+    let mut list = Vec::new();
+    for index in 0..4 {
+        let prefix = format!("midi.beat_clock.destination.{index}=");
+        let Some(destination) = session
+            .edit
+            .flags
+            .range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded))
+            .next()
+            .and_then(|setting| setting.strip_prefix(&prefix))
+            .filter(|destination| !destination.is_empty())
+        else {
+            continue;
+        };
+        let offset = session.edit.value(&format!("midi.beat_clock.offset.{index}"), 0.0) as Samples;
+        list.push(ClockDestination { destination: destination.to_owned(), offset });
+    }
+    if !list.is_empty() {
+        return list;
+    }
+    let (_, destination, offset) = settings(session);
+    destination.map(|destination| ClockDestination { destination: destination.to_owned(), offset }).into_iter().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +126,41 @@ mod tests {
         commands.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
         callback.fill(&mut audio, 2);
         assert!(shared.beat_clock.next().is_none());
+    }
+
+    #[test]
+    fn simultaneous_clock_destinations_keep_independent_offsets_and_disabling_one_leaves_the_other() {
+        let mut session = Session::default();
+        session.tempo.set_tempo(960, 60.0).unwrap();
+        session.edit.set_flag("midi.beat_clock", true);
+        session.edit.flags.insert("midi.beat_clock.destination.0=Primary clock".into());
+        session.edit.flags.insert("midi.beat_clock.destination.1=Delayed clock".into());
+        session.edit.values.insert("midi.beat_clock.offset.1".into(), 120.0);
+        let configured = clock_destinations(&session);
+        assert_eq!(configured.len(), 2);
+        let first = Output::default();
+        let second = Output::default();
+        let first_generation = first.configure(true, configured[0].offset);
+        let second_generation = second.configure(true, configured[1].offset);
+        let segment = |generation| Segment { generation, at: 0, end: 48_000, due: 0, micros_per_sample: 1.0 };
+        let mut first_running = None;
+        let mut second_running = None;
+        schedule(&first, &session, &mut first_running, segment(first_generation));
+        schedule(&second, &session, &mut second_running, segment(second_generation));
+        let first_clocks: Vec<_> =
+            std::iter::from_fn(|| first.next()).filter_map(|packet| (packet.message.bytes()[0] == 0xF8).then_some(packet.at)).collect();
+        let second_clocks: Vec<_> =
+            std::iter::from_fn(|| second.next()).filter_map(|packet| (packet.message.bytes()[0] == 0xF8).then_some(packet.at)).collect();
+        assert!(!first_clocks.is_empty());
+        assert_eq!(second_clocks.len(), first_clocks.len());
+        for (first, second) in first_clocks.iter().zip(&second_clocks) {
+            assert_eq!(*second, *first + 120, "each destination keeps its own offset");
+        }
+
+        session.edit.flags.retain(|flag| !flag.starts_with("midi.beat_clock.destination."));
+        session.edit.flags.insert("midi.beat_clock.destination.0=Primary clock".into());
+        assert_eq!(clock_destinations(&session), [ClockDestination { destination: "Primary clock".into(), offset: 0 }]);
+        second.configure(false, 0);
+        assert!(second.next().is_none(), "a disabled destination stops receiving clocks");
     }
 }

@@ -174,7 +174,7 @@ impl MachineControl {
 
 mod surface;
 mod timecode;
-pub use surface::SurfaceAction;
+pub use surface::{SurfaceAction, SurfaceEvent};
 pub use timecode::MidiTimecode;
 
 const MAX_MACHINE_COMMANDS: usize = 64;
@@ -617,7 +617,12 @@ impl MidiFeed {
     /// Select the surface's input port and zero-based channel, then take pending actions.
     /// Mapped messages go to the surface owner instead of musical monitoring or recording.
     pub fn take_surface_actions(&self, route: Option<(u8, u8)>) -> Vec<SurfaceAction> {
-        self.writers.lock().unwrap_or_else(PoisonError::into_inner).surface.drain(route)
+        self.take_surface_events(route.as_slice()).into_iter().map(|event| event.action).collect()
+    }
+
+    /// Take mapped actions for every configured surface, with the source port and channel.
+    pub fn take_surface_events(&self, routes: &[(u8, u8)]) -> Vec<SurfaceEvent> {
+        self.writers.lock().unwrap_or_else(PoisonError::into_inner).surface.drain(routes)
     }
 
     /// Independently observe controller changes without removing them from the musical MIDI stream.

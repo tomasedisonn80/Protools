@@ -15,6 +15,23 @@ struct Path {
     format: ChannelFormat,
     order: Vec<usize>,
     audio: Vec<Vec<f32>>,
+    copies: Vec<Copy>,
+}
+
+/// A second physical range fed from a subset of one path's logical channels.
+struct Copy {
+    from: usize,
+    count: usize,
+    first: usize,
+    order: Vec<usize>,
+}
+
+fn add(sum: &mut [f32], input: &[f32], frames: usize) {
+    for (sum, &sample) in sum.iter_mut().zip(input).take(frames) {
+        if sample.is_finite() {
+            *sum += sample;
+        }
+    }
 }
 
 impl HardwareSends {
@@ -45,8 +62,44 @@ impl HardwareSends {
                 continue;
             }
             let order = soundcraft_model::io_paths::output_order(&session.edit, &output.name, count).unwrap_or_else(|| (0..count).collect());
-            self.paths.push(Path { name: output.name.clone(), first, format: output.format, order, audio: vec![vec![0.0; block]; count] });
+            let mut copies = Vec::new();
+            for fanout in soundcraft_model::io_paths::output_fanouts(&session.edit)
+                .into_iter()
+                .filter(|fanout| fanout.source.eq_ignore_ascii_case(&output.name))
+            {
+                let Some(target) = session.outputs.iter().find(|path| path.name.eq_ignore_ascii_case(&fanout.target)) else { continue };
+                if !soundcraft_model::io_paths::output_active(&session.edit, &target.name) {
+                    continue;
+                }
+                let target_count = target.format.channels();
+                if target_count != count {
+                    continue;
+                }
+                let target_order = soundcraft_model::io_paths::output_order(&session.edit, &target.name, target_count)
+                    .unwrap_or_else(|| (0..target_count).collect());
+                copies.push(Copy { from: 0, count, first: usize::from(target.first_channel), order: target_order });
+            }
+            for subpath in soundcraft_model::io_paths::output_subpaths(&session.edit)
+                .into_iter()
+                .filter(|subpath| subpath.parent.eq_ignore_ascii_case(&output.name))
+            {
+                let Some(target) = session.outputs.iter().find(|path| path.name.eq_ignore_ascii_case(&subpath.name)) else { continue };
+                if !soundcraft_model::io_paths::output_active(&session.edit, &target.name) {
+                    continue;
+                }
+                let (from, copy_count) = (usize::from(subpath.offset), usize::from(subpath.channels));
+                if copy_count == 0 || from + copy_count > count || target.format.channels() != copy_count {
+                    continue;
+                }
+                let target_order =
+                    soundcraft_model::io_paths::output_order(&session.edit, &target.name, copy_count).unwrap_or_else(|| (0..copy_count).collect());
+                copies.push(Copy { from, count: copy_count, first: usize::from(target.first_channel), order: target_order });
+            }
             width = width.max(first + count);
+            for copy in &copies {
+                width = width.max(copy.first + copy.count);
+            }
+            self.paths.push(Path { name: output.name.clone(), first, format: output.format, order, audio: vec![vec![0.0; block]; count], copies });
         }
         self.audio.resize_with(width, || vec![0.0; block]);
     }
@@ -71,10 +124,13 @@ impl HardwareSends {
         for path in &self.paths {
             for (logical, input) in path.audio.iter().enumerate() {
                 let Some(channel) = self.audio.get_mut(path.first + path.order.get(logical).copied().unwrap_or(logical)) else { continue };
-                for (sum, &sample) in channel.iter_mut().zip(input).take(frames) {
-                    if sample.is_finite() {
-                        *sum += sample;
-                    }
+                add(channel, input, frames);
+            }
+            for copy in &path.copies {
+                for offset in 0..copy.count {
+                    let Some(input) = path.audio.get(copy.from + offset) else { continue };
+                    let Some(channel) = self.audio.get_mut(copy.first + copy.order.get(offset).copied().unwrap_or(offset)) else { continue };
+                    add(channel, input, frames);
                 }
             }
         }
@@ -129,6 +185,59 @@ mod tests {
             );
         }
         assert_eq!(session.track(session.tracks[0].id).unwrap().mixer.sends[0].as_ref().unwrap().target, Route::Hardware("Six".into()));
+    }
+
+    #[test]
+    fn a_fanout_feeds_two_physical_pairs_from_one_track_send() {
+        let mut session = Session {
+            outputs: vec![
+                OutputPath { name: "Program".into(), first_channel: 0, format: ChannelFormat::Stereo },
+                OutputPath { name: "Cue".into(), first_channel: 2, format: ChannelFormat::Stereo },
+            ],
+            ..Session::default()
+        };
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stems"));
+        session.track_mut(track).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Hardware("Program".into())));
+        soundcraft_model::io_paths::set_output_fanout(&mut session.edit, "Program", "Cue", true);
+        let mut sends = HardwareSends::default();
+        sends.set_channels(4);
+        sends.sync(&session, 4);
+        for channel in sends.target("Program").unwrap().1.iter_mut() {
+            channel.fill(0.4);
+        }
+        sends.sum(4);
+        assert_eq!(sends.audio().len(), 4);
+        for (physical, channel) in sends.audio().iter().enumerate() {
+            assert!((channel[0] - 0.4).abs() < 1e-6, "fanout reaches physical channel {physical}");
+        }
+    }
+
+    #[test]
+    fn a_lower_order_subpath_receives_only_its_parent_coefficients() {
+        let mut session = Session {
+            outputs: vec![
+                OutputPath { name: "Third order".into(), first_channel: 0, format: ChannelFormat::Ambisonics(3) },
+                OutputPath { name: "First order".into(), first_channel: 16, format: ChannelFormat::Ambisonics(1) },
+            ],
+            ..Session::default()
+        };
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Ambisonics(3), Some("Scene"));
+        session.track_mut(track).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Hardware("Third order".into())));
+        soundcraft_model::io_paths::set_output_subpath(&mut session.edit, "First order", "Third order", 0, 4);
+        let mut sends = HardwareSends::default();
+        sends.set_channels(20);
+        sends.sync(&session, 4);
+        for (logical, channel) in sends.target("Third order").unwrap().1.iter_mut().enumerate() {
+            channel.fill((logical + 1) as f32 * 0.1);
+        }
+        sends.sum(4);
+        let expected = [0.1, 0.2, 0.3, 0.4];
+        for (coefficient, channel) in sends.audio().iter().take(20).skip(16).enumerate() {
+            assert!((channel[0] - expected[coefficient]).abs() < 1e-6, "coefficient {coefficient} reaches its child channel");
+        }
+        for (coefficient, channel) in sends.audio().iter().take(16).skip(4).enumerate() {
+            assert!((channel[0] - (coefficient + 5) as f32 * 0.1).abs() < 1e-6, "higher-order coefficients stay in the parent");
+        }
     }
 
     #[test]

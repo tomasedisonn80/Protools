@@ -48,6 +48,10 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.close", "Close Window", "Window > Close Window", Some("Cmd+W")),
     ("window.hide_floating", "Hide All Floating Windows", "Window > Hide All Floating Windows", Some("Cmd+Ctrl+W")),
     ("window.midi_editor", "MIDI Editor", "Window > MIDI Editor", None),
+    ("window.midi_editor_second", "New MIDI Editor", "Window > New MIDI Editor", None),
+    ("window.midi_target_primary", "Target First MIDI Editor", "", None),
+    ("window.midi_target_second", "Target Second MIDI Editor", "", None),
+    ("transport.shuttle_first_two", "Shuttle First Two Selected Tracks", "", None),
     ("window.universe", "Universe", "View > Other Displays > Universe", Some("Alt+7")),
     ("window.sketch", "Sketch", "Window > Sketch", None),
     ("window.video", "Video", "Window > Video", Some("Cmd+9")),
@@ -1129,6 +1133,41 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.midi_back" => {
             app.ui.show_midi_editor = false;
             json!({})
+        }
+        "window.midi_editor_second" => {
+            if !app.show_midi_editor_second {
+                let selected = app.engine.session().edit.selected_clips.first().copied().or(app.midi.clip);
+                let Some(clip) = selected else {
+                    return Some(Err(crate::localization::text("Select a MIDI clip for the second editor.").into()));
+                };
+                app.midi_second = app.midi.clone();
+                app.midi_second.selected.clear();
+                app.midi_second.pinned = Some(clip);
+                app.midi_second.clip = Some(clip);
+                app.midi_second.visible_clips = vec![clip];
+                app.show_midi_editor_second = true;
+            } else {
+                app.show_midi_editor_second = false;
+            }
+            json!({"value": app.show_midi_editor_second})
+        }
+        "window.midi_target_primary" => {
+            app.midi.pinned = None;
+            app.midi_second.pinned = app.midi_second.clip;
+            json!({"target": "primary"})
+        }
+        "window.midi_target_second" => {
+            let Some(clip) = app.midi.clip else {
+                return Some(Err(crate::localization::text("Select a MIDI clip for the second editor.").into()));
+            };
+            app.midi.pinned = Some(clip);
+            app.midi_second.pinned = None;
+            json!({"target": "second"})
+        }
+        "transport.shuttle_first_two" => {
+            let forward = p.get("forward").and_then(Value::as_bool).unwrap_or(true);
+            let speed = p.get("speed").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+            return Some(app.shuttle_first_two(forward, speed));
         }
         "window.automation" => toggle(&mut app.ui.show_automation),
         "window.clip_effects" | "window.clip_effects_dock" => toggle(&mut app.ui.show_clip_effects),

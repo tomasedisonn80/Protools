@@ -405,6 +405,8 @@ struct PreferencesDraft {
     loop_take_playlists: bool,
     punch_crossfade_ms: f64,
     dpe_min_length_minutes: f64,
+    record_input_delay: i64,
+    midi_record_offset: i64,
     release_input_on_disarm: bool,
     record_locks: RecordLocks,
     after_write: AfterWrite,
@@ -477,6 +479,8 @@ struct PreferencesDraft {
     loop_take_playlists_edited: bool,
     punch_crossfade_edited: bool,
     dpe_min_length_edited: bool,
+    record_input_delay_edited: bool,
+    midi_record_offset_edited: bool,
     release_input_edited: bool,
     record_locks_edited: bool,
     after_write_edited: bool,
@@ -553,6 +557,8 @@ impl PreferencesDraft {
             dpe_min_length_minutes: app.engine.session().edit.value("options.dpe_min_length_samples", 0.0)
                 / app.engine.session().sample_rate.as_f64()
                 / 60.0,
+            record_input_delay: soundcraft_engine::io::input_delay(app.engine.session()),
+            midi_record_offset: soundcraft_engine::io::record_offset(&app.engine.session().edit),
             release_input_on_disarm: app.ui.release_input_on_disarm,
             record_locks: RecordLocks::of(&app.engine.session().edit),
             after_write: app.ui.after_write,
@@ -625,6 +631,8 @@ impl PreferencesDraft {
             loop_take_playlists_edited: false,
             punch_crossfade_edited: false,
             dpe_min_length_edited: false,
+            record_input_delay_edited: false,
+            midi_record_offset_edited: false,
             release_input_edited: false,
             record_locks_edited: false,
             after_write_edited: false,
@@ -834,6 +842,12 @@ impl PreferencesDraft {
         }
         if !self.dpe_min_length_edited {
             self.dpe_min_length_minutes = edit.value("options.dpe_min_length_samples", 0.0) / hz / 60.0;
+        }
+        if !self.record_input_delay_edited {
+            self.record_input_delay = edit.value(soundcraft_engine::io::INPUT_DELAY_KEY, 0.0).clamp(0.0, 10_000_000.0) as i64;
+        }
+        if !self.midi_record_offset_edited {
+            self.midi_record_offset = edit.value(soundcraft_engine::io::RECORD_OFFSET_KEY, 0.0).clamp(-10_000_000.0, 10_000_000.0) as i64;
         }
     }
 
@@ -1058,6 +1072,8 @@ enum Control {
     LoopTakePlaylists,
     PunchCrossfade,
     DpeMinLength,
+    RecordInputDelay,
+    MidiRecordOffset,
     ReleaseInputOnDisarm,
     AudioTrackRecordLock,
     TransportRecordLock,
@@ -1141,6 +1157,8 @@ impl Control {
             Self::LoopTakePlaylists => "Create New Playlists when Loop Recording",
             Self::PunchCrossfade => "Punch Recording Crossfade Length",
             Self::DpeMinLength => "Destructive Punch File Length",
+            Self::RecordInputDelay => "Record Input Delay",
+            Self::MidiRecordOffset => "MIDI Record Offset",
             Self::AudioTrackRecordLock => "Audio Track Record Lock",
             Self::TransportRecordLock => "Transport Record Lock",
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
@@ -1366,6 +1384,7 @@ const EDITING: &[Section] = &[
             Control::Value("Fades Dialog Preview Pre-Roll", "3000 ms"),
             Control::Value("Fades Dialog Preview Post-Roll", "3000 ms"),
             Control::PunchCrossfade,
+            Control::RecordInputDelay,
             Control::PreserveFadesWhenEditing,
             Control::Check("Auto Accept Adjust Bounds"),
             Control::Choice("Smart Tool Fade Adjustment", "Always On"),
@@ -1553,6 +1572,7 @@ const MIDI: &[Section] = &[
             Control::Check("MIDI Input Monitoring Follows Selected Track"),
             Control::ControllerPencilResolution,
             Control::GlobalMidiPlaybackOffset,
+            Control::MidiRecordOffset,
             Control::MidiClipDoubleClick,
             Control::MidiMergeRelease,
         ],
@@ -1855,6 +1875,12 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             }
             if draft.dpe_min_length_edited {
                 let _ = app.run("setup.dpe_min_length", json!({"length": {"minutes": draft.dpe_min_length_minutes}}));
+            }
+            if draft.record_input_delay_edited {
+                let _ = app.run("setup.record_input_delay", json!({"samples": draft.record_input_delay}));
+            }
+            if draft.midi_record_offset_edited {
+                let _ = app.run("setup.midi_record_offset", json!({"samples": draft.midi_record_offset}));
             }
             if draft.pinned_track_height_edited
                 || draft.track_color_rule_edited
@@ -2467,6 +2493,26 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
                 }
             });
         }
+        Control::RecordInputDelay => {
+            ui.horizontal(|ui| {
+                ui.label(label(control.label()));
+                let field = ui.add(egui::DragValue::new(&mut draft.record_input_delay).range(0..=10_000_000).suffix(" samples"));
+                field.clone().accessible_name(crate::localization::text(control.label()));
+                if field.changed() {
+                    draft.record_input_delay_edited = true;
+                }
+            });
+        }
+        Control::MidiRecordOffset => {
+            ui.horizontal(|ui| {
+                ui.label(label(control.label()));
+                let field = ui.add(egui::DragValue::new(&mut draft.midi_record_offset).range(-10_000_000..=10_000_000).suffix(" samples"));
+                field.clone().accessible_name(crate::localization::text(control.label()));
+                if field.changed() {
+                    draft.midi_record_offset_edited = true;
+                }
+            });
+        }
         Control::ReleaseInputOnDisarm => {
             ui.checkbox(&mut draft.release_input_on_disarm, label(control.label()));
         }
@@ -2920,6 +2966,27 @@ mod tests {
         let edit = &h.state().engine.session().edit;
         assert!(edit.flag("options.loop_takes_single_playlist"), "the loop playlist widget applies its command");
         assert!(edit.value("options.dpe_min_length_samples", 0.0) > 0.0, "the DPE length widget applies its command");
+    }
+
+    #[test]
+    fn record_delay_preferences_drive_their_controls_and_apply_the_commands() {
+        let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+        h.state_mut().ui.preferences_page = PreferencesPage::Editing;
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::SpinButton, "Record Input Delay").set_value_accesskit(240.0);
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(soundcraft_engine::io::input_delay(h.state().engine.session()), 240);
+
+        h.state_mut().ui.show_preferences = true;
+        h.state_mut().ui.preferences_page = PreferencesPage::Midi;
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::SpinButton, "MIDI Record Offset").set_value_accesskit(-120.0);
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        assert_eq!(soundcraft_engine::io::record_offset(&h.state().engine.session().edit), -120);
     }
 
     #[test]

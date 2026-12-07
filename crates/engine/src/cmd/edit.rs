@@ -9,7 +9,7 @@ use super::more_util::toggle_flag;
 use crate::edit as ops;
 use crate::{Clipboard, Engine, Result, cmd};
 use serde_json::{Value, json};
-use soundcraft_model::{AutomationPoint, Clip, ClipId, EditMode, Fade, FadeShape, Session, TrackId};
+use soundcraft_model::{AutomationPoint, Clip, ClipContent, ClipId, EditMode, Fade, FadeShape, Session, TrackId};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -39,6 +39,16 @@ pub fn specs() -> Vec<CommandSpec> {
             clear_front_layer
         ),
         cmd!("edit.delete_clip_keep_selection", "Delete Clip and Keep Selection", [], None, "{clip: id}", always, delete_clip_keep_selection),
+        cmd!(
+            "clip.repair_sample",
+            "Repair Sample",
+            ["Clip"],
+            None,
+            "{clip|clips?, channel?: 0..source channels, sample: source frame, value?: -1..1 (default: neighbouring average)}",
+            always,
+            repair_sample
+        ),
+        cmd!("clip.clear_sample_repairs", "Clear Sample Repairs", ["Clip"], None, "{clip|clips?}", always, clear_sample_repairs),
         cmd!("edit.cut_clip_gain", "Clip Gain", ["Edit", "Cut Special"], Some("Cmd+Ctrl+X"), "{tracks?, start?, end?}", has_range, |e, p| {
             super::edit_more::copy_clip_gain(e, p)?;
             reset_clip_gain(e, p, "edit.cut_clip_gain")
@@ -2611,4 +2621,98 @@ mod tests {
         assert_eq!(e.session().edit.selection, soundcraft_time::Range::new(7_000, 9_000));
         assert_eq!(json!(tracks(&e)), json!([ids[1]]));
     }
+
+    #[test]
+    fn a_sample_repair_changes_only_its_frame_and_undo_restores_the_source() {
+        use craft_audio::AudioBuffer;
+        use soundcraft_model::{ChannelFormat, SourceAudio, SourceId, TrackKind};
+        use std::sync::Arc;
+
+        let mut e = Engine::default();
+        let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Take"));
+        let source = SourceId(900);
+        e.session_mut()
+            .pool
+            .insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.0, 0.0, 1.0, 0.0, 0.0]] })));
+        let clip = Clip::audio(e.session_mut().new_clip_id(), "Take", source, 0, 0, 5);
+        let id = clip.id;
+        e.session_mut().track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        e.execute("clip.repair_sample", &json!({"clip": id.0, "sample": 2})).unwrap();
+        assert_eq!(soundcraft_model::clip_repair::value(&e.session().edit, id, 0, 2), Some(0.0), "the spike takes its neighbours' average");
+        assert_eq!(e.session().pool.get(source).unwrap().buffer.channels[0], vec![0.0, 0.0, 1.0, 0.0, 0.0], "the source audio is untouched");
+        assert!(e.undo());
+        assert_eq!(soundcraft_model::clip_repair::value(&e.session().edit, id, 0, 2), None, "one undo restores the spike");
+        e.execute("clip.repair_sample", &json!({"clip": id.0, "sample": 2, "value": 0.5})).unwrap();
+        assert_eq!(soundcraft_model::clip_repair::value(&e.session().edit, id, 0, 2), Some(0.5));
+        e.execute("clip.clear_sample_repairs", &json!({"clip": id.0})).unwrap();
+        assert!(soundcraft_model::clip_repair::repairs(&e.session().edit, id).is_empty());
+    }
+}
+fn repair_sample(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "clip.repair_sample";
+    let ids = clip_ids_param(e, p);
+    let first = ids.first().map(|id| id.0);
+    if ids.is_empty() {
+        return Err(bad(CMD, "select an audio clip to repair"));
+    }
+    let sample = p.get("sample").and_then(Value::as_i64).ok_or_else(|| bad(CMD, "`sample` must name a source frame"))?;
+    let requested = p
+        .get("value")
+        .map(|value| {
+            value.as_f64().filter(|value| value.is_finite()).map(|value| value as f32).ok_or_else(|| bad(CMD, "`value` must be a finite sample"))
+        })
+        .transpose()?;
+    let channel = p
+        .get("channel")
+        .map(|value| value.as_u64().and_then(|value| usize::try_from(value).ok()).ok_or_else(|| bad(CMD, "`channel` must be a whole source channel")))
+        .transpose()?;
+    let mut repaired = 0usize;
+    for id in ids {
+        let Some((_, clip)) = e.session().find_clip(id) else { continue };
+        if !clip.is_audio() {
+            return Err(bad(CMD, "sample repair needs an audio clip"));
+        }
+        let ClipContent::Audio { source, offset } = clip.content else { continue };
+        let audio = e.session().pool.get(source).cloned().ok_or_else(|| bad(CMD, "the clip's audio is unavailable"))?;
+        let channels = audio.buffer.channels.len();
+        let channel_range: Vec<usize> = channel.map_or_else(|| (0..channels).collect(), |channel| vec![channel]);
+        if channel_range.iter().any(|channel| *channel >= channels) {
+            return Err(bad(CMD, "`channel` is outside the clip's source audio"));
+        }
+        if sample < offset || sample >= offset.saturating_add(clip.length) || sample < 0 {
+            return Err(bad(CMD, "`sample` must lie inside the clip's source span"));
+        }
+        for channel in channel_range {
+            let source_channel = &audio.buffer.channels[channel];
+            let index = usize::try_from(sample).unwrap_or(usize::MAX);
+            if index >= source_channel.len() {
+                return Err(bad(CMD, "`sample` is outside the source audio"));
+            }
+            let value = requested.unwrap_or_else(|| {
+                let previous = index.checked_sub(1).and_then(|index| source_channel.get(index)).copied().unwrap_or(0.0);
+                let next = source_channel.get(index + 1).copied().unwrap_or(0.0);
+                (previous + next) * 0.5
+            });
+            soundcraft_model::clip_repair::set(&mut e.session_mut().edit, id, soundcraft_model::clip_repair::Repair { channel, sample, value });
+            repaired += 1;
+        }
+    }
+    if repaired == 0 {
+        return Err(bad(CMD, "select an audio clip to repair"));
+    }
+    Ok(json!({"clip": first, "repaired": repaired}))
+}
+
+fn clear_sample_repairs(e: &mut Engine, p: &Value) -> Result<Value> {
+    let ids = clip_ids_param(e, p);
+    let mut removed = 0usize;
+    for id in ids {
+        let before = soundcraft_model::clip_repair::repairs(&e.session().edit, id).len();
+        if before == 0 {
+            continue;
+        }
+        soundcraft_model::clip_repair::clear(&mut e.session_mut().edit, id);
+        removed += before;
+    }
+    Ok(json!({"removed": removed}))
 }

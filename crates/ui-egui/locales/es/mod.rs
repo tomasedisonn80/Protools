@@ -1,6 +1,8 @@
 /// Returns the Spanish translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Select a MIDI clip for the second editor." => "Selecciona un clip MIDI para el segundo editor.",
+        "MIDI EDITOR 2" => "EDITOR MIDI 2",
         "Active output path {name}" => "Ruta de salida activa {name}",
         "Playback Voice Limit" => "Límite de voces de reproducción",
         "Reset Analysis" => "Restablecer análisis",
@@ -852,6 +854,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Show Sound Libraries in Workspace Locations" => "Mostrar las bibliotecas de sonidos en las ubicaciones del espacio de trabajo",
         "Show Target Playlists after Sending a Clip Selection" => "Mostrar las playlists de destino tras enviar una selección de clips",
         "Show Track Gain Reduction Meter" => "Mostrar el medidor de reducción de ganancia de la pista",
+        "Shuttling the first two selected tracks at {}x" => "Reproduciendo las dos primeras pistas seleccionadas a {}x",
         "Shuttle" => "Shuttle",
         "SigGen" => "Gen. señal",
         "Slewing" => "Slewing",

@@ -406,6 +406,9 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) monitor_only: bool,
     pub(crate) mute_armed_while_stopped: bool,
     pub(crate) recording: bool,
+    /// Hardware-direct monitoring already carries the live input; suppress automatic software
+    /// monitoring so the performer does not hear it twice.
+    pub(crate) low_latency_monitoring: bool,
     /// Auto Input switches to live input only within this punch span.
     pub(crate) punch: Option<Range>,
 }
@@ -846,6 +849,11 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
     let auto_input =
         if live.monitor_only { !live.mute_armed_while_stopped } else { live.recording && live.punch.is_none_or(|punch| punch.contains(pos)) };
+    let software_monitor = if live.recording && live.low_latency_monitoring && t.mixer.record_arm {
+        false
+    } else {
+        t.mixer.input_monitor || (t.mixer.record_arm && auto_input)
+    };
     if let Some(audio) = &strip.frozen_audio {
         if !live.monitor_only {
             let delay = strip.frozen_input_delay;
@@ -857,12 +865,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
             TrackKind::Audio if !strip.input_inactive && super::monitors_bus(t, live.bus_monitor) => {
                 input_age = read_aux_bus(t, strip, busses, frames)
             }
-            TrackKind::Audio
-                if !strip.input_inactive
-                    && !matches!(t.mixer.input, Route::Bus(_))
-                    && !live.input.is_empty()
-                    && (t.mixer.input_monitor || (t.mixer.record_arm && auto_input)) =>
-            {
+            TrackKind::Audio if !strip.input_inactive && !matches!(t.mixer.input, Route::Bus(_)) && !live.input.is_empty() && software_monitor => {
                 monitor_input(t, strip, live, frames);
             }
             TrackKind::Audio if live.monitor_only => {}

@@ -547,6 +547,7 @@ pub(crate) fn render_clip_with_fades(
         return;
     }
     let stretch = clip_stretch(clip);
+    let repairs = soundcraft_model::clip_repair::repairs(&s.edit, clip.id);
     let mut elastic = soundcraft_model::elastic_playback::PlaybackPlan::for_clip(s, clip).map(|plan| plan.reader());
     let i0 = usize::try_from(isect.start - pos).unwrap_or(0);
     let i1 = usize::try_from(isect.end - pos).unwrap_or(0).min(frames);
@@ -580,7 +581,14 @@ pub(crate) fn render_clip_with_fades(
             let src = audio.buffer.channels.get(ch % nsrc).map(Vec::as_slice).unwrap_or(&[]);
             let Some(dst) = dst.get_mut(start..) else { continue };
             for (i, (sample, gain)) in dst.iter_mut().zip(gains.iter()).enumerate() {
-                *sample += frames[i].map_or_else(|| source_sample(src, offset, relative(start + i), stretch), |frame| frame.read(src)) * gain;
+                let source_index = offset.saturating_add(relative(start + i));
+                let mut value = frames[i].map_or_else(|| source_sample(src, offset, relative(start + i), stretch), |frame| frame.read(src));
+                if elastic.is_none()
+                    && let Some(repair) = repairs.iter().find(|repair| repair.channel == ch % nsrc && repair.sample == source_index)
+                {
+                    value = repair.value;
+                }
+                *sample += value * gain;
             }
         }
     }
@@ -617,5 +625,37 @@ mod tests {
         s.edit.set_flag("clip_fx.bypass.12", true);
         assert_eq!(clip_effects_status(&s, id), ClipEffectsStatus { bypassed: true, ..expected });
         assert!(clip_fx_params(&s, id.0).is_none());
+    }
+
+    #[test]
+    fn a_clip_repair_replaces_only_its_sample_in_the_rendered_audio() {
+        use craft_audio::AudioBuffer;
+        use soundcraft_model::{ChannelFormat, SourceAudio, SourceId, TrackKind};
+        use std::sync::Arc;
+
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Take"));
+        let source = SourceId(900);
+        let mut pcm = vec![0.0; 4_800];
+        pcm[2_400] = 1.0;
+        s.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![pcm] })));
+        let clip = Clip::audio(s.new_clip_id(), "Take", source, 0, 0, 4_800);
+        let id = clip.id;
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        let before = crate::render_range(&s, Range::new(0, 4_800), 512);
+        assert!(before[0][2_400].abs() > 0.1, "before: {}", before[0][2_400]);
+        soundcraft_model::clip_repair::set(&mut s.edit, id, soundcraft_model::clip_repair::Repair { channel: 0, sample: 2_400, value: 0.25 });
+        let after = crate::render_range(&s, Range::new(0, 4_800), 512);
+        assert!(
+            after[0][2_400].abs() < before[0][2_400].abs() * 0.5,
+            "the repair replaces the isolated spike: {} -> {}",
+            before[0][2_400],
+            after[0][2_400]
+        );
+        assert!(
+            (after[0][2_399] - before[0][2_399]).abs() < 1e-6 && (after[0][2_401] - before[0][2_401]).abs() < 1e-6,
+            "neighbouring samples stay unchanged"
+        );
+        assert_eq!(s.pool.get(source).unwrap().buffer.channels[0][2_400], 1.0, "the source audio is non-destructive");
     }
 }

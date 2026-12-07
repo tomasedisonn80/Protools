@@ -87,6 +87,7 @@ pub enum BounceFileOutcome {
 pub struct BounceFileReport {
     pub source: NamedBounceSource,
     pub path: PathBuf,
+    pub role: Option<&'static str>,
     pub companion: bool,
     pub outcome: BounceFileOutcome,
 }
@@ -96,24 +97,29 @@ impl Entry {
         let mp3 = companion.then(|| BounceFileReport {
             source: self.source.clone(),
             path: self.path.with_extension("mp3"),
+            role: None,
             companion: true,
             outcome: outcome.clone(),
         });
-        std::iter::once(BounceFileReport { source: self.source, path: self.path, companion: false, outcome }).chain(mp3)
+        std::iter::once(BounceFileReport { source: self.source, path: self.path, role: None, companion: false, outcome }).chain(mp3)
     }
 }
 
 pub fn delivery_reports(source: NamedBounceSource, delivery: BounceDelivery) -> Vec<BounceFileReport> {
-    let report = |file: BounceFile, companion| BounceFileReport {
+    let report = |file: BounceFile, role: Option<&'static str>, companion| BounceFileReport {
         source: source.clone(),
         path: file.path,
+        role,
         companion,
         outcome: match file.result {
             Ok(info) => BounceFileOutcome::Written { info, sample_rate: file.sample_rate, frames: file.frames },
             Err(error) => BounceFileOutcome::Failed(error.to_string()),
         },
     };
-    std::iter::once(report(delivery.master, false)).chain(delivery.companion.map(|file| report(file, true))).collect()
+    std::iter::once(report(delivery.master, delivery.split.is_some().then_some("L"), false))
+        .chain(delivery.split.map(|file| report(file, Some("R"), false)))
+        .chain(delivery.companion.map(|file| report(file, None, true)))
+        .collect()
 }
 
 pub struct BounceBatch {
@@ -215,6 +221,9 @@ pub(super) fn reports_json(reports: Vec<BounceFileReport>, padded: Option<Bounce
         .into_iter()
         .map(|file| {
             let mut result = json!({"name": file.source.name, "source": file.source.source, "path": file.path, "companion_mp3": file.companion});
+            if let Some(role) = file.role {
+                result["role"] = json!(role);
+            }
             match file.outcome {
                 BounceFileOutcome::Written { info, sample_rate, frames } => {
                     written += 1;

@@ -51,6 +51,24 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             output_active
         ),
         cmd!(
+            "setup.io_output_fanout",
+            "Fan Out Output Path",
+            ["Setup"],
+            None,
+            "{source, target, enabled?: true} — feed one logical output pair from a second physical pair",
+            always,
+            output_fanout
+        ),
+        cmd!(
+            "setup.io_output_subpath",
+            "Create Output Subpath",
+            ["Setup"],
+            None,
+            "{parent, name, offset?: 0, channels?: 4, first_channel?, remove?: false} — route a lower-order channel range under a wider parent",
+            always,
+            output_subpath
+        ),
+        cmd!(
             "setup.io_output_share",
             "Share Output Channels",
             ["Setup"],
@@ -300,6 +318,86 @@ fn output_order(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     paths::set_output_order(&mut s.edit, &path.name, &order);
     Ok(json!({"name": path.name, "channels": width, "order": order}))
+}
+
+/// Bind an existing output path's signal to a second physical pair without changing any track
+/// send. The two paths must have the same width so every channel maps one-to-one.
+fn output_fanout(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_fanout";
+    let source = str_param(p, "source")
+        .or_else(|| str_param(p, "name"))
+        .map(str::trim)
+        .filter(|source| !source.is_empty())
+        .ok_or_else(|| bad(ID, "`source` required"))?;
+    let target = str_param(p, "target").map(str::trim).filter(|target| !target.is_empty()).ok_or_else(|| bad(ID, "`target` required"))?;
+    let enabled = p.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let s = e.session_mut();
+    let (source_name, source_format) =
+        find_output(s, &source).map(|path| (path.name.clone(), path.format)).ok_or_else(|| bad(ID, format!("no output path `{source}`")))?;
+    let (target_name, target_format) =
+        find_output(s, target).map(|path| (path.name.clone(), path.format)).ok_or_else(|| bad(ID, format!("no output path `{target}`")))?;
+    if source_name.eq_ignore_ascii_case(&target_name) {
+        return Err(bad(ID, "fan out to a different output path"));
+    }
+    if source_format != target_format {
+        return Err(bad(ID, "fanout paths must have the same width"));
+    }
+    paths::set_output_fanout(&mut s.edit, &source_name, &target_name, enabled);
+    Ok(json!({"source":source_name,"target":target_name,"enabled":enabled}))
+}
+
+/// Create a child output path carrying a lower-order coefficient range from a wider parent path.
+/// The child stays a normal output path, so it follows the same active, order and lifecycle rules.
+fn output_subpath(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_output_subpath";
+    let parent_name = str_param(p, "parent").map(str::trim).filter(|name| !name.is_empty()).ok_or_else(|| bad(ID, "`parent` required"))?;
+    let name = path_name(p, ID)?;
+    let s = e.session_mut();
+    if p.get("remove").and_then(Value::as_bool).unwrap_or(false) {
+        let removed = s.outputs.iter().position(|path| path.name.eq_ignore_ascii_case(&name));
+        if let Some(index) = removed {
+            let path = s.outputs.remove(index);
+            paths::remove_output_links(&mut s.edit, &path.name);
+            paths::remove_output_order(&mut s.edit, &path.name);
+            paths::set_output_active(&mut s.edit, &path.name, true);
+        }
+        return Ok(json!({"name":name,"removed":removed.is_some()}));
+    }
+    let (parent_name, parent_width, parent_ambisonic) = find_output(s, parent_name)
+        .map(|parent| (parent.name.clone(), parent.format.channels(), parent.format.is_ambisonic()))
+        .ok_or_else(|| bad(ID, format!("no output path `{parent_name}`")))?;
+    if !parent_ambisonic {
+        return Err(bad(ID, "the parent output path must be an Ambisonics path"));
+    }
+    let channels = p.get("channels").map_or(4_u16, |value| value.as_u64().and_then(|v| u16::try_from(v).ok()).unwrap_or(0));
+    let offset = p.get("offset").map_or(0_u16, |value| value.as_u64().and_then(|v| u16::try_from(v).ok()).unwrap_or(u16::MAX));
+    if channels == 0 || offset == u16::MAX || usize::from(offset) + usize::from(channels) > parent_width {
+        return Err(bad(ID, format!("the child range must fit inside `{parent_name}`'s {parent_width} channels")));
+    }
+    if find_output(s, &name).is_some() {
+        return Err(bad(ID, format!("an output path named `{name}` exists")));
+    }
+    let first = match p.get("first_channel") {
+        Some(value) => value
+            .as_u64()
+            .and_then(|first| u16::try_from(first).ok())
+            .ok_or_else(|| bad(ID, "`first_channel` must be a whole number from 0 to 1023"))?,
+        None => next_free_channels(s, usize::from(channels))
+            .and_then(|first| u16::try_from(first).ok())
+            .ok_or_else(|| bad(ID, format!("no free range of {channels} hardware channels")))?,
+    };
+    if usize::from(first) + usize::from(channels) > usize::from(MAX_CHANNELS) {
+        return Err(bad(ID, "the child path exceeds the available hardware channels"));
+    }
+    let format = match channels {
+        4 => ChannelFormat::Ambisonics(1),
+        9 => ChannelFormat::Ambisonics(2),
+        16 => ChannelFormat::Ambisonics(3),
+        width => ChannelFormat::for_channels(usize::from(width)),
+    };
+    s.outputs.push(OutputPath { name: name.clone(), first_channel: first, format });
+    paths::set_output_subpath(&mut s.edit, &name, &parent_name, offset, channels);
+    Ok(json!({"name":name,"parent":parent_name,"offset":offset,"channels":channels,"first_channel":first}))
 }
 
 /// The first `count` hardware channels no output path uses, or none when the range would pass the
@@ -1317,6 +1415,36 @@ mod tests {
         assert_eq!(soundcraft_model::io_paths::output_order(&e.session().edit, "Six", 6).unwrap()[0], 5);
         assert!(e.execute("setup.io_output_order", &json!({"name":"Six","order":[0,1]})).is_err(), "a short order is refused");
         assert!(e.execute("setup.io_output_order", &json!({"name":"Six","order":[0,0,2,3,4,5]})).is_err(), "a repeated channel is refused");
+    }
+
+    #[test]
+    fn output_fanout_and_lower_order_subpath_are_checked_and_saved() {
+        let mut e = engine_with_outputs(&[
+            ("Program", 0, ChannelFormat::Stereo),
+            ("Cue", 2, ChannelFormat::Stereo),
+            ("Atmos", 4, ChannelFormat::Ambisonics(3)),
+        ]);
+        e.execute("track.new", &json!({"name":"Stems"})).unwrap();
+        e.execute("mix.send", &json!({"track":"Stems","slot":0,"output":"Program"})).unwrap();
+        let fanout = e.execute("setup.io_output_fanout", &json!({"source":"Program","target":"Cue"})).unwrap();
+        assert_eq!(fanout["enabled"], true);
+        assert!(e.execute("setup.io_output_fanout", &json!({"source":"Program","target":"Atmos"})).is_err(), "a different width is refused");
+
+        let child =
+            e.execute("setup.io_output_subpath", &json!({"parent":"Atmos","name":"Atmos First","channels":4,"offset":0,"first_channel":32})).unwrap();
+        assert_eq!((child["channels"].as_u64(), child["first_channel"].as_u64()), (Some(4), Some(32)));
+        assert_eq!(e.session().outputs.len(), 4, "the subpath is a normal output path");
+        assert!(
+            e.execute("setup.io_output_subpath", &json!({"parent":"Atmos","name":"Bad","channels":4,"offset":14})).is_err(),
+            "the child range must fit"
+        );
+
+        let path = save(&mut e, "fanout-subpath");
+        let reopened = reopen(&path);
+        assert_eq!(soundcraft_model::io_paths::output_fanouts(&reopened.session().edit)[0].target, "Cue");
+        let subpaths = soundcraft_model::io_paths::output_subpaths(&reopened.session().edit);
+        assert_eq!((subpaths[0].name.as_str(), subpaths[0].channels), ("Atmos First", 4));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

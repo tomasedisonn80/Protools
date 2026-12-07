@@ -98,7 +98,7 @@ use midi::sync_sample;
 pub use midi::{
     MIDI_CLIP_RTP_PREFIX, MIDI_GLOBAL_PLAYBACK_OFFSET_KEY, MIDI_GLOBAL_PLAYBACK_OFFSET_LIMIT, MIDI_NOTE_CHASE_DISABLED_PREFIX, MIDI_RTP_MAX_DELAY_MS,
     MidiClipRtp, MidiPlaybackNote, MidiPlaybackTransform, MidiRtpQuantize, global_midi_playback_offset, midi_clip_rtp, midi_note_chase_enabled,
-    midi_patch_changes, midi_rtp_delay_ms, midi_rtp_quantize,
+    midi_patch_changes, midi_program_notes, midi_rtp_delay_ms, midi_rtp_quantize,
 };
 pub use midi_transposer::{MIDI_TRANSPOSER_BYPASS_PREFIX, MIDI_TRANSPOSER_PREFIX, MidiTransposer, midi_transposer};
 pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
@@ -733,7 +733,7 @@ impl MixEngine {
         }
         let busses = std::mem::take(&mut self.busses);
         let midi_thru = MidiThru::of(s);
-        let live_in = self.live_input(midi_thru);
+        let live_in = self.live_input(midi_thru, s);
         run_strips(&mut work, |(i, st)| {
             if let Some(t) = s.tracks.get(*i) {
                 process_strip(s, t, st, &busses, &live_in, blk);
@@ -786,7 +786,7 @@ impl MixEngine {
     }
 
     /// The live audio and MIDI input of the block.
-    fn live_input(&self, midi_thru: MidiThru) -> LiveInput<'_> {
+    fn live_input(&self, midi_thru: MidiThru, session: &Session) -> LiveInput<'_> {
         LiveInput {
             input: &self.input,
             bus_monitor: self.bus_monitor(),
@@ -798,6 +798,7 @@ impl MixEngine {
             monitor_only: self.monitor_only,
             mute_armed_while_stopped: self.mute_armed_while_stopped,
             recording: self.recording,
+            low_latency_monitoring: session.edit.flag("options.low_latency_monitoring"),
             punch: self.punch,
         }
     }
@@ -993,7 +994,7 @@ impl MixEngine {
             let compensated = lmax_a.saturating_sub(self.input_master_delay(t));
             let align_monitor = !self.bypasses_monitor_alignment(t);
             st.set_monitor_alignment_bypassed(!align_monitor);
-            let live_in = self.live_input(midi_thru);
+            let live_in = self.live_input(midi_thru, s);
             st.key_program_budget = pdc.then(|| if align_monitor { st.alignment_delay(compensated) } else { 0 });
             st.frozen_input_delay = self.track_latency;
             process_strip(s, t, &mut st, &self.busses, &live_in, blk);

@@ -41,6 +41,10 @@ impl Connections {
                 bytes[0] |= setting.channel - 1;
                 (at, Message::channel(bytes))
             }));
+            let channel = setting.channel - 1;
+            destination.events.extend(soundcraft_mix::midi_program_notes(session, track).into_iter().flat_map(move |(on, off, pitch, velocity)| {
+                [(on, Message::channel([0x90 | channel, pitch, velocity])), (off, Message::channel([0x80 | channel, pitch, 0]))]
+            }));
         }
         self.0.retain(|name, connection| {
             let use_port = destinations.contains_key(name);
@@ -49,7 +53,16 @@ impl Connections {
         });
         let mut timeline: Vec<_> = destinations.into_values().collect();
         for destination in &mut timeline {
-            destination.events.sort_by_key(|(at, _)| *at);
+            // At one sample, release old notes before starting new ones and keep patch changes
+            // between them, so a repeated pitch is not cut short by its own release.
+            destination.events.sort_by_key(|(at, message)| {
+                let order = match message.bytes().first().copied() {
+                    Some(status) if status & 0xF0 == 0x80 => 0,
+                    Some(status) if status & 0xF0 == 0x90 => 2,
+                    _ => 1,
+                };
+                (*at, order)
+            });
         }
         Timeline(timeline)
     }

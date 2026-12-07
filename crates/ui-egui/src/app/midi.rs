@@ -233,13 +233,25 @@ impl SoundApp {
         use soundcraft_playback::midi::SurfaceAction;
 
         let Some(inputs) = &self.midi_inputs else { return };
-        let route = self.midi_surface_source().and_then(|(name, channel)| {
-            let port = inputs.feed().ports().assign(name);
-            (port != u8::MAX).then_some((port, channel - 1))
-        });
-        let actions = inputs.feed().take_surface_actions(route);
-        for action in actions {
-            match action {
+        let surfaces = soundcraft_engine::cmd::midi_surfaces(self.engine.session());
+        let routes: Vec<(u8, u8)> = surfaces
+            .iter()
+            .filter_map(|surface| {
+                let port = inputs.feed().ports().assign(&surface.source);
+                (port != u8::MAX).then_some((port, surface.channel - 1))
+            })
+            .collect();
+        let mut events = Vec::new();
+        for event in inputs.feed().take_surface_events(&routes) {
+            if let Some(name) = inputs.feed().ports().name(event.port) {
+                events.push((name.to_owned(), event));
+            }
+        }
+        for (name, event) in events {
+            let Some(surface) = surfaces.iter().find(|surface| surface.source == name && surface.channel.saturating_sub(1) == event.channel) else {
+                continue;
+            };
+            match event.action {
                 SurfaceAction::Play => {
                     let _ = self.run("transport.play", json!({}));
                 }
@@ -254,8 +266,12 @@ impl SoundApp {
                     }
                 }
                 SurfaceAction::Fader { strip, value } => {
-                    if let Some(track) = self.engine.session().tracks.get(usize::from(strip)).map(|track| track.id) {
-                        self.move_track_fader(track, soundcraft_model::fader_pos_to_db(f32::from(value) / 127.0), false);
+                    if let Some(track) = soundcraft_engine::cmd::surface_fader_track(self.engine.session(), surface, strip) {
+                        if surface.mapping == "pan" {
+                            let _ = self.run("mix.pan", json!({"tracks": [track.0], "pan": f32::from(value) / 63.5 - 1.0}));
+                        } else {
+                            self.move_track_fader(track, soundcraft_model::fader_pos_to_db(f32::from(value) / 127.0), false);
+                        }
                     }
                 }
             }
@@ -522,5 +538,104 @@ mod tests {
         assert!(midi_take_problem(0, 3, true).is_some());
         let both = midi_take_problem(2, 0, false).unwrap();
         assert!(both.contains("was dropped") && both.contains("did not answer"), "{both}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_eight_strip_surface_backfills_its_last_bank_and_moves_only_those_tracks() {
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut engine = soundcraft_engine::Engine::default();
+        for index in 0..10 {
+            engine.session_mut().add_track(
+                soundcraft_model::TrackKind::Audio,
+                soundcraft_model::ChannelFormat::Mono,
+                Some(&format!("Track {index}")),
+            );
+        }
+        let tracks: Vec<_> = engine.session().tracks.iter().map(|track| track.id).collect();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.run(
+            "setup.midi_surface",
+            serde_json::json!({"surfaces":[{"source":"Bank panel","channel":1,"first_strip":8,"strips":8,"bank_fill":true}]}),
+        )
+        .unwrap();
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Bank panel".into()]);
+        let feed = inputs.feed().clone();
+        app.midi_inputs = Some(inputs);
+        app.receive_midi_surface();
+        let port = feed.ports().assign("Bank panel");
+        for strip in 0..8 {
+            feed.receive(port, &[0xB0, 16 + strip as u8, 20 + strip as u8 * 10]);
+        }
+        app.receive_midi_surface();
+        let levels: Vec<f32> = app.engine.session().tracks.iter().map(|track| track.mixer.volume_db).collect();
+        assert_eq!(levels[..2], [0.0, 0.0], "the bank starts at track 3, not track 1");
+        assert!(levels[2..].iter().all(|level| *level != 0.0), "all eight strips reach tracks 3 through 10: {levels:?}");
+        assert_ne!(levels[2], levels[9]);
+        assert_eq!(tracks.len(), 10);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn two_surface_charts_apply_the_same_fader_input_to_the_chosen_control() {
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut engine = soundcraft_engine::Engine::default();
+        let track = engine.session_mut().add_track(soundcraft_model::TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Track"));
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Chart panel".into()]);
+        let feed = inputs.feed().clone();
+        app.midi_inputs = Some(inputs);
+        let port = feed.ports().assign("Chart panel");
+
+        app.run("setup.midi_surface", serde_json::json!({"source":"Chart panel","channel":1,"mapping":"faders"})).unwrap();
+        app.receive_midi_surface();
+        feed.receive(port, &[0xB0, 16, 64]);
+        app.receive_midi_surface();
+        let volume = app.engine.session().track(track).unwrap().mixer.volume_db;
+        assert!(volume != 0.0, "the fader chart moves volume");
+
+        app.run("setup.midi_surface", serde_json::json!({"source":"Chart panel","channel":1,"mapping":"pan"})).unwrap();
+        app.receive_midi_surface();
+        feed.receive(port, &[0xB0, 16, 96]);
+        app.receive_midi_surface();
+        let session = app.engine.session();
+        let mixer = &session.track(track).unwrap().mixer;
+        assert_ne!(mixer.pan.first().copied().unwrap_or(0.0), 0.0, "the pan chart moves the panner");
+        assert_eq!(mixer.volume_db, volume, "the pan chart leaves volume alone");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn two_simulated_surfaces_move_only_the_tracks_in_their_own_strip_ranges() {
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut engine = soundcraft_engine::Engine::default();
+        let first_track = engine.session_mut().add_track(soundcraft_model::TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("First"));
+        let second_track = engine.session_mut().add_track(soundcraft_model::TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Second"));
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.run(
+            "setup.midi_surface",
+            serde_json::json!({"surfaces":[
+            {"source":"Left panel","channel":1,"first_strip":0,"strips":1},
+            {"source":"Right panel","channel":2,"first_strip":1,"strips":1}]}),
+        )
+        .unwrap();
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Left panel".into(), "Right panel".into()]);
+        let feed = inputs.feed().clone();
+        app.midi_inputs = Some(inputs);
+        app.receive_midi_surface();
+        let left = feed.ports().assign("Left panel");
+        let right = feed.ports().assign("Right panel");
+        feed.receive(left, &[0xB0, 16, 30]);
+        feed.receive(right, &[0xB1, 16, 100]);
+        app.receive_midi_surface();
+        let session = app.engine.session();
+        let first = session.track(first_track).unwrap().mixer.volume_db;
+        let second = session.track(second_track).unwrap().mixer.volume_db;
+        assert!(first != second, "each panel moves only its own strip: {first} vs {second}");
+        assert!((first - soundcraft_model::fader_pos_to_db(30.0 / 127.0)).abs() < 0.001);
+        assert!((second - soundcraft_model::fader_pos_to_db(100.0 / 127.0)).abs() < 0.001);
     }
 }

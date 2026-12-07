@@ -5,6 +5,14 @@ use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
 use soundcraft_model::{ClipContent, ClipId, EditState, MidiInput, Route};
 use std::collections::{HashMap, HashSet};
 
+/// Samples of audible output delay removed from freshly captured MIDI events. A performance
+/// played against a delayed backing track is captured late; this offset puts it back on the beat.
+pub const RECORD_OFFSET_KEY: &str = "midi.record_offset_samples";
+
+pub fn record_offset(edit: &EditState) -> Samples {
+    edit.value(RECORD_OFFSET_KEY, 0.0).clamp(-10_000_000.0, 10_000_000.0) as Samples
+}
+
 /// How a MIDI overdub interacts with existing events on touched CC lanes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MidiMergeRelease {
@@ -625,6 +633,14 @@ pub fn add_midi_recording_from(
     if range.len() <= 0 {
         return out;
     }
+    let compensation = record_offset(&e.session().edit);
+    let compensated;
+    let events = if compensation == 0 {
+        events
+    } else {
+        compensated = events.iter().map(|event| MidiTakeEvent { at: event.at.saturating_sub(compensation), ..*event }).collect::<Vec<_>>();
+        &compensated
+    };
     out.gaps =
         events.iter().take(MAX_MIDI_TAKE_EVENTS).filter(|ev| ev.status == MidiTakeEvent::LOST && ev.at >= range.start && ev.at < range.end).count()
             + usize::from(events.len() > MAX_MIDI_TAKE_EVENTS);
@@ -975,6 +991,28 @@ mod tests {
         expected.notes[0].start = 860;
         expected.notes[1].start = 860;
         assert_eq!(quantized, expected);
+    }
+
+    #[test]
+    fn midi_record_offset_aligns_a_performance_played_with_a_delayed_backing() {
+        let mut e = Engine::default();
+        let track = armed(&mut e, "Keys", "none");
+        let range = Range::new(0, 4_800);
+        let events = [ev(1_240, 0, 0x90, 60, 100), ev(2_240, 0, 0x80, 60, 0), ev(3_000, 0, 0xB0, 64, 127)];
+        e.session_mut().edit.values.insert(RECORD_OFFSET_KEY.into(), 240.0);
+        assert_eq!(add_midi_recording(&mut e, range, &events, &["Keys".into()], false).clips.len(), 1);
+        let s = e.session();
+        let seq = sequence(&e, track, range);
+        let played = s.tempo.samples_to_ticks(1_240, s.sample_rate);
+        let aligned = s.tempo.samples_to_ticks(1_000, s.sample_rate);
+        assert_eq!(seq.notes[0].start, aligned, "the late performance moves back onto the beat");
+        assert_eq!(seq.notes[0].length, s.tempo.samples_to_ticks(2_000, s.sample_rate) - aligned, "the note keeps its performed duration");
+        assert_eq!(seq.ctrls[0].tick, s.tempo.samples_to_ticks(2_760, s.sample_rate), "unrelated controller data moves with the same pass offset");
+        e.execute("edit.undo", &json!({})).unwrap();
+        e.session_mut().edit.values.remove(RECORD_OFFSET_KEY);
+        add_midi_recording(&mut e, range, &events, &["Keys".into()], false);
+        let plain = sequence(&e, track, range);
+        assert_eq!(plain.notes[0].start, played, "without compensation the audible delay stays");
     }
 
     #[test]

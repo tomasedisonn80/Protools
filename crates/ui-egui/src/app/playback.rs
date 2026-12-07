@@ -413,6 +413,7 @@ impl SoundApp {
         if let Some(p) = &self.player {
             // Half-speed is a separate command. Stop must not leave that rate for the next Play.
             p.set_speed(1.0);
+            p.stop_file_preview();
             p.stop();
         }
         if restore_playlist || restore_scene {
@@ -1943,6 +1944,74 @@ impl SoundApp {
     }
 
     /// Overlay temporary monitor values without mutating the document or its lanes.
+    /// Render only the first two selected tracks for the keyboard shuttle. The range is the Edit
+    /// selection, or two seconds around the playhead when there is none. Backward playback uses
+    /// the same frames in reverse; `speed` changes their duration without touching the selection.
+    pub(crate) fn shuttle_selection_frames(
+        session: &soundcraft_model::Session,
+        tracks: &[TrackId],
+        range: Range,
+        forward: bool,
+        speed: f32,
+    ) -> Vec<[f32; 2]> {
+        let wanted: std::collections::HashSet<_> = tracks.iter().copied().take(2).collect();
+        let mut snapshot = session.clone();
+        for track in &mut snapshot.tracks {
+            if !wanted.contains(&track.id) && !matches!(track.kind, soundcraft_model::TrackKind::Master | soundcraft_model::TrackKind::Vca) {
+                track.inactive = true;
+            }
+        }
+        let rendered = soundcraft_mix::render_range(&snapshot, range, 1024);
+        let mut frames: Vec<[f32; 2]> = rendered
+            .first()
+            .map(|left| {
+                let right = rendered.get(1).unwrap_or(left);
+                left.iter().zip(right).map(|(&left, &right)| [left, right]).collect()
+            })
+            .unwrap_or_default();
+        if !forward {
+            frames.reverse();
+        }
+        if (speed - 1.0).abs() > 1e-4 && speed > 0.0 {
+            let count = (frames.len() as f32 / speed).round().max(1.0) as usize;
+            frames = (0..count)
+                .map(|index| {
+                    let at = ((index as f32) * speed).floor() as usize;
+                    frames.get(at).copied().unwrap_or([0.0, 0.0])
+                })
+                .collect();
+        }
+        frames
+    }
+
+    pub(crate) fn shuttle_first_two(&mut self, forward: bool, speed: f32) -> Result<serde_json::Value, String> {
+        if self.player.is_none() {
+            return Err("No audio output is available for audition.".into());
+        }
+        let s = self.engine.session();
+        let tracks = s.edit.selected_tracks.clone();
+        if tracks.len() < 2 {
+            return Err("Select at least two tracks to shuttle.".into());
+        }
+        let speed = speed.clamp(0.1, 4.0);
+        let mut range = s.edit.selection;
+        if range.is_empty() {
+            let span = s.sample_rate.samples(2.0);
+            range = if forward {
+                Range::new(self.position(), self.position().saturating_add(span))
+            } else {
+                Range::new(self.position().saturating_sub(span).max(0), self.position())
+            };
+        }
+        let frames = Self::shuttle_selection_frames(s, &tracks, range, forward, speed);
+        let frame_count = frames.len();
+        if frames.is_empty() || !self.player.as_ref().is_some_and(|player| player.play_file_preview(frames)) {
+            return Err("There is nothing to shuttle in the selection.".into());
+        }
+        self.ui.status = crate::localized_format!("Shuttling the first two selected tracks at {}x", speed = speed).into();
+        Ok(json!({"tracks": tracks.iter().take(2).map(|id| id.0).collect::<Vec<_>>(), "forward": forward, "speed": speed, "frames": frame_count}))
+    }
+
     pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
         let mut session = self.engine.scene_playback().or_else(|| self.engine.playlist_range_playback()).unwrap_or_else(|| self.engine.session_arc());
         let proposals = self
@@ -4542,5 +4611,69 @@ mod tests {
         assert_eq!(sequence.notes[0].start, 0, "the first note keeps its earlier position");
         assert_eq!(sequence.notes[1].pitch, 64);
         assert_eq!(sequence.notes[1].start, expected_second, "the second note starts two beats after the first");
+    }
+
+    #[test]
+    fn shuttle_renders_only_the_first_two_selected_tracks_forward_and_backward() {
+        use craft_audio::AudioBuffer;
+        use soundcraft_model::{ChannelFormat, Clip, Session, SourceAudio, SourceId, TrackKind};
+        use std::sync::Arc;
+
+        fn add(session: &mut Session, value: f32) -> TrackId {
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Shuttle"));
+            let source = (900..).map(SourceId).find(|id| session.pool.get(*id).is_none()).unwrap();
+            session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![value; 4_800]] })));
+            let clip = Clip::audio(session.new_clip_id(), "Shuttle", source, 0, 0, 4_800);
+            session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+            track
+        }
+
+        let mut session = Session::default();
+        let tracks = [add(&mut session, 0.1), add(&mut session, 0.2), add(&mut session, 0.4)];
+        let range = Range::new(0, 4_800);
+        let two = SoundApp::shuttle_selection_frames(&session, &tracks[..2], range, true, 1.0);
+        let three = SoundApp::shuttle_selection_frames(&session, &tracks, range, true, 1.0);
+        assert_eq!(three, two, "the third selected track never enters the audition mix");
+        assert!(two.iter().any(|frame| frame[0].abs() > 0.01), "the first two tracks sound");
+
+        let reverse = SoundApp::shuttle_selection_frames(&session, &tracks, range, false, 1.0);
+        let mut expected = two.clone();
+        expected.reverse();
+        assert_eq!(reverse, expected, "backward shuttle plays the selected span in reverse");
+        let fast = SoundApp::shuttle_selection_frames(&session, &tracks, range, true, 2.0);
+        assert!((fast.len() as f32 - two.len() as f32 / 2.0).abs() <= 2.0, "2x shuttle shortens the audition");
+        assert_eq!(session.edit.selected_tracks.len(), 0, "rendering the audition never changes the selection");
+    }
+
+    #[test]
+    fn the_shuttle_command_auditions_without_editing_the_selection() {
+        use craft_audio::AudioBuffer;
+        use soundcraft_model::{ChannelFormat, Clip, Session, SourceAudio, SourceId, TrackKind};
+        use std::sync::Arc;
+
+        let mut session = Session::default();
+        let mut tracks = Vec::new();
+        for value in [0.1, 0.2, 0.4] {
+            let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Shuttle"));
+            let source = SourceId(900 + tracks.len() as u64);
+            session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![value; 4_800]] })));
+            let clip = Clip::audio(session.new_clip_id(), "Shuttle", source, 0, 0, 4_800);
+            session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+            tracks.push(track);
+        }
+        session.edit.selected_tracks = tracks.clone();
+        session.edit.selection = Range::new(0, 4_800);
+        let engine = crate::Engine::new(session);
+        let mut app = SoundApp::new(engine, None, crate::Services::default());
+        let (player, _) = crate::Player::callback_fixture(app.engine.session_arc());
+        app.player = Some(player);
+        let report = app.shuttle_first_two(false, 2.0).unwrap();
+        assert_eq!(report["tracks"], json!([tracks[0].0, tracks[1].0]));
+        assert_eq!(report["forward"], false);
+        assert!(app.player.as_ref().unwrap().file_preview_active(), "the audition is playing");
+        assert_eq!(app.engine.session().edit.selected_tracks, tracks, "stopping or starting the audition keeps the selection");
+        app.shuttle_first_two(true, 0.5).unwrap();
+        app.stop_play();
+        assert_eq!(app.engine.session().edit.selected_tracks, tracks);
     }
 }

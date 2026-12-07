@@ -70,9 +70,10 @@ pub mod sampler_macro;
 mod score_annotation;
 mod setup_more;
 pub use setup_more::{
-    ExternalTimecodeSpan, MIDI_SURFACE_PARAMETER_CC, MidiTimecodeFreewheel, MidiTimecodeLoss, OnlineRecordPolicy, RecordLocks,
-    external_timecode_offset, external_timecode_span, midi_machine_control, midi_machine_control_output, midi_surface, midi_surface_parameter,
-    midi_timecode_freewheel, midi_timecode_lock_frames, midi_timecode_source, online_record_policy,
+    ExternalTimecodeSpan, MIDI_SURFACE_MAPPINGS, MIDI_SURFACE_PARAMETER_CC, MidiSurfaceBinding, MidiTimecodeFreewheel, MidiTimecodeLoss,
+    OnlineRecordPolicy, RecordLocks, external_timecode_offset, external_timecode_span, midi_machine_control, midi_machine_control_output,
+    midi_surface, midi_surface_parameter, midi_surfaces, midi_timecode_freewheel, midi_timecode_lock_frames, midi_timecode_source,
+    online_record_policy, surface_fader_track,
 };
 pub(crate) use setup_more::{import_revision_tracks, revision_track_supported};
 mod strip_silence;

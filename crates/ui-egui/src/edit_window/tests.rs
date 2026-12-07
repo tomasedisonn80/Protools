@@ -5493,3 +5493,33 @@ fn dropping_a_clip_list_file_inside_the_edit_selection_fits_it_to_both_boundarie
     assert!(h.state_mut().engine.undo());
     assert!(h.state().engine.session().track(target).unwrap().clips().is_empty());
 }
+
+#[test]
+fn sample_zoom_pencil_repairs_the_clicked_source_sample() {
+    use soundcraft_model::{ChannelFormat, Clip, SourceAudio, SourceId, TrackKind};
+    use std::sync::Arc;
+
+    let mut session = Session::default();
+    let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Repair"));
+    let source = SourceId(901);
+    let mut pcm = vec![0.0; 1_000];
+    pcm[500] = 1.0;
+    session.pool.insert(source, Arc::new(SourceAudio::new(craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm] })));
+    let clip = Clip::audio(session.new_clip_id(), "Repair", source, 0, 0, 1_000);
+    let clip_id = clip.id;
+    session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+    session.edit.zoom.samples_per_px = 0.25;
+    session.edit.zoom.scroll = 400;
+    session.edit.tool = Tool::Pencil;
+    let mut h = harness_with(soundcraft_engine::Engine::new(session));
+    let (s, tl) = (h.state().engine.session(), timeline(&h));
+    let point = pos2(x_of(s, tl, 500), row(&h, 0).min.y + 10.0);
+    h.hover_at(point);
+    h.drag_at(point);
+    h.step();
+    h.drop_at(point);
+    h.step();
+    let repairs = soundcraft_model::clip_repair::repairs(&h.state().engine.session().edit, clip_id);
+    assert_eq!(repairs.len(), 1, "the pencil repairs the sample under the pointer: {repairs:?}");
+    assert!((repairs[0].sample - 500).abs() <= 2, "the repaired frame is under the pointer: {repairs:?}");
+}

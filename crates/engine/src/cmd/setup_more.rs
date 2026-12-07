@@ -4,6 +4,7 @@ use super::{CommandSpec, always, bad, command_specs, str_param, track_param, tra
 
 use super::more_util::{set_text, store_value, text, text_value, toggle_flag, values_with_prefix};
 use crate::{Engine, EngineError, Result, cmd};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use soundcraft_model::{BusId, ChannelFormat, ClipContent, EditState, OutputPath, Route, Session, SourceId, Track, TrackId, TrackKind};
 use soundcraft_time::Timecode;
@@ -114,6 +115,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "options.record_locks", "Record Locks", [], None,
             "{audio_tracks?: bool, transport?: bool} — get or set whether track and transport arming persist after Stop", always, record_locks),
         option!("options.low_latency_monitoring", "Low Latency Monitoring", "options.low_latency_monitoring"),
+        option!("options.surface_bank_fill", "Always Fill Channel Strips when Banking", "options.surface_bank_fill"),
         cmd!(
             "options.prepare_dpe_tracks",
             "Prepare DPE Tracks",
@@ -262,7 +264,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             configure_external_midi_monitor
         ),
-        cmd!(noundo "setup.midi_beat_clock", "MIDI Beat Clock...", ["Setup", "MIDI"], None, "{enabled?: bool, offset?: samples, destination?: name or null}", always, |e, p| {
+        cmd!(noundo "setup.midi_beat_clock", "MIDI Beat Clock...", ["Setup", "MIDI"], None, "{enabled?: bool, offset?: samples, destination?: name or null, destinations?: [{destination, offset}] (up to four, independent offsets)}", always, |e, p| {
             let destination = p.get("destination").map(|value| {
                 if value.is_null() {
                     Ok(None)
@@ -270,15 +272,52 @@ pub fn specs() -> Vec<CommandSpec> {
                     value.as_str().map(Some).ok_or_else(|| bad("setup.midi_beat_clock", "destination must be a MIDI port name or null"))
                 }
             }).transpose()?;
+            let destinations = p.get("destinations").map(|value| {
+                let list = value.as_array().ok_or_else(|| bad("setup.midi_beat_clock", "`destinations` must be an array"))?;
+                if list.len() > 4 {
+                    return Err(bad("setup.midi_beat_clock", "choose at most four MIDI clock destinations"));
+                }
+                let mut out = Vec::new();
+                for entry in list {
+                    let name = entry.get("destination").or_else(|| entry.get("name")).and_then(Value::as_str).map(str::trim).filter(|name| !name.is_empty())
+                        .ok_or_else(|| bad("setup.midi_beat_clock", "each destination needs a MIDI port name"))?;
+                    let offset = entry.get("offset").map(|offset| offset.as_i64().filter(|offset| (-10_000_000..=10_000_000).contains(offset)).ok_or_else(|| bad("setup.midi_beat_clock", "each offset must be an integer sample value"))).transpose()?.unwrap_or(0);
+                    if out.iter().any(|(existing, _)| existing == name) {
+                        return Err(bad("setup.midi_beat_clock", "each MIDI clock destination may appear only once"));
+                    }
+                    out.push((name.to_owned(), offset));
+                }
+                Ok(out)
+            }).transpose()?;
             let s = e.session_mut();
             if let Some(v) = p.get("enabled").and_then(Value::as_bool) {
                 s.edit.set_flag("midi.beat_clock", v);
             }
-            store_value(&mut s.edit, p, "offset", "midi.beat_clock.offset", -1e7, 1e7);
-            if let Some(destination) = destination {
-                set_text(&mut s.edit, "midi.beat_clock.destination", destination);
+            if let Some(destinations) = destinations {
+                set_text(&mut s.edit, "midi.beat_clock.destination", destinations.first().map(|(name, _)| name.as_str()));
+                s.edit.values.insert("midi.beat_clock.offset".into(), destinations.first().map_or(0, |(_, offset)| *offset) as f64);
+                s.edit.flags.retain(|flag| !flag.starts_with("midi.beat_clock.destination."));
+                s.edit.values.retain(|key, _| !key.starts_with("midi.beat_clock.offset."));
+                for (index, (destination, offset)) in destinations.iter().enumerate() {
+                    set_text(&mut s.edit, &format!("midi.beat_clock.destination.{index}"), Some(destination));
+                    s.edit.values.insert(format!("midi.beat_clock.offset.{index}"), *offset as f64);
+                }
+            } else {
+                store_value(&mut s.edit, p, "offset", "midi.beat_clock.offset", -1e7, 1e7);
+                if let Some(destination) = destination {
+                    set_text(&mut s.edit, "midi.beat_clock.destination", destination);
+                    s.edit.flags.retain(|flag| !flag.starts_with("midi.beat_clock.destination."));
+                }
             }
-            Ok(json!({"enabled": s.edit.flag("midi.beat_clock"), "offset": s.edit.value("midi.beat_clock.offset", 0.0), "destination": text(&s.edit, "midi.beat_clock.destination")}))
+            let mut destinations: Vec<Value> = (0..4).filter_map(|index| {
+                let prefix = format!("midi.beat_clock.destination.{index}=");
+                let destination = s.edit.flags.range::<str, _>((std::ops::Bound::Included(prefix.as_str()), std::ops::Bound::Unbounded)).next()?.strip_prefix(&prefix)?;
+                Some(json!({"destination":destination,"offset":s.edit.value(&format!("midi.beat_clock.offset.{index}"),0.0) as i64}))
+            }).collect();
+            if destinations.is_empty() && let Some(destination) = text(&s.edit, "midi.beat_clock.destination") {
+                destinations.push(json!({"destination":destination,"offset":s.edit.value("midi.beat_clock.offset",0.0) as i64}));
+            }
+            Ok(json!({"enabled": s.edit.flag("midi.beat_clock"), "offset": s.edit.value("midi.beat_clock.offset", 0.0), "destination": text(&s.edit, "midi.beat_clock.destination"), "destinations": destinations}))
         }),
         cmd!(noundo "setup.midi_machine_control", "MIDI Machine Control...", ["Setup", "MIDI"], None, "{source?: port name or null, device_id?: 0..127} — receive transport commands from a MIDI port", always, configure_machine_control),
         cmd!(noundo "setup.midi_machine_control_output", "MIDI Machine Control Output", ["Setup", "MIDI"], None,
@@ -827,6 +866,118 @@ fn configure_machine_control_output(e: &mut Engine, p: &Value) -> Result<Value> 
 
 const SURFACE_SOURCE: &str = "midi.surface.source";
 const SURFACE_CHANNEL: &str = "midi.surface.channel";
+const SURFACE_BINDINGS: &str = "midi.surface.bindings";
+pub const MIDI_SURFACE_MAPPINGS: [&str; 2] = ["faders", "pan"];
+
+/// One MIDI control surface: a port/channel pair and the strip range it owns.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MidiSurfaceBinding {
+    pub source: String,
+    pub channel: u8,
+    #[serde(default)]
+    pub first_strip: u8,
+    #[serde(default = "default_surface_strips")]
+    pub strips: u8,
+    #[serde(default = "default_surface_mapping")]
+    pub mapping: String,
+    #[serde(default)]
+    pub bank_fill: bool,
+}
+
+fn default_surface_strips() -> u8 {
+    8
+}
+fn default_surface_mapping() -> String {
+    "faders".into()
+}
+
+impl MidiSurfaceBinding {
+    fn legacy(source: &str, channel: u8) -> Self {
+        Self { source: source.into(), channel, first_strip: 0, strips: 8, mapping: default_surface_mapping(), bank_fill: false }
+    }
+
+    fn validate(&self, command: &str) -> Result<()> {
+        if self.source.trim().is_empty() || self.channel == 0 || self.channel > 16 {
+            return Err(bad(command, "each surface needs a MIDI port and a channel from 1 to 16"));
+        }
+        if self.strips == 0 || self.strips > 8 || self.first_strip.saturating_add(self.strips) > 128 {
+            return Err(bad(command, "each surface needs 1 to 8 strips inside the 128-strip map"));
+        }
+        if !MIDI_SURFACE_MAPPINGS.contains(&self.mapping.as_str()) {
+            return Err(bad(command, format!("unknown surface mapping `{}`; choose faders or pan", self.mapping)));
+        }
+        Ok(())
+    }
+}
+
+/// Every configured control surface. Older sessions have one.
+pub fn midi_surfaces(session: &Session) -> Vec<MidiSurfaceBinding> {
+    if let Some(encoded) = text(&session.edit, SURFACE_BINDINGS)
+        && let Ok(list) = serde_json::from_str::<Vec<MidiSurfaceBinding>>(&encoded)
+    {
+        return list;
+    }
+    let (source, channel) = midi_surface(session);
+    source.map(|source| vec![MidiSurfaceBinding::legacy(source, channel)]).unwrap_or_default()
+}
+
+/// The track a fader strip controls. The last bank backfills from the end when the surface asks
+/// for it, so a short final bank uses every available strip instead of trailing empty ones.
+pub fn surface_fader_track(session: &Session, binding: &MidiSurfaceBinding, strip: u8) -> Option<TrackId> {
+    if strip >= binding.strips {
+        return None;
+    }
+    let tracks: Vec<TrackId> =
+        session.tracks.iter().filter(|track| !matches!(track.kind, TrackKind::Master | TrackKind::Vca)).map(|track| track.id).collect();
+    let fill = binding.bank_fill || session.edit.flag("options.surface_bank_fill");
+    let start = if fill && usize::from(binding.first_strip) + usize::from(binding.strips) > tracks.len() {
+        tracks.len().saturating_sub(usize::from(binding.strips))
+    } else {
+        usize::from(binding.first_strip)
+    };
+    tracks.get(start.saturating_add(usize::from(strip))).copied()
+}
+
+fn store_midi_surfaces(edit: &mut EditState, surfaces: &[MidiSurfaceBinding]) -> Result<()> {
+    let prefix = format!("{SURFACE_BINDINGS}=");
+    edit.flags.retain(|flag| !flag.starts_with(&prefix));
+    if surfaces.is_empty() {
+        set_text(edit, SURFACE_SOURCE, None);
+        return Ok(());
+    }
+    let first = &surfaces[0];
+    set_text(edit, SURFACE_SOURCE, Some(&first.source));
+    edit.values.insert(SURFACE_CHANNEL.into(), f64::from(first.channel));
+    let encoded = serde_json::to_string(surfaces).map_err(|error| bad("setup.midi_surface", error.to_string()))?;
+    edit.flags.insert(format!("{prefix}{encoded}"));
+    Ok(())
+}
+
+fn surface_bindings_param(p: &Value, command: &str) -> Result<Vec<MidiSurfaceBinding>> {
+    let list = p.get("surfaces").and_then(Value::as_array).ok_or_else(|| bad(command, "`surfaces` must list control surfaces"))?;
+    if list.len() > 8 {
+        return Err(bad(command, "bind at most eight control surfaces"));
+    }
+    let mut out: Vec<MidiSurfaceBinding> = Vec::new();
+    for entry in list {
+        let binding: MidiSurfaceBinding =
+            serde_json::from_value(entry.clone()).map_err(|error| bad(command, format!("invalid control surface ({error})")))?;
+        binding.validate(command)?;
+        if out.iter().any(|existing| existing.source.eq_ignore_ascii_case(&binding.source) && existing.channel == binding.channel) {
+            return Err(bad(command, "two surfaces cannot share one MIDI port and channel"));
+        }
+        if out.iter().any(|existing| {
+            let (a0, a1) = (u16::from(existing.first_strip), u16::from(existing.first_strip) + u16::from(existing.strips));
+            let (b0, b1) = (u16::from(binding.first_strip), u16::from(binding.first_strip) + u16::from(binding.strips));
+            a0 < b1 && b0 < a1
+        }) {
+            return Err(bad(command, "surface strip ranges must not overlap"));
+        }
+        out.push(binding);
+    }
+    Ok(out)
+}
 
 pub fn midi_surface(session: &Session) -> (Option<&str>, u8) {
     let prefix = "midi.surface.source=";
@@ -842,40 +993,90 @@ pub fn midi_surface(session: &Session) -> (Option<&str>, u8) {
 
 fn configure_midi_surface(e: &mut Engine, p: &Value) -> Result<Value> {
     let command = "setup.midi_surface";
-    let source = p
-        .get("source")
-        .map(|source| {
-            if source.is_null() {
-                Ok(None)
-            } else {
-                source
+    if p.get("surfaces").is_some() {
+        let surfaces = surface_bindings_param(p, command)?;
+        store_midi_surfaces(&mut e.session_mut().edit, &surfaces)?;
+    } else {
+        let source = p
+            .get("source")
+            .map(|source| {
+                if source.is_null() {
+                    Ok(None)
+                } else {
+                    source
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(Some)
+                        .ok_or_else(|| bad(command, "source must be a MIDI port name or null"))
+                }
+            })
+            .transpose()?;
+        let channel = p
+            .get("channel")
+            .map(|channel| {
+                channel.as_u64().filter(|value| (1..=16).contains(value)).ok_or_else(|| bad(command, "channel must be an integer from 1 to 16"))
+            })
+            .transpose()?;
+        let mapping = p
+            .get("mapping")
+            .map(|mapping| {
+                mapping
                     .as_str()
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(Some)
-                    .ok_or_else(|| bad(command, "source must be a MIDI port name or null"))
+                    .filter(|mapping| MIDI_SURFACE_MAPPINGS.contains(mapping))
+                    .map(str::to_owned)
+                    .ok_or_else(|| bad(command, "choose faders or pan"))
+            })
+            .transpose()?;
+        let source_changed = source.is_some()
+            || channel.is_some()
+            || mapping.is_some()
+            || p.get("first_strip").is_some()
+            || p.get("strips").is_some()
+            || p.get("bank_fill").is_some();
+        if source == Some(None) && p.get("surfaces").is_none() {
+            store_midi_surfaces(&mut e.session_mut().edit, &[])?;
+        } else if source_changed {
+            let mut surfaces = midi_surfaces(e.session());
+            if surfaces.is_empty() {
+                let Some(Some(name)) = source else {
+                    return Err(bad(command, "bind a MIDI port before choosing a chart or strip range"));
+                };
+                surfaces.push(MidiSurfaceBinding::legacy(name, channel.map_or(1, |channel| channel as u8)));
             }
-        })
-        .transpose()?;
-    let channel = p
-        .get("channel")
-        .map(|channel| {
-            channel.as_u64().filter(|value| (1..=16).contains(value)).ok_or_else(|| bad(command, "channel must be an integer from 1 to 16"))
-        })
-        .transpose()?;
-    if source.is_some() || channel.is_some() {
-        let edit = &mut e.session_mut().edit;
-        if let Some(source) = source {
-            set_text(edit, SURFACE_SOURCE, source);
-        }
-        if let Some(channel) = channel {
-            edit.values.insert(SURFACE_CHANNEL.into(), channel as f64);
+            let Some(first) = surfaces.first_mut() else {
+                return Err(bad(command, "bind a MIDI port before choosing a chart or strip range"));
+            };
+            if let Some(Some(source)) = source {
+                first.source = source.to_string();
+            }
+            if let Some(channel) = channel {
+                first.channel = channel as u8;
+            }
+            if let Some(mapping) = mapping {
+                first.mapping = mapping;
+            }
+            if let Some(first_strip) = p.get("first_strip").and_then(Value::as_u64).and_then(|value| u8::try_from(value).ok()) {
+                first.first_strip = first_strip;
+            }
+            if let Some(strips) = p.get("strips").and_then(Value::as_u64).and_then(|value| u8::try_from(value).ok()) {
+                first.strips = strips;
+            }
+            if let Some(fill) = p.get("bank_fill").and_then(Value::as_bool) {
+                first.bank_fill = fill;
+            }
+            first.validate(command)?;
+            store_midi_surfaces(&mut e.session_mut().edit, &surfaces)?;
         }
     }
-    let (source, channel) = midi_surface(e.session());
-    Ok(
-        json!({"source": source, "channel": channel, "mapping": {"fader_cc": [16, 17, 18, 19, 20, 21, 22, 23], "parameter_cc": [24, 25, 26, 27, 28, 29, 30, 31], "play_note": 60, "stop_note": 61}}),
-    )
+    let surfaces = midi_surfaces(e.session());
+    Ok(json!({
+        "source": surfaces.first().map(|surface| surface.source.clone()),
+        "channel": surfaces.first().map_or(1, |surface| surface.channel),
+        "surfaces": surfaces,
+        "mapping": {"fader_cc": [16, 17, 18, 19, 20, 21, 22, 23], "parameter_cc": [24, 25, 26, 27, 28, 29, 30, 31], "play_note": 60, "stop_note": 61},
+        "mappings": MIDI_SURFACE_MAPPINGS,
+    }))
 }
 
 pub struct MidiSurfaceParameter {
@@ -1843,6 +2044,92 @@ mod tests {
         assert_eq!(src.name, "hit");
         assert!(e.session().pool.get(sample).is_some());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn multiple_surfaces_own_disjoint_strip_ranges_and_reject_duplicate_bindings() {
+        let mut e = Engine::default();
+        let report = e
+            .execute(
+                "setup.midi_surface",
+                &json!({"surfaces":[
+                    {"source":"Left console","channel":1,"first_strip":0,"strips":4,"mapping":"faders"},
+                    {"source":"Right console","channel":2,"first_strip":4,"strips":4,"mapping":"pan"}]}),
+            )
+            .unwrap();
+        assert_eq!(report["surfaces"].as_array().unwrap().len(), 2);
+        assert!(
+            e.execute(
+                "setup.midi_surface",
+                &json!({"surfaces":[
+            {"source":"Same","channel":3,"first_strip":0,"strips":4},
+            {"source":"Same","channel":3,"first_strip":4,"strips":4}]})
+            )
+            .is_err(),
+            "one port and channel has one owner"
+        );
+        assert!(
+            e.execute(
+                "setup.midi_surface",
+                &json!({"surfaces":[
+            {"source":"A","channel":1,"first_strip":0,"strips":4},
+            {"source":"B","channel":2,"first_strip":3,"strips":4}]})
+            )
+            .is_err(),
+            "strip ranges cannot overlap"
+        );
+        assert!(
+            e.execute(
+                "setup.midi_surface",
+                &json!({"surfaces":[
+            {"source":"A","channel":1,"first_strip":0,"strips":4,"mapping":"unknown"}]})
+            )
+            .is_err(),
+            "unknown charts name the choice"
+        );
+        let surfaces = midi_surfaces(e.session());
+        assert_eq!(
+            surfaces.iter().map(|surface| (surface.first_strip, surface.strips, surface.mapping.as_str())).collect::<Vec<_>>(),
+            [(0, 4, "faders"), (4, 4, "pan")]
+        );
+    }
+
+    #[test]
+    fn the_last_surface_bank_fills_from_the_end_only_when_asked() {
+        let mut e = Engine::default();
+        for index in 0..10 {
+            e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some(&format!("Track {index}")));
+        }
+        let mut binding = MidiSurfaceBinding::legacy("Bank console", 1);
+        binding.first_strip = 8;
+        binding.strips = 8;
+        assert_eq!(surface_fader_track(e.session(), &binding, 0), e.session().tracks.get(8).map(|track| track.id));
+        assert!(surface_fader_track(e.session(), &binding, 2).is_none());
+        e.session_mut().edit.set_flag("options.surface_bank_fill", true);
+        assert_eq!(surface_fader_track(e.session(), &binding, 0), e.session().tracks.get(2).map(|track| track.id), "the preference enables backfill");
+        e.session_mut().edit.set_flag("options.surface_bank_fill", false);
+        binding.bank_fill = true;
+        assert_eq!(surface_fader_track(e.session(), &binding, 0), e.session().tracks.get(2).map(|track| track.id));
+        assert_eq!(surface_fader_track(e.session(), &binding, 7), e.session().tracks.get(9).map(|track| track.id));
+    }
+
+    #[test]
+    fn beat_clock_takes_independent_offsets_for_simultaneous_destinations() {
+        let mut e = Engine::default();
+        let report = e
+            .execute(
+                "setup.midi_beat_clock",
+                &json!({"enabled":true,"destinations":[
+            {"destination":"Primary","offset":0},
+            {"destination":"Delayed","offset":240}]}),
+            )
+            .unwrap();
+        assert_eq!(report["destinations"][1]["destination"], "Delayed");
+        assert_eq!(report["destinations"][1]["offset"], 240);
+        assert!(
+            e.execute("setup.midi_beat_clock", &json!({"destinations":[{"destination":"A","offset":1},{"destination":"A","offset":2}]})).is_err()
+        );
+        assert!(e.execute("setup.midi_beat_clock", &json!({"destinations":[{"destination":"A","offset":1},{"destination":"B","offset":2},{"destination":"C","offset":3},{"destination":"D","offset":4},{"destination":"E","offset":5}]})).is_err());
     }
 }
 

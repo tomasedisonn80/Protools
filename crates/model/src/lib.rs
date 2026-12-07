@@ -82,6 +82,7 @@ mod bar_numbering;
 mod beat_anchors;
 pub mod clip_gain;
 pub mod clip_group;
+pub mod clip_repair;
 pub mod clock_override;
 mod conductor;
 pub mod console;

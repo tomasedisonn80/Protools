@@ -8,6 +8,8 @@ use crate::EditState;
 const INPUT_PREFIX: &str = "io.input_path.";
 const ORDER_PREFIX: &str = "io.output_order.";
 const INACTIVE_OUTPUT_PREFIX: &str = "io.output_inactive.";
+const FANOUT_PREFIX: &str = "io.output_fanout.";
+const SUBPATH_PREFIX: &str = "io.output_subpath.";
 
 /// A named hardware input path. A parent path and its generated mono subpaths share a name prefix;
 /// `parent` is set on each subpath.
@@ -109,6 +111,120 @@ pub fn output_order(edit: &EditState, name: &str, channels: usize) -> Option<Vec
     (sorted == (0..channels).collect::<Vec<_>>()).then_some(values)
 }
 
+/// An output pair that also feeds another physical output pair.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputFanout {
+    pub source: String,
+    pub target: String,
+}
+
+/// A lower-order channel range under a wider parent output path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSubpath {
+    pub name: String,
+    pub parent: String,
+    pub offset: u16,
+    pub channels: u16,
+}
+
+fn fanout_key(source: &str, target: &str) -> String {
+    format!("{FANOUT_PREFIX}{}.{}", hex(source), hex(target))
+}
+
+fn parse_fanout(key: &str) -> Option<OutputFanout> {
+    let rest = key.strip_prefix(FANOUT_PREFIX)?;
+    let (source, target) = rest.split_once('.')?;
+    Some(OutputFanout { source: unhex(source)?, target: unhex(target)? })
+}
+
+/// Every additional physical destination bound to an output path.
+pub fn output_fanouts(edit: &EditState) -> Vec<OutputFanout> {
+    let mut fanouts: Vec<_> = edit.flags.iter().filter_map(|key| parse_fanout(key)).collect();
+    fanouts.sort_by_key(|fanout| (fanout.source.to_lowercase(), fanout.target.to_lowercase()));
+    fanouts
+}
+
+pub fn set_output_fanout(edit: &mut EditState, source: &str, target: &str, enabled: bool) {
+    let key = fanout_key(source, target);
+    if enabled {
+        edit.flags.insert(key);
+    } else {
+        edit.flags.remove(&key);
+    }
+}
+
+fn subpath_key(subpath: &OutputSubpath) -> String {
+    format!("{SUBPATH_PREFIX}{}.{}.{}.{}", hex(&subpath.name), hex(&subpath.parent), subpath.offset, subpath.channels)
+}
+
+fn parse_subpath(key: &str) -> Option<OutputSubpath> {
+    let rest = key.strip_prefix(SUBPATH_PREFIX)?;
+    let mut fields = rest.splitn(4, '.');
+    let name = unhex(fields.next()?)?;
+    let parent = unhex(fields.next()?)?;
+    let offset = fields.next()?.parse().ok()?;
+    let channels = fields.next()?.parse().ok()?;
+    Some(OutputSubpath { name, parent, offset, channels })
+}
+
+pub fn output_subpaths(edit: &EditState) -> Vec<OutputSubpath> {
+    let mut subpaths: Vec<_> = edit.flags.iter().filter_map(|key| parse_subpath(key)).collect();
+    subpaths.sort_by_key(|subpath| (subpath.parent.to_lowercase(), subpath.offset, subpath.name.clone()));
+    subpaths
+}
+
+/// Replace the channel range recorded for one child path.
+pub fn set_output_subpath(edit: &mut EditState, name: &str, parent: &str, offset: u16, channels: u16) {
+    let prefix = format!("{SUBPATH_PREFIX}{}.", hex(name));
+    edit.flags.retain(|key| !key.starts_with(&prefix));
+    let subpath = OutputSubpath { name: name.to_owned(), parent: parent.to_owned(), offset, channels };
+    edit.flags.insert(subpath_key(&subpath));
+}
+
+/// Keep fanout and subpath names attached to their paths when a path is renamed.
+pub fn rename_output_links(edit: &mut EditState, old: &str, new: &str) {
+    let fanouts = output_fanouts(edit);
+    let subpaths = output_subpaths(edit);
+    let keys: Vec<_> = edit.flags.iter().filter(|key| key.starts_with(FANOUT_PREFIX) || key.starts_with(SUBPATH_PREFIX)).cloned().collect();
+    for key in keys {
+        edit.flags.remove(&key);
+    }
+    for mut fanout in fanouts {
+        if fanout.source.eq_ignore_ascii_case(old) {
+            fanout.source = new.to_owned();
+        }
+        if fanout.target.eq_ignore_ascii_case(old) {
+            fanout.target = new.to_owned();
+        }
+        edit.flags.insert(fanout_key(&fanout.source, &fanout.target));
+    }
+    for mut subpath in subpaths {
+        if subpath.name.eq_ignore_ascii_case(old) {
+            subpath.name = new.to_owned();
+        }
+        if subpath.parent.eq_ignore_ascii_case(old) {
+            subpath.parent = new.to_owned();
+        }
+        edit.flags.insert(subpath_key(&subpath));
+    }
+}
+
+/// Drop every destination link that names a removed output path.
+pub fn remove_output_links(edit: &mut EditState, name: &str) {
+    let keys: Vec<_> = edit
+        .flags
+        .iter()
+        .filter(|key| {
+            parse_fanout(key).is_some_and(|fanout| fanout.source.eq_ignore_ascii_case(name) || fanout.target.eq_ignore_ascii_case(name))
+                || parse_subpath(key).is_some_and(|subpath| subpath.name.eq_ignore_ascii_case(name) || subpath.parent.eq_ignore_ascii_case(name))
+        })
+        .cloned()
+        .collect();
+    for key in keys {
+        edit.flags.remove(&key);
+    }
+}
+
 /// A path is active unless its deactivation flag is present. The assignment names stay on every
 /// track, so reactivating the path restores its audio without any routing edits.
 pub fn output_active(edit: &EditState, name: &str) -> bool {
@@ -160,6 +276,23 @@ mod tests {
         let removed = remove_input_path(&mut edit, "studio 1-2");
         assert_eq!(removed.len(), 2, "the parent and its subpath go together regardless of name case");
         assert!(input_paths(&edit).is_empty());
+    }
+
+    #[test]
+    fn output_fanouts_and_subpaths_survive_rename_and_are_removed_with_their_paths() {
+        let mut edit = EditState::default();
+        set_output_fanout(&mut edit, "Main", "Cue", true);
+        set_output_subpath(&mut edit, "Atmos First", "Atmos", 0, 4);
+        assert_eq!(output_fanouts(&edit), [OutputFanout { source: "Main".into(), target: "Cue".into() }]);
+        assert_eq!(output_subpaths(&edit), [OutputSubpath { name: "Atmos First".into(), parent: "Atmos".into(), offset: 0, channels: 4 }]);
+        rename_output_links(&mut edit, "Main", "Program");
+        rename_output_links(&mut edit, "Atmos", "Bed");
+        assert_eq!(output_fanouts(&edit)[0].source, "Program");
+        assert_eq!(output_subpaths(&edit)[0].parent, "Bed");
+        remove_output_links(&mut edit, "Program");
+        assert!(output_fanouts(&edit).is_empty());
+        remove_output_links(&mut edit, "Bed");
+        assert!(output_subpaths(&edit).is_empty());
     }
 
     #[test]

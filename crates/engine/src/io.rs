@@ -85,8 +85,8 @@ pub(crate) use midi::export_midi_with_format;
 pub(crate) use midi::{MidiImportDestination, MidiImportOptions, import_midi, midi_clip_length};
 pub use midi::{copy_midi_passage, export_midi, import_midi_bytes};
 pub use midi_take::{
-    MAX_MIDI_TAKE_EVENTS, MidiMergeRelease, MidiPass, MidiTake, MidiTakeEvent, add_midi_recording, add_midi_recording_from, midi_record_inputs,
-    records_midi,
+    MAX_MIDI_TAKE_EVENTS, MidiMergeRelease, MidiPass, MidiTake, MidiTakeEvent, RECORD_OFFSET_KEY, add_midi_recording, add_midi_recording_from,
+    midi_record_inputs, record_offset, records_midi,
 };
 pub(crate) use missing_plugins::export_missing_plugins;
 pub use missing_plugins::{MissingPlugin, missing_plugins};
@@ -96,7 +96,7 @@ pub use movie_delivery::{
 };
 pub(crate) use range_copy::{exported_range, splice_automation};
 pub use record::{
-    Recording, Take, add_recording, destructive_overwrite, live_span, place_recording, place_recording_with_motion,
+    INPUT_DELAY_KEY, Recording, Take, add_recording, destructive_overwrite, input_delay, live_span, place_recording, place_recording_with_motion,
     place_recording_with_return_alignment, take_file_samples, take_part,
 };
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
@@ -1060,6 +1060,7 @@ pub struct Bounce {
     integer: bool,
     resample: Option<soundcraft_dsp::offline::StreamingResample>,
     master: BounceSink,
+    split_right: Option<BounceSink>,
     companion: Option<CompanionMp3>,
 }
 
@@ -1172,7 +1173,19 @@ impl Bounce {
         normalize: bool,
         fold: BounceFoldDown,
     ) -> Result<Bounce> {
-        Self::open(s, path, span, output, normalize, BounceRoute::Single { bus, fold })
+        Self::open(s, path, span, output, normalize, BounceRoute::Single { bus, fold }, false)
+    }
+
+    /// Starts a stereo fold-down written as two mono files: `<stem> L.<ext>` and `<stem> R.<ext>`.
+    pub(crate) fn new_split_mono(
+        s: Arc<Session>,
+        path: &Path,
+        span: BounceSpan,
+        output: BounceOutput<'_>,
+        bus: Option<BusId>,
+        normalize: bool,
+    ) -> Result<Bounce> {
+        Self::open(s, path, span, output, normalize, BounceRoute::Single { bus, fold: BounceFoldDown::Stereo }, true)
     }
 
     pub(crate) fn new_packed(
@@ -1183,14 +1196,25 @@ impl Bounce {
         normalize: bool,
         layout: PackedLayout,
     ) -> Result<Bounce> {
-        Self::open(s, path, span, output, normalize, BounceRoute::Packed(layout))
+        Self::open(s, path, span, output, normalize, BounceRoute::Packed(layout), false)
     }
 
-    fn open(s: Arc<Session>, path: &Path, span: BounceSpan, output: BounceOutput<'_>, normalize: bool, route: BounceRoute) -> Result<Bounce> {
+    fn open(
+        s: Arc<Session>,
+        path: &Path,
+        span: BounceSpan,
+        output: BounceOutput<'_>,
+        normalize: bool,
+        route: BounceRoute,
+        split_mono: bool,
+    ) -> Result<Bounce> {
         let (bus, fold, packed) = match route {
-            BounceRoute::Single { bus, fold } => (bus, fold, None),
+            BounceRoute::Single { bus, fold } => (bus, if split_mono { BounceFoldDown::Stereo } else { fold }, None),
             BounceRoute::Packed(layout) => (None, BounceFoldDown::None, Some(layout)),
         };
+        if split_mono && (packed.is_some() || output.companion_mp3) {
+            return Err(EngineError::BadParams("file.bounce_mix".into(), "split mono cannot be packed or carry a companion MP3".into()));
+        }
         if !s.sample_rate.is_supported() || !output.sample_rate.is_supported() {
             return Err(EngineError::BadParams("file.bounce_mix".into(), "the session and output sample rates must be supported".into()));
         }
@@ -1215,10 +1239,34 @@ impl Bounce {
         let wide = u16::try_from(channels).unwrap_or(u16::MAX);
         let mask = if packed.is_some() { 0 } else { fmt.channel_mask() };
         let opts = &opts.with_layout(craft_audio::ChannelLayout::from_mask_and_channels(mask, wide));
-        let mut master = BounceSink::open(path, opts, to, wide, output_frames);
+        let (master_path, right_path) = if split_mono {
+            if channels != 2 {
+                return Err(EngineError::BadParams("file.bounce_mix".into(), "split mono needs a stereo mix".into()));
+            }
+            split_mono_paths(path, &opts)
+        } else {
+            (path.to_path_buf(), None)
+        };
+        let mono_opts;
+        let mono_layout = if split_mono {
+            mono_opts = opts.clone().with_layout(craft_audio::ChannelLayout::from_mask_and_channels(0, 1));
+            &mono_opts
+        } else {
+            opts
+        };
+        let mut master = BounceSink::open(&master_path, mono_layout, to, if split_mono { 1 } else { wide }, output_frames);
+        let mut split_right = match right_path {
+            Some(path) => Some(BounceSink::open(&path, mono_layout, to, 1, output_frames)),
+            None => None,
+        };
         let companion = output.companion_mp3.then(|| CompanionMp3::open(path, fmt, channels, to, output_frames));
-        if companion.is_none() {
+        if companion.is_none() && split_right.is_none() {
             master.require_open()?;
+        } else if companion.is_none() {
+            master.require_open()?;
+            if let Some(right) = &mut split_right {
+                right.require_open()?;
+            }
         }
         let render = BounceRender::new(&s, bus, span, packed.as_ref());
         let resample = soundcraft_dsp::offline::StreamingResample::new(from, to, channels);
@@ -1241,6 +1289,7 @@ impl Bounce {
             integer: opts.bit_depth != craft_audio::BitDepth::Float32,
             resample,
             master,
+            split_right,
             companion,
         })
     }
@@ -1274,6 +1323,14 @@ impl Bounce {
             return "Packed stems";
         }
         self.bus.and_then(|id| self.session.bus(id)).map_or("Main Mix", |bus| bus.name.as_str())
+    }
+
+    pub fn is_split_mono(&self) -> bool {
+        self.split_right.is_some()
+    }
+
+    pub fn split_right_path(&self) -> Option<&Path> {
+        self.split_right.as_ref().map(|sink| sink.path.as_path())
     }
 
     pub(crate) fn span(&self) -> BounceSpan {
@@ -1354,6 +1411,8 @@ impl Bounce {
             self.write_converted(output);
         } else if self.measuring {
             self.peak = self.peak.max(soundcraft_dsp::offline::peak(&self.block));
+        } else if let Some(right) = &mut self.split_right {
+            write_split_sinks(&mut self.master, right, &mut self.block, frames, self.integer);
         } else {
             write_sinks(&mut self.master, self.companion.as_mut(), &mut self.block, frames, self.integer);
         }
@@ -1369,6 +1428,8 @@ impl Bounce {
         }
         if self.measuring {
             self.peak = self.peak.max(soundcraft_dsp::offline::peak(&block));
+        } else if let Some(right) = &mut self.split_right {
+            write_split_sinks(&mut self.master, right, &mut block, frames, self.integer);
         } else {
             write_sinks(&mut self.master, self.companion.as_mut(), &mut block, frames, self.integer);
         }
@@ -1407,7 +1468,11 @@ impl Bounce {
         if !self.master.failed() || self.companion.as_ref().is_some_and(|companion| !companion.sink.failed()) {
             self.finish_pass();
         }
-        BounceDelivery { master: self.master.finish(), companion: self.companion.as_mut().map(CompanionMp3::finish) }
+        BounceDelivery {
+            master: self.master.finish(),
+            split: self.split_right.as_mut().map(BounceSink::finish),
+            companion: self.companion.as_mut().map(CompanionMp3::finish),
+        }
     }
 
     fn finish_pass(&mut self) {
@@ -1417,6 +1482,30 @@ impl Bounce {
             self.write_converted(output);
         }
     }
+}
+
+fn split_mono_paths(path: &Path, opts: &craft_audio::EncodeOptions) -> (PathBuf, Option<PathBuf>) {
+    let extension = path.extension().and_then(std::ffi::OsStr::to_str).unwrap_or(opts.format.extension());
+    let stem = path.file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("bounce");
+    let left = path.with_file_name(format!("{stem} L.{extension}"));
+    let right = path.with_file_name(format!("{stem} R.{extension}"));
+    (left, Some(right))
+}
+
+fn write_split_sinks(master: &mut BounceSink, right: &mut BounceSink, block: &mut [Vec<f32>], frames: usize, integer: bool) {
+    for sample in block.iter_mut().flat_map(|channel| channel.iter_mut().take(frames)) {
+        *sample = if sample.is_nan() {
+            0.0
+        } else if integer || sample.is_infinite() {
+            sample.clamp(-1.0, 1.0)
+        } else {
+            *sample
+        };
+    }
+    let left = [block.first().cloned().unwrap_or_default()];
+    let right_channel = [block.get(1).cloned().unwrap_or_else(|| vec![0.0; frames])];
+    master.write(&left, frames);
+    right.write(&right_channel, frames);
 }
 
 fn write_sinks(master: &mut BounceSink, companion: Option<&mut CompanionMp3>, block: &mut [Vec<f32>], frames: usize, integer: bool) {

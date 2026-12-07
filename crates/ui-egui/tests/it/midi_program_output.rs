@@ -2,10 +2,40 @@ use egui::{Event, accesskit::Role, vec2};
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 use soundcraft_engine::Engine;
-use soundcraft_midi::{CtrlEvent, CtrlKind, Sequence};
+use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
 use soundcraft_model::{Clip, TrackId};
 use soundcraft_playback::Player;
 use soundcraft_ui_egui::{Services, SoundApp, menus::invoke_menu};
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn midi_notes_travel_only_to_the_selected_program_receiver_and_channel() {
+    let mut app = SoundApp::new(Engine::default(), None, Services::default());
+    let track = TrackId(app.run("track.new", json!({"name":"External keys", "kind":"midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+    let session = app.engine.session_mut();
+    let mut sequence = Sequence::default();
+    sequence.notes.push(Note { start: 0, length: 480, pitch: 60, channel: 0, velocity: 100, release_velocity: 64, muted: false });
+    let clip = Clip::midi(session.new_clip_id(), "Played phrase", 0, 0, sequence);
+    soundcraft_engine::edit::place_clip(session, track, clip);
+    app.run("track.midi_program_output", json!({"track":track, "output":{"destination":"Fixture: keys", "channel":3, "bank":[0,0], "program":0}}))
+        .unwrap();
+
+    let (player, mut callback) = Player::callback_fixture(app.engine.session_arc());
+    let mut receiver = player.program_receiver_fixture("Fixture: keys");
+    let mut other_receiver = player.program_receiver_fixture("Other receiver");
+    player.update_session(app.engine.session_arc());
+    player.play(0, None, None);
+
+    let mut block = [0.0; 1024];
+    let mut messages = Vec::new();
+    for _ in 0..40 {
+        callback(&mut block);
+        messages.extend(receiver());
+    }
+    let notes: Vec<_> = messages.into_iter().filter(|message| matches!(message[0] & 0xF0, 0x80 | 0x90)).collect();
+    assert_eq!(notes, [vec![0x92, 60, 100], vec![0x82, 60, 0]], "the note and release use the chosen channel");
+    assert!(other_receiver().is_empty(), "an unrelated receiver gets no track events");
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

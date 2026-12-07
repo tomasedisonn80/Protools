@@ -116,6 +116,8 @@ impl SoundApp {
             gesture: None,
             edit_layout: edit_window::EditLayout::default(),
             midi: midi_editor::MidiEditorState::default(),
+            midi_second: midi_editor::MidiEditorState::default(),
+            show_midi_editor_second: false,
             ops: ops_windows::OpsState::default(),
             extra: extra_windows::ExtraState::default(),
             palette: palette::PaletteState::default(),
@@ -509,6 +511,7 @@ impl SoundApp {
         extra_windows::show(self, &ctx);
         recovery::show(self, &ctx);
         score_editor::show(self, &ctx);
+        midi_editor::show_second(self, &ctx);
         panels::sketch_window::show(self, &ctx);
         palette::show(self, &ctx);
         dialogs::show(self, &ctx);

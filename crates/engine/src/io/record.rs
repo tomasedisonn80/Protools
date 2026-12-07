@@ -3,6 +3,15 @@ use super::import::{MAX_IMPORT_SAMPLES, add_source};
 use super::session::{save_copy, save_session};
 use super::{AudioBuffer, Clip, Engine, EngineError, FileFormat, OsStr, Path, PathBuf, Range, Samples, Session, TrackId, read_file};
 
+/// Samples the round trip through the audio interface adds to a recorded take. A positive delay
+/// is removed from the take's source offset so the captured material lands on its played position.
+pub const INPUT_DELAY_KEY: &str = "record.input_delay_samples";
+
+/// The configured interface round-trip delay in samples.
+pub fn input_delay(session: &Session) -> Samples {
+    session.edit.value(INPUT_DELAY_KEY, 0.0).clamp(0.0, 10_000_000.0) as Samples
+}
+
 /// A recording's plan, made when it starts: each record-enabled track's take file, where the
 /// takes start on the timeline, the loop length they split into when loop recording, and the
 /// punch range they're trimmed to.
@@ -157,6 +166,7 @@ fn place_recording_tracks(
 ) -> Vec<soundcraft_model::ClipId> {
     let before = e.session_arc();
     let hz = e.session().sample_rate.hz();
+    let configured_input_delay = input_delay(e.session());
     // Without a loop or a punch every file is placed whole, so each is decoded once, here. With
     // one, each file's length is parsed from its header first (the file is read, not decoded); a
     // file is decoded once the take is laid out and it holds a kept span, one file at a time, so
@@ -181,7 +191,7 @@ fn place_recording_tracks(
         if files.is_empty() {
             continue;
         }
-        let delay = alignment.iter().find(|(track, _)| *track == tid).map_or(0, |&(_, delay)| delay.max(0));
+        let delay = configured_input_delay.saturating_add(alignment.iter().find(|(track, _)| *track == tid).map_or(0, |&(_, delay)| delay.max(0)));
         let (clips, problems) = place_take(e.session_mut(), tid, files, start, pass, punch, delay, regions);
         for problem in problems {
             e.message(problem);
@@ -489,6 +499,20 @@ mod record_tests {
         std::fs::write(path, bytes).unwrap();
     }
 
+    fn write_stereo_take(path: &Path, frames: usize, left: f32, right: f32) {
+        let mut bytes = craft_audio::wav_float_header(48_000, 2, frames as u64).unwrap();
+        bytes.extend((0..frames).flat_map(|_| left.to_le_bytes().into_iter().chain(right.to_le_bytes())));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    fn write_impulse_take(path: &Path, frames: usize, impulses: &[usize]) {
+        let mut bytes = craft_audio::wav_float_header(48_000, 1, frames as u64).unwrap();
+        bytes.extend((0..frames).flat_map(|i| if impulses.contains(&i) { 0.75f32 } else { 0.0 }.to_le_bytes()));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+
     #[test]
     fn armed_tracks_get_new_take_files_used_in_place() {
         let dir = std::env::temp_dir().join(format!("soundcraft-takes-{}", std::process::id()));
@@ -542,6 +566,56 @@ mod record_tests {
         let error = plan_takes(&narrow, &dir, 0).unwrap_err().to_string();
         assert!(error.contains("no audio inputs are available"), "a zero-width device cannot plan a named capture: {error}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_named_input_channels_keep_stereo_order_after_save_and_reopen() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-named-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut e = Engine::default();
+        e.execute("setup.io_inputs", &json!({"action":"create","name":"In 5-6","format":"stereo","first_channel":4})).unwrap();
+        let pair = armed(&mut e, "Pair", "stereo", "In 5-6");
+        let plan = plan_takes(&e, &dir, 8).unwrap();
+        assert_eq!(plan[0].1, [4, 5], "the named path maps its logical channels to hardware 5 and 6");
+        write_stereo_take(&plan[0].2, 64, 0.2, 0.7);
+        let clips = add_recording(&mut e, 2_000, vec![(pair, plan[0].2.clone())], None);
+        let document = dir.join("Ordered.scraft");
+        save_session(&mut e, document.to_str().unwrap()).unwrap();
+        let mut reopened = Engine::default();
+        assert!(super::super::open_session(&mut reopened, &document).unwrap().is_empty());
+        let (_, clip) = reopened.session().find_clip(clips[0]).unwrap();
+        assert_eq!((clip.start, clip.length), (2_000, 64));
+        let source = clip.source().unwrap();
+        let channels = &reopened.session().pool.get(source).unwrap().buffer.channels;
+        assert!((channels[0][8] - 0.2).abs() < 1e-6 && (channels[1][8] - 0.7).abs() < 1e-6, "the captured left and right channels keep their order");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stereo_parent_and_generated_mono_subpaths_capture_the_matching_persisted_take() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-stereo-parent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut e = Engine::default();
+        e.execute("setup.io_inputs", &json!({"action":"create","name":"In 5-6","format":"stereo","first_channel":4})).unwrap();
+        let left = armed(&mut e, "Left", "mono", "In 5-6 L");
+        let right = armed(&mut e, "Right", "mono", "In 5-6 R");
+        let pair = armed(&mut e, "Pair", "stereo", "In 5-6");
+        let plan = plan_takes(&e, &dir, 8).unwrap();
+        let inputs = |track| plan.iter().find(|(id, _, _)| *id == track).unwrap().1.clone();
+        assert_eq!(inputs(left), [4]);
+        assert_eq!(inputs(right), [5]);
+        assert_eq!(inputs(pair), [4, 5]);
+        write_stereo_take(plan.iter().find(|(id, _, _)| *id == pair).unwrap().2.as_path(), 48, -0.4, 0.4);
+        let pair_path = plan.iter().find(|(id, _, _)| *id == pair).unwrap().2.clone();
+        let clips = add_recording(&mut e, 1_500, vec![(pair, pair_path)], None);
+        let document = dir.join("Parent.scraft");
+        save_session(&mut e, document.to_str().unwrap()).unwrap();
+        let mut reopened = Engine::default();
+        assert!(super::super::open_session(&mut reopened, &document).unwrap().is_empty());
+        let (_, clip) = reopened.session().find_clip(clips[0]).unwrap();
+        let channels = &reopened.session().pool.get(clip.source().unwrap()).unwrap().buffer.channels;
+        assert!((channels[0][4] + 0.4).abs() < 1e-6 && (channels[1][4] - 0.4).abs() < 1e-6, "the stereo parent take keeps both channel files");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -716,6 +790,57 @@ mod record_tests {
         assert_eq!(track.playlists[1].clips, vec![old], "the covered take keeps its source, position and name");
         assert!(track.playlist().unwrap().clips.iter().any(|clip| clip.name == "Vox_01"), "the new take stays active");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn input_delay_compensation_puts_a_late_impulse_on_its_played_timeline_position() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-input-delay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Audio Files/Delayed.wav");
+        write_impulse_take(&path, 1_000, &[240]);
+        let place = |delay: i64| {
+            let mut e = Engine::default();
+            let track = armed(&mut e, "Input", "mono", "In 1");
+            e.execute("setup.record_input_delay", &json!({"samples": delay})).unwrap();
+            let take = Take { track, path: path.clone(), channels: 1, split_mono: false };
+            let plan = Recording { start: 1_000, pass: None, punch: None, rate: 48_000, takes: vec![take], regions: Vec::new() };
+            let clip = place_recording(&mut e, &plan, vec![(track, path.clone())])[0];
+            let (_, clip) = e.session().find_clip(clip).unwrap();
+            let soundcraft_model::ClipContent::Audio { source, offset } = clip.content else { panic!("audio") };
+            let impulse = e.session().pool.get(source).unwrap().buffer.channels[0].iter().position(|sample| *sample > 0.5).unwrap();
+            (clip.start, offset, e.session().sample_rate.hz(), impulse)
+        };
+        let (start, offset, _, impulse) = place(240);
+        assert_eq!(offset, 240);
+        assert_eq!(start + impulse as i64 - offset, 1_000, "the delayed impulse lands on its played position");
+        let (start, offset, _, impulse) = place(0);
+        assert_eq!(offset, 0);
+        assert_eq!(start + impulse as i64 - offset, 1_240, "without compensation the interface delay remains");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_punch_take_keeps_pre_punch_material_for_an_earlier_extension() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-punch-handle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Audio Files/Punch.wav");
+        write_impulse_take(&path, 1_200, &[120, 600]);
+        let mut e = Engine::default();
+        let track = armed(&mut e, "Input", "mono", "In 1");
+        let take = Take { track, path: path.clone(), channels: 1, split_mono: false };
+        let plan = Recording { start: 0, pass: None, punch: Some(Range::new(500, 700)), rate: 48_000, takes: vec![take], regions: Vec::new() };
+        let clip = place_recording(&mut e, &plan, vec![(track, path)])[0];
+        let before = e.session().find_clip(clip).unwrap().1.clone();
+        let soundcraft_model::ClipContent::Audio { source, offset } = before.content else { panic!("audio") };
+        assert_eq!((before.start, before.length, offset), (500, 200, 500));
+        assert_eq!(e.session().pool.get(source).unwrap().buffer.channels[0][120], 0.75, "the pass kept the pre-punch event");
+        e.execute("edit.trim_clip", &json!({"clip": clip, "start": 100})).unwrap();
+        let (_, extended) = e.session().find_clip(clip).unwrap();
+        let soundcraft_model::ClipContent::Audio { offset, .. } = extended.content else { panic!("audio") };
+        assert_eq!((extended.start, offset), (100, 100));
+        assert!(extended.range().contains(120), "the earlier handle now exposes the pre-punch event");
+        assert_eq!(e.session().pool.get(source).unwrap().buffer.channels[0][120], 0.75, "extending uses existing audio, not silence");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

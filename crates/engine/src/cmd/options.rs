@@ -107,6 +107,24 @@ pub fn specs() -> Vec<CommandSpec> {
             Ok(json!({"post_roll": v}))
         }),
         cmd!(
+            noundo "setup.record_input_delay",
+            "Record Input Delay",
+            ["Setup", "Session"],
+            None,
+            "{samples?: 0..10000000} — interface round-trip delay removed from recorded takes",
+            always,
+            record_input_delay
+        ),
+        cmd!(
+            noundo "setup.midi_record_offset",
+            "MIDI Record Offset",
+            ["Setup", "MIDI"],
+            None,
+            "{samples?: -10000000..10000000} — audible delay removed from freshly captured MIDI",
+            always,
+            midi_record_offset
+        ),
+        cmd!(
             "setup.session",
             "Session",
             ["Setup"],
@@ -192,6 +210,40 @@ fn clip_auto_fade(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"ms": ms}))
+}
+
+fn record_input_delay(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.record_input_delay";
+    if let Some(value) = p.get("samples") {
+        let samples = value
+            .as_i64()
+            .filter(|samples| (0..=10_000_000).contains(samples))
+            .ok_or_else(|| bad(ID, "give a whole `samples` delay from 0 to 10000000"))?;
+        let edit = &mut e.session_mut().edit;
+        if samples == 0 {
+            edit.values.remove(crate::io::INPUT_DELAY_KEY);
+        } else {
+            edit.values.insert(crate::io::INPUT_DELAY_KEY.into(), samples as f64);
+        }
+    }
+    Ok(json!({"samples": crate::io::input_delay(e.session())}))
+}
+
+fn midi_record_offset(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.midi_record_offset";
+    if let Some(value) = p.get("samples") {
+        let samples = value
+            .as_i64()
+            .filter(|samples| (-10_000_000..=10_000_000).contains(samples))
+            .ok_or_else(|| bad(ID, "give a whole `samples` offset from -10000000 to 10000000"))?;
+        let edit = &mut e.session_mut().edit;
+        if samples == 0 {
+            edit.values.remove(crate::io::RECORD_OFFSET_KEY);
+        } else {
+            edit.values.insert(crate::io::RECORD_OFFSET_KEY.into(), samples as f64);
+        }
+    }
+    Ok(json!({"samples": crate::io::record_offset(&e.session().edit)}))
 }
 
 fn session_setup(e: &mut Engine, p: &Value) -> Result<Value> {

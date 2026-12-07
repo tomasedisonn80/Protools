@@ -271,7 +271,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, mp3_rate?: same shape (CBR or quality preset), bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (replaces source), interleave_stems?: false (pack named mixes into one Broadcast Wave), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, mp3_rate?: same shape (CBR or quality preset), bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (replaces source), interleave_stems?: false (pack named mixes into one Broadcast Wave), split_mono?: false (write L and R as separate mono files), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
             "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, picture_codec?: mjpeg|h264, picture_bitrate?: kbit/s (H.264 target), color_space?: rec709_limited|rec709_full, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
@@ -1200,6 +1200,12 @@ fn bounce(e: &mut Engine, p: &Value) -> Result<Value> {
         return super::bounce_sources::bounce_batch(e, p, sources).map(|batch| batch.run());
     }
     let job = build_bounce_job(e, p)?;
+    if job.is_split_mono() {
+        let source = super::bounce_sources::NamedBounceSource { name: job.source_name().into(), source: job.source_bus() };
+        let padded = bool_or(p, "pad_to_frame", false).then(|| job.span());
+        let files = super::bounce_sources::delivery_reports(source, job.run_delivery());
+        return Ok(super::bounce_sources::reports_json(files, padded));
+    }
     if job.has_companion() {
         let source = super::bounce_sources::NamedBounceSource { name: job.source_name().into(), source: job.source_bus() };
         let padded = bool_or(p, "pad_to_frame", false).then(|| job.span());
@@ -1345,6 +1351,7 @@ pub(super) struct BouncePlan {
     pub options: craft_audio::EncodeOptions,
     pub rate: SampleRate,
     pub companion_mp3: bool,
+    split_mono: bool,
     normalize: bool,
     fold: BounceFoldDown,
 }
@@ -1352,7 +1359,13 @@ pub(super) struct BouncePlan {
 impl BouncePlan {
     pub fn start(&self, path: &Path, project: Option<&(PathBuf, String)>, bus: Option<BusId>) -> Result<Bounce> {
         let output = BounceOutput { options: &self.options, sample_rate: self.rate, companion_mp3: self.companion_mp3 };
-        let start = || Bounce::new_with_fold(Arc::clone(&self.session), path, self.span, output, bus, self.normalize, self.fold);
+        let start = || {
+            if self.split_mono {
+                Bounce::new_split_mono(Arc::clone(&self.session), path, self.span, output, bus, self.normalize)
+            } else {
+                Bounce::new_with_fold(Arc::clone(&self.session), path, self.span, output, bus, self.normalize, self.fold)
+            }
+        };
         match project {
             Some((root, folder)) => crate::io::with_project_bounce_folder(root, Path::new(folder), start),
             None => start(),
@@ -1412,6 +1425,18 @@ pub(super) fn plan_bounce(e: &Engine, p: &Value) -> Result<(BouncePlan, super::b
     let companion_mp3 = p
         .get("companion_mp3")
         .map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("file.bounce_mix", "`companion_mp3` must be a boolean")))?;
+    let split_mono = bool_or(p, "split_mono", false);
+    if split_mono {
+        if companion_mp3 {
+            return Err(bad("file.bounce_mix", "split mono cannot carry a companion MP3"));
+        }
+        if fold == crate::io::BounceFoldDown::Mono {
+            return Err(bad("file.bounce_mix", "split mono needs a stereo mix, not a mono fold-down"));
+        }
+        if format.is_lossy() {
+            return Err(bad("file.bounce_mix", "split mono needs a lossless output format"));
+        }
+    }
     if companion_mp3 {
         if !super::bounce_sources::supports_companion_mp3(format) {
             return Err(bad("file.bounce_mix", "a companion MP3 needs a supported lossless output format"));
@@ -1420,7 +1445,7 @@ pub(super) fn plan_bounce(e: &Engine, p: &Value) -> Result<(BouncePlan, super::b
             return Err(bad("file.bounce_mix", "choose a lossless file name distinct from the companion MP3"));
         }
     }
-    Ok((BouncePlan { session: e.session_arc(), span, pad_to_frame, options: opts, rate, companion_mp3, normalize, fold }, destination))
+    Ok((BouncePlan { session: e.session_arc(), span, pad_to_frame, options: opts, rate, companion_mp3, split_mono, normalize, fold }, destination))
 }
 
 /// Write the score of the chosen MIDI tracks as MusicXML (or SVG when `svg`).

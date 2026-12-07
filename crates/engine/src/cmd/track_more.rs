@@ -6,8 +6,9 @@ use super::more_util::{activate_playlist, target_playlist, track_key};
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_dsp::Category;
-use soundcraft_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipContent, Insert, Route, Session, Track, TrackId, TrackKind};
+use soundcraft_model::{AutoParam, AutomationLane, ChannelFormat, Clip, ClipContent, FileFormat, Insert, Route, Session, Track, TrackId, TrackKind};
 use soundcraft_time::{SampleRate, Samples, TempoMap};
+use std::path::Path;
 
 mod folder_preset;
 mod playlist_assignment;
@@ -93,13 +94,13 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             extract_midi
         ),
-        cmd!(noundo "track.save_preset", "Save Track Preset...", ["Track"], None, "{path, track?, include_members?: bool, tags?: [string], recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — only enabled fields in `recall` apply by default", has_selection, save_preset),
+        cmd!(noundo "track.save_preset", "Save Track Preset...", ["Track"], None, "{path, track?, include_members?: bool, tags?: [string], media?: {start?, end?}, recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — only enabled fields in `recall` apply by default; `media` embeds clips from that range", has_selection, save_preset),
         cmd!(
             "track.load_preset",
             "Load Track Preset...",
             ["Track"],
             None,
-            "{path, tracks?, recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — optionally override the preset's recall choices",
+            "{path, tracks?, at?: timeline position, recall?: {mixer?, inserts?, sends?, instrument?, automation?, comments?}} — optionally override the preset's recall choices",
             always,
             load_preset
         ),
@@ -126,7 +127,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Track Presets...",
             ["Track"],
             None,
-            "{paths: [preset paths]} — imports files in order as new tracks in a single undoable operation",
+            "{paths: [preset paths], at?: timeline position} — imports files in order as new tracks in a single undoable operation",
             always,
             import_presets
         ),
@@ -473,6 +474,13 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
             preset["automation"] = json!(tr.automation);
         }
     }
+    if let Some(media) = p.get("media").filter(|media| media.is_object()) {
+        let range = range_param(e, "track.save_preset", media)?;
+        if let Some(media) = save_preset_media(e.session(), first, range, &path)? {
+            preset["media"] = media;
+            preset["automation"] = json!(tr.automation);
+        }
+    }
     if !tags.is_empty() {
         preset["tags"] = json!(tags);
     }
@@ -481,10 +489,53 @@ fn save_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     Ok(json!({"path": path, "track": first}))
 }
 
+/// Copy the clips inside `range` and the audio they read into a folder beside the preset, so the
+/// preset still opens after its original project and media are moved.
+fn save_preset_media(s: &Session, track: TrackId, range: soundcraft_time::Range, preset_path: &str) -> Result<Option<Value>> {
+    let Some(track) = s.track(track) else { return Ok(None) };
+    let clips: Vec<Clip> = track.clips().iter().filter(|clip| clip.start < range.end && clip.range().end > range.start).cloned().collect();
+    if clips.is_empty() {
+        return Ok(None);
+    }
+    let origin = clips.iter().map(|clip| clip.start).min().unwrap_or(range.start);
+    let media_dir = preset_media_dir(preset_path);
+    crate::io::make_dir(&media_dir)?;
+    let mut sources = Vec::new();
+    let mut saved = Vec::new();
+    for clip in clips {
+        let source_index = match &clip.content {
+            ClipContent::Audio { source, .. } => {
+                if let Some(index) = sources.iter().position(|entry: &Value| entry["id"].as_u64() == Some(source.0)) {
+                    Some(index)
+                } else {
+                    let Some(audio) = s.pool.get(*source) else {
+                        return Err(EngineError::Io(format!("{preset_path}: audio for `{}` is unavailable", clip.name)));
+                    };
+                    let name = format!("media_{}.wav", sources.len());
+                    let bytes = craft_audio::encode(&audio.buffer, &craft_audio::EncodeOptions::default())
+                        .map_err(|error| EngineError::Io(format!("{preset_path}: {error}")))?;
+                    let path = media_dir.join(&name);
+                    crate::io::write_file(path.to_string_lossy().as_ref(), &bytes)?;
+                    let index = sources.len();
+                    sources.push(json!({"id": source.0, "path": name, "channels": audio.buffer.num_channels()}));
+                    Some(index)
+                }
+            }
+            _ => None,
+        };
+        let mut clip = clip;
+        clip.start = clip.start.saturating_sub(origin);
+        clip.id = soundcraft_model::ClipId(0);
+        saved.push(json!({"clip": clip, "source": source_index}));
+    }
+    Ok(Some(json!({"origin": origin, "clips": saved, "sources": sources})))
+}
+
 /// Load persistent mixer settings while retaining destination routing and live input flags.
 fn load_preset(e: &mut Engine, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").ok_or_else(|| bad("track.load_preset", "`path` required"))?;
-    let tracks = recall_preset(e, "track.load_preset", p, path, None)?;
+    let at = cmd::position_param(e, "track.load_preset", p, "at")?.unwrap_or(0);
+    let tracks = recall_preset(e, "track.load_preset", p, path, None, at, true)?;
     Ok(json!({"tracks": tracks}))
 }
 
@@ -495,7 +546,7 @@ fn recall_preset_component(e: &mut Engine, p: &Value, command: &str, recall: Pre
     let track = track_param(e, command, p, "track")?.ok_or_else(|| bad(command, "`track` required"))?;
     let path = str_param(p, "path").ok_or_else(|| bad(command, "`path` required"))?;
     let options = json!({"track": track, "recall": recall});
-    let tracks = recall_preset(e, command, &options, path, None)?;
+    let tracks = recall_preset(e, command, &options, path, None, 0, false)?;
     Ok(json!({"tracks": tracks}))
 }
 
@@ -507,18 +558,19 @@ fn import_presets(e: &mut Engine, p: &Value) -> Result<Value> {
         .iter()
         .map(|path| path.as_str().filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(CMD, "each preset path must be a file name")))
         .collect::<Result<Vec<_>>>()?;
+    let at = cmd::position_param(e, CMD, p, "at")?.unwrap_or(0);
     let s = e.session();
     let position = s.tracks.iter().position(|track| track.kind == TrackKind::Master).unwrap_or(s.tracks.len());
     let mut imported = Vec::new();
     for path in paths {
-        let tracks = recall_preset(e, CMD, p, path, Some(position + imported.len()))?;
+        let tracks = recall_preset(e, CMD, p, path, Some(position + imported.len()), at, true)?;
         imported.extend(tracks);
     }
     e.session_mut().edit.selected_tracks = imported.clone();
     Ok(json!({"tracks": imported}))
 }
 
-fn recall_preset(e: &mut Engine, id: &str, p: &Value, path: &str, position: Option<usize>) -> Result<Vec<TrackId>> {
+fn recall_preset(e: &mut Engine, id: &str, p: &Value, path: &str, position: Option<usize>, at: Samples, load_media: bool) -> Result<Vec<TrackId>> {
     let text = crate::io::read_text(path)?;
     let v: Value = serde_json::from_str(&text).map_err(|err| EngineError::Io(format!("{path}: {err}")))?;
     if v.get("format").and_then(Value::as_str) != Some(PRESET_FORMAT) {
@@ -584,7 +636,68 @@ fn recall_preset(e: &mut Engine, id: &str, p: &Value, path: &str, position: Opti
             routes.apply_activity(s, track);
         }
     }
+    if load_media
+        && let Some(media) = v.get("media")
+        && let Some(&track) = tracks.first()
+    {
+        if let Some(mut lanes) = v.get("automation").cloned().and_then(|lanes| serde_json::from_value::<Vec<AutomationLane>>(lanes).ok()) {
+            let origin = media.get("origin").and_then(Value::as_i64).unwrap_or(0);
+            for lane in &mut lanes {
+                for point in &mut lane.points {
+                    point.at = point.at.saturating_add(at).saturating_sub(origin);
+                }
+            }
+            if let Some(track) = s.track_mut(track) {
+                track.automation = lanes;
+            }
+        }
+        recall_preset_media(s, track, media, path, at)?;
+    }
     Ok(tracks)
+}
+
+fn preset_media_dir(preset_path: &str) -> std::path::PathBuf {
+    Path::new(preset_path).with_extension(format!(
+        "{}media",
+        Path::new(preset_path).extension().and_then(std::ffi::OsStr::to_str).map_or(String::new(), |extension| format!("{extension}."))
+    ))
+}
+
+fn recall_preset_media(s: &mut Session, track: TrackId, media: &Value, preset_path: &str, at: Samples) -> Result<()> {
+    let dir = preset_media_dir(preset_path);
+    let mut sources = std::collections::BTreeMap::new();
+    for source in media.get("sources").and_then(Value::as_array).into_iter().flatten() {
+        let Some(id) = source.get("id").and_then(Value::as_u64) else { continue };
+        let Some(name) = source.get("path").and_then(Value::as_str) else { continue };
+        let path = dir.join(name);
+        let bytes = crate::io::read_file(&path)?;
+        let (_, audio) = craft_audio::decode(&bytes, None).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
+        let new_id = crate::io::add_source(
+            s,
+            &format!("Preset {}", Path::new(name).file_stem().and_then(std::ffi::OsStr::to_str).unwrap_or("audio")),
+            audio,
+            Some(path.to_string_lossy().as_ref()),
+            FileFormat::Wav,
+        );
+        sources.insert(id, new_id);
+    }
+    let mut clips = Vec::new();
+    for entry in media.get("clips").and_then(Value::as_array).into_iter().flatten() {
+        let Some(mut clip) = entry.get("clip").cloned().and_then(|clip| serde_json::from_value::<Clip>(clip).ok()) else { continue };
+        if let ClipContent::Audio { source, .. } = &mut clip.content {
+            let Some(mapped) = sources.get(&source.0).copied() else { continue };
+            *source = mapped;
+        }
+        clip.id = s.new_clip_id();
+        clip.start = at.saturating_add(clip.start);
+        clips.push(clip);
+    }
+    if let Some(track) = s.track_mut(track)
+        && let Some(playlist) = track.playlist_mut()
+    {
+        playlist.clips.extend(clips);
+    }
+    Ok(())
 }
 
 fn new_preset_track(e: &mut Engine, id: &str, preset: &Value, position: usize) -> Result<TrackId> {
@@ -1386,5 +1499,94 @@ mod tests {
         e.execute("track.playlist_select", &json!({"index": 0})).unwrap();
         e.execute("track.designate_target_playlist", &json!({"index": null})).unwrap();
         assert_eq!(target_playlist(e.session(), kick), Some(0));
+    }
+
+    fn media_preset(path: &Path) -> (Engine, TrackId, soundcraft_model::SourceId) {
+        let mut e = Engine::default();
+        let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Media"));
+        let source = crate::io::add_source(
+            e.session_mut(),
+            "Tone",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25, -0.5, 0.75, 0.0]] },
+            None,
+            FileFormat::Wav,
+        );
+        let s = e.session_mut();
+        let clip = Clip::audio(s.new_clip_id(), "Tone", source, 0, 1_200, 4);
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+        let midi = Clip::midi(
+            s.new_clip_id(),
+            "Notes",
+            3_000,
+            480,
+            soundcraft_midi::Sequence {
+                notes: vec![soundcraft_midi::Note {
+                    pitch: 60,
+                    velocity: 100,
+                    release_velocity: 64,
+                    muted: false,
+                    channel: 0,
+                    start: 0,
+                    length: 480,
+                }],
+                ..Default::default()
+            },
+        );
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(midi);
+        let mut lane = AutomationLane::new(AutoParam::Volume);
+        lane.points.push(soundcraft_model::AutomationPoint { at: 1_200, value: -6.0 });
+        s.track_mut(track).unwrap().automation.push(lane);
+        e.execute("track.save_preset", &json!({"path": path.to_string_lossy(), "track": track, "media": {"start": 1_000, "end": 4_000}})).unwrap();
+        (e, track, source)
+    }
+
+    #[test]
+    fn a_track_preset_carries_audio_and_midi_media_after_the_source_project_is_gone() {
+        let root = std::env::temp_dir().join(format!("soundcraft-preset-media-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Media.scraftpreset");
+        let (_e, _track, _source) = media_preset(&path);
+        std::fs::remove_file(root.join("Tone.wav")).ok();
+
+        let mut reopened = Engine::default();
+        let track =
+            reopened.execute("track.import_presets", &json!({"paths":[path.to_string_lossy()], "at": 5_000})).unwrap()["tracks"][0].as_u64().unwrap();
+        let track = TrackId(track);
+        let clips = reopened.session().track(track).unwrap().clips().iter().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            clips.iter().map(|clip| (clip.name.as_str(), clip.start, clip.length)).collect::<Vec<_>>(),
+            [("Tone", 5_000, 4), ("Notes", 6_800, 480)]
+        );
+        let source = match clips[0].content {
+            ClipContent::Audio { source, .. } => source,
+            _ => panic!("audio"),
+        };
+        assert_eq!(reopened.session().pool.get(source).unwrap().buffer.channels[0], [0.25, -0.5, 0.75, 0.0]);
+        assert!(matches!(clips[1].content, ClipContent::Midi { .. }), "MIDI travels with the preset");
+        let lane = reopened.session().track(track).unwrap().lane(&AutoParam::Volume).unwrap();
+        assert_eq!(lane.points.iter().map(|point| point.at).collect::<Vec<_>>(), [5_000], "automation keeps the media's relative origin");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recalled_preset_media_moves_to_each_chosen_timeline_offset() {
+        let root = std::env::temp_dir().join(format!("soundcraft-preset-offset-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Offset.scraftpreset");
+        let (_e, _track, _source) = media_preset(&path);
+        let mut starts = Vec::new();
+        for at in [2_000, 9_000] {
+            let mut session = Engine::default();
+            let track =
+                session.execute("track.import_presets", &json!({"paths":[path.to_string_lossy()], "at": at})).unwrap()["tracks"][0].as_u64().unwrap();
+            let clips = session.session().track(TrackId(track)).unwrap().clips().iter().collect::<Vec<_>>();
+            starts.push(clips.iter().map(|clip| clip.start).collect::<Vec<_>>());
+            let lane = session.session().track(TrackId(track)).unwrap().lane(&AutoParam::Volume).unwrap();
+            assert_eq!(lane.points[0].at, at, "automation moves with the media");
+        }
+        assert_eq!(starts, [vec![2_000, 3_800], vec![9_000, 10_800]]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

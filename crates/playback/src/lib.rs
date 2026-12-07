@@ -48,7 +48,7 @@ use soundcraft_model::audio_pull::AudioPull;
 use soundcraft_model::{BusId, Session, SourceId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -225,6 +225,8 @@ struct Shared {
     loudness: Mutex<loudness::Published>,
     loudness_reset: std::sync::atomic::AtomicU64,
     beat_clock: Arc<midi_output::Output>,
+    beat_clock_extra: [Arc<midi_output::Output>; 3],
+    beat_clock_count: AtomicUsize,
     timecode_output: Arc<midi_output::Output>,
     clip_midi_blocks: AtomicU32,
     file_preview: file_preview::FilePreview,
@@ -247,6 +249,8 @@ impl Default for Shared {
             loudness: Mutex::default(),
             loudness_reset: std::sync::atomic::AtomicU64::new(0),
             beat_clock: Default::default(),
+            beat_clock_extra: Default::default(),
+            beat_clock_count: AtomicUsize::new(1),
             timecode_output: Default::default(),
             clip_midi_blocks: AtomicU32::new(0),
             file_preview: file_preview::FilePreview::default(),
@@ -570,11 +574,21 @@ impl Player {
     pub fn update_session(&self, s: Arc<Session>) {
         let (instances, gone, programs, monitor) = {
             let mut side = self.side();
-            let (enabled, destination, offset) = beat_clock::settings(&s);
-            let destination = destination.filter(|_| enabled);
-            if let Err(error) = side.beat_clock.set(&self.shared.beat_clock, destination, offset, Some(midi_output::Message::single(0xFC))) {
-                log::warn!("MIDI Beat Clock output: {error}");
+            let destinations = beat_clock::clock_destinations(&s);
+            let outputs =
+                [&self.shared.beat_clock, &self.shared.beat_clock_extra[0], &self.shared.beat_clock_extra[1], &self.shared.beat_clock_extra[2]];
+            for (index, output) in outputs.into_iter().enumerate() {
+                let target = destinations.get(index);
+                if let Err(error) = side.beat_clock[index].set(
+                    output,
+                    target.map(|target| target.destination.as_str()),
+                    target.map_or(0, |target| target.offset),
+                    Some(midi_output::Message::single(0xFC)),
+                ) {
+                    log::warn!("MIDI Beat Clock output {}: {error}", index + 1);
+                }
             }
+            self.shared.beat_clock_count.store(destinations.len().min(4), Ordering::Release);
             let output = timecode_output::destination(&s).filter(|_| timecode_output::supported(s.frame_rate));
             if let Err(error) = side.timecode_output.set(&self.shared.timecode_output, output, 0, None) {
                 log::warn!("MIDI Timecode output: {error}");
@@ -664,9 +678,9 @@ impl Player {
         self.side().editors.get_mut(&(track, slot))?.value_text(id, value)
     }
 
-    /// Report a failure to open the selected MIDI Beat Clock output.
+    /// Report a failure to open the first selected MIDI Beat Clock output.
     pub fn midi_beat_clock_error(&self) -> Option<String> {
-        self.side().beat_clock.error.clone()
+        self.side().beat_clock.iter().find_map(|device| device.error.clone())
     }
 
     /// Report a failure to open the selected MIDI Timecode output.

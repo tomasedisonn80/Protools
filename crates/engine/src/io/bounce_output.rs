@@ -16,6 +16,7 @@ pub struct BounceFile {
 
 pub struct BounceDelivery {
     pub master: BounceFile,
+    pub split: Option<BounceFile>,
     pub companion: Option<BounceFile>,
 }
 

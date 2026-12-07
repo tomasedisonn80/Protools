@@ -734,6 +734,37 @@ fn bounce_stems_accepts_explicit_wav_format() {
 }
 
 #[test]
+fn split_mono_bounce_writes_isolated_left_and_right_files() {
+    let dir = std::env::temp_dir().join(format!("sc-bounce-split-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("stereo.wav");
+    let audio = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 4_800], vec![-0.5; 4_800]] };
+    std::fs::write(&source, craft_audio::encode(&audio, &craft_audio::EncodeOptions::default()).unwrap()).unwrap();
+    let mut e = Engine::default();
+    e.execute("file.import_audio", &json!({"path": source})).unwrap();
+    let target = dir.join("Mix.wav");
+    let result = e
+        .execute("file.bounce_mix", &json!({"path": target, "start": 0, "end": 4_800, "split_mono": true, "bit_depth": "32f", "dither": false}))
+        .unwrap();
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{result}");
+    assert_eq!(files[0]["role"], "L");
+    assert_eq!(files[1]["role"], "R");
+    assert_eq!(files[0]["frames"], 4_800);
+    assert_eq!(files[1]["frames"], 4_800);
+    let left = craft_audio::decode(&std::fs::read(files[0]["path"].as_str().unwrap()).unwrap(), None).unwrap().1;
+    let right = craft_audio::decode(&std::fs::read(files[1]["path"].as_str().unwrap()).unwrap(), None).unwrap().1;
+    assert_eq!((left.channels.len(), right.channels.len()), (1, 1));
+    assert_eq!(left.frames(), right.frames());
+    let middle = left.frames() / 2;
+    assert!((left.channels[0][middle] - 0.25).abs() < 1e-5, "{}", left.channels[0][middle]);
+    assert!((right.channels[0][middle] + 0.5).abs() < 1e-5, "{}", right.channels[0][middle]);
+    assert_ne!(files[0]["path"], files[1]["path"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn bounce_refuses_formats_it_cannot_write() {
     let mut e = Engine::default();
     let dir = std::env::temp_dir().join(format!("sc-bounce-ext-{}", std::process::id()));

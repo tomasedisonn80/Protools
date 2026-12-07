@@ -249,7 +249,7 @@ pub(crate) struct AudioState {
     /// The transport speed of the last callback: the playhead moved at it while the events the
     /// next callback takes were arriving.
     midi_speed: f64,
-    clock_running: Option<u64>,
+    clock_running: [Option<u64>; 4],
     timecode_output: crate::timecode_output::Schedule,
     linear_timecode: crate::linear_timecode::Encoder,
     pub(crate) clock_playback_delay: u64,
@@ -366,7 +366,7 @@ impl AudioState {
             midi_loss_seen: [i64::MIN; 64],
             midi_flag_seen: [i64::MIN; 64],
             midi_speed: 1.0,
-            clock_running: None,
+            clock_running: [None; 4],
             timecode_output: Default::default(),
             linear_timecode: Default::default(),
             clock_playback_delay: 0,
@@ -921,12 +921,16 @@ impl AudioState {
         }
         let [clock, timecode] = sync;
         if let Some(clock) = clock {
-            let output = &self.shared.beat_clock;
-            if self.playing {
-                let segment = clock.segment(self.pos, n, micros_per_sample);
-                crate::beat_clock::schedule(output, &self.session, &mut self.clock_running, segment);
-            } else {
-                crate::beat_clock::stop(output, &mut self.clock_running, self.pos, clock.due);
+            let outputs =
+                [&self.shared.beat_clock, &self.shared.beat_clock_extra[0], &self.shared.beat_clock_extra[1], &self.shared.beat_clock_extra[2]];
+            let count = self.shared.beat_clock_count.load(Ordering::Acquire).min(outputs.len());
+            for (index, output) in outputs.into_iter().take(count).enumerate() {
+                if self.playing {
+                    let segment = clock.segment(self.pos, n, micros_per_sample);
+                    crate::beat_clock::schedule(output, &self.session, &mut self.clock_running[index], segment);
+                } else {
+                    crate::beat_clock::stop(output, &mut self.clock_running[index], self.pos, clock.due);
+                }
             }
         }
         if let Some(timecode) = timecode {
@@ -1133,10 +1137,15 @@ impl AudioState {
         let timecode = timestamp(&self.shared.timecode_output);
         if let Some(clock) = clock {
             if !self.playing {
-                crate::beat_clock::stop(&self.shared.beat_clock, &mut self.clock_running, self.pos, clock.due);
+                let outputs =
+                    [&self.shared.beat_clock, &self.shared.beat_clock_extra[0], &self.shared.beat_clock_extra[1], &self.shared.beat_clock_extra[2]];
+                let count = self.shared.beat_clock_count.load(Ordering::Acquire).min(outputs.len());
+                for (index, output) in outputs.into_iter().take(count).enumerate() {
+                    crate::beat_clock::stop(output, &mut self.clock_running[index], self.pos, clock.due);
+                }
             }
         } else {
-            self.clock_running = None;
+            self.clock_running = [None; 4];
         }
         if let Some(timecode) = timecode {
             if !self.playing {
@@ -1494,7 +1503,7 @@ pub(crate) struct Side {
     old_sessions: Option<Receiver<Arc<Session>>>,
     /// The tracks of the session last sent, to tell the audio thread which ones went.
     tracks: HashSet<TrackId>,
-    pub(crate) beat_clock: crate::midi_output::Device,
+    pub(crate) beat_clock: [crate::midi_output::Device; 4],
     pub(crate) timecode_output: crate::midi_output::Device,
     pub(crate) program_output: crate::program_output::Connections,
     pub(crate) external_monitor: crate::external_monitor::Connection,

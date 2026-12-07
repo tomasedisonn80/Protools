@@ -1,6 +1,8 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Select a MIDI clip for the second editor." => "Sélectionnez un clip MIDI pour le second éditeur.",
+        "MIDI EDITOR 2" => "ÉDITEUR MIDI 2",
         "Active output path {name}" => "Chemin de sortie actif {name}",
         "Playback Voice Limit" => "Limite de voix de lecture",
         "Reset Analysis" => "Réinitialiser l’analyse",
@@ -377,6 +379,8 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "After Playback" => "Après la lecture",
         "All" => "Tout",
         "All audio clips have loaded media within source bounds." => "Tous les clips audio ont un média chargé dans les limites de leur source.",
+        "Shuttling the first two selected tracks at {}x" => "Défilement des deux premières pistes sélectionnées à {}x",
+        "Always Fill Channel Strips when Banking" => "Toujours remplir les tranches de canaux lors du changement de banque",
         "All Automation" => "Toute l'automation",
         "All Marker Rulers" => "Toutes les règles de marqueurs",
         "All MIDI Notes Off" => "Arrêt de toutes les notes MIDI",

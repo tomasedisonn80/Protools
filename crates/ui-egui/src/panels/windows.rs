@@ -1437,6 +1437,8 @@ fn midi_machine_control(app: &mut SoundApp, ui: &mut egui::Ui) {
 
 fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
     let (source, mut channel) = soundcraft_engine::cmd::midi_surface(app.engine.session());
+    let surfaces = soundcraft_engine::cmd::midi_surfaces(app.engine.session());
+    let mut mapping = surfaces.first().map_or_else(|| "faders".into(), |surface| surface.mapping.clone());
     let mut selected = source.map(str::to_owned);
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
@@ -1450,10 +1452,25 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
             });
         let label = ui.label(crate::localization::text("Control Surface Channel"));
         changed |= ui.add(egui::DragValue::new(&mut channel).range(1..=16)).labelled_by(label.id).changed();
+        let mapping_label = ui.label(crate::localization::text("Control Surface Mapping"));
+        egui::ComboBox::from_id_salt("midi_surface_mapping")
+            .selected_text(crate::localization::text(if mapping == "pan" { "Pan" } else { "Volume" }))
+            .show_ui(ui, |ui| {
+                for id in soundcraft_engine::cmd::MIDI_SURFACE_MAPPINGS {
+                    let name = if id == "pan" { "Pan" } else { "Volume" };
+                    changed |= ui.selectable_value(&mut mapping, id.to_owned(), crate::localization::text(name)).changed();
+                }
+            })
+            .response
+            .labelled_by(mapping_label.id);
     });
+    let mut fill = app.engine.session().edit.flag("options.surface_bank_fill");
+    if ui.checkbox(&mut fill, crate::localization::text("Always Fill Channel Strips when Banking")).changed() {
+        let _ = app.run("options.surface_bank_fill", json!({"value": fill}));
+    }
     ui.label(crate::localization::text("CC 16–23 control the first eight track faders. Notes 60 and 61 play and stop."));
     if changed {
-        let _ = app.run("setup.midi_surface", json!({"source": selected, "channel": channel}));
+        let _ = app.run("setup.midi_surface", json!({"source": selected, "channel": channel, "mapping": mapping}));
     }
 }
 
@@ -2001,7 +2018,8 @@ pub fn setup_audio_command(app: &mut SoundApp, id: &str, p: &serde_json::Value) 
 /// Setup › I/O: busses and output paths.
 pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_io_setup;
-    win(ctx, &mut open, "I/O Setup", vec2(420.0, 300.0), |ui| {
+    win(ctx, &mut open, "I/O Setup", vec2(620.0, 780.0), |ui| {
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.label(egui::RichText::new(crate::localization::text("Busses")).strong());
         let busses = app.engine.session().busses.clone();
         egui::Grid::new("busses").num_columns(4).striped(true).show(ui, |ui| {
@@ -2009,8 +2027,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 let name = bus.name;
                 let key = egui::Id::unique(("bus_name", name.clone()));
                 let mut edit: String = ui.ctx().memory(|m| m.data.get_temp(key)).unwrap_or_else(|| name.clone());
-                let r =
-                    crate::widgets::named_text_field(ui.text_edit_singleline(&mut edit), &crate::localized_format!("Bus name: {name}", name = name));
+                    let r = crate::widgets::named_text_field(
+                        ui.text_edit_singleline(&mut edit),
+                        &crate::localized_format!("Bus name: {name}", name = name),
+                    );
                 ui.ctx().memory_mut(|m| m.data.insert_temp(key, edit.clone()));
                 if r.lost_focus() && edit != name {
                     let _ = app.run("setup.io", json!({"action": "rename_bus", "name": name, "new_name": edit}));
@@ -2113,7 +2133,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             let channel_name = crate::localization::text("First Input Channel");
             ui.label(channel_name);
-            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut input_first).desired_width(35.0).hint_text("1")), channel_name);
+                crate::widgets::named_text_field(
+                    ui.add(egui::TextEdit::singleline(&mut input_first).desired_width(35.0).hint_text("1")),
+                    channel_name,
+                );
             let label = crate::localization::text("Input Path Name");
             crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut input_name).hint_text(label).desired_width(130.0)), label);
             if ui
@@ -2151,11 +2174,34 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             ui.label(egui::RichText::new(crate::localized_format!("{n} ch", n = main.channels())).small());
         });
         ambisonic_components(ui, crate::localization::text("Main output"), main);
+            // Playback engines keep independent hardware assignments; recalling one leaves the
+            // session's logical busses untouched. Keep this above the output list so its popup and
+            // the restore action stay inside the window even when many paths are shown.
+            let engine_key = ui.scope_id().with("io_engine");
+            let mut engine = ui.ctx().memory(|memory| memory.data.get_temp::<String>(engine_key)).unwrap_or_else(|| "core_audio".into());
+            ui.horizontal(|ui| {
+                ui.label(crate::localization::text("Playback Engine I/O"));
+                let combo = egui::ComboBox::from_id_salt("io_engine").selected_text(&engine).show_ui(ui, |ui| {
+                    for candidate in ["core_audio", "asio", "alsa", "wasapi"] {
+                        ui.selectable_value(&mut engine, candidate.to_string(), candidate);
+                    }
+                });
+                combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "Playback Engine I/O"));
+                if ui.button(crate::localization::text("Recall Engine I/O")).clicked() {
+                    let _ = app.run("setup.io_engine_paths", json!({"engine": engine}));
+                }
+            });
+            ui.ctx().memory_mut(|memory| memory.data.insert_temp(engine_key, engine));
+            if ui.button(crate::localization::text("Restore Output Paths to Defaults")).clicked() {
+                let _ = app.run("setup.io_paths_reset", json!({}));
+            }
         // Live width-conversion notes: a track whose source layout differs from the output path's
         // layout is up- or downmixed on the way out. The engine recomputes this each frame, so a
         // note disappears as soon as the assignment matches again.
         let diagnostics = app.run("setup.io_output_diagnostics", json!({})).unwrap_or_else(|_| json!({}));
-        for (index, output) in app.engine.session().outputs.clone().into_iter().enumerate() {
+            let outputs = app.engine.session().outputs.clone();
+            let fanouts = soundcraft_model::io_paths::output_fanouts(&app.engine.session().edit);
+            for (index, output) in outputs.clone().into_iter().enumerate() {
             ui.horizontal(|ui| {
                 let name = &output.name;
                 ui.vertical(|ui| {
@@ -2164,6 +2210,40 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                     if ui.checkbox(&mut active, crate::localized_format!("Active output path {name}", name = name)).changed() {
                         let _ = app.run("setup.io_output_active", json!({"name": name, "active": active}));
                     }
+                        let targets: Vec<_> = outputs
+                            .iter()
+                            .filter(|target| !target.name.eq_ignore_ascii_case(name) && target.format == output.format)
+                            .cloned()
+                            .collect();
+                        if !targets.is_empty() {
+                            ui.menu_button(crate::localization::text("Send To..."), |ui| {
+                                for target in targets {
+                                    let mut routed = fanouts
+                                        .iter()
+                                        .any(|fanout| fanout.source.eq_ignore_ascii_case(name) && fanout.target.eq_ignore_ascii_case(&target.name));
+                                    if ui.checkbox(&mut routed, &target.name).changed() {
+                                        let _ = app.run("setup.io_output_fanout", json!({"source": name, "target": target.name, "enabled": routed}));
+                                    }
+                                }
+                            });
+                        }
+                        if output.format.is_ambisonic() && output.format.channels() > 4 {
+                            ui.menu_button(crate::localization::text("Create"), |ui| {
+                                for (order, label) in [(1, "1st Order Ambisonics"), (2, "2nd Order Ambisonics")] {
+                                    let channels = (order + 1) * (order + 1);
+                                    if channels >= output.format.channels() {
+                                        continue;
+                                    }
+                                    let child = format!("{name} {}", crate::localization::text(label));
+                                    if ui.button(crate::localization::text(label)).clicked() {
+                                        let _ = app.run(
+                                            "setup.io_output_subpath",
+                                            json!({"parent": name, "name": child, "channels": channels, "offset": 0}),
+                                        );
+                                    }
+                                }
+                            });
+                        }
                     for (from, to, tracks) in width_conversion_notes(&diagnostics, name) {
                         ui.label(
                             egui::RichText::new(crate::localized_format!("{} to {} for {} track(s)", from, to, tracks))
@@ -2179,8 +2259,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                     }
                     let natural: String = (1..=output.format.channels()).map(|channel| channel.to_string()).collect::<Vec<_>>().join(",");
                     let saved = soundcraft_model::io_paths::output_order(&app.engine.session().edit, name, output.format.channels());
-                    let shown = saved
-                        .map_or_else(|| natural.clone(), |order| order.iter().map(|channel| (channel + 1).to_string()).collect::<Vec<_>>().join(","));
+                        let shown = saved.map_or_else(
+                            || natural.clone(),
+                            |order| order.iter().map(|channel| (channel + 1).to_string()).collect::<Vec<_>>().join(","),
+                        );
                     let order_key = ui.scope_id().with(("io_output_order", name.clone()));
                     let mut order = ui.ctx().memory(|memory| memory.data.get_temp::<String>(order_key)).unwrap_or(shown);
                     let order_label = crate::localized_format!("Channel order for {}", name);
@@ -2190,8 +2272,11 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                         .add_enabled(!order.trim().is_empty(), egui::Button::new(crate::localized_format!("Apply Channel Order for {}", name)))
                         .clicked()
                     {
-                        let values: Vec<u16> =
-                            order.split(',').filter_map(|value| value.trim().parse::<u16>().ok()).map(|channel| channel.saturating_sub(1)).collect();
+                            let values: Vec<u16> = order
+                                .split(',')
+                                .filter_map(|value| value.trim().parse::<u16>().ok())
+                                .map(|channel| channel.saturating_sub(1))
+                                .collect();
                         let _ = app.run("setup.io_output_order", json!({"name": name, "order": values}));
                     }
                     ui.ctx().memory_mut(|memory| memory.data.insert_temp(order_key, order));
@@ -2216,7 +2301,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
         }
         ui.horizontal(|ui| {
             let name_label = crate::localization::text("Output Path Name");
-            crate::widgets::named_text_field(ui.add(egui::TextEdit::singleline(&mut name).hint_text(name_label).desired_width(130.0)), name_label);
+                crate::widgets::named_text_field(
+                    ui.add(egui::TextEdit::singleline(&mut name).hint_text(name_label).desired_width(130.0)),
+                    name_label,
+                );
             let before = format.clone();
             let combo = egui::ComboBox::from_id_salt("new_output_format").selected_text(crate::localization::text(&format)).show_ui(ui, |ui| {
                 for candidate in soundcraft_model::ChannelFormat::ALL {
@@ -2311,9 +2399,6 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 memory.data.insert_temp(name_key, shared_name);
             });
         });
-        if ui.button(crate::localization::text("Restore Output Paths to Defaults")).clicked() {
-            let _ = app.run("setup.io_paths_reset", json!({}));
-        }
         if app.player.as_ref().is_some_and(|player| width > player.device_channels)
             && ui.button(crate::localization::text("Reconnect audio device")).clicked()
         {
@@ -2348,25 +2433,9 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             }
         });
         ui.ctx().memory_mut(|memory| memory.data.insert_temp(monitor_key, monitor));
-        // Playback engines keep independent hardware assignments; recalling one leaves the
-        // session's logical busses untouched.
-        let engine_key = ui.scope_id().with("io_engine");
-        let mut engine = ui.ctx().memory(|memory| memory.data.get_temp::<String>(engine_key)).unwrap_or_else(|| "core_audio".into());
-        ui.horizontal(|ui| {
-            ui.label(crate::localization::text("Playback Engine I/O"));
-            let combo = egui::ComboBox::from_id_salt("io_engine").selected_text(&engine).show_ui(ui, |ui| {
-                for candidate in ["core_audio", "asio", "alsa", "wasapi"] {
-                    ui.selectable_value(&mut engine, candidate.to_string(), candidate);
-                }
-            });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ComboBox, true, "Playback Engine I/O"));
-            if ui.button(crate::localization::text("Recall Engine I/O")).clicked() {
-                let _ = app.run("setup.io_engine_paths", json!({"engine": engine}));
-            }
-        });
-        ui.ctx().memory_mut(|memory| memory.data.insert_temp(engine_key, engine));
         io_routing_problems(app, ui);
         session_output_map_controls(app, ui);
+    });
     });
     app.ui.show_io_setup = open;
 }
@@ -3203,5 +3272,29 @@ mod conversion_display_tests {
         h.state_mut().engine.session_mut().track_mut(wide).unwrap().mixer.input = Route::Main;
         h.run_steps(3);
         assert!(h.query_by_label("5.1 to Stereo for 1 track(s)").is_none(), "matching widths clear the note");
+    }
+}
+
+#[cfg(test)]
+mod surface_ui_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn the_surface_mapping_selector_applies_the_chosen_control_chart() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        app.run("setup.midi_surface", json!({"source":"Fixture console","channel":1,"mapping":"faders"})).unwrap();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(egui::vec2(800.0, 400.0))
+            .build_ui_state(|ui, app: &mut SoundApp| midi_surface(app, ui), app);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::ComboBox, "Control Surface Mapping").click();
+        h.run_steps(3);
+        h.get_by_label("Pan").click_accesskit();
+        h.run_steps(3);
+        let surface = soundcraft_engine::cmd::midi_surfaces(h.state().engine.session()).remove(0);
+        assert_eq!((surface.source.as_str(), surface.channel, surface.mapping.as_str()), ("Fixture console", 1, "pan"));
+        assert!(h.state_mut().run("setup.midi_surface", json!({"source":"Fixture console","mapping":"unknown"})).is_err());
     }
 }

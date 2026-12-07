@@ -61,7 +61,9 @@ pub struct MidiEditorState {
     pub drag: Option<NoteDrag>,
     pub scroll: f32,
     pub clip: Option<ClipId>,
-    visible_clips: Vec<ClipId>,
+    /// A separate editor pins its passage; the primary editor leaves this empty and follows Edit.
+    pub pinned: Option<ClipId>,
+    pub(crate) visible_clips: Vec<ClipId>,
     /// Parts the user hid from this editor alone; the session and other editors keep them.
     pub(crate) hidden_parts: Vec<ClipId>,
     pencil_target: Option<ClipId>,
@@ -101,6 +103,7 @@ impl Default for MidiEditorState {
             drag: None,
             scroll: 0.0,
             clip: None,
+            pinned: None,
             visible_clips: Vec::new(),
             hidden_parts: Vec::new(),
             pencil_target: None,
@@ -278,6 +281,9 @@ pub fn target_clip(app: &SoundApp) -> Option<ClipId> {
 /// Explicit MIDI clip selection takes priority. With a track selection, display one
 /// relevant part per selected MIDI track, retaining the existing single-clip target.
 fn visible_clips(app: &SoundApp) -> Vec<ClipId> {
+    if let Some(pinned) = app.midi.pinned {
+        return vec![pinned];
+    }
     let s = app.engine.session();
     let selected: Vec<_> = s
         .edit
@@ -532,6 +538,28 @@ fn controller_tab_lane_id() -> egui::Id {
 
 pub(crate) fn visible_controller_tab_lane(ctx: &egui::Context) -> Option<soundcraft_engine::cmd::MidiTabLane> {
     ctx.data(|data| data.get_temp(controller_tab_lane_id()))
+}
+
+/// Draw the independent second piano roll. Its state is swapped into the shared editor while it
+/// draws, so every gesture and toolbar action runs through the same tested code.
+pub fn show_second(app: &mut SoundApp, ctx: &egui::Context) {
+    if !app.show_midi_editor_second {
+        return;
+    }
+    let mut open = true;
+    egui::Window::new(crate::localization::text("MIDI EDITOR 2"))
+        .id(egui::Id::unique("secondary-midi-editor"))
+        .open(&mut open)
+        .default_size(egui::vec2(760.0, 480.0))
+        .resizable(true)
+        .show(ctx, |ui| {
+            let mut state = std::mem::take(&mut app.midi_second);
+            std::mem::swap(&mut app.midi, &mut state);
+            show(app, ui);
+            std::mem::swap(&mut app.midi, &mut state);
+            app.midi_second = state;
+        });
+    app.show_midi_editor_second = open;
 }
 
 pub fn show(app: &mut SoundApp, ui: &mut Ui) {
@@ -1997,5 +2025,57 @@ mod tests {
         assert_eq!(notes["notes"][0]["start"], 480);
         assert!(!h.state().engine.transport.playing);
         assert_eq!(h.state().engine.transport.position, 0);
+    }
+
+    #[test]
+    fn a_pinned_editor_keeps_its_passage_while_the_primary_editor_follows_edit() {
+        use soundcraft_midi::Sequence;
+        use soundcraft_model::{ChannelFormat, Clip, Session, TrackKind};
+
+        let mut session = Session::default();
+        let mut clip = |name: &str, at: i64| {
+            let track = session.add_track(TrackKind::Midi, ChannelFormat::Stereo, Some(name));
+            let id = session.new_clip_id();
+            let clip = Clip::midi(id, name, 0, at, Sequence::default());
+            session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+            id
+        };
+        let first = clip("First", 0);
+        let second = clip("Second", 4_800);
+        let engine = soundcraft_engine::Engine::new(session);
+        let mut app = SoundApp::new(engine, None, crate::Services::default());
+        app.run("edit.select", json!({"clips":[first.0]})).unwrap();
+        assert_eq!(visible_clips(&app), vec![first]);
+        app.midi.pinned = Some(second);
+        assert_eq!(visible_clips(&app), vec![second], "the pinned editor stays on its passage");
+        app.run("edit.select", json!({"clips":[first.0]})).unwrap();
+        assert_eq!(visible_clips(&app), vec![second], "an Edit selection change does not move the pinned editor");
+        app.midi.pinned = None;
+        assert_eq!(visible_clips(&app), vec![first], "the targeted editor follows Edit again");
+        app.midi.clip = Some(first);
+        app.run("window.midi_editor_second", json!({})).unwrap();
+        assert!(app.show_midi_editor_second);
+        assert_eq!(app.midi_second.pinned, Some(first), "the new editor opens on its own passage");
+        app.run("window.midi_target_second", json!({})).unwrap();
+        assert_eq!(app.midi.pinned, Some(first));
+        assert_eq!(app.midi_second.pinned, None, "targeting transfers follow to the second editor");
+        app.run("window.midi_target_primary", json!({})).unwrap();
+        assert_eq!(app.midi.pinned, None);
+        assert_eq!(app.midi_second.pinned, app.midi_second.clip, "the first editor follows Edit again");
+
+        let mut app = app;
+        app.midi_second.clip = Some(first);
+        app.midi_second.pinned = Some(first);
+        app.show_midi_editor_second = true;
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(egui::vec2(900.0, 600.0))
+            .build_ui_state(|ui, app: &mut SoundApp| show_second(app, ui.ctx()), app);
+        h.run_steps(3);
+        assert!(h.state().show_midi_editor_second, "the independent editor window stays open");
+        assert_eq!(h.state().midi_second.pinned, Some(first), "the second window keeps its own passage");
     }
 }

@@ -19,7 +19,7 @@ pub(super) fn create(e: &mut Engine, p: &Value) -> Result<Value> {
     let previous_output = tr.mixer.output.clone();
     let parent = tr.folder;
 
-    let imported = recall_preset(e, CMD, p, path, Some(position))?;
+    let imported = recall_preset(e, CMD, p, path, Some(position), 0, false)?;
     let &[receiver] = imported.as_slice() else { return Err(bad(CMD, "select a single Aux track preset")) };
     let s = e.session_mut();
     let aux = s.track(receiver).filter(|t| t.kind == TrackKind::Aux).ok_or_else(|| bad(CMD, "the preset must describe an Aux track"))?;

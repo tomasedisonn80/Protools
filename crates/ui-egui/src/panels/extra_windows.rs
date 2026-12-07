@@ -24,6 +24,7 @@ pub struct ExtraState {
     renderer_view: renderer_scene::View,
     mute_renderer_beds: bool,
     mute_renderer_objects: bool,
+    monitor_delivery_group: Option<u16>,
     pub show_ui_customization: bool,
     pub auto_update_config: bool,
     pub ui_scale: f32,
@@ -39,6 +40,7 @@ impl Default for ExtraState {
             renderer_view: renderer_scene::View::default(),
             mute_renderer_beds: false,
             mute_renderer_objects: false,
+            monitor_delivery_group: None,
             show_ui_customization: false,
             auto_update_config: false,
             ui_scale: 1.0,
@@ -56,13 +58,22 @@ impl ExtraState {
     }
 
     pub(crate) fn apply_renderer_monitor(&self, session: &mut std::sync::Arc<Session>) {
-        if !self.mute_renderer_beds && !self.mute_renderer_objects {
+        if !self.mute_renderer_beds && !self.mute_renderer_objects && self.monitor_delivery_group.is_none() {
             return;
         }
         let session = std::sync::Arc::make_mut(session);
+        let selected = self
+            .monitor_delivery_group
+            .filter(|group| soundcraft_model::delivery_groups::groups(&session.edit).iter().any(|candidate| candidate.id == *group));
         for track in &mut session.tracks {
             let object = is_object(&session.edit, track.id);
-            let muted = if object {
+            let outside_group = selected.is_some_and(|group| {
+                soundcraft_model::delivery_groups::supports(track.kind)
+                    && soundcraft_model::delivery_groups::membership(&session.edit, track.id) != Some(group)
+            });
+            let muted = if outside_group {
+                true
+            } else if object {
                 self.mute_renderer_objects
             } else {
                 // Bus-only returns forward input that has already been filtered at its source.
@@ -138,7 +149,27 @@ fn renderer_monitor_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
         .horizontal_wrapped(|ui| {
             let beds = ui.checkbox(&mut app.extra.mute_renderer_beds, text("Mute Beds")).changed();
             let objects = ui.checkbox(&mut app.extra.mute_renderer_objects, text("Mute Objects")).changed();
-            beds || objects
+            let groups = soundcraft_model::delivery_groups::groups(&app.engine.session().edit)
+                .into_iter()
+                .map(|group| (group.id, group.name.to_owned()))
+                .collect::<Vec<_>>();
+            let mut selected = app.extra.monitor_delivery_group.clone();
+            if selected.is_some_and(|group| !groups.iter().any(|(id, _)| *id == group)) {
+                selected = None;
+            }
+            let before = selected;
+            let chosen_label = selected.map_or_else(
+                || text("All").to_owned(),
+                |group| groups.iter().find(|(id, _)| *id == group).map_or_else(String::new, |(_, name)| name.clone()),
+            );
+            egui::ComboBox::from_label(text("Delivery Group")).selected_text(chosen_label).show_ui(ui, |ui| {
+                ui.selectable_value(&mut selected, None, text("All"));
+                for (id, name) in &groups {
+                    ui.selectable_value(&mut selected, Some(*id), name);
+                }
+            });
+            app.extra.monitor_delivery_group = selected;
+            beds || objects || before != selected
         })
         .inner;
     if changed {
@@ -408,6 +439,41 @@ mod tests {
         harness.run_steps(4);
         assert!(harness.query_by_label("1 · Renderer Object 1: 0.5").is_some(), "the live input shows its level");
         assert!(harness.query_by_label("2 · Renderer Object 2: Disconnected").is_some(), "the unrouted input reports its state");
+    }
+
+    #[test]
+    fn renderer_monitor_soloes_one_delivery_group_without_changing_delivery_data() {
+        use soundcraft_model::delivery_groups;
+        let mut engine = Engine::default();
+        engine.execute("setup.main_format", &json!({"format":"5.1"})).unwrap();
+        let mut ids = Vec::new();
+        for (name, x) in [("Bed", -1.0), ("Object", 1.0)] {
+            engine.execute("track.new", &json!({"name":name,"format":"mono"})).unwrap();
+            let track = engine.session().track_by_name(name).unwrap().id;
+            engine.execute("mix.surround_pan", &json!({"track":track,"x":x,"y":1.0})).unwrap();
+            let session = engine.session_mut();
+            let data = craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.5; 1024]] };
+            let source = soundcraft_engine::io::add_source(session, name, data, None, FileFormat::Wav);
+            let clip = Clip::audio(session.new_clip_id(), name, source, 0, 0, 1024);
+            session.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+            ids.push(track);
+        }
+        delivery_groups::store(&mut engine.session_mut().edit, 1, "Bed group");
+        delivery_groups::store(&mut engine.session_mut().edit, 2, "Object group");
+        delivery_groups::assign(&mut engine.session_mut().edit, ids[0], Some(1));
+        delivery_groups::assign(&mut engine.session_mut().edit, ids[1], Some(2));
+        let authored = engine.session_arc();
+        let mut monitored = engine.session_arc();
+        let mut extra = ExtraState::default();
+        extra.monitor_delivery_group = Some(1);
+        extra.apply_renderer_monitor(&mut monitored);
+        assert!(!monitored.track(ids[0]).unwrap().mixer.mute);
+        assert!(monitored.track(ids[1]).unwrap().mixer.mute, "the other delivery group leaves the monitor");
+        assert_eq!(engine.session(), authored.as_ref(), "the delivery document is untouched");
+        let output = soundcraft_mix::render_range(&monitored, Range::new(0, 1024), 128);
+        let speakers = monitored.main_format().speakers();
+        let read = |speaker| output[speakers.iter().position(|item| *item == speaker).unwrap()][256];
+        assert_eq!((read(Speaker::L), read(Speaker::R)), (0.5, 0.0));
     }
 
     #[test]
