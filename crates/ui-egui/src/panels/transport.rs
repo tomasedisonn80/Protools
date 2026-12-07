@@ -114,6 +114,15 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
             {
                 let _ = app.run("options.midi_wait_for_note", json!({"value": wait_for_note}));
             }
+            let current_voice_limit = app.engine.session().edit.values.get(soundcraft_mix::VOICE_LIMIT).copied().unwrap_or(0.0) as u32;
+            let mut voice_limit = current_voice_limit;
+            ui.horizontal(|ui| {
+                let label = ui.label(crate::localization::text("Playback Voice Limit"));
+                let response = ui.add(egui::DragValue::new(&mut voice_limit).range(0..=256)).labelled_by(label.id);
+                if response.changed() {
+                    let _ = app.run("mix.voice_limit", json!({"limit": voice_limit}));
+                }
+            });
             if app.engine.transport.record_ready {
                 let text = crate::localization::text("Transport Ready to Record");
                 let status = ui.label(text);
@@ -385,5 +394,26 @@ mod transport_control_tests {
             h.state().engine.session().edit.flag("options.pre_roll_disabled"),
             h.state().engine.session().edit.flag("options.post_roll_disabled")
         );
+    }
+
+    #[test]
+    fn the_transport_panel_sets_and_clears_the_playback_voice_limit() {
+        let engine = soundcraft_engine::Engine::default();
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.ui.show_transport = true;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(egui::vec2(640.0, 640.0))
+            .build_ui_state(|ui, app: &mut crate::SoundApp| super::transport_window(app, ui.ctx()), app);
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::SpinButton, "Playback Voice Limit").set_value_accesskit(2.0);
+        h.run_steps(2);
+        assert_eq!(h.state().engine.session().edit.values.get(soundcraft_mix::VOICE_LIMIT), Some(&2.0));
+        h.get_by_role_and_label(egui::Role::SpinButton, "Playback Voice Limit").set_value_accesskit(0.0);
+        h.run_steps(2);
+        assert!(!h.state().engine.session().edit.values.contains_key(soundcraft_mix::VOICE_LIMIT));
     }
 }

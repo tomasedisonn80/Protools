@@ -1,6 +1,8 @@
 /// Returns the French translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Active output path {name}" => "Chemin de sortie actif {name}",
+        "Playback Voice Limit" => "Limite de voix de lecture",
         "Reset Analysis" => "Réinitialiser l’analyse",
         "Stop the transport before priming playback." => "Arrêtez le transport avant de préparer la lecture.",
         "Playback prepared" => "Lecture préparée",

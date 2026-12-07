@@ -837,7 +837,7 @@ that made Windows checkouts of every build fail.
 | DX-890 | Duplicate the active playlist without alternate playlists | `duplicate_copies_current_and_alternate_playlists_independently` |
 | DX-891 | Duplicate a VCA member into an independent track with its effective automation | `independent_vca_duplicate_keeps_rendered_volume_and_mute` |
 | DX-892 | Hide a MIDI part in one editor without hiding the track elsewhere | `hiding_a_part_changes_only_this_midi_editor` |
-| DX-893 | Prioritize limited playback voices by track order | `a_two_voice_limit_follows_track_order_and_releases_a_disabled_voice` |
+| DX-893 | Prioritize limited playback voices by track order | `a_two_voice_limit_follows_track_order_and_releases_a_disabled_voice` · `the_transport_panel_sets_and_clears_the_playback_voice_limit` |
 | DX-894 | Hold a palette swatch while selecting other tracks and clips | `a_held_swatch_can_be_reused_for_new_track_and_clip_selections` |
 | DX-895 | Adjust the tint of Edit and Mix strips without changing their assigned colors | `brightness_and_saturation_repaint_both_windows_and_keep_the_track_color` |
 | DX-896 | Open or close sibling and nested folders in one action | `folder_disclosure_can_scope_to_siblings_or_a_subtree` |

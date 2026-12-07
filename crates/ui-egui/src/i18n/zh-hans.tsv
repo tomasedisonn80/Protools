@@ -3178,3 +3178,5 @@ Tracks	Track punch ready for {}	{} 的轨道打入已就绪
 Tracks	Track punch unavailable for {}	{} 的轨道打入不可用
 Meters	Gain reduction for {}: {:.0} dB ({})	{} 的增益衰减：{:.0} dB（{}）
 Elastic audio	Reset Analysis	重置分析
+Setup I/O	Active output path {name}	活动输出路径 {name}
+Playback	Playback Voice Limit	播放声部上限

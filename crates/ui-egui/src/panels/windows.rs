@@ -2161,8 +2161,7 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                 ui.vertical(|ui| {
                     ui.label(crate::localized_format!("{} — {} from channel {}", name, output.format.label(), output.first_channel + 1));
                     let mut active = soundcraft_model::io_paths::output_active(&app.engine.session().edit, name);
-                    let active_label = format!("{}: {name}", crate::localization::text("Active"));
-                    if ui.checkbox(&mut active, active_label).changed() {
+                    if ui.checkbox(&mut active, crate::localized_format!("Active output path {name}", name = name)).changed() {
                         let _ = app.run("setup.io_output_active", json!({"name": name, "active": active}));
                     }
                     for (from, to, tracks) in width_conversion_notes(&diagnostics, name) {
@@ -3017,13 +3016,13 @@ mod io_setup_tests {
         session.track_mut(track).unwrap().mixer.output = Route::Hardware("Cue".into());
         let mut h = harness(session);
         h.run_steps(4);
-        h.get_by_role_and_label(egui::Role::CheckBox, "Active: Cue").click();
+        h.get_by_role_and_label(egui::Role::CheckBox, "Active output path Cue").click();
         h.run_steps(2);
         let session = h.state().engine.session();
         assert!(!soundcraft_model::io_paths::output_active(&session.edit, "Cue"));
         assert!(soundcraft_model::io_paths::output_active(&session.edit, "Aux"), "the other path rows keep their own state");
         assert_eq!(session.track(track).unwrap().mixer.output, Route::Hardware("Cue".into()));
-        h.get_by_role_and_label(egui::Role::CheckBox, "Active: Cue").click();
+        h.get_by_role_and_label(egui::Role::CheckBox, "Active output path Cue").click();
         h.run_steps(2);
         assert!(soundcraft_model::io_paths::output_active(&h.state().engine.session().edit, "Cue"));
     }

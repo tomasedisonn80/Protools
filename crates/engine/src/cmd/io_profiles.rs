@@ -135,6 +135,7 @@ impl IoProfile {
             let output = match session.outputs.iter().find(|output| output.name.eq_ignore_ascii_case(&path.name)) {
                 Some(output) => output.name.clone(),
                 None => {
+                    soundcraft_model::io_paths::set_output_active(&mut session.edit, &path.name, true);
                     session.outputs.push(path.definition());
                     path.name.clone()
                 }

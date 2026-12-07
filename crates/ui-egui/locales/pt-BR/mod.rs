@@ -1,6 +1,8 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Active output path {name}" => "Caminho de saída ativo {name}",
+        "Playback Voice Limit" => "Limite de vozes da reprodução",
         "Reset Analysis" => "Redefinir análise",
         "Stop the transport before priming playback." => "Pare o transporte antes de preparar a reprodução.",
         "Playback prepared" => "Reprodução preparada",
