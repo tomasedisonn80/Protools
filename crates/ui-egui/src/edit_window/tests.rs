@@ -4995,6 +4995,105 @@ fn pinned_area_preference_fits_or_holds_size_without_moving_ordinary_scroll() {
     let saved: crate::UiState = serde_json::from_value(serde_json::to_value(&h.state().ui).unwrap()).unwrap();
     assert!(!saved.pinned_area_auto_fit);
     assert_eq!(saved.pinned_area_fixed_height, short_height);
+
+    let before_drag = height(&h);
+    let before_scroll = h.state().edit_layout.scroll_y;
+    let split = h.get_by_role_and_label(Role::Splitter, "Resize pinned track area").rect().center();
+    start_drag(&mut h, split);
+    h.hover_at(split + vec2(0.0, 40.0));
+    h.step();
+    h.drop_at(split + vec2(0.0, 40.0));
+    h.step();
+    assert!(height(&h) > before_drag + 20.0, "dragging the splitter shows a different set of pinned tracks");
+    assert_eq!(h.state().edit_layout.scroll_y, before_scroll, "the ordinary track scroll stays where it was");
+    let row_lefts: Vec<f32> = h.state().edit_layout.rows.iter().map(|(_, row)| row[0]).collect();
+    assert!(row_lefts.windows(2).all(|pair| pair[0] == pair[1]), "pinned and ordinary rows keep one horizontal timing origin");
+}
+
+#[test]
+fn pinned_lane_height_follows_the_chosen_policy_and_unpinning_restores_the_track() {
+    let mut engine = soundcraft_engine::Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Custom height"));
+    engine.execute("track.height", &json!({"track": track, "height": 77})).unwrap();
+    engine.execute("view.layout_options", &json!({"pinned_height": "small"})).unwrap();
+    let mut h = harness_with(engine);
+    let height = |h: &Harness<'_, SoundApp>| h.state().edit_layout.pinned_bottom - timeline(h).top();
+    h.state_mut().run("track.pin", json!({"track": track, "value": true})).unwrap();
+    h.run_steps(3);
+    assert!((height(&h) - (soundcraft_model::TrackHeight::Small.points() + 1.0)).abs() < 1.0, "the pinned lane uses the small policy");
+    assert_eq!(h.state().engine.session().track(track).unwrap().height, soundcraft_model::TrackHeight::Custom(77));
+    h.state_mut().run("track.pin", json!({"track": track, "value": false})).unwrap();
+    h.run_steps(3);
+    assert_eq!(height(&h), 0.0, "unpinning leaves no pinned lane");
+    assert_eq!(
+        h.state().engine.session().track(track).unwrap().height,
+        soundcraft_model::TrackHeight::Custom(77),
+        "unpinning keeps the track's own lane height"
+    );
+    h.state_mut().run("view.layout_options", json!({"pinned_height": "medium"})).unwrap();
+    h.state_mut().run("track.pin", json!({"track": track, "value": true})).unwrap();
+    h.run_steps(3);
+    assert!((height(&h) - (soundcraft_model::TrackHeight::Medium.points() + 1.0)).abs() < 1.0, "the policy can change while pinned");
+}
+
+#[test]
+fn source_clip_color_rule_recolors_automatic_clips_and_keeps_explicit_ones() {
+    use soundcraft_model::{Clip, SourceId};
+    let mut engine = soundcraft_engine::Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Two sources"));
+    engine.execute("view.layout_options", &json!({"clip_color_rule": "source"})).unwrap();
+    let session = engine.session_mut();
+    let [first, second, custom] = [0; 3].map(|_| session.new_clip_id());
+    let mut clips = vec![
+        Clip::audio(first, "First", SourceId(1), 0, 0, 8_000),
+        Clip::audio(second, "Second", SourceId(2), 0, 8_000, 8_000),
+        Clip::audio(custom, "Custom", SourceId(3), 0, 16_000, 8_000),
+    ];
+    clips[2].color = Some([1, 2, 3]);
+    session.track_mut(track).unwrap().playlists[0].clips = clips;
+    let h = harness_with(engine);
+    let color = |source: usize| crate::theme::clip_colors(soundcraft_model::TRACK_COLORS[source], false).0;
+    let drawn = |color: egui::Color32| h.output().shapes.iter().any(|shape| matches!(&shape.shape, Shape::Rect(rect) if rect.fill == color));
+    assert!(drawn(color(1)), "the first source keeps its automatic source colour");
+    assert!(drawn(color(2)), "the second source takes a different automatic colour");
+    assert!(drawn(crate::theme::clip_colors([1, 2, 3], false).0), "an explicitly coloured clip keeps its override");
+}
+
+#[test]
+fn wheel_scrolling_snaps_to_lane_boundaries_only_when_enabled() {
+    let mut engine = soundcraft_engine::Engine::default();
+    for (index, height) in ["large", "medium", "small"].into_iter().cycle().take(20).enumerate() {
+        let id = engine.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some(&format!("Lane {index}")));
+        engine.execute("track.height", &json!({"track": id, "height": height})).unwrap();
+    }
+    engine.execute("view.layout_options", &json!({"wheel_snap": true})).unwrap();
+    let mut h = harness_with(engine);
+    let wheel = |h: &mut Harness<'_, SoundApp>, dy: f32| {
+        h.event(egui::Event::PointerMoved(timeline(h).center()));
+        h.step();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, dy),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(12);
+    };
+    wheel(&mut h, -360.0);
+    let boundaries: Vec<f32> = {
+        let s = h.state().engine.session();
+        let heights: Vec<f32> = s.tracks.iter().map(|track| track.height.points() + 1.0).collect();
+        (0..heights.len()).map(|index| heights[..index].iter().sum()).collect()
+    };
+    let scroll = h.state().edit_layout.scroll_y;
+    assert!(boundaries.iter().any(|boundary| (boundary - scroll).abs() < 1.0), "{scroll} is not a lane boundary: {boundaries:?}");
+    h.state_mut().run("view.layout_options", json!({"wheel_snap": false})).unwrap();
+    h.run_steps(12);
+    let before = h.state().edit_layout.scroll_y;
+    wheel(&mut h, -7.3);
+    let loose = h.state().edit_layout.scroll_y;
+    assert!((loose - before - 7.3).abs() < 0.6, "ordinary scrolling keeps its exact offset instead of snapping: {before} -> {loose}");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -5170,6 +5269,10 @@ fn track_context_menu_splits_and_expands_matching_takes() {
         .with_size(vec2(900.0, 500.0))
         .build_ui_state(|ui, app| super::tracks::track_context_menu(app, ui, track), app);
     h.run_steps(2);
+    assert!(h.query_by_label("Eligible for TrackPunch").is_some(), "audio tracks expose the TrackPunch eligibility control");
+    h.get_by_label("Eligible for TrackPunch").click();
+    h.run_steps(2);
+    assert!(h.state().engine.session().edit.flag(&format!("mix.trackpunch_eligible.{}", track.0)));
     h.get_by_label("Split Matching Takes").click();
     h.run_steps(2);
     let split = h.state().engine.session().track(track).unwrap();
@@ -5181,4 +5284,48 @@ fn track_context_menu_splits_and_expands_matching_takes() {
     let owner = h.state().engine.session().track(track).unwrap();
     assert_eq!(owner.playlists.len(), 5, "both matching takes expand into aligned playlists");
     assert_eq!(owner.playlists.last().unwrap().clips[0].range(), soundcraft_time::Range::new(900, 2_300));
+}
+
+#[test]
+fn timeline_roll_markers_expose_both_sides_of_the_selection() {
+    let mut engine = soundcraft_engine::Engine::default();
+    {
+        let edit = &mut engine.session_mut().edit;
+        edit.selection = soundcraft_time::Range::new(24_000, 48_000);
+        edit.pre_roll = 4_800;
+        edit.post_roll = 7_200;
+        edit.pre_post_roll = true;
+    }
+    let mut h = harness_with(engine);
+    h.run_steps(4);
+    assert!(h.query_by_label("Preroll marker").is_some(), "the timeline shows the preroll boundary");
+    assert!(h.query_by_label("Postroll marker").is_some(), "the timeline shows the postroll boundary");
+    let (s, tl) = (h.state().engine.session(), timeline(&h));
+    let from = pos2(x_of(s, tl, 24_000 - 4_800), tl.min.y + 5.0);
+    let to = pos2(x_of(s, tl, 24_000 - 9_600), tl.min.y + 5.0);
+    drag(&mut h, from, to);
+    h.run_steps(2);
+    assert!(h.state().engine.session().edit.pre_roll > 4_800, "dragging the preroll marker lengthens the saved preroll");
+}
+
+#[test]
+fn monitor_link_control_reads_and_writes_the_saved_link() {
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use soundcraft_model::{ChannelFormat, TrackKind};
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Linked"));
+    engine.session_mut().edit.set_flag(&format!("monitor.link.{}", track.0), true);
+    let app = SoundApp::new(engine, None, crate::Services::default());
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| crate::fonts::install(ctx, true))
+        .with_size(vec2(700.0, 500.0))
+        .build_ui_state(|ui, app: &mut SoundApp| super::tracks::track_context_menu(app, ui, track), app);
+    h.run_steps(3);
+    h.get_by_label("Monitor Levels").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::Role::CheckBox, "Link Playback and Record").click();
+    h.run_steps(2);
+    assert!(!h.state().engine.session().edit.flag(&format!("monitor.link.{}", track.0)), "the unchecked link is saved");
 }

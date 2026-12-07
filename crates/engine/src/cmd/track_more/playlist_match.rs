@@ -202,6 +202,8 @@ mod tests {
         assert_eq!(track.playlists.len(), playlists + 2);
         assert_eq!((track.playlists[playlists].clips[0].start, track.playlists[playlists].clips[0].end()), (900, 2_300));
         assert_eq!((track.playlists[playlists + 1].clips[0].start, track.playlists[playlists + 1].clips[0].end()), (900, 2_300));
+        assert_eq!(track.playlists[playlists].clips[0].source_offset(), 250, "the expanded phone keeps its source handle");
+        assert_eq!(track.playlists[playlists + 1].clips[0].source_offset(), 100, "the second match keeps its own source handle");
         assert!(engine.undo());
         assert_eq!(engine.session().track_by_name("Dialogue").unwrap().playlists.len(), playlists);
     }

@@ -438,6 +438,9 @@ fn position_param_raw(e: &Engine, cmd: &str, p: &Value, key: &str) -> Result<Opt
     if let Some(secs) = v.get("seconds").and_then(Value::as_f64) {
         return Ok(Some(s.sample_rate.samples(secs)));
     }
+    if let Some(minutes) = v.get("minutes").and_then(Value::as_f64) {
+        return Ok(Some(s.sample_rate.samples(minutes * 60.0)));
+    }
     if let Some(text) = v.as_str() {
         // Try each format, starting with an explicit prefix like "bars:5|1|000".
         let (fmt, body) = match text.split_once(':') {

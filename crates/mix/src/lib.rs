@@ -184,6 +184,8 @@ pub struct MixEngine {
     pub main_meter: StripMeter,
     bus_meters: HashMap<BusId, StripMeter>,
     bus_meter_delays: HashMap<BusId, meter::MeterDelay>,
+    /// Bus whose audio the main meter displays instead of the main mix.
+    meter_source: Option<BusId>,
     input_meter: StripMeter,
     input_meter_delay: meter::MeterDelay,
     pub pan_law: PanLaw,
@@ -223,6 +225,8 @@ pub struct MixEngine {
     pub mute_armed_while_stopped: bool,
     /// Recording: record-armed tracks hear their input (auto input).
     pub recording: bool,
+    /// The span a punch pass captures into; Auto Input monitors live input only inside it.
+    pub punch: Option<Range>,
     clip_midi_activity: bool,
     /// Mix the metronome (Options > Click) into the output. Playback turns this on; offline renders
     /// (bounces, stems, exports) leave it off so the click is never printed into a file.
@@ -257,6 +261,7 @@ impl MixEngine {
             main_meter: StripMeter::default(),
             bus_meters: HashMap::new(),
             bus_meter_delays: HashMap::new(),
+            meter_source: None,
             input_meter: Default::default(),
             input_meter_delay: Default::default(),
             pan_law: PanLaw::Minus3,
@@ -276,6 +281,7 @@ impl MixEngine {
             monitor_only: false,
             mute_armed_while_stopped: false,
             recording: false,
+            punch: None,
             clip_midi_activity: false,
             metronome: false,
             external: false,
@@ -777,6 +783,7 @@ impl MixEngine {
             monitor_only: self.monitor_only,
             mute_armed_while_stopped: self.mute_armed_while_stopped,
             recording: self.recording,
+            punch: self.punch,
         }
     }
 
@@ -829,6 +836,7 @@ impl MixEngine {
             self.last_end = pos.saturating_add(frames as i64);
         }
         self.ensure_synced(s);
+        self.meter_source = s.edit.values.get("meter.source_bus").filter(|value| **value >= 0.0).map(|value| BusId(*value as u64));
         self.listen_mode = routing::solo_listen(s).filter(|_| s.tracks.iter().any(|track| is_live(track) && routing::solo_source(s, track)));
         if self.listen_mode.is_some() {
             for channel in &mut self.listen {
@@ -1028,6 +1036,9 @@ impl MixEngine {
             }
         }
         self.main_meter.measure(&self.main, frames, 0.0);
+        if let Some(bus) = self.meter_source.and_then(|id| self.busses.get(&id)) {
+            self.main_meter.measure(&bus.buf, frames, 0.0);
+        }
     }
 
     /// Measure destination peaks from the completed bus buffers. Playback calls this after each
@@ -1157,12 +1168,28 @@ impl MixEngine {
         }
     }
 
+    /// Apply a track's playback or record monitor trim to its audible output. Offline renders are the
+    /// delivered mix, not a listening path, so they never take the trim.
+    fn apply_monitor_trim(offline: bool, recording: bool, edit: &soundcraft_model::EditState, t: &Track, strip: &mut Strip, frames: usize) {
+        let monitor_db = if offline { 0.0 } else { crate::strip::monitor_db(edit, t.id, recording) };
+        if monitor_db == 0.0 || t.kind != TrackKind::Audio {
+            return;
+        }
+        let gain = db_to_gain(monitor_db);
+        for channel in &mut strip.buf {
+            for sample in channel.iter_mut().take(frames) {
+                *sample *= gain;
+            }
+        }
+    }
+
     /// Send, meter and pan a processed strip into the busses / main mix.
     fn route_strip(&mut self, t: &Track, strip: &mut Strip, blk: Block, law: PanLaw, session: &Session) {
         let edit = &session.edit;
         let Block { pos, frames, automation_suspended, .. } = blk;
+        Self::apply_monitor_trim(self.offline, self.recording, edit, t, strip, frames);
         let m = self.meters.entry(t.id).or_default();
-        m.measure(&strip.buf, frames, strip.gr);
+        m.measure_inserts(&strip.buf, frames, strip.gr, &strip.insert_gr);
         m.send_peaks.fill(0.0);
         m.console_activity = strip.console_activity;
         if let Some(activity) = strip.console_activity {

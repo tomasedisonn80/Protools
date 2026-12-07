@@ -132,17 +132,31 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     let t = Tokens::current();
     let id = track.id;
     let ins = track.mixer.inserts.get(slot).cloned().flatten();
+    let gr = app.meter_snapshot.tracks.get(&id).and_then(|meter| meter.insert_gain_reduction_db.get(slot)).copied().unwrap_or(0.0).max(0.0);
     let session = app.engine.session();
     let cached_slot = soundcraft_model::freeze::cache(session, track).is_some_and(|cache| cache.covers(slot) && session.pool.contains(cache.source));
     let resp = ui.interact(r, ui.scope_id().with(("ins", id.0, slot)), Sense::click());
     resp.widget_info(|| {
         let label = crate::localized_format!("Insert {} for {}", (b'A' + slot as u8) as char, track.name);
         let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, label);
-        info.current_text_value = ins.as_ref().filter(|insert| !insert.preset.is_empty()).map(|insert| insert.preset.clone());
+        let mut value = ins.as_ref().filter(|insert| !insert.preset.is_empty()).map(|insert| insert.preset.clone()).unwrap_or_default();
+        if gr > 0.1 {
+            value = if value.is_empty() { format!("-{gr:.0} dB gain reduction") } else { format!("{value} · -{gr:.0} dB gain reduction") };
+        }
+        info.current_text_value = (!value.is_empty()).then_some(value);
         info
     });
     let info = ins.as_ref().and_then(|i| plugin_info(&i.plugin));
     let name = ins.as_ref().map(|i| info.map_or(i.plugin.as_str(), |p| p.short_name)).unwrap_or_default();
+    if gr > 0.1 {
+        // A thin bar at the foot of the slot, wide enough to read against the face.
+        let width = (r.width() - 4.0) * (gr / 20.0).clamp(0.08, 1.0);
+        ui.painter().rect_filled(
+            Rect::from_min_max(pos2(r.min.x + 2.0, r.max.y - 3.0), pos2(r.min.x + 2.0 + width, r.max.y - 1.0)),
+            0.0,
+            t.meter_yellow,
+        );
+    }
     match &ins {
         None => empty_slot(ui.painter(), r, resp.hovered(), Mark::Dot),
         Some(i) => {

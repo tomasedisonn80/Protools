@@ -337,6 +337,7 @@ fn toggle_keys(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
     if h >= 37.0 && !is_master {
         let (records, mixes) = (track.kind.has_playlist(), true);
         let implied = soundcraft_mix::solo_mutes(app.engine.session(), track);
+        let punch_eligible = app.engine.session().edit.flag(&format!("mix.trackpunch_eligible.{}", id.0));
         let (record_key, record_lit, record_command) = if app.use_track_punch_controls() && track.kind == TrackKind::Audio {
             (HeaderKey::Punch, app.track_punches.contains_key(&id), "transport.track_punch")
         } else {
@@ -350,7 +351,7 @@ fn toggle_keys(app: &mut SoundApp, ui: &mut Ui, track: &Track, head: Rect) {
         ];
         for (i, (key, lit, implied, cmd, shown)) in keys.into_iter().enumerate() {
             if shown {
-                let response = header_toggle(ui, at(23.0 + i as f32 * 26.0, 20.0, 16.0, 16.0), id, &track.name, key, lit, implied);
+                let response = header_toggle(ui, at(23.0 + i as f32 * 26.0, 20.0, 16.0, 16.0), id, &track.name, key, lit, implied, punch_eligible);
                 if matches!(key, HeaderKey::Rec | HeaderKey::Punch) {
                     crate::mix_window::record_safe_menu(app, ui, id, &response);
                 }
@@ -619,7 +620,16 @@ enum HeaderKey {
 
 /// Record, input, solo or mute: `lit` gives the key its colour, `implied` a dark shade of it (a
 /// mute that another track's solo implies). Record keys stay dark red when off, as in Pro Tools.
-fn header_toggle(ui: &Ui, r: Rect, track: TrackId, track_name: &str, key: HeaderKey, lit: bool, implied: bool) -> egui::Response {
+fn header_toggle(
+    ui: &Ui,
+    r: Rect,
+    track: TrackId,
+    track_name: &str,
+    key: HeaderKey,
+    lit: bool,
+    implied: bool,
+    punch_eligible: bool,
+) -> egui::Response {
     let t = Tokens::current();
     let (source_label, color) = match key {
         HeaderKey::Rec => ("Record enable", t.rec),
@@ -637,7 +647,11 @@ fn header_toggle(ui: &Ui, r: Rect, track: TrackId, track_name: &str, key: Header
         HeaderKey::Solo => "S",
         HeaderKey::Mute => "M",
     };
-    let name = crate::localized_format!("{} for {}", label, track_name);
+    let name = if matches!(key, HeaderKey::Punch) && !lit && punch_eligible {
+        crate::localized_format!("Track punch ready for {}", track_name)
+    } else {
+        crate::localized_format!("{} for {}", label, track_name)
+    };
     let resp = ui.interact(r, ui.scope_id().with((source_label, track.0)), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), lit, &name));
     let rec = matches!(key, HeaderKey::Rec | HeaderKey::Punch);

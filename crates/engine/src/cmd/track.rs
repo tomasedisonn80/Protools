@@ -206,6 +206,15 @@ pub fn specs() -> Vec<CommandSpec> {
             |t, v| t.pinned = v,
             |t| t.pinned
         )),
+        cmd!(
+            noundo "view.layout_options",
+            "Layout and Navigation Options",
+            [],
+            None,
+            "{pinned_height?: original|micro|mini|small|medium|large|jumbo|extreme, track_color_rule?: order|type, clip_color_rule?: track|source, wheel_snap?: bool, fast_nav_latch?: bool, fast_nav_speed?: 100..=800 percent} (omitted: read current)",
+            always,
+            layout_options
+        ),
         cmd!("track.move", "Move Track", [], None, "{track, to: index}", has_tracks, move_track),
         cmd!("track.sort", "Sort Tracks", [], None, "{by: name|type} — sort tracks within each folder", has_tracks, sort_tracks),
         cmd!(
@@ -413,6 +422,78 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// The pinned-lane height policies; index 0 keeps each track's own height.
+const PINNED_HEIGHT_POLICIES: [&str; 8] = ["original", "micro", "mini", "small", "medium", "large", "jumbo", "extreme"];
+const PINNED_HEIGHT_KEY: &str = "view.pinned_track_height";
+const TRACK_COLOR_BY_TYPE: &str = "view.track_color_rule.type";
+const CLIP_COLOR_BY_SOURCE: &str = "view.clip_color_rule.source";
+const WHEEL_SNAP_TO_TRACK: &str = "view.wheel_scroll_snaps_to_track";
+const FAST_NAV_LATCH: &str = "transport.fast_navigation_latched";
+const FAST_NAV_SPEED: &str = "transport.fast_navigation_percent";
+
+/// A stable automatic colour per track kind, used by the `type` colour rule.
+fn track_type_color(kind: TrackKind) -> [u8; 3] {
+    match kind {
+        TrackKind::Audio => [70, 120, 200],
+        TrackKind::Aux => [200, 150, 80],
+        TrackKind::Master => [140, 140, 140],
+        TrackKind::Midi => [90, 180, 110],
+        TrackKind::Instrument => [160, 110, 200],
+        TrackKind::Vca => [180, 180, 180],
+        TrackKind::Folder => [120, 160, 160],
+        TrackKind::Video => [150, 120, 120],
+    }
+}
+
+/// Edit-window layout and fast-navigation preferences, saved with the session.
+fn layout_options(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "view.layout_options";
+    let s = e.session_mut();
+    if let Some(value) = str_param(p, "pinned_height") {
+        let index = PINNED_HEIGHT_POLICIES
+            .iter()
+            .position(|policy| policy.eq_ignore_ascii_case(value))
+            .ok_or_else(|| bad(ID, "`pinned_height` must be original, micro, mini, small, medium, large, jumbo or extreme"))?;
+        s.edit.values.insert(PINNED_HEIGHT_KEY.into(), index as f64);
+    }
+    if let Some(value) = p.get("track_color_rule") {
+        let rule = value.as_str().ok_or_else(|| bad(ID, "`track_color_rule` must be order or type"))?;
+        if !matches!(rule, "order" | "type") {
+            return Err(bad(ID, "`track_color_rule` must be order or type"));
+        }
+        s.edit.set_flag(TRACK_COLOR_BY_TYPE, rule == "type");
+    }
+    if let Some(value) = p.get("clip_color_rule") {
+        let rule = value.as_str().ok_or_else(|| bad(ID, "`clip_color_rule` must be track or source"))?;
+        if !matches!(rule, "track" | "source") {
+            return Err(bad(ID, "`clip_color_rule` must be track or source"));
+        }
+        s.edit.set_flag(CLIP_COLOR_BY_SOURCE, rule == "source");
+    }
+    for (key, param) in [(WHEEL_SNAP_TO_TRACK, "wheel_snap"), (FAST_NAV_LATCH, "fast_nav_latch")] {
+        if let Some(value) = p.get(param) {
+            let on = value.as_bool().ok_or_else(|| bad(ID, format!("`{param}` must be true or false")))?;
+            s.edit.set_flag(key, on);
+        }
+    }
+    if let Some(value) = p.get("fast_nav_speed") {
+        let speed = value.as_f64().ok_or_else(|| bad(ID, "`fast_nav_speed` must be a percentage"))?;
+        if !(100.0..=800.0).contains(&speed) {
+            return Err(bad(ID, "`fast_nav_speed` must be from 100 to 800 percent"));
+        }
+        s.edit.values.insert(FAST_NAV_SPEED.into(), speed);
+    }
+    let pinned = PINNED_HEIGHT_POLICIES.get(s.edit.value(PINNED_HEIGHT_KEY, 0.0).round().clamp(0.0, 7.0) as usize).copied().unwrap_or("original");
+    Ok(json!({
+        "pinned_height": pinned,
+        "track_color_rule": if s.edit.flag(TRACK_COLOR_BY_TYPE) { "type" } else { "order" },
+        "clip_color_rule": if s.edit.flag(CLIP_COLOR_BY_SOURCE) { "source" } else { "track" },
+        "wheel_snap": s.edit.flag(WHEEL_SNAP_TO_TRACK),
+        "fast_nav_latch": s.edit.flag(FAST_NAV_LATCH),
+        "fast_nav_speed": s.edit.value(FAST_NAV_SPEED, 300.0),
+    }))
+}
+
 /// Creates either one legacy row or several validated rows as one command.
 fn new_track(e: &mut Engine, p: &Value) -> Result<Value> {
     let ids = if let Some(rows) = p.get("rows") {
@@ -503,6 +584,11 @@ fn new_track_row(e: &mut Engine, p: &Value) -> Result<Vec<TrackId>> {
     let mut ids = Vec::new();
     for _ in 0..count {
         let id = s.add_track(kind, format, name.as_deref());
+        if s.edit.flag(TRACK_COLOR_BY_TYPE)
+            && let Some(track) = s.track_mut(id)
+        {
+            track.color = track_type_color(kind);
+        }
         crate::no_input::assign_first_input(s, id);
         super::io_paths::apply_new_track_routing(s, id);
         if let Some(t) = s.track_mut(id) {
@@ -2867,6 +2953,28 @@ mod tests {
         assert_eq!(aux.mixer.input, Route::Bus(verb), "the aux input must keep the bus");
         let snare = e.session().track_by_name("Snare").unwrap();
         assert!(snare.mixer.sends.iter().flatten().any(|send| send.target == Route::Bus(verb)), "sends to the shared bus must survive");
+    }
+
+    #[test]
+    fn layout_options_drive_pinned_height_and_type_colours() {
+        let mut e = Engine::default();
+        let report = e
+            .execute(
+                "view.layout_options",
+                &json!({"pinned_height":"large","track_color_rule":"type","clip_color_rule":"source","wheel_snap":true,"fast_nav_latch":true,"fast_nav_speed":250}),
+            )
+            .unwrap();
+        assert_eq!((report["pinned_height"].as_str(), report["fast_nav_speed"].as_f64()), (Some("large"), Some(250.0)));
+        assert!(e.execute("view.layout_options", &json!({"fast_nav_speed": 900})).is_err());
+
+        let audio = TrackId(e.execute("track.new", &json!({"name":"A","kind":"audio"})).unwrap()["tracks"][0].as_u64().unwrap());
+        let midi = TrackId(e.execute("track.new", &json!({"name":"M","kind":"midi"})).unwrap()["tracks"][0].as_u64().unwrap());
+        let (a, m) = (e.session().track(audio).unwrap().color, e.session().track(midi).unwrap().color);
+        assert_ne!(a, m, "tracks of different types take different automatic colours");
+        let other = TrackId(e.execute("track.new", &json!({"name":"B","kind":"audio"})).unwrap()["tracks"][0].as_u64().unwrap());
+        assert_eq!(e.session().track(other).unwrap().color, a, "tracks of one type share the rule's colour");
+        e.execute("track.color", &json!({"tracks":[audio],"color":[1,2,3]})).unwrap();
+        assert_eq!(e.session().track(audio).unwrap().color, [1, 2, 3], "a custom colour is retained");
     }
 
     #[test]

@@ -22,6 +22,24 @@ fn session_with_clip() -> (Session, TrackId) {
     (s, t)
 }
 
+#[test]
+fn a_fully_covered_clip_moves_to_an_alternate_playlist_when_the_preference_is_on() {
+    let (mut s, t) = session_with_clip();
+    let new = Clip::audio(s.new_clip_id(), "replacement", SourceId(500), 0, 900, 4_200);
+    place_clip(&mut s, t, new);
+    assert_eq!(s.track(t).unwrap().playlists.len(), 1, "without the preference the covered clip is replaced");
+
+    let (mut s, t) = session_with_clip();
+    let old = s.track(t).unwrap().playlist().unwrap().clips[0].clone();
+    s.edit.set_flag(PRESERVE_OVERLAP_EDIT, true);
+    let new = Clip::audio(s.new_clip_id(), "replacement", SourceId(500), 0, 900, 4_200);
+    place_clip(&mut s, t, new);
+    let track = s.track(t).unwrap();
+    assert_eq!(track.playlists.len(), 2);
+    assert_eq!(track.playlist().unwrap().clips.len(), 1, "the new edit stays on the active playlist");
+    assert_eq!(track.playlists[1].clips, vec![old], "the covered clip keeps its source, position and name");
+}
+
 fn clips(s: &Session, t: TrackId) -> Vec<(Samples, Samples, Samples)> {
     s.track(t).unwrap().clips().iter().map(|c| (c.start, c.length, c.source_offset())).collect()
 }

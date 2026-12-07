@@ -1,8 +1,8 @@
 use super::drag::drag_plan;
 use super::input::midi_clip_span;
-use super::layout::x_of;
+use super::layout::{sample_at, x_of};
 use super::scroll::{FollowFrame, follow_update};
-use super::{Color32, Gesture, Rect, Samples, SoundApp, Stroke, StrokeKind, Tokens, TrackId, Ui, json, ops, pos2, rgb};
+use super::{Color32, Gesture, Rect, Samples, Sense, SoundApp, Stroke, StrokeKind, Tokens, TrackId, Ui, json, ops, pos2, rgb};
 
 /// The playback cursor is red only while recording; plain playback draws it in its own neutral
 /// grey, apart from the insertion colour of the edit cursor that stands beside it.
@@ -61,6 +61,26 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
             }
         }
         ui.ctx().request_repaint_after_secs(((1.0 - phase.fract()) / 2.0) as f32);
+    }
+    let mut roll_change: Option<(&'static str, Samples)> = None;
+    if !sel.is_empty() && s.edit.pre_post_roll {
+        let marker = |at: Samples, label: &str| {
+            let x = x_of(s, tl, at);
+            if x < tl.min.x || x > tl.max.x {
+                return None;
+            }
+            painter.line_segment([pos2(x, tl.min.y), pos2(x, area.max.y)], Stroke::new(1.0, t.selection.gamma_multiply(0.7)));
+            let handle = Rect::from_min_max(pos2(x - 5.0, tl.min.y), pos2(x + 5.0, tl.min.y + 10.0));
+            let response = ui.interact(handle, ui.scope_id().with(("roll_marker", label)), Sense::drag());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            response.dragged().then(|| sample_at(s, tl, ui.ctx().pointer_latest_pos().map_or(x, |p| p.x)))
+        };
+        if let Some(at) = marker(sel.start.saturating_sub(s.edit.pre_roll), crate::localization::text("Preroll marker")) {
+            roll_change = Some(("options.pre_roll", sel.start.saturating_sub(at).max(0)));
+        }
+        if let Some(at) = marker(sel.end.saturating_add(s.edit.post_roll), crate::localization::text("Postroll marker")) {
+            roll_change = Some(("options.post_roll", at.saturating_sub(sel.end).max(0)));
+        }
     }
     if let Some(Gesture::Scrub { last, .. }) = app.gesture {
         let x = x_of(s, tl, last);
@@ -142,6 +162,9 @@ pub(super) fn overlay(app: &mut SoundApp, ui: &mut Ui, tl: Rect, area: Rect) {
     {
         let x = x_of(s, tl, *to);
         painter.line_segment([pos2(x, row.top()), pos2(x, row.bottom())], Stroke::new(2.0, Color32::WHITE));
+    }
+    if let Some((command, length)) = roll_change {
+        let _ = app.run(command, json!({"length": length}));
     }
     if let Some(at) = scroll_to {
         let _ = app.engine.execute("view.scroll", &json!({"to": at}));

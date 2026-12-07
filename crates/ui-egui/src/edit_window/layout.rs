@@ -115,6 +115,25 @@ impl EditLayout {
         self.scroll_y = (self.scroll_y + dy).clamp(0.0, (self.content_h - view_h + 40.0).max(0.0));
     }
 
+    /// Settle the wheel's vertical scroll on the nearest ordinary lane boundary.
+    /// `from` is the scroll offset the last laid-out rows were drawn with; the rows are one
+    /// frame behind the offset `scroll_by` just applied.
+    pub fn snap_to_track_boundaries(&mut self, view_h: f32, from: f32) {
+        let top = self.scrolling_timeline().top();
+        let target = self.scroll_y;
+        let mut best = target;
+        let mut nearest = f32::MAX;
+        for (_, row) in self.rows.iter().skip(self.pinned_rows) {
+            let boundary = (row[1] - top) + from;
+            let distance = (boundary - target).abs();
+            if distance < nearest {
+                nearest = distance;
+                best = boundary;
+            }
+        }
+        self.scroll_y = best.clamp(0.0, (self.content_h - view_h + 40.0).max(0.0));
+    }
+
     pub(super) fn scrolling_timeline(&self) -> Rect {
         let timeline = rect(self.timeline);
         timeline.with_min_y(self.pinned_bottom.max(timeline.top()))
@@ -204,6 +223,30 @@ pub(super) fn playlist_track_height(track: &Track, edit: &EditState, shown: impl
     track.height.points() + alt
 }
 
-pub(super) fn displayed_track_height(track: &Track, visibility: &super::PlaylistVisibility, edit: &EditState) -> f32 {
-    playlist_track_height(track, edit, |index| visibility.lane_is_shown(track, index, edit.selection))
+pub(super) fn displayed_track_height(track: &Track, visibility: &super::PlaylistVisibility, edit: &EditState, pinned: bool) -> f32 {
+    let main = if pinned { pinned_height_policy(edit).unwrap_or(track.height.points()) } else { track.height.points() };
+    let alt: f32 = if track.view == "playlists" {
+        (0..track.playlists.len())
+            .filter(|&index| index != track.active_playlist && visibility.lane_is_shown(track, index, edit.selection))
+            .map(|index| playlist_lane::height(edit, track.id, index))
+            .sum()
+    } else {
+        0.0
+    };
+    main + alt
+}
+
+/// The pinned-lane height policy: index 0 keeps each track's own height, then the presets.
+fn pinned_height_policy(edit: &EditState) -> Option<f32> {
+    let height = match edit.value("view.pinned_track_height", 0.0).round().clamp(0.0, 7.0) as usize {
+        0 => return None,
+        1 => soundcraft_model::TrackHeight::Micro,
+        2 => soundcraft_model::TrackHeight::Mini,
+        3 => soundcraft_model::TrackHeight::Small,
+        4 => soundcraft_model::TrackHeight::Medium,
+        5 => soundcraft_model::TrackHeight::Large,
+        6 => soundcraft_model::TrackHeight::Jumbo,
+        _ => soundcraft_model::TrackHeight::Extreme,
+    };
+    Some(height.points())
 }

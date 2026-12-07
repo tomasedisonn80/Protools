@@ -57,6 +57,11 @@ impl SoundApp {
         }
         let session = self.engine.session();
         let target = session.track(track).ok_or_else(|| crate::localization::text("The track no longer exists.").to_string())?;
+        let eligible = session.edit.flag(&format!("mix.trackpunch_eligible.{}", track.0));
+        if !eligible {
+            return Err(crate::localization::text("Prepare this track for TrackPunch before punching it.").into());
+        }
+        let needs_arm = !target.mixer.record_arm;
         let bus_input = matches!(target.mixer.input, soundcraft_model::Route::Bus(_));
         let split_mono = soundcraft_model::recording::split_mono(session) && target.channels() > 1;
         let rate = session.sample_rate.hz();
@@ -74,17 +79,37 @@ impl SoundApp {
         } else {
             PathBuf::new()
         };
-        let input_channels = self.recorder.as_ref().map_or(0, |input| input.channels);
-        let mut plan = soundcraft_engine::io::plan_track_punch(&self.engine, track, &folder, input_channels).map_err(|error| error.to_string())?;
-        plan.prepare_default_folder(unsaved).map_err(|error| error.to_string())?;
-        let (_, indices, path) = plan.takes.pop().ok_or_else(|| crate::localization::text("The track has no recording input.").to_string())?;
+        if needs_arm {
+            self.engine.session_mut().track_mut(track).unwrap().mixer.record_arm = true;
+        }
+        let prepared = (|| {
+            let input_channels = self.recorder.as_ref().map_or(0, |input| input.channels);
+            let plan = soundcraft_engine::io::plan_track_punch(&self.engine, track, &folder, input_channels).map_err(|error| error.to_string())?;
+            plan.prepare_default_folder(unsaved).map_err(|error| error.to_string())?;
+            Ok::<_, String>(plan)
+        })();
+        if prepared.is_err() && needs_arm {
+            self.engine.session_mut().track_mut(track).unwrap().mixer.record_arm = false;
+        }
+        let mut plan = prepared?;
+        let Some((_, indices, path)) = plan.takes.pop() else {
+            if needs_arm {
+                self.engine.session_mut().track_mut(track).unwrap().mixer.record_arm = false;
+            }
+            return Err(crate::localization::text("The track has no recording input.").into());
+        };
         let channels = indices.len();
         let inputs = if let Some(&bus) = plan.bus_inputs.get(&track) {
             (0..channels).map(|channel| RoutedInput::Bus(bus, channel)).collect()
         } else {
             indices.into_iter().map(RoutedInput::Device).collect()
         };
-        let player = self.player.as_ref().ok_or_else(|| crate::localization::text("No audio output engine.").to_string())?;
+        let Some(player) = self.player.as_ref() else {
+            if needs_arm {
+                self.engine.session_mut().track_mut(track).unwrap().mixer.record_arm = false;
+            }
+            return Err(crate::localization::text("No audio output engine.").into());
+        };
         if let Some(input) = &self.recorder {
             player.set_input(std::sync::Arc::clone(&input.monitor));
         }
@@ -92,6 +117,9 @@ impl SoundApp {
         let files = TakeFiles { samples: soundcraft_engine::io::take_file_samples(rate, rate), part: soundcraft_engine::io::take_part };
         if let Err(error) = recorder.arm_in_existing_folders(vec![(track, (0..channels).collect(), path.clone())], files, split_mono) {
             player.clear_track_punch(track);
+            if needs_arm {
+                self.engine.session_mut().track_mut(track).unwrap().mixer.record_arm = false;
+            }
             return Err(error);
         }
         let take = Take { track, path, channels, split_mono };
@@ -184,6 +212,11 @@ mod tests {
         let a = add(&mut app, "First", "In 1");
         let b = add(&mut app, "Second", "In 2");
         let other = add(&mut app, "Unpunched", "In 1");
+        for track in [a, b] {
+            app.run("mix.trackpunch_eligible", json!({"track": track, "value": true})).unwrap();
+        }
+        app.run("mix.record_arm", json!({"track": a})).unwrap();
+        assert!(!app.engine.session().track(b).unwrap().mixer.record_arm, "B is eligible but not armed yet");
         let bed = root.0.join("Original playback.wav");
         let mut wave = craft_audio::wav_float_header(48_000, 1, 12_000).unwrap();
         wave.extend((0..12_000).flat_map(|i| (0.15 * (i as f32 * 0.045).sin()).to_le_bytes()));
@@ -215,12 +248,17 @@ mod tests {
         };
         render(&mut app, 0.125);
         let start_a = app.position();
+        app.run("transport.track_punch", json!({"track": other})).unwrap();
+        app.handle_transport(0.0);
+        assert!(!app.engine.transport.recording, "an unprepared track cannot enter TrackPunch");
+        assert!(app.ui.status.contains("Prepare this track for TrackPunch"), "the refusal names the missing preparation: {}", app.ui.status);
         let punch = |app: &mut SoundApp, track| {
             app.run("transport.track_punch", json!({"track":track})).unwrap();
             app.handle_transport(0.0);
             assert!(app.is_playing());
         };
         punch(&mut app, a);
+        assert!(app.engine.session().track(b).unwrap().mixer.record_arm == false, "opening A does not arm B ahead of time");
         render(&mut app, 0.20);
         render(&mut app, 0.25);
         let start_b = app.position();

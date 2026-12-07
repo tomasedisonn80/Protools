@@ -770,8 +770,10 @@ fn global_midi_playback_offset_adds_to_two_track_offsets_without_moving_audio_or
         let clip_id = session.new_clip_id();
         let track = session.track_mut(track_id).unwrap();
         track.instrument = Some(Insert::new("clap:test.keys"));
-        let sequence =
-            Sequence { notes: vec![Note { pitch, start: 4, length: 4, velocity: 90, release_velocity: 64, muted: false, channel: 0 }], ..Sequence::default() };
+        let sequence = Sequence {
+            notes: vec![Note { pitch, start: 4, length: 4, velocity: 90, release_velocity: 64, muted: false, channel: 0 }],
+            ..Sequence::default()
+        };
         track.playlist_mut().unwrap().clips.push(Clip::midi(clip_id, "Playback", 50, 400, sequence));
         session.edit.values.insert(format!("midi.offset.{}", track_id.0), f64::from(offset));
         midi_clips.push(clip_id);
@@ -4041,4 +4043,126 @@ fn master_insert_receives_the_fader_level_on_main_and_bus_paths() {
         assert!((below_threshold - quiet_unprocessed).abs() < 1e-6, "the lowered fader presents a signal below the compression threshold");
         assert!((quiet_unprocessed - unprocessed * db_to_gain(-18.0)).abs() < 1e-6);
     }
+}
+
+#[test]
+fn every_dynamics_insert_reports_its_own_reduction_and_the_track_sums_them() {
+    let (mut session, track) = session_with_dc(0.5, 4096);
+    session.edit.click = false;
+    let mut first = Insert::new("compressor");
+    for (key, value) in [("threshold", -36.0), ("ratio", 20.0), ("attack", 0.1), ("release", 20.0), ("knee", 0.0)] {
+        first.params.insert(key.into(), value);
+    }
+    let mut second = Insert::new("compressor");
+    for (key, value) in [("threshold", -48.0), ("ratio", 20.0), ("attack", 0.1), ("release", 20.0), ("knee", 0.0)] {
+        second.params.insert(key.into(), value);
+    }
+    session.track_mut(track).unwrap().mixer.inserts[0] = Some(first);
+    session.track_mut(track).unwrap().mixer.inserts[1] = Some(second);
+
+    let mut mix = MixEngine::new(48_000.0, 512);
+    let mut main = vec![vec![0.0; 512]; 2];
+    for start in (0..4096).step_by(512) {
+        mix.render(&session, start, 512, &mut main);
+    }
+    let meter = &mix.meters[&track];
+    assert_eq!(meter.insert_gain_reduction_db.len(), soundcraft_model::INSERT_SLOTS, "one reading per insert slot");
+    assert!(meter.insert_gain_reduction_db[0] > 0.1, "the first compressor reduces: {:?}", meter.insert_gain_reduction_db);
+    assert!(meter.insert_gain_reduction_db[1] > 0.1, "the second compressor reduces too: {:?}", meter.insert_gain_reduction_db);
+    assert!(meter.insert_gain_reduction_db[2..].iter().all(|gr| *gr == 0.0), "empty slots read zero");
+    assert!(
+        (meter.combined_gain_reduction_db - meter.insert_gain_reduction_db.iter().sum::<f32>()).abs() < 1e-5,
+        "the combined reading sums the slots: {} vs {:?}",
+        meter.combined_gain_reduction_db,
+        meter.insert_gain_reduction_db
+    );
+    assert_eq!(meter.gain_reduction_db, meter.insert_gain_reduction_db[0], "the plain reading stays the first dynamics slot");
+}
+
+#[test]
+fn the_main_meter_can_follow_one_bus_without_moving_the_delivery_output() {
+    let (mut session, loud) = session_with_dc(0.9, 512);
+    let quiet = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+    let bus = session.add_bus("Meter bus", ChannelFormat::Mono);
+    session.track_mut(quiet).unwrap().mixer.output = Route::Bus(bus);
+    let source = SourceId(990);
+    session.pool.insert(source, Arc::new(SourceAudio::new(AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.2; 512]] })));
+    let clip = session.new_clip_id();
+    session.track_mut(quiet).unwrap().playlist_mut().unwrap().clips.push(Clip::audio(clip, "meter", source, 0, 0, 512));
+    session.edit.click = false;
+
+    let mut mix = MixEngine::new(48_000.0, 512);
+    let mut out = vec![vec![0.0; 512]; 2];
+    mix.render(&session, 0, 512, &mut out);
+    let delivered = out[0][400].abs();
+    assert!(delivered > 0.5, "the delivery output keeps the loud direct track: {delivered}");
+    assert!(mix.main_meter.peak[0] > 0.5, "the main meter starts on the main mix");
+
+    session.edit.values.insert("meter.source_bus".into(), bus.0 as f64);
+    mix.render(&session, 0, 512, &mut out);
+    assert!((mix.main_meter.peak[0] - 0.14).abs() < 0.03, "the meter follows the chosen bus: {}", mix.main_meter.peak[0]);
+    assert!((out[0][400].abs() - delivered).abs() < 1e-6, "the delivery output does not move");
+    assert_eq!(session.track(loud).unwrap().mixer.output, Route::Main);
+    assert_eq!(session.track(quiet).unwrap().mixer.output, Route::Bus(bus));
+}
+
+#[test]
+fn auto_input_follows_the_punch_span_and_input_only_hears_live_throughout() {
+    let (mut session, track) = session_with_dc(0.5, 2048);
+    let owner = session.track_mut(track).unwrap();
+    owner.mixer.record_arm = true;
+    owner.mixer.input = Route::Hardware("In 1".into());
+    session.edit.click = false;
+    let mut mix = MixEngine::new(48_000.0, 512);
+    mix.input = vec![vec![0.9; 512]];
+    mix.recording = true;
+    mix.punch = Some(Range::new(512, 1024));
+    let mut out = vec![vec![0.0; 512]; 2];
+    let mut level_at = |pos| {
+        mix.render(&session, pos, 512, &mut out);
+        mix.meters[&track].peak[0]
+    };
+    let before = level_at(0);
+    let inside = level_at(512);
+    let after = level_at(1024);
+    let later = level_at(1536);
+    assert!((before - 0.5).abs() < 0.03, "Auto Input hears the existing material before the punch: {before}");
+    assert!((inside - 0.9).abs() < 0.03, "Auto Input hears the live input inside the punch: {inside}");
+    assert!((after - 0.5).abs() < 0.03, "Auto Input returns to the existing material at punch-out: {after}");
+    assert!((later - 0.5).abs() < 0.03, "the postroll still hears existing material: {later}");
+
+    session.track_mut(track).unwrap().mixer.input_monitor = true;
+    mix.punch = Some(Range::new(512, 1024));
+    mix.render(&session, 0, 512, &mut out);
+    assert!((mix.meters[&track].peak[0] - 0.9).abs() < 0.03, "Input Only hears live input through the preroll");
+}
+
+#[test]
+fn playback_and_record_monitor_levels_change_the_monitor_without_touching_the_input() {
+    let (mut session, track) = session_with_dc(0.5, 512);
+    session.edit.click = false;
+    session.edit.values.insert(format!("monitor.playback.{}", track.0), -6.0);
+    session.edit.values.insert(format!("monitor.record.{}", track.0), -12.0);
+
+    let mut mix = MixEngine::new(48_000.0, 512);
+    let mut out = vec![vec![0.0; 512]; 2];
+    mix.render(&session, 0, 512, &mut out);
+    let playback = mix.meters[&track].peak[0];
+    mix.recording = true;
+    mix.render(&session, 0, 512, &mut out);
+    let recording = mix.meters[&track].peak[0];
+    assert!((playback - 0.25).abs() < 0.03, "playback follows its monitor level: {playback}");
+    assert!((recording - 0.125).abs() < 0.03, "recording follows its own monitor level: {recording}");
+    assert!((playback / recording - 2.0).abs() < 0.05, "the two monitor levels differ by the saved six dB");
+
+    // A bounce is the delivered mix, not a listening path: the same trims must not change it.
+    let mut reference = session.clone();
+    reference.edit.values.remove(&format!("monitor.playback.{}", track.0));
+    reference.edit.values.remove(&format!("monitor.record.{}", track.0));
+    let mut plain = RangeRender::new(&reference, None, Range::new(0, 512), 512);
+    let (plain_audio, plain_frames) = plain.next_block(&reference).unwrap();
+    let mut monitored = RangeRender::new(&session, None, Range::new(0, 512), 512);
+    let (monitored_audio, monitored_frames) = monitored.next_block(&session).unwrap();
+    assert_eq!(plain_frames, monitored_frames);
+    assert_eq!(plain_audio, monitored_audio, "monitor trims leave the offline render untouched");
 }

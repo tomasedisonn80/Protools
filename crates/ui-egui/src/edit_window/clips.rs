@@ -173,6 +173,19 @@ fn grid_veil(line: Color32, bg: Color32) -> Color32 {
     }
 }
 
+/// The default colour a clip draws with: its own override, the source-based rule, or its track.
+fn default_clip_color(s: &Session, track: &Track, clip: &Clip) -> [u8; 3] {
+    if let Some(color) = clip.color {
+        return color;
+    }
+    if s.edit.flag("view.clip_color_rule.source")
+        && let ClipContent::Audio { source, .. } = &clip.content
+    {
+        return soundcraft_model::TRACK_COLORS[source.0 as usize % soundcraft_model::TRACK_COLORS.len()];
+    }
+    track.color
+}
+
 /// What `draw_clip` draws into: the app, painter and session, and the track lane the clips sit on.
 #[derive(Clone, Copy)]
 pub(super) struct ClipLane<'a> {
@@ -216,7 +229,7 @@ pub(super) fn draw_clip(cl: &ClipLane<'_>, clip: &Clip, cut: ClipCut, dim: bool)
             && !s.edit.selection.is_empty()
             && s.edit.selection.start <= clip.start
             && s.edit.selection.end >= clip.end());
-    let color = clip.color.unwrap_or(track.color);
+    let color = default_clip_color(s, track, clip);
     let (mut body, _, mut wave) = clip_colors(color, selected);
     if clip.muted || dim {
         body = body.gamma_multiply(0.45);
@@ -348,7 +361,7 @@ fn draw_crossfade_tail(cl: &ClipLane<'_>, g: &ClipGeom<'_>) {
         let tail = if prev.muted || dim {
             Color32::from_rgb(70, 70, 70)
         } else {
-            clip_colors(prev.color.unwrap_or(track.color), false).2.gamma_multiply(0.6)
+            clip_colors(default_clip_color(s, track, prev), false).2.gamma_multiply(0.6)
         };
         crate::waveform::draw_scaled(
             crate::waveform::Canvas { painter: &painter.with_clip_rect(xf), s, tl },

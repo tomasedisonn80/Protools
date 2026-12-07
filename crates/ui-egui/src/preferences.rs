@@ -19,6 +19,11 @@ const PREFERENCES_SCREEN_MARGIN: f32 = 24.0;
 const PREFERENCES_MIN_HEIGHT: f32 = 320.0;
 pub(crate) const MAX_AUTOMATION_MATCH_MS: u32 = 10_000;
 
+fn pinned_height_label(edit: &soundcraft_model::EditState) -> &'static str {
+    let index = edit.value("view.pinned_track_height", 0.0).round().clamp(0.0, 7.0) as usize;
+    ["Original", "Micro", "Mini", "Small", "Medium", "Large", "Jumbo", "Extreme"][index]
+}
+
 /// One of the pages exposed by the Preferences window, in shortcut order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -389,6 +394,17 @@ struct PreferencesDraft {
     zoom_toggle: ZoomToggleSettings,
     edit_length_seconds: u32,
     pinned_area_auto_fit: bool,
+    pinned_track_height: &'static str,
+    track_color_rule: &'static str,
+    clip_color_rule: &'static str,
+    wheel_scroll_snap: bool,
+    fast_nav_latch: bool,
+    fast_nav_speed: f64,
+    overlap_editing: bool,
+    overlap_recording: bool,
+    loop_take_playlists: bool,
+    punch_crossfade_ms: f64,
+    dpe_min_length_minutes: f64,
     release_input_on_disarm: bool,
     record_locks: RecordLocks,
     after_write: AfterWrite,
@@ -450,6 +466,17 @@ struct PreferencesDraft {
     follow_zoom_selection_edited: bool,
     edit_length_edited: bool,
     pinned_area_auto_fit_edited: bool,
+    pinned_track_height_edited: bool,
+    track_color_rule_edited: bool,
+    clip_color_rule_edited: bool,
+    wheel_scroll_snap_edited: bool,
+    fast_nav_latch_edited: bool,
+    fast_nav_speed_edited: bool,
+    overlap_editing_edited: bool,
+    overlap_recording_edited: bool,
+    loop_take_playlists_edited: bool,
+    punch_crossfade_edited: bool,
+    dpe_min_length_edited: bool,
     release_input_edited: bool,
     record_locks_edited: bool,
     after_write_edited: bool,
@@ -512,6 +539,20 @@ impl PreferencesDraft {
             zoom_toggle: app.ui.zoom_toggle,
             edit_length_seconds: app.ui.edit_length_seconds,
             pinned_area_auto_fit: app.ui.pinned_area_auto_fit,
+            pinned_track_height: pinned_height_label(&app.engine.session().edit),
+            track_color_rule: if app.engine.session().edit.flag("view.track_color_rule.type") { "Track Type" } else { "Track Order" },
+            clip_color_rule: if app.engine.session().edit.flag("view.clip_color_rule.source") { "Source" } else { "Track Color" },
+            wheel_scroll_snap: app.engine.session().edit.flag("view.wheel_scroll_snaps_to_track"),
+            fast_nav_latch: app.engine.session().edit.flag("transport.fast_navigation_latched"),
+            fast_nav_speed: app.engine.session().edit.value("transport.fast_navigation_percent", 300.0),
+            overlap_editing: app.engine.session().edit.flag(soundcraft_engine::edit::PRESERVE_OVERLAP_EDIT),
+            overlap_recording: app.engine.session().edit.flag(soundcraft_engine::edit::PRESERVE_OVERLAP_RECORD),
+            loop_take_playlists: !app.engine.session().edit.flag("options.loop_takes_single_playlist"),
+            punch_crossfade_ms: app.engine.session().edit.value("edit.punch_crossfade_samples", 0.0) / app.engine.session().sample_rate.as_f64()
+                * 1000.0,
+            dpe_min_length_minutes: app.engine.session().edit.value("options.dpe_min_length_samples", 0.0)
+                / app.engine.session().sample_rate.as_f64()
+                / 60.0,
             release_input_on_disarm: app.ui.release_input_on_disarm,
             record_locks: RecordLocks::of(&app.engine.session().edit),
             after_write: app.ui.after_write,
@@ -573,6 +614,17 @@ impl PreferencesDraft {
             follow_zoom_selection_edited: false,
             edit_length_edited: false,
             pinned_area_auto_fit_edited: false,
+            pinned_track_height_edited: false,
+            track_color_rule_edited: false,
+            clip_color_rule_edited: false,
+            wheel_scroll_snap_edited: false,
+            fast_nav_latch_edited: false,
+            fast_nav_speed_edited: false,
+            overlap_editing_edited: false,
+            overlap_recording_edited: false,
+            loop_take_playlists_edited: false,
+            punch_crossfade_edited: false,
+            dpe_min_length_edited: false,
             release_input_edited: false,
             record_locks_edited: false,
             after_write_edited: false,
@@ -692,6 +744,7 @@ impl PreferencesDraft {
         }
         self.sync_unedited_mixing(&app.ui);
         self.sync_unedited_edit_view(&app.ui);
+        self.sync_unedited_layout(&app.engine.session().edit);
         self.sync_unedited_playback(app);
         self.sync_unedited_startup(app);
         if !self.launcher_after_close_edited {
@@ -744,6 +797,27 @@ impl PreferencesDraft {
         }
         if !self.pinned_area_auto_fit_edited {
             self.pinned_area_auto_fit = live.pinned_area_auto_fit;
+        }
+    }
+
+    fn sync_unedited_layout(&mut self, edit: &soundcraft_model::EditState) {
+        if !self.pinned_track_height_edited {
+            self.pinned_track_height = pinned_height_label(edit);
+        }
+        if !self.wheel_scroll_snap_edited {
+            self.wheel_scroll_snap = edit.flag("view.wheel_scroll_snaps_to_track");
+        }
+        if !self.fast_nav_latch_edited {
+            self.fast_nav_latch = edit.flag("transport.fast_navigation_latched");
+        }
+        if !self.fast_nav_speed_edited {
+            self.fast_nav_speed = edit.value("transport.fast_navigation_percent", 300.0);
+        }
+        if !self.track_color_rule_edited {
+            self.track_color_rule = if edit.flag("view.track_color_rule.type") { "Track Type" } else { "Track Order" };
+        }
+        if !self.clip_color_rule_edited {
+            self.clip_color_rule = if edit.flag("view.clip_color_rule.source") { "Source" } else { "Track Color" };
         }
     }
 
@@ -839,6 +913,12 @@ impl PreferencesDraft {
         self.follow_zoom_selection_edited |= self.zoom_toggle.follow_selection != before.zoom_toggle.follow_selection;
         self.edit_length_edited |= self.edit_length_seconds != before.edit_length_seconds;
         self.pinned_area_auto_fit_edited |= self.pinned_area_auto_fit != before.pinned_area_auto_fit;
+        self.pinned_track_height_edited |= self.pinned_track_height != before.pinned_track_height;
+        self.track_color_rule_edited |= self.track_color_rule != before.track_color_rule;
+        self.clip_color_rule_edited |= self.clip_color_rule != before.clip_color_rule;
+        self.wheel_scroll_snap_edited |= self.wheel_scroll_snap != before.wheel_scroll_snap;
+        self.fast_nav_latch_edited |= self.fast_nav_latch != before.fast_nav_latch;
+        self.fast_nav_speed_edited |= self.fast_nav_speed != before.fast_nav_speed;
         self.noise_burst_protection_edited |= self.noise_burst_protection != before.noise_burst_protection;
         self.mute_armed_while_stopped_edited |= self.mute_armed_while_stopped != before.mute_armed_while_stopped;
         self.console_monitor_indicators_edited |= self.console_monitor_indicators != before.console_monitor_indicators;
@@ -951,6 +1031,17 @@ enum Control {
     FollowZoomSelection,
     EditLength,
     PinnedAreaAutoFit,
+    PinnedTrackHeight,
+    TrackColorRule,
+    ClipColorRule,
+    WheelScrollSnap,
+    FastNavLatch,
+    FastNavSpeed,
+    OverlapEditing,
+    OverlapRecording,
+    LoopTakePlaylists,
+    PunchCrossfade,
+    DpeMinLength,
     ReleaseInputOnDisarm,
     AudioTrackRecordLock,
     TransportRecordLock,
@@ -1023,6 +1114,17 @@ impl Control {
             Self::FollowZoomSelection => "Zoom Toggle Follows Edit Selection",
             Self::EditLength => "Edit Window Default Length",
             Self::PinnedAreaAutoFit => "Auto-Adjust Pinned Area for Tracks",
+            Self::PinnedTrackHeight => "Original Track Height While Pinned",
+            Self::TrackColorRule => "Default Track Color Coding",
+            Self::ClipColorRule => "Default Clip Color Coding",
+            Self::WheelScrollSnap => "Mouse Wheel Scrolling Snaps to Track",
+            Self::FastNavLatch => "Latch Fast Forward and Rewind",
+            Self::FastNavSpeed => "Custom Fast Forward/Rewind Speed",
+            Self::OverlapEditing => "Send Fully Overlapped Clips to a Playlist While Editing",
+            Self::OverlapRecording => "Send Fully Overlapped Clips to a Playlist While Recording",
+            Self::LoopTakePlaylists => "Create New Playlists when Loop Recording",
+            Self::PunchCrossfade => "Punch Recording Crossfade Length",
+            Self::DpeMinLength => "Destructive Punch File Length",
             Self::AudioTrackRecordLock => "Audio Track Record Lock",
             Self::TransportRecordLock => "Transport Record Lock",
             Self::ReleaseInputOnDisarm => "Disable Input Monitoring when Disarming a Stopped Track",
@@ -1135,11 +1237,7 @@ const DISPLAY: &[Section] = &[
     },
     Section {
         title: "General Color",
-        controls: &[
-            Control::Check("MIDI Note Color Shows Velocity"),
-            Control::Choice("Default Track Color Coding", "Track Type"),
-            Control::Choice("Default Clip Color Coding", "Track Color"),
-        ],
+        controls: &[Control::Check("MIDI Note Color Shows Velocity"), Control::TrackColorRule, Control::ClipColorRule],
     },
     Section {
         title: "Warnings & Dialogs",
@@ -1155,11 +1253,7 @@ const DISPLAY: &[Section] = &[
     },
     Section {
         title: "Pinned Tracks",
-        controls: &[
-            Control::PinnedAreaAutoFit,
-            Control::Check("Adjusting Pinned Area Resizes Tracks"),
-            Control::Choice("Original Track Height While Pinned", "Small"),
-        ],
+        controls: &[Control::PinnedAreaAutoFit, Control::Check("Adjusting Pinned Area Resizes Tracks"), Control::PinnedTrackHeight],
     },
 ];
 
@@ -1173,12 +1267,12 @@ const OPERATION: &[Section] = &[
             Control::Check("Timeline Insertion and Play Start Follow Playback"),
             Control::Check("Edit Insertion Follows Scrub and Shuttle"),
             Control::Check("Audio During Fast Forward and Rewind"),
-            Control::Check("Latch Fast Forward and Rewind"),
+            Control::FastNavLatch,
             Control::Check("Play Start Follows Timeline Selection"),
             Control::Check("Dynamic Transport Follows Selection During Playback"),
             Control::Check("Reserve Voices for Preview in Context"),
             Control::Value("Custom Shuttle Lock Speed", "800 %"),
-            Control::Value("Custom Fast Forward/Rewind Speed", "300 %"),
+            Control::FastNavSpeed,
             Control::BackForwardAmount,
             Control::BackForwardTimeScale,
             Control::Radios("Numeric Keypad", &["Classic", "Transport", "Shuttle"]),
@@ -1198,19 +1292,15 @@ const OPERATION: &[Section] = &[
             Control::Check("Enable DSP Mode for Record-Armed or Input-Monitored Tracks"),
             Control::Check("Disable DSP Mode when Disabling Record and Input"),
             Control::ConsoleMonitorIndicators,
-            Control::Check("Create New Playlists when Loop Recording"),
+            Control::LoopTakePlaylists,
             Control::Radios("Online Recording Starts", &["At Timecode Lock", "At Insertion or Selection"]),
-            Control::Value("Destructive Punch File Length", "25 minutes"),
+            Control::DpeMinLength,
         ],
     },
     Section { title: "Auto Backup", controls: &[Control::EnableCheckpoints, Control::SessionBackupRetention, Control::CheckpointMinutes] },
     Section {
         title: "Miscellaneous",
-        controls: &[
-            Control::Check("Mouse Wheel Scrolling Snaps to Track"),
-            Control::ClipAutoFade,
-            Control::Value("Local Waveform Cache Versions", "0"),
-        ],
+        controls: &[Control::WheelScrollSnap, Control::ClipAutoFade, Control::Value("Local Waveform Cache Versions", "0")],
     },
     Section {
         title: "User Media and Settings Location",
@@ -1245,8 +1335,8 @@ const EDITING: &[Section] = &[
             Control::EditFollowsClipList,
             Control::AutoNameSeparatedClips,
             Control::Check("Separate Clip Operates on All Related Takes"),
-            Control::Check("Send Fully Overlapped Clips to a Playlist While Editing"),
-            Control::Check("Send Fully Overlapped Clips to a Playlist While Recording"),
+            Control::OverlapEditing,
+            Control::OverlapRecording,
             Control::Check("Tab Respects Breakpoints in Automation Lanes"),
             Control::Check("Double-Click Selects Automation Breakpoints"),
             Control::ClipGainNudge,
@@ -1259,7 +1349,7 @@ const EDITING: &[Section] = &[
         controls: &[
             Control::Value("Fades Dialog Preview Pre-Roll", "3000 ms"),
             Control::Value("Fades Dialog Preview Post-Roll", "3000 ms"),
-            Control::Value("Punch Recording Crossfade Length", "0 ms"),
+            Control::PunchCrossfade,
             Control::PreserveFadesWhenEditing,
             Control::Check("Auto Accept Adjust Bounds"),
             Control::Choice("Smart Tool Fade Adjustment", "Always On"),
@@ -1738,6 +1828,37 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                     "automation_thin_tolerance": draft.automation_thin_tolerance,
                 }),
             );
+            if draft.overlap_editing_edited || draft.overlap_recording_edited {
+                let _ = app.run("mix.overlap_to_playlist", json!({"editing": draft.overlap_editing, "recording": draft.overlap_recording}));
+            }
+            if draft.loop_take_playlists_edited {
+                let _ = app.run("mix.loop_takes_new_playlists", json!({"value": draft.loop_take_playlists}));
+            }
+            if draft.punch_crossfade_edited {
+                let _ = app.run("setup.punch_crossfade", json!({"length": {"seconds": draft.punch_crossfade_ms / 1000.0}}));
+            }
+            if draft.dpe_min_length_edited {
+                let _ = app.run("setup.dpe_min_length", json!({"length": {"minutes": draft.dpe_min_length_minutes}}));
+            }
+            if draft.pinned_track_height_edited
+                || draft.track_color_rule_edited
+                || draft.clip_color_rule_edited
+                || draft.wheel_scroll_snap_edited
+                || draft.fast_nav_latch_edited
+                || draft.fast_nav_speed_edited
+            {
+                let _ = app.run(
+                    "view.layout_options",
+                    json!({
+                        "pinned_height": draft.pinned_track_height.to_lowercase(),
+                        "track_color_rule": if draft.track_color_rule == "Track Type" { "type" } else { "order" },
+                        "clip_color_rule": if draft.clip_color_rule == "Source" { "source" } else { "track" },
+                        "wheel_snap": draft.wheel_scroll_snap,
+                        "fast_nav_latch": draft.fast_nav_latch,
+                        "fast_nav_speed": draft.fast_nav_speed,
+                    }),
+                );
+            }
             if draft.meter_edited {
                 let m = draft.meter;
                 let _ = app.run(
@@ -2250,6 +2371,39 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         Control::PinnedAreaAutoFit => {
             ui.checkbox(&mut draft.pinned_area_auto_fit, label("Auto-Adjust Pinned Area for Tracks"));
         }
+        Control::PinnedTrackHeight => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.pinned_track_height)).show_ui(ui, |ui| {
+                for height in ["Original", "Micro", "Mini", "Small", "Medium", "Large", "Jumbo", "Extreme"] {
+                    ui.selectable_value(&mut draft.pinned_track_height, height, label(height));
+                }
+            });
+        }
+        Control::TrackColorRule => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.track_color_rule)).show_ui(ui, |ui| {
+                for rule in ["Track Order", "Track Type"] {
+                    ui.selectable_value(&mut draft.track_color_rule, rule, label(rule));
+                }
+            });
+        }
+        Control::ClipColorRule => {
+            egui::ComboBox::new(id, label(control.label())).selected_text(label(draft.clip_color_rule)).show_ui(ui, |ui| {
+                for rule in ["Track Color", "Source"] {
+                    ui.selectable_value(&mut draft.clip_color_rule, rule, label(rule));
+                }
+            });
+        }
+        Control::WheelScrollSnap => {
+            ui.checkbox(&mut draft.wheel_scroll_snap, label(control.label()));
+        }
+        Control::FastNavLatch => {
+            ui.checkbox(&mut draft.fast_nav_latch, label(control.label()));
+        }
+        Control::FastNavSpeed => {
+            ui.horizontal(|ui| {
+                let caption = ui.label(label(control.label()));
+                ui.add(egui::DragValue::new(&mut draft.fast_nav_speed).range(100.0..=800.0).suffix(" %")).labelled_by(caption.id);
+            });
+        }
         Control::EditLength => {
             ui.horizontal(|ui| {
                 let caption = ui.label(label("Edit Window Default Length"));
@@ -2261,6 +2415,41 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::TransportRecordLock => {
             ui.checkbox(&mut draft.record_locks.transport, label(control.label()));
+        }
+        Control::OverlapEditing => {
+            if ui.checkbox(&mut draft.overlap_editing, label(control.label())).changed() {
+                draft.overlap_editing_edited = true;
+            }
+        }
+        Control::OverlapRecording => {
+            if ui.checkbox(&mut draft.overlap_recording, label(control.label())).changed() {
+                draft.overlap_recording_edited = true;
+            }
+        }
+        Control::LoopTakePlaylists => {
+            if ui.checkbox(&mut draft.loop_take_playlists, label(control.label())).changed() {
+                draft.loop_take_playlists_edited = true;
+            }
+        }
+        Control::PunchCrossfade => {
+            ui.horizontal(|ui| {
+                ui.label(label(control.label()));
+                let field = ui.add(egui::DragValue::new(&mut draft.punch_crossfade_ms).range(0.0..=5_000.0).suffix(" ms"));
+                field.clone().accessible_name(crate::localization::text(control.label()));
+                if field.changed() {
+                    draft.punch_crossfade_edited = true;
+                }
+            });
+        }
+        Control::DpeMinLength => {
+            ui.horizontal(|ui| {
+                ui.label(label(control.label()));
+                let field = ui.add(egui::DragValue::new(&mut draft.dpe_min_length_minutes).range(0.0..=600.0).suffix(" min"));
+                field.clone().accessible_name(crate::localization::text(control.label()));
+                if field.changed() {
+                    draft.dpe_min_length_edited = true;
+                }
+            });
         }
         Control::ReleaseInputOnDisarm => {
             ui.checkbox(&mut draft.release_input_on_disarm, label(control.label()));
@@ -2684,6 +2873,21 @@ mod tests {
         assert_eq!(h.state_mut().run("setup.midi_playback_offset", json!({})).unwrap()["samples"], -480);
         assert!(h.state_mut().run("setup.midi_playback_offset", json!({"samples": 0.5})).is_err());
         assert_eq!(soundcraft_mix::global_midi_playback_offset(h.state().engine.session()), -480);
+    }
+
+    #[test]
+    fn take_placement_preferences_apply_overlap_preservation() {
+        let mut h = preferences_harness(egui::vec2(1280.0, 1000.0));
+        h.state_mut().ui.preferences_page = PreferencesPage::Editing;
+        h.run_steps(4);
+        h.get_by_label("Send Fully Overlapped Clips to a Playlist While Editing").click();
+        h.get_by_label("Send Fully Overlapped Clips to a Playlist While Recording").click();
+        h.run_steps(2);
+        h.get_by_label("OK").click();
+        h.run_steps(3);
+        let edit = &h.state().engine.session().edit;
+        assert!(edit.flag(soundcraft_engine::edit::PRESERVE_OVERLAP_EDIT), "editing preservation is applied");
+        assert!(edit.flag(soundcraft_engine::edit::PRESERVE_OVERLAP_RECORD), "recording preservation is applied");
     }
 
     #[test]
@@ -3235,6 +3439,10 @@ mod tests {
         harness.run_steps(2);
 
         assert_eq!(TransportStep::for_session(harness.state().engine.session()), TransportStep::Bars(2));
+        assert!(
+            !harness.state().engine.session().edit.flag("transport.fast_navigation_latched"),
+            "choosing the back/forward step must not turn on latched fast navigation"
+        );
         harness.get_by_label("Fast Forward").click();
         harness.run_steps(2);
         assert_eq!(harness.state().engine.session().edit.playhead, 288_000);

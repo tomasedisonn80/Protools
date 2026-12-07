@@ -3013,7 +3013,7 @@ mod tests {
     fn score_harness(bars: i64, notes: Vec<Note>) -> egui_kittest::Harness<'static, crate::SoundApp> {
         use egui_kittest::Harness;
         use soundcraft_engine::Engine;
-        use soundcraft_model::{ChannelFormat, Clip, ClipContent, Insert, Session, TrackKind};
+        use soundcraft_model::{ChannelFormat, Clip, Insert, Session, TrackKind};
         let mut session = Session::default();
         let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Long part"));
         let cid = session.new_clip_id();

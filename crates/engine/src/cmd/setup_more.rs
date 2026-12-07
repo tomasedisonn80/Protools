@@ -123,6 +123,24 @@ pub fn specs() -> Vec<CommandSpec> {
             prepare_dpe
         ),
         cmd!(
+            noundo "setup.punch_crossfade",
+            "Punch Recording Crossfade Length",
+            [],
+            None,
+            "{length?: samples | {seconds}} (omitted: read) — fades the take only where it meets the punch boundaries",
+            always,
+            punch_crossfade
+        ),
+        cmd!(
+            noundo "setup.dpe_min_length",
+            "Destructive Punch File Length",
+            [],
+            None,
+            "{length?: samples | {seconds} | {minutes}} (omitted: read) — minimum continuous media DestructivePunch prepares for each track",
+            always,
+            dpe_min_length
+        ),
+        cmd!(
             noundo "setup.hardware",
             "Hardware...",
             ["Setup"],
@@ -314,6 +332,38 @@ pub fn specs() -> Vec<CommandSpec> {
     ]
 }
 
+fn punch_crossfade(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "setup.punch_crossfade";
+    let before = e.session().edit.value("edit.punch_crossfade_samples", 0.0).max(0.0) as i64;
+    let length = match p.get("length") {
+        None => before,
+        Some(_) => super::position_param(e, CMD, p, "length")?.unwrap_or(0).max(0),
+    };
+    let values = &mut e.session_mut().edit.values;
+    if length == 0 {
+        values.remove("edit.punch_crossfade_samples");
+    } else {
+        values.insert("edit.punch_crossfade_samples".into(), length as f64);
+    }
+    Ok(json!({"length": length}))
+}
+
+fn dpe_min_length(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "setup.dpe_min_length";
+    let before = e.session().edit.value("options.dpe_min_length_samples", 0.0).max(0.0) as i64;
+    let length = match p.get("length") {
+        None => before,
+        Some(_) => super::position_param(e, CMD, p, "length")?.unwrap_or(0).max(0),
+    };
+    let values = &mut e.session_mut().edit.values;
+    if length == 0 {
+        values.remove("options.dpe_min_length_samples");
+    } else {
+        values.insert("options.dpe_min_length_samples".into(), length as f64);
+    }
+    Ok(json!({"length": length}))
+}
+
 fn prepare_dpe(e: &mut Engine, p: &Value) -> Result<Value> {
     let id = "options.prepare_dpe_tracks";
     let s = e.session();
@@ -326,19 +376,18 @@ fn prepare_dpe(e: &mut Engine, p: &Value) -> Result<Value> {
     if tracks.is_empty() {
         return Err(bad(id, "record-enable (or pass) the audio tracks to prepare"));
     }
-    let end = s.content_end();
+    let min = s.edit.value("options.dpe_min_length_samples", 0.0).max(0.0) as i64;
+    let end = s.content_end().max(min);
     if end <= 0 {
         return Err(bad(id, "there is no audio to prepare"));
     }
     let r = soundcraft_time::Range::new(0, end);
-    if tracks.iter().any(|&t| crate::edit::holds_locked(e.session(), t, crate::io::bounded_to_track(e.session(), t, r))) {
+    if tracks.iter().any(|&t| crate::edit::holds_locked(e.session(), t, r)) {
         return Err(bad(id, crate::edit::LOCKED_IN_RANGE));
     }
     let mut n = 0;
     for t in tracks {
-        // Each track keeps its own length (its material plus a second), as before.
-        let tr = crate::io::bounded_to_track(e.session(), t, r);
-        if crate::io::consolidate(e, id, t, tr)? {
+        if crate::io::consolidate(e, id, t, r)? {
             n += 1;
         }
     }
@@ -1523,6 +1572,43 @@ mod tests {
         assert!(!soundcraft_model::midi_thru_enabled(&e.session().edit));
         e.execute("options.midi_thru", &json!({"value": true})).unwrap();
         assert!(soundcraft_model::midi_thru_enabled(&e.session().edit));
+    }
+
+    #[test]
+    fn destructive_punch_preparation_pads_to_the_configured_minimum_and_blocks_short_arming() {
+        use soundcraft_model::{ChannelFormat, Clip, ClipContent, FileFormat, TrackKind};
+        let mut e = Engine::default();
+        let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Punch"));
+        let s = e.session_mut();
+        let source = crate::io::add_source(
+            s,
+            "Tone",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 96_000]] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(s.new_clip_id(), "Tone", source, 0, 96_000, 96_000);
+        s.track_mut(track).unwrap().playlist_mut().unwrap().clips.push(clip);
+
+        assert_eq!(
+            e.execute("setup.dpe_min_length", &json!({"length":{"minutes":0.5}})).unwrap()["length"],
+            1_440_000,
+            "minutes convert to the session sample rate"
+        );
+        e.execute("setup.dpe_min_length", &json!({"length":480_000})).unwrap();
+        e.execute("options.destructive_punch", &json!({"value":true})).unwrap();
+        let error = e.execute("mix.record_arm", &json!({"tracks":[track],"value":true})).unwrap_err().to_string();
+        assert!(error.contains("prepare DestructivePunch media"), "a short source is reported before arming: {error}");
+
+        e.execute("options.prepare_dpe_tracks", &json!({"tracks":[track]})).unwrap();
+        e.execute("mix.record_arm", &json!({"tracks":[track],"value":true})).unwrap();
+        let clip = e.session().track(track).unwrap().playlist().unwrap().clips.first().unwrap();
+        assert_eq!(clip.length, 480_000, "preparation pads to the ten-second minimum");
+        let ClipContent::Audio { source, .. } = &clip.content else { panic!("audio clip") };
+        let audio = &e.session().pool.get(*source).unwrap().buffer.channels[0];
+        assert_eq!(audio.len(), 480_000);
+        assert!(audio[0].abs() < 1e-6, "the padded lead-in is silence");
+        assert!((audio[96_000] - 0.25).abs() < 1e-6, "the original audio stays at its position");
     }
 
     #[test]

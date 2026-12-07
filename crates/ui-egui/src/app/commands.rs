@@ -35,6 +35,9 @@ impl SoundApp {
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
+        if id == "event.retrospective_record" && params.get("notes").is_none() {
+            params["notes"] = serde_json::json!(self.recent_midi_notes());
+        }
         if matches!(id, "setup.compare_session_output_map" | "setup.restore_session_output_map")
             && (params.is_null() || params.is_object())
             && params.get("output_channels").is_none()

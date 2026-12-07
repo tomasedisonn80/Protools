@@ -215,6 +215,9 @@ struct Shared {
     waiting_for_midi_note: AtomicBool,
     mute_armed_while_stopped: AtomicBool,
     noise_burst_protection: AtomicBool,
+    /// Inclusive-exclusive punch span in samples; `start` is `i64::MIN` when there is none.
+    record_punch_start: AtomicI64,
+    record_punch_end: AtomicI64,
     /// Speed × 1000.
     speed: AtomicU32,
     meters: Mutex<MeterSnapshot>,
@@ -236,6 +239,8 @@ impl Default for Shared {
             waiting_for_midi_note: AtomicBool::new(false),
             mute_armed_while_stopped: AtomicBool::new(false),
             noise_burst_protection: AtomicBool::new(false),
+            record_punch_start: AtomicI64::new(i64::MIN),
+            record_punch_end: AtomicI64::new(i64::MIN),
             speed: AtomicU32::new(1000),
             meters: Mutex::new(MeterSnapshot::default()),
             offline_preview: scrub::OfflineAudition::default(),
@@ -889,6 +894,13 @@ impl Player {
     pub fn set_recording(&self, on: bool) {
         self.stop_scrub();
         let _ = self.tx.send(Cmd::Recording(on, 0));
+    }
+
+    /// The punch span Auto Input follows, or `None` for an ordinary record pass.
+    pub fn set_record_punch(&self, punch: Option<Range>) {
+        let range = punch.filter(|range| !range.is_empty()).map_or((i64::MIN, i64::MIN), |range| (range.start, range.end));
+        self.shared.record_punch_start.store(range.0, Ordering::Relaxed);
+        self.shared.record_punch_end.store(range.1, Ordering::Relaxed);
     }
 
     /// Switch recording off at the end of record pass `pass` ([`midi::MidiFeed::end_pass`]). The

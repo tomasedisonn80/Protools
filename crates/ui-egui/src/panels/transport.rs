@@ -60,6 +60,23 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
             if flags.contains("options.dynamic_transport") {
                 dynamic_playback_start(app, ui);
             }
+            if app.engine.transport.recording {
+                if ui.button(crate::localization::text("Cancel Take")).clicked() {
+                    let _ = app.run("transport.cancel_record", json!({}));
+                }
+            } else if flags.contains("transport.prepared") {
+                if ui.button(crate::localization::text("Cancel Preparation")).clicked() {
+                    let _ = app.run("transport.stop", json!({}));
+                }
+            } else if ui.button(crate::localization::text("Prepare Record")).clicked() {
+                let _ = app.run("transport.prepare_record", json!({}));
+            }
+            if flags.contains("transport.prepared") {
+                let prepared = crate::localization::text("Recording Prepared");
+                let status = ui.label(prepared);
+                status.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, prepared));
+                ui.ctx().accesskit_node_builder(status.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            }
             let mut wait_for_note = flags.contains("options.midi_wait_for_note");
             if ui
                 .add_enabled(
@@ -115,9 +132,17 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
                 }
             }
             if flags.contains("view.transport.midi_controls") || expanded {
-                let (click, countoff, merge, loop_rec, prepost) = {
+                let (click, countoff, merge, loop_rec, prepost, pre_on, post_on) = {
                     let e = &app.engine.session().edit;
-                    (e.click, e.countoff, e.midi_merge, e.loop_record, e.pre_post_roll)
+                    (
+                        e.click,
+                        e.countoff,
+                        e.midi_merge,
+                        e.loop_record,
+                        e.pre_post_roll,
+                        !e.flag("options.pre_roll_disabled"),
+                        !e.flag("options.post_roll_disabled"),
+                    )
                 };
                 ui.horizontal(|ui| {
                     for (label, on, cmd) in [
@@ -126,6 +151,8 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
                         ("MIDI Merge", merge, "options.midi_merge"),
                         ("Loop Rec", loop_rec, "options.loop_record"),
                         ("Pre/Post", prepost, "options.pre_post_roll"),
+                        ("Pre", pre_on, "options.pre_roll_enabled"),
+                        ("Post", post_on, "options.post_roll_enabled"),
                     ] {
                         if ui.selectable_label(on, crate::localization::text(label)).clicked() {
                             let _ = app.run(cmd, json!({}));
@@ -228,7 +255,10 @@ mod counter_tests {
         let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
         app.ui.show_big_counter = true;
         let mut h = Harness::builder()
-            .with_context_setup(crate::framework::install_headless)
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
             .with_size(egui::vec2(1120.0, 700.0))
             .build_ui_state(|ui, app| super::big_counter(app, ui.ctx()), app);
         h.run_steps(3);
@@ -242,5 +272,57 @@ mod counter_tests {
         h.get_by_role_and_label(egui::Role::Label, "00:01:01;15 · 29.97 Drop fps");
         assert_eq!(h.state().position(), cue);
         assert_eq!(h.state().engine.session().frame_rate, FrameRate::Fps24);
+    }
+}
+
+#[cfg(test)]
+mod transport_control_tests {
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::json;
+    use soundcraft_time::Range;
+
+    #[test]
+    fn prepare_and_roll_toggles_are_available_on_the_transport_panel() {
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.session_mut().edit.selection = Range::point(96_000);
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        let track = app.run("track.new", json!({"name": "Take", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap();
+        app.run("track.input", json!({"track": track, "input": "In 1"})).unwrap();
+        app.run("mix.record_arm", json!({"track": track, "value": true})).unwrap();
+        let (player, _) = crate::Player::callback_fixture(app.engine.session_arc());
+        let (recorder, _) = soundcraft_playback::record::Recorder::callback_fixture(48_000, 1);
+        app.player = Some(player);
+        app.recorder = Some(recorder);
+        app.ui.show_transport = true;
+        app.engine.session_mut().edit.set_flag("view.transport.expanded", true);
+        app.engine.session_mut().edit.set_flag("view.transport.midi_controls", true);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(egui::vec2(640.0, 640.0))
+            .build_ui_state(|ui, app| super::transport_window(app, ui.ctx()), app);
+        h.run_steps(4);
+        h.get_by_label("Prepare Record").click();
+        h.run_steps(2);
+        h.state_mut().handle_transport(0.0);
+        h.run_steps(2);
+        assert!(h.state().engine.session().edit.flag("transport.prepared"), "status: {}", h.state().ui.status);
+        assert!(!h.state().engine.transport.recording);
+        h.get_by_label("Cancel Preparation").click();
+        h.run_steps(2);
+        h.state_mut().handle_transport(0.0);
+        h.run_steps(2);
+        assert!(!h.state().engine.session().edit.flag("transport.prepared"));
+        h.get_by_role_and_label(egui::Role::Button, "Post").click();
+        h.run_steps(3);
+        assert!(
+            h.state().engine.session().edit.flag("options.post_roll_disabled"),
+            "status: {} pre: {} post: {}",
+            h.state().ui.status,
+            h.state().engine.session().edit.flag("options.pre_roll_disabled"),
+            h.state().engine.session().edit.flag("options.post_roll_disabled")
+        );
     }
 }

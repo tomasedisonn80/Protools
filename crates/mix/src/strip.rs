@@ -104,6 +104,8 @@ pub(crate) struct Strip {
     pub(crate) input_inactive: bool,
     monitor_alignment_bypassed: bool,
     pub(crate) gr: f32,
+    /// Dynamics reduction of every insert slot in the latest block, dB.
+    pub(crate) insert_gr: Vec<f32>,
     /// Per-clip effect chains (Clip Effects) and a scratch buffer to render clips into.
     pub(crate) clip_fx: HashMap<u64, ClipFx>,
     clipbuf: Vec<Vec<f32>>,
@@ -291,6 +293,7 @@ impl Strip {
             input_inactive: false,
             monitor_alignment_bypassed: false,
             gr: 0.0,
+            insert_gr: Vec::new(),
             clip_fx: HashMap::new(),
             clipbuf: Vec::new(),
             latency: 0,
@@ -403,6 +406,8 @@ pub(crate) struct LiveInput<'a> {
     pub(crate) monitor_only: bool,
     pub(crate) mute_armed_while_stopped: bool,
     pub(crate) recording: bool,
+    /// Auto Input switches to live input only within this punch span.
+    pub(crate) punch: Option<Range>,
 }
 
 /// The block being rendered and its session-wide control state.
@@ -695,6 +700,10 @@ fn run_inserts(
 ) {
     let Block { pos, frames, .. } = blk;
     let mut gr = 0.0f32;
+    if strip.insert_gr.len() != t.mixer.inserts.len() {
+        strip.insert_gr.resize(t.mixer.inserts.len(), 0.0);
+    }
+    strip.insert_gr.fill(0.0);
     let inst_latency = strip.instrument_latency();
     let mut latency = inst_latency;
     let mut send_age = input_age.delayed(inst_latency);
@@ -742,8 +751,12 @@ fn run_inserts(
         latency = latency.saturating_add(declared_latency);
         send_age = send_age.delayed(declared_latency);
         slot.aux.produced = Some((send_age, latency.saturating_add(program_delay)));
+        let reduction = slot.plugin.gain_reduction_db();
+        if let Some(slot_reduction) = strip.insert_gr.get_mut(i) {
+            *slot_reduction = reduction.max(0.0);
+        }
         if gr == 0.0 {
-            gr = slot.plugin.gain_reduction_db();
+            gr = reduction;
         }
     }
     strip.gr = gr;
@@ -751,6 +764,12 @@ fn run_inserts(
     strip.set_reported_latency(latency);
     strip.send_pre_age = send_age;
     strip.send_post_age = send_age;
+}
+
+/// The saved monitor trim for the transport mode, dB. A missing value is the ordinary fader.
+pub(crate) fn monitor_db(edit: &soundcraft_model::EditState, track: soundcraft_model::TrackId, recording: bool) -> f32 {
+    let key = if recording { "monitor.record." } else { "monitor.playback." };
+    edit.values.get(&format!("{key}{}", track.0)).copied().map_or(0.0, |db| db.clamp(-144.0, 12.0) as f32)
 }
 
 /// Fader gain (volume, trim and VCA automation), read at every sample of the block.
@@ -825,7 +844,8 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     let channels = strip.input_channels();
     let mut input_age = SignalAge::Known(0);
     let transport = transport_at(s, pos, !live.monitor_only, live.recording);
-    let auto_input = if live.monitor_only { !live.mute_armed_while_stopped } else { live.recording };
+    let auto_input =
+        if live.monitor_only { !live.mute_armed_while_stopped } else { live.recording && live.punch.is_none_or(|punch| punch.contains(pos)) };
     if let Some(audio) = &strip.frozen_audio {
         if !live.monitor_only {
             let delay = strip.frozen_input_delay;

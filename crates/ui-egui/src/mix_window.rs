@@ -99,6 +99,7 @@ pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
     // Take the app's snapshot, which already contains the player's readings for this frame.
     let snap = (app.player.is_some() && app.meters_live()).then(|| app.meter_snapshot.clone());
     analog_saturation_controls(app, ui, snap.as_ref());
+    meter_source_control(app, ui);
     if let Some(bus) = app.bus_users_filter {
         if let Some(name) = app.engine.session().bus(bus).map(|bus| bus.name.clone()) {
             ui.horizontal(|ui| {
@@ -134,6 +135,31 @@ pub(crate) fn content(app: &mut SoundApp, ui: &mut Ui) {
             }
         });
     });
+}
+
+/// Choose the bus the main meter follows without moving any delivery output.
+fn meter_source_control(app: &mut SoundApp, ui: &mut Ui) {
+    let source_name = app
+        .engine
+        .session()
+        .edit
+        .values
+        .get("meter.source_bus")
+        .and_then(|id| u64::try_from(*id as u64).ok())
+        .and_then(|id| app.engine.session().bus(soundcraft_model::BusId(id)).map(|bus| bus.name.clone()));
+    let mut source = source_name.clone().unwrap_or_else(|| crate::localization::text("Main").to_owned());
+    let before = source.clone();
+    let busses: Vec<String> = app.engine.session().busses.iter().map(|bus| bus.name.clone()).collect();
+    egui::ComboBox::new("main_meter_source", crate::localization::text("Main Meter Source")).selected_text(&source).show_ui(ui, |ui| {
+        ui.selectable_value(&mut source, crate::localization::text("Main").to_owned(), crate::localization::text("Main"));
+        for bus in &busses {
+            ui.selectable_value(&mut source, bus.clone(), bus);
+        }
+    });
+    if source != before {
+        let path = if source == crate::localization::text("Main") { serde_json::Value::Null } else { json!(source) };
+        let _ = app.run("mix.meter_source", json!({"path": path}));
+    }
 }
 
 fn analog_saturation_controls(app: &mut SoundApp, ui: &mut Ui, snap: Option<&MeterSnapshot>) {
@@ -824,7 +850,16 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
             let _ = app.run("mix.input_monitor", json!({"track": id.0}));
         }
         let (record_label, armed, record_command) = if track.kind == TrackKind::Audio && app.use_track_punch_controls() {
-            (crate::localized_format!("Track punch for {}", track.name), app.track_punches.contains_key(&id), "transport.track_punch")
+            let active = app.track_punches.contains_key(&id);
+            let eligible = app.engine.session().edit.flag(&format!("mix.trackpunch_eligible.{}", id.0));
+            let label = if active {
+                crate::localized_format!("Track punch for {}", track.name)
+            } else if eligible {
+                crate::localized_format!("Track punch ready for {}", track.name)
+            } else {
+                crate::localized_format!("Track punch unavailable for {}", track.name)
+            };
+            (label, active, "transport.track_punch")
         } else {
             (crate::localized_format!("Record enable for {}", track.name), track.mixer.record_arm, "mix.record_arm")
         };
@@ -987,6 +1022,7 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
         _ => track.format,
     };
     let wide_meter = strip_fmt.channels() > 2;
+    let combined_rule = session.edit.flag("meter.combined_gain_reduction");
     let profile = soundcraft_model::metering::MeterConfig::from_edit(&session.edit).for_track(Some(track.kind));
     let fr = Rect::from_min_size(pos2(x0, y), vec2(inner_w * if wide_meter { 0.45 } else { 0.6 }, fh));
     if let Some((db, ignore_groups)) =
@@ -995,6 +1031,12 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
         app.drag_track_fader(id, db, ignore_groups);
     }
     let md = app.meters.get(&id).copied().unwrap_or_default();
+    let gr = app.meter_snapshot.tracks.get(&id).map_or(
+        md.gr,
+        |meter| {
+            if combined_rule { meter.combined_gain_reduction_db } else { meter.gain_reduction_db }
+        },
+    );
     let slot = fader_slot(fr);
     let mr = Rect::from_min_max(pos2(fr.max.x + 4.0, slot.min.y - 5.0), pos2(x0 + inner_w - 2.0, slot.max.y + if wide_meter { 17.0 } else { 1.0 }));
     if !narrow && !wide_meter {
@@ -1022,8 +1064,17 @@ fn fader_and_meter(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) {
     } else {
         crate::widgets::meter_with(ui, mr, md.level[0], md.hold[0], md.clip, &profile);
     }
-    if md.gr > 0.1 {
-        ui.painter().text(pos2(mr.center().x, mr.min.y - 3.0), Align2::CENTER_BOTTOM, format!("-{:.0}", md.gr), regular(8.0), t.meter_yellow);
+    let gr_rect = Rect::from_center_size(pos2(mr.center().x, mr.min.y - 8.0), vec2(40.0, 12.0));
+    let gr_resp = ui.interact(gr_rect, ui.scope_id().with(("gr-rule", id.0)), Sense::click());
+    let rule = if combined_rule { "combined" } else { "compressor" };
+    gr_resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localized_format!("Gain reduction for {}: {:.0} dB ({})", track.name, gr, rule))
+    });
+    if gr > 0.1 {
+        ui.painter().text(pos2(mr.center().x, mr.min.y - 3.0), Align2::CENTER_BOTTOM, format!("-{gr:.0}"), regular(8.0), t.meter_yellow);
+    }
+    if gr_resp.clicked() {
+        let _ = app.run("mix.gr_meter_rule", json!({"rule": if combined_rule { "compressor" } else { "combined" }}));
     }
 }
 
@@ -1465,4 +1516,42 @@ mod tests {
         frame(vec![], true);
         assert_eq!(frame(vec![], true), (true, None), "hidden, the field lost focus, so the readout is back");
     }
+}
+
+#[test]
+fn insert_slots_show_their_own_gain_reduction_and_the_rule_switches_the_track_readout() {
+    use egui_kittest::{Harness, kittest::Queryable};
+    let _palette = crate::theme::lock_test_palette();
+    let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+    app.run("window.mix", json!({})).unwrap();
+    let track = app.run("track.new", json!({"name": "Comp"})).unwrap()["tracks"][0].as_u64().map(TrackId).unwrap();
+    app.run("mix.insert", json!({"track": track.0, "slot": 0, "plugin": "compressor"})).unwrap();
+    app.run("mix.insert", json!({"track": track.0, "slot": 1, "plugin": "compressor"})).unwrap();
+    app.meter_snapshot.tracks.insert(
+        track,
+        soundcraft_mix::StripMeter {
+            peak: [0.4, 0.4],
+            peaks: vec![0.4, 0.4],
+            gain_reduction_db: 4.0,
+            insert_gain_reduction_db: vec![4.0, 5.0],
+            combined_gain_reduction_db: 9.0,
+            ..soundcraft_mix::StripMeter::default()
+        },
+    );
+    let mut h = Harness::builder().with_context_setup(crate::framework::install_headless).with_size(vec2(1280.0, 900.0)).build_ui_state(
+        |ui, app: &mut SoundApp| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Main Meter Source").is_some(), "the meter source is visible without opening Analog Saturation");
+    let slot_a = h.get_by_label("Insert A for Comp");
+    assert!(slot_a.value().is_some_and(|value| value.contains("4 dB gain reduction")), "slot A shows its own reading: {:?}", slot_a.value());
+    let slot_b = h.get_by_label("Insert B for Comp");
+    assert!(slot_b.value().is_some_and(|value| value.contains("5 dB gain reduction")), "slot B shows its own reading: {:?}", slot_b.value());
+    h.get_by_label("Gain reduction for Comp: 4 dB (compressor)").click();
+    h.run_steps(2);
+    assert!(h.query_by_label("Gain reduction for Comp: 9 dB (combined)").is_some(), "the chosen rule drives the track reading");
 }

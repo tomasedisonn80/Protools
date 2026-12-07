@@ -12,7 +12,7 @@ pub(super) fn scroll_into_view(app: &mut SoundApp, id: TrackId, view_h: f32) {
     let pinning = soundcraft_engine::cmd::pinned_tracks_visible(s);
     let pinned_target = pinning && s.track(id).is_some_and(|track| track.pinned);
     for t in s.tracks.iter().filter(|t| in_edit_window(s, t) && (pinning && t.pinned) == pinned_target) {
-        let height = displayed_track_height(t, &app.playlist_visibility, &s.edit) + 1.0;
+        let height = displayed_track_height(t, &app.playlist_visibility, &s.edit, pinning && t.pinned) + 1.0;
         found |= t.id == id;
         if !found {
             top += height;
@@ -53,7 +53,11 @@ pub(super) fn scroll_and_zoom(app: &mut SoundApp, ui: &Ui, area: Rect, tl: Rect,
         if (tl.top()..scroll.top()).contains(&p.y) && pinned_content > pinned_height {
             layout.pinned_scroll_y = (layout.pinned_scroll_y - delta.y).clamp(0.0, pinned_content - pinned_height);
         } else {
+            let from = layout.scroll_y;
             layout.scroll_by(-delta.y, scroll.height());
+            if app.engine.session().edit.flag("view.wheel_scroll_snaps_to_track") {
+                layout.snap_to_track_boundaries(scroll.height(), from);
+            }
         }
     }
 }

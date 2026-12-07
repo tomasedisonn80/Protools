@@ -7,7 +7,7 @@ use super::{
 use crate::{Engine, EngineError, Result, cmd};
 use serde_json::{Value, json};
 use soundcraft_model::{
-    AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
+    AUTOMATION_SUSPENDED, AutoParam, AutomationLane, AutomationMode, AutomationWriteType, BusId, INSERT_SLOTS, Insert, SEND_SLOTS, SendSlot, Session,
     TrackId, TrackKind, plugin_automation_arm_flag, plugin_automation_arm_prefix, plugin_automation_protected_flag, plugin_automation_write_enabled,
     sidechain,
 };
@@ -18,6 +18,9 @@ mod insert_transfer;
 mod multi_mono;
 mod plugin_aux;
 mod session_presets;
+
+/// Saved display rule for the track meter's gain-reduction readout.
+const GR_COMBINED: &str = "meter.combined_gain_reduction";
 
 /// Commands for mixer controls, with live input toggles kept outside document history.
 pub fn specs() -> Vec<CommandSpec> {
@@ -127,6 +130,33 @@ pub fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(noundo "mix.record_arm", "Record Enable", [], Some("Shift+R"), "{tracks?, value?: bool, release_input_on_disarm?: false}", has_selection, record_arm),
         cmd!("mix.record_safe", "Record Safe", [], None, "{tracks?, value?: bool} (omit value to read protection)", has_selection, track_record_safe),
+        cmd!(
+            "mix.trackpunch_eligible",
+            "Prepare TrackPunch Tracks",
+            [],
+            None,
+            "{tracks?, value?: bool} (omitted: read) — mark audio tracks that may join TrackPunch later",
+            has_selection,
+            trackpunch_eligible
+        ),
+        cmd!(
+            noundo "mix.overlap_to_playlist",
+            "Send Overlapped Clips to a Playlist",
+            [],
+            None,
+            "{editing?: bool, recording?: bool} (omitted: read) — keep a completely covered clip on an alternate playlist",
+            always,
+            overlap_to_playlist
+        ),
+        cmd!(
+            noundo "mix.loop_takes_new_playlists",
+            "Create New Playlists when Loop Recording",
+            [],
+            None,
+            "{value?: bool} (omitted: read) — false keeps earlier loop passes muted on the active playlist",
+            always,
+            loop_takes_new_playlists
+        ),
         cmd!(noundo "mix.input_monitor", "Input Monitoring", [], Some("Shift+I"), "{tracks?, value?: bool}", has_selection, |e, p| toggle_runtime(
             e,
             p,
@@ -302,6 +332,33 @@ pub fn specs() -> Vec<CommandSpec> {
             plugin_aux::assign
         ),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
+        cmd!(
+            noundo "mix.gr_meter_rule",
+            "Gain Reduction Meter Rule",
+            [],
+            None,
+            "{rule?: compressor|combined} (omitted: read the saved rule)",
+            always,
+            gr_meter_rule
+        ),
+        cmd!(
+            noundo "mix.meter_source",
+            "Meter Source",
+            [],
+            None,
+            "{path?: bus name|null} (omitted: read the current meter source)",
+            always,
+            meter_source
+        ),
+        cmd!(
+            noundo "mix.monitor_level",
+            "Monitor Levels",
+            [],
+            None,
+            "{tracks?, playback_db?, record_db?, linked?: bool} (omitted: read the saved levels)",
+            has_selection,
+            monitor_level
+        ),
         cmd!(
             "automation.plugin_arm",
             "Arm Plugin Parameter",
@@ -592,6 +649,24 @@ fn record_arm(e: &mut Engine, p: &Value) -> Result<Value> {
     let armed =
         p.get("value").and_then(Value::as_bool).unwrap_or_else(|| sources.iter().any(|&id| s.track(id).is_some_and(|track| !track.mixer.record_arm)));
     let members: std::collections::BTreeSet<_> = sources.into_iter().flat_map(|id| grouped_ids(s, id, "record")).filter(|&id| armable(id)).collect();
+    let dpe_min = s.edit.value("options.dpe_min_length_samples", 0.0).max(0.0) as i64;
+    if armed && dpe_min > 0 && s.edit.flag("options.destructive_punch") {
+        let seconds = |samples: i64| samples as f64 / s.sample_rate.hz() as f64;
+        let short: Vec<String> = members
+            .iter()
+            .filter_map(|id| {
+                let track = s.track(*id)?;
+                let longest = track.playlist().map_or(0, |playlist| playlist.clips.iter().map(|clip| clip.length).max().unwrap_or(0));
+                (longest < dpe_min).then(|| format!("{} ({:.1} s of {:.1} s)", track.name, seconds(longest), seconds(dpe_min)))
+            })
+            .collect();
+        if !short.is_empty() {
+            return Err(bad(
+                "mix.record_arm",
+                format!("prepare DestructivePunch media to the configured length before arming: {}", short.join(", ")),
+            ));
+        }
+    }
     let exclusive = armed && s.edit.flag("options.record_arm_exclusive");
     for id in &members {
         if let Some(track) = s.track_mut(*id) {
@@ -612,6 +687,61 @@ fn record_arm(e: &mut Engine, p: &Value) -> Result<Value> {
         }
     }
     Ok(json!({"value": armed}))
+}
+
+fn trackpunch_eligible(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.trackpunch_eligible";
+    let tracks = tracks_required(e, CMD, p)?;
+    let desired = match p.get("value") {
+        None => None,
+        Some(value) => Some(value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))?),
+    };
+    let mut report = Vec::new();
+    for id in tracks {
+        let Some(track) = e.session().track(id).filter(|track| track.kind == TrackKind::Audio) else { continue };
+        let armed = track.mixer.record_arm;
+        let flag = format!("mix.trackpunch_eligible.{}", id.0);
+        if let Some(value) = desired {
+            e.session_mut().edit.set_flag(&flag, value);
+        }
+        let eligible = e.session().edit.flag(&flag);
+        report.push(json!({"track": id, "eligible": eligible, "armed": armed}));
+    }
+    Ok(json!({"tracks": report}))
+}
+
+fn overlap_to_playlist(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.overlap_to_playlist";
+    let optional = |key: &str| -> Result<Option<bool>> {
+        match p.get(key) {
+            None => Ok(None),
+            Some(value) => value.as_bool().map(Some).ok_or_else(|| bad(CMD, format!("`{key}` must be a boolean"))),
+        }
+    };
+    let editing = optional("editing")?;
+    let recording = optional("recording")?;
+    let edit = &mut e.session_mut().edit;
+    if let Some(value) = editing {
+        edit.set_flag(crate::edit::PRESERVE_OVERLAP_EDIT, value);
+    }
+    if let Some(value) = recording {
+        edit.set_flag(crate::edit::PRESERVE_OVERLAP_RECORD, value);
+    }
+    Ok(json!({
+        "editing": edit.flag(crate::edit::PRESERVE_OVERLAP_EDIT),
+        "recording": edit.flag(crate::edit::PRESERVE_OVERLAP_RECORD),
+    }))
+}
+
+fn loop_takes_new_playlists(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.loop_takes_new_playlists";
+    let before = !e.session().edit.flag("options.loop_takes_single_playlist");
+    let value = match p.get("value") {
+        None => before,
+        Some(value) => value.as_bool().ok_or_else(|| bad(CMD, "`value` must be a boolean"))?,
+    };
+    e.session_mut().edit.set_flag("options.loop_takes_single_playlist", !value);
+    Ok(json!({"value": value}))
 }
 
 fn track_record_safe(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -1346,6 +1476,101 @@ fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {
         .ok_or_else(|| bad("mix.insert_bypass", "empty slot"))?;
     ins.bypass = val.unwrap_or(!ins.bypass);
     Ok(json!({"bypass": ins.bypass}))
+}
+
+fn gr_meter_rule(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.gr_meter_rule";
+    let current = e.session().edit.flag(GR_COMBINED);
+    let combined = match p.get("rule") {
+        None => current,
+        Some(Value::String(rule)) if rule == "compressor" => false,
+        Some(Value::String(rule)) if rule == "combined" => true,
+        Some(_) => return Err(bad(CMD, "choose `compressor` or `combined`")),
+    };
+    if combined != current {
+        e.session_mut().edit.set_flag(GR_COMBINED, combined);
+    }
+    Ok(json!({"rule": if combined { "combined" } else { "compressor" }}))
+}
+
+fn meter_source(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.meter_source";
+    let current = e
+        .session()
+        .edit
+        .values
+        .get("meter.source_bus")
+        .and_then(|id| u64::try_from(*id as u64).ok())
+        .and_then(|id| e.session().bus(BusId(id)).map(|bus| bus.name.clone()));
+    match p.get("path") {
+        None => Ok(json!({"path": current})),
+        Some(Value::Null) => {
+            e.session_mut().edit.values.remove("meter.source_bus");
+            Ok(json!({"path": null}))
+        }
+        Some(Value::String(name)) => {
+            let bus = e.session().bus_by_name(name).ok_or_else(|| bad(CMD, format!("no bus named `{name}`")))?.id;
+            let bus_name = e.session().bus(bus).map_or_else(String::new, |bus| bus.name.clone());
+            e.session_mut().edit.values.insert("meter.source_bus".into(), bus.0 as f64);
+            Ok(json!({"path": bus_name}))
+        }
+        Some(_) => Err(bad(CMD, "`path` must name a bus or be null")),
+    }
+}
+
+fn monitor_level(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD: &str = "mix.monitor_level";
+    let tracks = tracks_required(e, CMD, p)?;
+    let read = |session: &Session, id: TrackId, key: &str| {
+        session.edit.values.get(&format!("{key}{}", id.0)).copied().map_or(0.0, |db| db.clamp(-144.0, 12.0) as f32)
+    };
+    let level = |key: &str| -> Result<Option<f32>> {
+        p.get(key)
+            .map(|value| {
+                value
+                    .as_f64()
+                    .filter(|db| db.is_finite() && (-144.0..=12.0).contains(db))
+                    .map(|db| Some(db as f32))
+                    .ok_or_else(|| bad(CMD, format!("`{key}` must be between -144 and 12 dB")))
+            })
+            .unwrap_or(Ok(None))
+    };
+    let playback = level("playback_db")?;
+    let record = level("record_db")?;
+    let linked = p.get("linked").map(|value| value.as_bool().ok_or_else(|| bad(CMD, "`linked` must be a boolean"))).transpose()?;
+    let mut report = Vec::new();
+    for id in tracks {
+        let mut playback_db = read(e.session(), id, "monitor.playback.");
+        let mut record_db = read(e.session(), id, "monitor.record.");
+        let mut is_linked = p.get("linked").is_none() && e.session().edit.flag(&format!("monitor.link.{}", id.0));
+        if let Some(linked) = linked {
+            is_linked = linked;
+        }
+        if is_linked {
+            if let Some(pb) = playback {
+                playback_db = pb;
+                record_db = pb;
+            } else if let Some(rec) = record {
+                record_db = rec;
+                playback_db = rec;
+            } else {
+                record_db = playback_db;
+            }
+        } else {
+            if let Some(pb) = playback {
+                playback_db = pb;
+            }
+            if let Some(rec) = record {
+                record_db = rec;
+            }
+        }
+        let s = e.session_mut();
+        s.edit.values.insert(format!("monitor.playback.{}", id.0), f64::from(playback_db));
+        s.edit.values.insert(format!("monitor.record.{}", id.0), f64::from(record_db));
+        s.edit.set_flag(&format!("monitor.link.{}", id.0), is_linked);
+        report.push(json!({"track": id, "playback_db": playback_db, "record_db": record_db, "linked": is_linked}));
+    }
+    Ok(json!({"tracks": report}))
 }
 
 fn plugin_arm(e: &mut Engine, p: &Value) -> Result<Value> {
@@ -2530,3 +2755,100 @@ fn copy_send_envelopes(e: &mut Engine, p: &Value, tracks: &[TrackId], slots: &[u
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod meter_command_tests {
+    use super::*;
+
+    #[test]
+    fn gain_reduction_rule_is_stored_and_validated() {
+        let mut engine = Engine::default();
+        assert_eq!(engine.execute("mix.gr_meter_rule", &json!({})).unwrap()["rule"], "compressor");
+        assert_eq!(engine.execute("mix.gr_meter_rule", &json!({"rule":"combined"})).unwrap()["rule"], "combined");
+        assert_eq!(engine.execute("mix.gr_meter_rule", &json!({})).unwrap()["rule"], "combined");
+        assert!(engine.execute("mix.gr_meter_rule", &json!({"rule":"average"})).is_err());
+    }
+
+    #[test]
+    fn linked_monitor_levels_follow_each_other_until_unlinked() {
+        let mut engine = Engine::default();
+        let track = engine.execute("track.new", &json!({"name":"Voice"})).unwrap()["tracks"][0].as_u64().unwrap();
+        let report = engine.execute("mix.monitor_level", &json!({"tracks":[track],"playback_db":-3.0,"record_db":-9.0,"linked":true})).unwrap();
+        assert_eq!(
+            (report["tracks"][0]["playback_db"].as_f64(), report["tracks"][0]["record_db"].as_f64()),
+            (Some(-3.0), Some(-3.0)),
+            "enabling the link copies playback to record"
+        );
+        let report = engine.execute("mix.monitor_level", &json!({"tracks":[track],"record_db":-12.0})).unwrap();
+        assert_eq!(
+            (report["tracks"][0]["playback_db"].as_f64(), report["tracks"][0]["record_db"].as_f64()),
+            (Some(-12.0), Some(-12.0)),
+            "a linked change follows on both sides"
+        );
+        let report = engine.execute("mix.monitor_level", &json!({"tracks":[track],"record_db":-18.0,"linked":false})).unwrap();
+        assert_eq!(
+            (report["tracks"][0]["playback_db"].as_f64(), report["tracks"][0]["record_db"].as_f64()),
+            (Some(-12.0), Some(-18.0)),
+            "unlinked levels diverge"
+        );
+        assert!(engine.execute("mix.monitor_level", &json!({"tracks":[track],"playback_db":20.0})).is_err());
+    }
+
+    #[test]
+    fn trackpunch_eligibility_is_separate_from_arming() {
+        let mut e = Engine::default();
+        let a = e.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("A"));
+        let b = e.session_mut().add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("B"));
+        e.execute("mix.record_arm", &json!({"track": a})).unwrap();
+        assert_eq!(e.execute("mix.trackpunch_eligible", &json!({"track": a})).unwrap()["tracks"][0]["eligible"].as_bool(), Some(false));
+        let report = e.execute("mix.trackpunch_eligible", &json!({"tracks": [a, b], "value": true})).unwrap();
+        let tracks = report["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0]["eligible"].as_bool(), Some(true));
+        assert_eq!(tracks[0]["armed"].as_bool(), Some(true));
+        assert_eq!(tracks[1]["eligible"].as_bool(), Some(true));
+        assert_eq!(tracks[1]["armed"].as_bool(), Some(false), "eligibility does not arm the track");
+        assert!(!e.session().track(b).unwrap().mixer.record_arm);
+    }
+
+    #[test]
+    fn meter_source_selects_a_named_bus_and_clears() {
+        let mut engine = Engine::default();
+        engine.execute("setup.io", &json!({"action":"create_bus","name":"Meter bus","format":"stereo"})).unwrap();
+        assert_eq!(engine.execute("mix.meter_source", &json!({"path":"Meter bus"})).unwrap()["path"], "Meter bus");
+        assert_eq!(engine.execute("mix.meter_source", &json!({})).unwrap()["path"], "Meter bus");
+        assert!(engine.execute("mix.meter_source", &json!({"path":"Missing"})).is_err());
+        assert_eq!(engine.execute("mix.meter_source", &json!({"path":null})).unwrap()["path"], serde_json::Value::Null);
+        assert_eq!(engine.execute("mix.meter_source", &json!({})).unwrap()["path"], serde_json::Value::Null);
+    }
+}
+
+#[cfg(test)]
+mod io_bus_command_tests {
+    use super::*;
+
+    #[test]
+    fn output_with_matching_bus_is_one_undo_and_keeps_unrelated_state() {
+        let mut engine = Engine::default();
+        engine.execute("setup.io", &json!({"action":"create_bus","name":"Verb","format":"stereo"})).unwrap();
+        let kick = engine.execute("track.new", &json!({"name":"Kick"})).unwrap()["tracks"][0].as_u64().unwrap();
+        engine.execute("track.output", &json!({"tracks":[kick],"output":"Out 1-2","create_bus":false})).unwrap();
+        let before = engine.session().outputs.clone();
+        let created = engine.execute("setup.io_output_with_bus", &json!({"name":"Cue","format":"mono"})).unwrap();
+        assert!(engine.session().bus_by_name("Cue").is_some(), "the matching bus is created");
+        assert_eq!(created["bus"]["name"], "Cue");
+        let cue = engine.session().bus_by_name("Cue").unwrap();
+        let path = engine.session().outputs.iter().find(|path| path.name == "Cue").unwrap();
+        assert_eq!(created["bus"]["id"].as_u64(), Some(cue.id.0));
+        assert_eq!(path.format, cue.format, "the output path and its bus share one width");
+        assert!(engine.undo(), "the output and matching bus share one undo step");
+        assert_eq!(engine.session().outputs, before, "unrelated output paths survive");
+        assert!(engine.session().bus_by_name("Cue").is_none(), "undo removes the matching bus");
+        assert!(engine.session().bus_by_name("Verb").is_some(), "unrelated busses survive");
+        assert_eq!(
+            engine.session().track(soundcraft_model::TrackId(kick)).unwrap().mixer.output,
+            soundcraft_model::Route::Main,
+            "unrelated routes survive"
+        );
+    }
+}

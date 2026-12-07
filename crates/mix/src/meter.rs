@@ -28,6 +28,10 @@ pub struct StripMeter {
     pub send_peaks: [f32; soundcraft_model::SEND_SLOTS],
     /// Gain reduction of the first dynamics insert, dB.
     pub gain_reduction_db: f32,
+    /// Gain reduction of every insert slot, dB; a slot without dynamics reads zero.
+    pub insert_gain_reduction_db: Vec<f32>,
+    /// Sum of the dynamics readings, the track's combined reduction in dB.
+    pub combined_gain_reduction_db: f32,
     /// Peak saturation change in full-scale units, or absent when the stage is inactive.
     pub console_activity: Option<f32>,
     pub plugin_failures: PluginFailures,
@@ -41,6 +45,8 @@ impl StripMeter {
         self.peaks.clone_from(&o.peaks);
         self.send_peaks = o.send_peaks;
         self.gain_reduction_db = o.gain_reduction_db;
+        self.insert_gain_reduction_db.clone_from(&o.insert_gain_reduction_db);
+        self.combined_gain_reduction_db = o.combined_gain_reduction_db;
         self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
         self.delay = o.delay;
@@ -66,6 +72,14 @@ impl StripMeter {
             *peak = finite_peak(*peak, sample);
         }
         self.gain_reduction_db = max_level(self.gain_reduction_db, o.gain_reduction_db);
+        if self.insert_gain_reduction_db.len() != o.insert_gain_reduction_db.len() {
+            self.insert_gain_reduction_db.clone_from(&o.insert_gain_reduction_db);
+        } else {
+            for (p, q) in self.insert_gain_reduction_db.iter_mut().zip(&o.insert_gain_reduction_db) {
+                *p = max_level(*p, *q);
+            }
+        }
+        self.combined_gain_reduction_db = max_level(self.combined_gain_reduction_db, o.combined_gain_reduction_db);
         // Reflect the same block for tracks and the aggregate, including any bypass changes.
         self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
@@ -79,6 +93,8 @@ impl StripMeter {
         self.peaks.iter_mut().for_each(|p| *p = 0.0);
         self.send_peaks.fill(0.0);
         self.gain_reduction_db = 0.0;
+        self.insert_gain_reduction_db.iter_mut().for_each(|gr| *gr = 0.0);
+        self.combined_gain_reduction_db = 0.0;
         self.console_activity = None;
     }
 
@@ -92,10 +108,21 @@ impl StripMeter {
         self.finish_peaks(gr);
     }
 
+    /// Measure one block and keep the per-insert dynamics readings beside the aggregate.
+    pub(crate) fn measure_inserts(&mut self, bufs: &[Vec<f32>], frames: usize, gr: f32, inserts: &[f32]) {
+        self.measure(bufs, frames, gr);
+        if self.insert_gain_reduction_db.len() != inserts.len() {
+            self.insert_gain_reduction_db.resize(inserts.len(), 0.0);
+        }
+        self.insert_gain_reduction_db.copy_from_slice(inserts);
+        self.combined_gain_reduction_db = inserts.iter().copied().filter(|value| value.is_finite()).sum::<f32>().max(0.0);
+    }
+
     fn finish_peaks(&mut self, gr: f32) {
         let last = self.peaks.len().saturating_sub(1);
         self.peak = [self.peaks.first().copied().unwrap_or(0.0), self.peaks.get(1.min(last)).copied().unwrap_or(0.0)];
         self.gain_reduction_db = gr;
+        self.combined_gain_reduction_db = gr.max(0.0);
     }
 }
 

@@ -1858,6 +1858,64 @@ mod tests {
         let session = h.state().engine.session();
         assert!(session.track(clips[0].0).is_some(), "the Edit and Mix track remains");
         assert!(session.track(clips[1].0).is_some());
+        assert_eq!(session.track(clips[0].0).unwrap().folder, None, "hiding a part does not move its track into a closed folder");
+        assert!(!session.track(clips[0].0).unwrap().inactive, "the track stays visible in the Edit and Mix windows");
+
+        let mut edit_app = SoundApp::new(Engine::new(session.clone()), None, crate::Services::default());
+        let mut edit = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(vec2(1_400.0, 700.0))
+            .build_ui_state(
+                |ui, app: &mut SoundApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                edit_app,
+            );
+        edit.run_steps(3);
+        let painted = |h: &Harness<'_, SoundApp>, name: &str| {
+            h.output().shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == name))
+        };
+        assert!(painted(&edit, "Piano A"), "the hidden part's track stays in the Edit window");
+        assert!(painted(&edit, "Piano B"));
+
+        let mut mix_app = SoundApp::new(Engine::new(session.clone()), None, crate::Services::default());
+        mix_app.run("window.mix", json!({})).unwrap();
+        let mut mix = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(vec2(1_400.0, 900.0))
+            .build_ui_state(
+                |ui, app: &mut SoundApp| {
+                    let ctx = ui.ctx().clone();
+                    app.logic(&ctx);
+                    app.ui(ui);
+                },
+                mix_app,
+            );
+        mix.run_steps(3);
+        assert!(mix.query_by_label("Piano A level").is_some(), "the hidden part's track stays in the Mix window");
+        assert!(mix.query_by_label("Piano B level").is_some());
+
+        let mut score_app = SoundApp::new(Engine::new(session.clone()), None, crate::Services::default());
+        score_app.ui.show_score = true;
+        score_app.engine.session_mut().edit.selected_clips = clips.iter().map(|(_, clip)| *clip).collect();
+        let mut score = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .with_size(vec2(1_200.0, 900.0))
+            .build_ui_state(|ui, app: &mut SoundApp| crate::score_editor::show(app, ui.ctx()), score_app);
+        score.run_steps(3);
+        assert!(score.query_by_label("Score staff for Piano A").is_some(), "a second editor still shows the hidden part's track");
+        assert!(score.query_by_label("Score staff for Piano B").is_some());
 
         h.get_by_label("MIDI Parts").click();
         h.run_steps(2);

@@ -1,7 +1,7 @@
 //! MIDI played during a record pass, turned into MIDI clips.
 
 use super::{Clip, Engine, Range, Samples, Session, TrackId, TrackKind};
-use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence};
+use soundcraft_midi::{CtrlEvent, CtrlKind, Note, Sequence, SysExEvent};
 use soundcraft_model::{ClipContent, ClipId, EditState, MidiInput, Route};
 use std::collections::{HashMap, HashSet};
 
@@ -131,9 +131,44 @@ fn midi_filtered(s: &Session, status: u8) -> bool {
         0xC0 => "program",
         0xD0 => "mono_aftertouch",
         0xE0 => "pitch_bend",
+        0xF0 => "sysex",
         _ => return true,
     };
     !s.edit.flags.is_empty() && s.edit.flag(&format!("midi.filter.{kind}"))
+}
+
+/// Join the chunked system-exclusive entries the input queue carries: each `0xF0` entry holds
+/// two payload bytes, and the `0xF7` entry ends the packet. A packet with no terminator is
+/// dropped rather than recorded truncated.
+fn sysex_packets(events: &[MidiTakeEvent]) -> Vec<(Samples, u8, Vec<u8>)> {
+    let mut packets = Vec::new();
+    let mut index = 0;
+    while index < events.len() {
+        if events[index].status != 0xF0 {
+            index += 1;
+            continue;
+        }
+        let at = events[index].at;
+        let device = events[index].device;
+        let mut data = Vec::new();
+        let mut end = index;
+        while end < events.len() && events[end].status == 0xF0 && events[end].device == device {
+            data.push(events[end].data1 & 0x7F);
+            data.push(events[end].data2 & 0x7F);
+            end += 1;
+        }
+        if end < events.len() && events[end].status == 0xF7 {
+            if events[end].data1 & 1 != 0 {
+                data.pop();
+            }
+            data.push(0xF7);
+            packets.push((at, device, data));
+            index = end + 1;
+        } else {
+            index = end;
+        }
+    }
+    packets
 }
 
 /// Whether a [`MidiTakeEvent::LOST`] entry for `lost` covers `device`.
@@ -173,6 +208,17 @@ fn midi_take_sequences(
     // samples of the range may round to the tick of its end, where the clip no longer plays.
     let last_start = end_tick.saturating_sub(1).max(0);
     let mut seq = Sequence::default();
+    if !midi_filtered(s, 0xF0) {
+        for (at, device, data) in sysex_packets(events.get(..events.len().min(MAX_MIDI_TAKE_EVENTS)).unwrap_or(events)) {
+            if !(range.start..range.end).contains(&at) {
+                continue;
+            }
+            if input.device.is_some_and(|wanted| devices.get(usize::from(device)).map(String::as_str) != Some(wanted)) {
+                continue;
+            }
+            seq.sysex.push(SysExEvent { tick: tick(at), status: 0xF0, data });
+        }
+    }
     let mut takes = Vec::new();
     // The round of the loop being played: it goes up at every `WRAP`.
     let mut round = 0u32;
@@ -221,6 +267,9 @@ fn midi_take_sequences(
         }
     };
     for e in events.iter().take(MAX_MIDI_TAKE_EVENTS) {
+        if matches!(e.status, 0xF0 | 0xF7) {
+            continue;
+        }
         // The mark sits at the end of the loop, which is the end of the range.
         if e.status == MidiTakeEvent::WRAP {
             if split {
@@ -326,7 +375,15 @@ fn keep_sequence(takes: &mut Vec<TakeSequence>, mut sequence: Sequence, controll
 
 fn finish_loop_round(seq: &mut Sequence, takes: &mut Vec<TakeSequence>, down: &mut DownKeys, end: i64, range: Range) {
     for (&(_, channel, pitch), (start, velocity, since, pressed)) in down {
-        seq.notes.push(Note { pitch, velocity: *velocity, release_velocity: 64, muted: false, channel, start: *start, length: end.saturating_sub(*start).max(1) });
+        seq.notes.push(Note {
+            pitch,
+            velocity: *velocity,
+            release_velocity: 64,
+            muted: false,
+            channel,
+            start: *start,
+            length: end.saturating_sub(*start).max(1),
+        });
         *start = 0;
         *since = since.saturating_add(1);
         // Unlike a new key played at the loop start, a carried key released there
@@ -962,6 +1019,41 @@ mod tests {
         add_midi_recording(&mut e, range, &events, &devices, false);
         assert!(sequence(&e, all, range).ctrls.is_empty());
         assert!(add_midi_recording(&mut e, Range::new(5, 5), &events, &devices, false).clips.is_empty());
+    }
+
+    #[test]
+    fn sysex_packets_are_recorded_with_their_timestamp_and_survive_reopen() {
+        let mut e = Engine::default();
+        let track = armed(&mut e, "Keys", "none");
+        let range = Range::new(48_000, 96_000);
+        let events = [
+            ev(72_000, 0, 0xF0, 0x7D, 0x01),
+            ev(72_000, 0, 0xF0, 0x02, 0x03),
+            ev(72_000, 0, 0xF7, 0, 0),
+            ev(80_000, 0, 0xF0, 0x10, 0), // one payload byte: the pair's second byte is padding
+            ev(80_000, 0, 0xF7, 1, 0),
+            ev(88_000, 0, 0xF0, 0x20, 0x21), // no terminator: dropped
+        ];
+        let take = add_midi_recording(&mut e, range, &events, &["Keys".into()], false);
+        assert_eq!(take.clips.len(), 1);
+        let seq = sequence(&e, track, range);
+        assert_eq!(
+            seq.sysex,
+            [
+                SysExEvent { tick: 960, status: 0xF0, data: vec![0x7D, 0x01, 0x02, 0x03, 0xF7] },
+                SysExEvent { tick: 1_280, status: 0xF0, data: vec![0x10, 0xF7] },
+            ]
+        );
+        let path = std::env::temp_dir().join(format!("soundcraft-sysex-take-{}.scraft", std::process::id()));
+        let path = path.to_string_lossy().into_owned();
+        e.execute("session.save_as", &json!({"path": path})).unwrap();
+        let mut reopened = Engine::default();
+        reopened.execute("session.open", &json!({"path": path})).unwrap();
+        let reopened_track = reopened.session().track_by_name("Keys").unwrap().id;
+        let seq = sequence(&reopened, reopened_track, range);
+        assert_eq!(seq.sysex.len(), 2, "both packets survive the session file");
+        assert_eq!((seq.sysex[0].tick, seq.sysex[1].tick), (960, 1_280));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

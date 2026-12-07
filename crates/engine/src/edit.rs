@@ -5,7 +5,7 @@
 //! Placing a clip overwrites whatever is under it (like the incumbent's Slip mode); Shuffle
 //! mode also ripples later clips.
 
-use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fade, FadeShape, Session, Track, TrackId, clip_gain};
+use soundcraft_model::{AutoParam, AutomationPoint, Clip, ClipContent, ClipId, Fade, FadeShape, Playlist, Session, Track, TrackId, clip_gain};
 use soundcraft_time::{Range, SampleRate, Samples, TempoMap};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -20,6 +20,11 @@ pub const SNAP_TO_GRID: &str = "edit.snap_to_grid";
 pub const SHUFFLE_LOCK: &str = "edit.shuffle_lock";
 /// Edit-state flag: the Grid mode last used was Relative, so choosing Grid again picks it.
 pub const RELATIVE_GRID: &str = "edit.relative_grid";
+/// Edit-state flag: a clip completely covered by an edit moves to an alternate playlist instead of
+/// disappearing with the material it replaced.
+pub const PRESERVE_OVERLAP_EDIT: &str = "options.overlap_to_playlist_editing";
+/// The same preservation for a recorded pass covering a complete existing clip.
+pub const PRESERVE_OVERLAP_RECORD: &str = "options.overlap_to_playlist_recording";
 
 pub(crate) fn elastic_key(id: ClipId, field: &str) -> String {
     format!("elastic.{}.{field}", id.0)
@@ -615,11 +620,42 @@ pub fn paste(s: &mut Session, track: TrackId, at: Samples, clips: &[Clip], lengt
 /// Place one clip, overwriting whatever it covers except time- and edit-locked clips, which it
 /// overlaps (see [`clear_range`]).
 pub fn place_clip(s: &mut Session, track: TrackId, clip: Clip) {
+    place_clip_preserving(s, track, clip, PRESERVE_OVERLAP_EDIT);
+}
+
+/// [`place_clip`] for a recorded pass, which reads the recording preservation preference.
+pub(crate) fn place_recorded_clip(s: &mut Session, track: TrackId, clip: Clip) {
+    place_clip_preserving(s, track, clip, PRESERVE_OVERLAP_RECORD);
+}
+
+fn place_clip_preserving(s: &mut Session, track: TrackId, clip: Clip, preserve: &str) {
+    preserve_fully_covered(s, track, clip.range(), preserve);
     clear_range(s, track, clip.range(), false);
     if let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) {
         pl.clips.push(clip);
         pl.sort();
     }
+}
+
+/// Move every unlocked clip that lies completely inside `range` to a new alternate playlist, so an
+/// edit that covers it can be undone back to the old material. Returns how many clips moved.
+pub(crate) fn preserve_fully_covered(s: &mut Session, track: TrackId, range: Range, key: &str) -> usize {
+    if range.is_empty() || !s.edit.flag(key) {
+        return 0;
+    }
+    let Some(t) = s.track_mut(track) else { return 0 };
+    let active = t.active_playlist;
+    let Some(playlist) = t.playlists.get_mut(active) else { return 0 };
+    let (covered, kept): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut playlist.clips).into_iter().partition(|c| !locked(c) && c.start >= range.start && c.end() <= range.end);
+    if covered.is_empty() {
+        playlist.clips = kept;
+        return 0;
+    }
+    playlist.clips = kept;
+    let name = format!("{}.{}", t.name, t.playlists.len() + 1);
+    t.playlists.push(Playlist { name, clips: covered.clone() });
+    covered.len()
 }
 
 /// Insert silence: shift material at/after `range.start` right by the range length (Insert Time;

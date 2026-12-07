@@ -172,6 +172,26 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.stop", "Stop", [], Some("Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Stop); Ok(json!({})) }),
         cmd!(noundo "transport.toggle", "Play/Stop", [], Some("Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::TogglePlay); Ok(json!({})) }),
         cmd!(noundo "transport.record", "Record", [], Some("Cmd+Space"), "{}", always, |e, _| { e.transport_requests.push(TransportRequest::Record); Ok(json!({})) }),
+        cmd!(noundo "transport.prepare_record", "Prepare Record", [], None, "{}", always, |e, _| {
+            e.session_mut().edit.set_flag("transport.prepare_only", true);
+            e.session_mut().edit.set_flag("transport.cancel_take", false);
+            e.transport_requests.push(TransportRequest::Record);
+            Ok(json!({"prepared": true}))
+        }),
+        cmd!(noundo "transport.cancel_record", "Cancel Take", [], None, "{}", always, |e, _| {
+            if !e.transport.recording {
+                return Err(bad("transport.cancel_record", "no take is recording"));
+            }
+            e.session_mut().edit.set_flag("transport.cancel_take", true);
+            e.transport_requests.push(TransportRequest::Stop);
+            Ok(json!({"canceling": true}))
+        }),
+        cmd!(noundo "options.pre_roll_enabled", "Pre-Roll Enabled", [], None, "{value?: bool} (toggles when omitted)", always, |e, p| {
+            roll_enabled(e, p, "options.pre_roll_enabled", "options.pre_roll_disabled")
+        }),
+        cmd!(noundo "options.post_roll_enabled", "Post-Roll Enabled", [], None, "{value?: bool} (toggles when omitted)", always, |e, p| {
+            roll_enabled(e, p, "options.post_roll_enabled", "options.post_roll_disabled")
+        }),
         cmd!(noundo "transport.track_punch", "Punch Audio Tracks", [], None, "{tracks?, value?: bool} — punch these tracks while the transport rolls", always, |e, p| {
             let tracks = crate::cmd::tracks_param(e, "transport.track_punch", p)?;
             let value = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad("transport.track_punch", "value must be a boolean"))).transpose()?;
@@ -220,6 +240,24 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "transport.deck_arm", "Arm Mapped Deck Channels", [], None, "{device: absolute serial device path, tracks?: [id|name], value: bool} — arm or disarm only mapped deck channels", always, deck_arm::arm),
         cmd!(noundo "transport.status", "Transport Status", [], None, "{}", always, |e, _| Ok(json!(e.transport))),
     ]
+}
+
+/// Read or set one side's roll enablement without changing the other side or the combined toggle.
+fn roll_enabled(e: &mut Engine, p: &Value, command: &str, disabled_flag: &str) -> Result<Value> {
+    let disabled = p.get("value").map(|value| value.as_bool().ok_or_else(|| bad(command, "`value` must be a boolean")).map(|on| !on)).transpose()?;
+    let session = e.session_mut();
+    let enabled = match disabled {
+        Some(disabled) => {
+            session.edit.set_flag(disabled_flag, disabled);
+            !disabled
+        }
+        None => {
+            let next_enabled = session.edit.flag(disabled_flag);
+            session.edit.set_flag(disabled_flag, !next_enabled);
+            next_enabled
+        }
+    };
+    Ok(json!({"enabled": enabled}))
 }
 
 fn requested_step(id: &str, params: &Value) -> Result<Option<TransportStep>> {
@@ -462,6 +500,30 @@ mod tests {
     use super::*;
     use soundcraft_model::SessionPosition;
     use soundcraft_time::TimeFormat;
+
+    #[test]
+    fn prepare_and_cancel_queue_requests_and_roll_sides_toggle_independently() {
+        let mut e = Engine::default();
+        assert_eq!(e.execute("options.pre_roll_enabled", &json!({"value": true})).unwrap(), json!({"enabled": true}));
+        assert_eq!(e.execute("options.post_roll_enabled", &json!({"value": true})).unwrap(), json!({"enabled": true}));
+        assert_eq!(e.execute("options.pre_roll_enabled", &json!({"value": false})).unwrap(), json!({"enabled": false}));
+        assert!(!e.session().edit.flag("options.post_roll_disabled"), "the other side keeps its setting");
+        assert_eq!(e.execute("options.post_roll_enabled", &json!({})).unwrap(), json!({"enabled": false}), "omitting the value toggles");
+        assert_eq!(e.execute("options.post_roll_enabled", &json!({})).unwrap(), json!({"enabled": true}));
+        assert!(e.session().edit.flag("options.pre_roll_disabled"));
+
+        e.execute("transport.prepare_record", &json!({})).unwrap();
+        assert!(e.session().edit.flag("transport.prepare_only"));
+        assert!(matches!(e.transport_requests.as_slice(), [TransportRequest::Record]));
+
+        e.transport.recording = true;
+        e.transport_requests.clear();
+        e.execute("transport.cancel_record", &json!({})).unwrap();
+        assert!(e.session().edit.flag("transport.cancel_take"));
+        assert!(matches!(e.transport_requests.as_slice(), [TransportRequest::Stop]));
+        e.transport.recording = false;
+        assert!(e.execute("transport.cancel_record", &json!({})).is_err(), "a second cancel has no take to discard");
+    }
 
     #[test]
     fn a_saved_two_bar_step_preserves_the_beat_across_a_tempo_change() {

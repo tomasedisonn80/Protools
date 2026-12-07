@@ -235,7 +235,7 @@ fn main_area_content(app: &mut SoundApp, ui: &mut Ui) {
         .tracks
         .iter()
         .filter(|track| in_edit_window(&session, track))
-        .map(|track| (track, layout::displayed_track_height(track, &app.playlist_visibility, &session.edit) + 1.0))
+        .map(|track| (track, layout::displayed_track_height(track, &app.playlist_visibility, &session.edit, pinning && track.pinned) + 1.0))
         .partition(|(track, _)| pinning && track.pinned);
     let pinned_content: f32 = pinned.iter().map(|(_, height)| height).sum();
     let max_pinned = if ordinary.is_empty() { tl.height() } else { tl.height() * 0.66 };

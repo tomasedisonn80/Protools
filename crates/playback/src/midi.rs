@@ -207,6 +207,8 @@ impl StepInputQueue {
 }
 
 const INSTRUMENT_CONTROL_CAPACITY: usize = 256;
+/// Note events kept for Retrospective Record; older ones fall off the front.
+const MAX_RECENT_NOTES: usize = 4_096;
 
 pub(crate) struct MidiWriters {
     /// Ports whose input queue overflow has yet to be written into the queue.
@@ -219,6 +221,8 @@ pub(crate) struct MidiWriters {
     surface: surface::Input,
     instrument_controls: Option<std::collections::VecDeque<LiveMidi>>,
     wake_transport: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Recent live note events: (arrival microseconds, pitch, velocity, note-on).
+    recent_notes: std::collections::VecDeque<(i64, u8, u8, bool)>,
 }
 
 impl MidiWriters {
@@ -307,6 +311,7 @@ impl Default for MidiFeed {
                 surface: Default::default(),
                 instrument_controls: None,
                 wake_transport: None,
+                recent_notes: std::collections::VecDeque::with_capacity(MAX_RECENT_NOTES),
             }),
             recorded: Ring::new(RECORDED),
             #[cfg(not(target_arch = "wasm32"))]
@@ -396,6 +401,10 @@ impl MidiFeed {
             self.receive_timecode(open, port, bytes);
             return;
         }
+        if bytes.first() == Some(&0xF0) && bytes.last() == Some(&0xF7) {
+            self.receive_sysex(open, port, bytes);
+            return;
+        }
         let Some(&status) = bytes.first().filter(|s| (0x80..0xF0).contains(*s)) else { return };
         // Program change and channel pressure have one data byte, the rest two.
         let needs = if matches!(status & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
@@ -422,6 +431,12 @@ impl MidiFeed {
             }
             writers.update_held(port, status, event.data1, event.data2);
             let now = self.now();
+            if matches!(status & 0xF0, 0x80 | 0x90) {
+                if writers.recent_notes.len() == MAX_RECENT_NOTES {
+                    writers.recent_notes.pop_front();
+                }
+                writers.recent_notes.push_back((now, event.data1, event.data2, status & 0xF0 == 0x90 && event.data2 != 0));
+            }
             // Losses from a full queue go into the queue first, where they happened: ahead of
             // the first event that fits again. Each mark carries the time its port's events
             // were dropped at (nothing of that port got into the queue since), so the audio
@@ -464,6 +479,39 @@ impl MidiFeed {
         }
         let count = (self.activity.load(Ordering::Relaxed) >> 32).wrapping_add(1) & 0xFFFF_FFFF;
         self.activity.store(count << 32 | u64::from(e), Ordering::Relaxed);
+    }
+
+    /// A complete system-exclusive packet arrived. The take stores it as two data bytes per entry
+    /// (status `0xF0`) and a final `0xF7` terminator entry, because a recorded event carries two
+    /// data bytes. The audio thread records the entries; the take builder joins them again.
+    fn receive_sysex(&self, open: Option<&AtomicBool>, port: u8, bytes: &[u8]) {
+        if bytes.len() < 3 || self.pass_begin.load(Ordering::Acquire) == i64::MIN {
+            return;
+        }
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        if open.is_some_and(|o| !o.load(Ordering::Acquire)) {
+            return;
+        }
+        let now = self.now();
+        let payload = &bytes[1..bytes.len() - 1];
+        let mut entries = Vec::with_capacity(payload.len().div_ceil(2) + 1);
+        for pair in payload.chunks(2) {
+            entries.push(LiveMidi { offset: 0, port, status: 0xF0, data1: pair[0] & 0x7F, data2: pair.get(1).copied().unwrap_or(0) & 0x7F });
+        }
+        let padded = u8::from(payload.len() % 2 == 1);
+        entries.push(LiveMidi { offset: 0, port, status: 0xF7, data1: padded, data2: 0 });
+        let mut last = 0;
+        for entry in entries {
+            if !self.incoming.push(now, pack(&entry)) {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+                self.port_lost_at(port, now);
+                writers.owed |= midi_port_bit(port);
+                break;
+            }
+            last = u64::from(pack(&entry));
+        }
+        let count = (self.activity.load(Ordering::Relaxed) >> 32).wrapping_add(1) & 0xFFFF_FFFF;
+        self.activity.store(count << 32 | last, Ordering::Relaxed);
     }
 
     /// The connection of `port` that delivers through `open` ([`Self::receive_while_open`]) is
@@ -670,6 +718,12 @@ impl MidiFeed {
         (queue.notes.drain(..).collect(), std::mem::take(&mut queue.lost))
     }
 
+    /// The recent live note events, oldest first: (arrival microseconds, pitch, velocity, note-on).
+    pub fn recent_notes(&self) -> Vec<(i64, u8, u8, bool)> {
+        let writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        writers.recent_notes.iter().copied().collect()
+    }
+
     /// How many events arrived so far, and the last one.
     pub fn activity(&self) -> (u32, Option<LiveMidi>) {
         let a = self.activity.load(Ordering::Relaxed);
@@ -685,7 +739,8 @@ impl MidiFeed {
         self.incoming.pop().map(|(stamp, e)| (stamp, unpack(e)))
     }
 
-    pub(crate) fn clock(&self) -> i64 {
+    /// The feed's clock in microseconds, the same clock as [`Self::recent_notes`].
+    pub fn clock(&self) -> i64 {
         self.now()
     }
 
@@ -1240,6 +1295,21 @@ mod backend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_complete_sysex_packet_is_queued_and_a_truncated_one_is_ignored() {
+        let feed = MidiFeed::default();
+        feed.set_clock(1_000);
+        feed.begin_pass();
+        feed.receive(0, &[0xF0, 0x7D, 0x01, 0x02, 0x03, 0xF7]);
+        let mut got = Vec::new();
+        while let Some((_, entry)) = feed.next() {
+            got.push(entry);
+        }
+        assert_eq!(got.iter().map(|e| (e.status, e.data1, e.data2)).collect::<Vec<_>>(), [(0xF0, 0x7D, 0x01), (0xF0, 0x02, 0x03), (0xF7, 0, 0)]);
+        feed.receive(0, &[0xF0, 0x7D, 0x01]);
+        assert!(feed.next().is_none(), "an unterminated packet never reaches the queue");
+    }
 
     #[test]
     fn port_names_lose_addresses_and_repeated_client_names() {

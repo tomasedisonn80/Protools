@@ -749,12 +749,25 @@ fn menu_modifier(ui: &mut Ui, app: &mut SoundApp, cmd: &str, selected: bool, lab
     });
 }
 
+/// How far fast navigation moves in one frame: its percentage is a rate, not the play speed.
+fn fast_nav_seconds(percent: f64, dt: f32) -> f64 {
+    f64::from(dt) * percent.clamp(100.0, 800.0) / 100.0
+}
+
 fn transport(app: &mut SoundApp, ui: &mut Ui) {
     let t = Tokens::current();
     let playing = app.is_playing();
     let recording = app.engine.transport.recording;
     let record_ready = app.engine.transport.record_ready;
     let looped = app.engine.session().edit.loop_playback;
+    let latch = app.engine.session().edit.flag("transport.fast_navigation_latched");
+    let speed = app.engine.session().edit.value("transport.fast_navigation_percent", 300.0).clamp(100.0, 800.0);
+    let nav_key = ui.scope_id().with("fast_navigation");
+    let press_key = nav_key.with("press");
+    let now = ui.input(|input| input.time);
+    let mut direction = ui.ctx().memory(|memory| memory.data.get_temp::<i8>(nav_key)).unwrap_or(0);
+    let mut pressed_at = ui.ctx().memory(|memory| memory.data.get_temp::<f64>(press_key)).unwrap_or(0.0);
+    let mut cancel_navigation = false;
     // 4 buttons of 38 + 3 gaps of 3 + the group's 2 x 5 padding (ponytail: hand-counted, as in `tools`).
     group(ui, 4.0 * 38.0 + 3.0 * 3.0 + 10.0, 64.0, |ui, g| {
         ui.vertical(|ui| {
@@ -769,12 +782,14 @@ fn transport(app: &mut SoundApp, ui: &mut Ui) {
                 icons::draw(ui.painter(), r.shrink(5.0), "stop", if playing { t.text } else { t.accent });
                 if resp.function_tip(crate::localization::text("Stop (Space)")).clicked() {
                     let _ = app.run("transport.stop", json!({}));
+                    cancel_navigation = true;
                 }
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 28.0), Sense::click());
                 key(ui.painter(), r, &resp, if playing { Color32::from_rgb(40, 90, 50) } else { key_fill(&resp) });
                 icons::draw(ui.painter(), r.shrink(5.0), "play", if playing { Color32::from_rgb(120, 255, 140) } else { t.counter_text });
                 if resp.function_tip(crate::localization::text("Play (Space)")).clicked() {
                     let _ = app.run("transport.play", json!({}));
+                    cancel_navigation = true;
                 }
                 let (r, resp) = ui.allocate_exact_size(vec2(38.0, 28.0), Sense::click());
                 key(ui.painter(), r, &resp, if recording { Color32::from_rgb(110, 30, 30) } else { key_fill(&resp) });
@@ -798,17 +813,52 @@ fn transport(app: &mut SoundApp, ui: &mut Ui) {
             });
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                for (icon, cmd, tip) in [
-                    ("rtz", "transport.rtz", "Return to Zero (Home)"),
-                    ("rewind", "transport.rewind", "Rewind"),
-                    ("ffwd", "transport.fast_forward", "Fast Forward"),
-                    ("end", "transport.go_to_end", "Go to End (End)"),
+                let mut held = false;
+                for (icon, cmd, tip, sign) in [
+                    ("rtz", "transport.rtz", "Return to Zero (Home)", 0i8),
+                    ("rewind", "transport.rewind", "Rewind", -1i8),
+                    ("ffwd", "transport.fast_forward", "Fast Forward", 1i8),
+                    ("end", "transport.go_to_end", "Go to End (End)", 0i8),
                 ] {
-                    if icon_button(ui, vec2(38.0, 22.0), icon, false, tip).clicked() {
-                        let _ = app.run(cmd, json!({}));
+                    let response = icon_button(ui, vec2(38.0, 22.0), icon, false, tip);
+                    if response.clicked() {
+                        pressed_at = 0.0;
+                        if sign == 0 {
+                            direction = 0;
+                            let _ = app.run(cmd, json!({}));
+                        } else if latch {
+                            direction = if direction == sign { 0 } else { sign };
+                        } else {
+                            direction = 0;
+                            let _ = app.run(cmd, json!({}));
+                        }
+                    } else if !latch && sign != 0 && response.is_pointer_button_down_on() {
+                        // A click must not become a hold: wait briefly before repeating, so a
+                        // normal press jumps once by the transport step.
+                        if pressed_at == 0.0 {
+                            pressed_at = now;
+                        }
+                        direction = if now - pressed_at >= 0.3 { sign } else { 0 };
                     }
+                    held |= !latch && sign != 0 && response.is_pointer_button_down_on();
+                }
+                if !latch && !held {
+                    direction = 0;
+                    pressed_at = 0.0;
                 }
             });
+            if cancel_navigation {
+                direction = 0;
+                pressed_at = 0.0;
+            }
+            if direction != 0 {
+                let dt = ui.input(|input| input.stable_dt).clamp(0.0, 0.1);
+                let seconds = fast_nav_seconds(speed, dt);
+                let cmd = if direction < 0 { "transport.rewind" } else { "transport.fast_forward" };
+                let _ = app.run(cmd, json!({"seconds": seconds}));
+            }
+            ui.ctx().memory_mut(|memory| memory.data.insert_temp(nav_key, direction));
+            ui.ctx().memory_mut(|memory| memory.data.insert_temp(press_key, pressed_at));
         });
     });
 }
@@ -959,6 +1009,54 @@ mod tests {
     use super::*;
     use crate::Services;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    fn transport_harness(engine: soundcraft_engine::Engine) -> Harness<'static, SoundApp> {
+        let app = SoundApp::new(engine, None, Services::default());
+        let mut harness = Harness::builder().with_size(vec2(300.0, 200.0)).build_ui_state(|ui, app: &mut SoundApp| transport(app, ui), app);
+        harness.run_steps(2);
+        harness
+    }
+
+    #[test]
+    fn fast_navigation_runs_at_its_own_rate_and_latch_stops_on_transport() {
+        assert!((fast_nav_seconds(400.0, 0.25) - 2.0 * fast_nav_seconds(200.0, 0.25)).abs() < 1e-9, "speed is a rate independent of playback");
+        let travel = |percent| {
+            let mut engine = soundcraft_engine::Engine::default();
+            engine.execute("view.layout_options", &json!({"fast_nav_latch": true, "fast_nav_speed": percent})).unwrap();
+            let mut h = transport_harness(engine);
+            h.get_by_label("Fast Forward").click();
+            h.run_steps(6);
+            h.state().position()
+        };
+        let (slow, fast) = (travel(100), travel(400));
+        assert!(slow > 0 && fast > slow * 2, "two configured speeds move differently over the same frames: {slow} vs {fast}");
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("view.layout_options", &json!({"fast_nav_latch": false, "fast_nav_speed": 300})).unwrap();
+        let mut h = transport_harness(engine);
+        let at = h.get_by_label("Fast Forward").rect().center();
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+        h.run_steps(4);
+        let held = h.state().position();
+        assert!(held > 0, "holding fast forward moves the playhead");
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(4);
+        let released = h.state().position();
+        h.run_steps(4);
+        assert_eq!(h.state().position(), released, "releasing stops unlatched navigation: {held} -> {released}");
+
+        let mut engine = soundcraft_engine::Engine::default();
+        engine.execute("view.layout_options", &json!({"fast_nav_latch": true, "fast_nav_speed": 300})).unwrap();
+        let mut h = transport_harness(engine);
+        h.get_by_label("Fast Forward").click();
+        h.run_steps(5);
+        assert!(h.state().position() > 0, "latched navigation continues without holding");
+        h.get_by_label("Stop (Space)").click();
+        h.run_steps(3);
+        let stopped = h.state().position();
+        h.run_steps(4);
+        assert_eq!(h.state().position(), stopped, "the transport stop ends latched navigation");
+    }
 
     /// Builds a compact Grid/Nudge toolbar test harness.
     fn harness() -> Harness<'static, SoundApp> {

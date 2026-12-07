@@ -127,7 +127,29 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
         draw_clip(&ClipLane { app, painter: &painter, s: &s, track, sorted, tl, lane }, clip, cut_of(clip), composite || auto_view.is_some());
     }
     if track.is_folder() && !track.folder_open {
-        draw_folder_overview(ui, &painter, &s, track, lane, tl, view);
+        let position = app.engine.transport.position;
+        let playing = app.engine.transport.playing;
+        let activity: Vec<(TrackId, bool)> = ops::folder_overview_tracks(&s, track.id)
+            .map(|member| {
+                let audio = app.meter_snapshot.tracks.get(&member.id).is_some_and(|meter| meter.peak.iter().any(|peak| *peak > 1e-4));
+                let midi = matches!(member.kind, TrackKind::Midi | TrackKind::Instrument)
+                    && playing
+                    && member.clips().iter().any(|clip| {
+                        if !clip.range().contains(position) {
+                            return false;
+                        }
+                        let tick = s.tempo.samples_to_ticks(position - clip.start, s.sample_rate);
+                        match &clip.content {
+                            soundcraft_model::ClipContent::Midi { sequence } => {
+                                sequence.notes.iter().any(|note| !note.muted && note.start <= tick && tick < note.start.saturating_add(note.length))
+                            }
+                            _ => false,
+                        }
+                    });
+                (member.id, audio || midi)
+            })
+            .collect();
+        draw_folder_overview(ui, &painter, &s, track, lane, tl, view, &activity);
     }
     draw_live_take(app, &painter, &s, track, tl, lane);
     crate::video_track::draw_lane(app, &painter, &s, track, tl, lane);
@@ -182,19 +204,89 @@ pub(super) fn track_row(app: &mut SoundApp, ui: &mut Ui, id: TrackId, row: Rect,
 }
 
 /// Project the editable time spans onto the collapsed folder lane, one band per member.
-fn draw_folder_overview(ui: &mut Ui, painter: &egui::Painter, s: &Session, folder: &Track, lane: Rect, tl: Rect, view: Range) {
+#[cfg(test)]
+mod folder_activity_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{Clip, SourceId};
+
+    #[test]
+    fn collapsed_basic_folder_shows_audio_and_midi_activity_from_its_children() {
+        let mut session = Session::default();
+        let audio = session.add_track(TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Dialogue"));
+        let midi = session.add_track(TrackKind::Midi, soundcraft_model::ChannelFormat::Mono, Some("Keys"));
+        let rest = session.add_track(TrackKind::Midi, soundcraft_model::ChannelFormat::Mono, Some("Rest"));
+        let audio_clip = Clip::audio(session.new_clip_id(), "Line", SourceId(1), 0, 0, 48_000);
+        let midi_note = soundcraft_midi::Note { pitch: 60, velocity: 100, release_velocity: 64, muted: false, channel: 0, start: 0, length: 960 };
+        let midi_clip =
+            Clip::midi(session.new_clip_id(), "Riff", 0, 48_000, soundcraft_midi::Sequence { notes: vec![midi_note], ..Default::default() });
+        session.track_mut(audio).unwrap().playlist_mut().unwrap().clips.push(audio_clip);
+        session.track_mut(midi).unwrap().playlist_mut().unwrap().clips.push(midi_clip);
+        let rest_clip = Clip::midi(session.new_clip_id(), "Silence", 0, 48_000, soundcraft_midi::Sequence::default());
+        session.track_mut(rest).unwrap().playlist_mut().unwrap().clips.push(rest_clip);
+        let mut engine = soundcraft_engine::Engine::new(session);
+        engine.execute("edit.select", &json!({"tracks": [audio, midi, rest]})).unwrap();
+        let created = engine.execute("track.move_to_new_basic_folder", &json!({"name": "Music"})).unwrap();
+        let folder = TrackId(created["folder"].as_u64().unwrap());
+        engine.execute("track.folder_toggle", &json!({"track": folder.0, "open": false})).unwrap();
+        assert_eq!(engine.session().track(audio).unwrap().mixer.output, soundcraft_model::Route::Main);
+        assert_eq!(engine.session().track(midi).unwrap().mixer.output, soundcraft_model::Route::Main);
+        engine.transport.playing = true;
+        engine.transport.position = 0;
+        let app = SoundApp::new(engine, None, crate::Services::default());
+        let mut h = Harness::builder().with_size(vec2(1_400.0, 900.0)).with_context_setup(crate::framework::install_headless).build_ui_state(
+            |ui, app: &mut SoundApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.state_mut().meter_snapshot.tracks.entry(audio).or_default().peak = [0.5, 0.5];
+        h.run_steps(2);
+        assert!(h.query_by_label("Clip overview for Music — active: Dialogue, Keys").is_some(), "both child meters light the collapsed folder");
+        h.state_mut().meter_snapshot.tracks.get_mut(&audio).unwrap().peak = [0.0, 0.0];
+        h.run_steps(2);
+        assert!(h.query_by_label("Clip overview for Music — active: Keys").is_some(), "the MIDI child keeps its own activity while audio is silent");
+        h.state_mut().engine.transport.playing = false;
+        h.run_steps(2);
+        assert!(h.query_by_label("Clip overview for Music").is_some(), "silence clears both activity indications");
+    }
+}
+
+fn draw_folder_overview(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    s: &Session,
+    folder: &Track,
+    lane: Rect,
+    tl: Rect,
+    view: Range,
+    activity: &[(TrackId, bool)],
+) {
     let members: Vec<_> = ops::folder_overview_tracks(s, folder.id).filter(|track| !track.clips().is_empty()).collect();
     if members.is_empty() {
         return;
     }
     let response = ui.interact(lane, ui.scope_id().with(("folder_overview", folder.id.0)), Sense::hover());
-    let name = crate::localized_format!("Clip overview for {}", folder.name);
+    let active: Vec<_> =
+        members.iter().filter(|track| activity.iter().any(|(id, on)| *id == track.id && *on)).map(|track| track.name.clone()).collect();
+    let name = if active.is_empty() {
+        crate::localized_format!("Clip overview for {}", folder.name)
+    } else {
+        crate::localized_format!("Clip overview for {} — active: {}", folder.name, active.join(", "))
+    };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, ui.is_enabled(), &name));
     let height = (lane.height() - 4.0).max(1.0) / members.len() as f32;
+    let t = Tokens::current();
     for (index, track) in members.into_iter().enumerate() {
         let y = lane.min.y + 2.0 + index as f32 * height;
+        let on = activity.iter().any(|(id, on)| *id == track.id && *on);
+        let indicator = Rect::from_min_max(pos2(lane.min.x + 1.0, y), pos2(lane.min.x + 4.0, y + (height - 1.0).max(1.0)));
+        painter.rect_filled(indicator, 1.0, if on { t.mode_on } else { t.border });
         for clip in track.clips().iter().filter(|clip| clip.range().overlaps(&view)) {
-            let left = x_of(s, tl, clip.start).max(lane.min.x);
+            let left = x_of(s, tl, clip.start).max(lane.min.x + 5.0);
             let right = x_of(s, tl, clip.end()).min(lane.max.x);
             let rect = Rect::from_min_max(pos2(left, y), pos2(right.max(left + 1.0), y + (height - 1.0).max(1.0)));
             painter.rect_filled(rect, 1.0, rgb(clip.color.unwrap_or(track.color)));
@@ -490,6 +582,34 @@ pub(crate) fn track_context_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         if ui.button(label).clicked() {
             let _ = app.run("track.pin", json!({"track": id, "value": !track.pinned}));
             ui.close();
+        }
+        if track.kind == TrackKind::Audio {
+            let mut eligible = app.engine.session().edit.flag(&format!("mix.trackpunch_eligible.{}", id.0));
+            if ui.checkbox(&mut eligible, crate::localization::text("Eligible for TrackPunch")).changed() {
+                let _ = app.run("mix.trackpunch_eligible", json!({"tracks": selection, "value": eligible}));
+            }
+        }
+        if track.kind == TrackKind::Audio {
+            ui.menu_button(crate::localization::text("Monitor Levels"), |ui| {
+                let read = |key: &str| app.engine.session().edit.values.get(&format!("{key}{}", id.0)).copied().unwrap_or(0.0) as f32;
+                let mut playback = read("monitor.playback.");
+                let mut record = read("monitor.record.");
+                let mut linked = app.engine.session().edit.flag(&format!("monitor.link.{}", id.0));
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label(crate::localization::text("Playback"));
+                    changed |= ui.add(egui::DragValue::new(&mut playback).range(-144.0..=12.0).suffix(" dB")).changed();
+                });
+                ui.horizontal(|ui| {
+                    ui.label(crate::localization::text("Recording"));
+                    changed |= ui.add(egui::DragValue::new(&mut record).range(-144.0..=12.0).suffix(" dB")).changed();
+                });
+                changed |= ui.checkbox(&mut linked, crate::localization::text("Link Playback and Record")).changed();
+                if changed {
+                    let _ =
+                        app.run("mix.monitor_level", json!({"tracks": selection, "playback_db": playback, "record_db": record, "linked": linked}));
+                }
+            });
         }
     }
     for (label, cmd) in items {

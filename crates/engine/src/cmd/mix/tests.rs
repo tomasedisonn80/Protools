@@ -1469,10 +1469,24 @@ fn exclusive_audio_arming_disarms_other_audio_tracks_but_leaves_midi_armed() {
     let b = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("B"));
     let midi = engine.session_mut().add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Keys"));
     engine.execute("mix.record_arm", &json!({"tracks": [a, midi], "value": true})).unwrap();
+    engine.execute("mix.record_arm", &json!({"tracks": [b], "value": true})).unwrap();
+    let armed = |e: &Engine, id| e.session().track(id).unwrap().mixer.record_arm;
+    assert!(armed(&engine, a) && armed(&engine, b), "latched arming leaves both audio tracks armed");
     engine.execute("options.record_arm_exclusive", &json!({"value": true})).unwrap();
     engine.execute("mix.record_arm", &json!({"tracks": [b], "value": true})).unwrap();
     let armed = |e: &Engine, id| e.session().track(id).unwrap().mixer.record_arm;
     assert!(!armed(&engine, a), "exclusive arming disarms the previous audio track");
     assert!(armed(&engine, b));
     assert!(armed(&engine, midi), "an armed MIDI track is not an audio track");
+}
+
+#[test]
+fn overlap_preservation_preferences_are_independent_and_default_off() {
+    let mut engine = Engine::default();
+    assert_eq!(engine.execute("mix.overlap_to_playlist", &json!({})).unwrap(), json!({"editing":false,"recording":false}));
+    engine.execute("mix.overlap_to_playlist", &json!({"editing":true})).unwrap();
+    assert_eq!(engine.execute("mix.overlap_to_playlist", &json!({})).unwrap(), json!({"editing":true,"recording":false}));
+    engine.execute("mix.overlap_to_playlist", &json!({"recording":true})).unwrap();
+    assert_eq!(engine.execute("mix.overlap_to_playlist", &json!({})).unwrap(), json!({"editing":true,"recording":true}));
+    assert!(engine.execute("mix.overlap_to_playlist", &json!({"editing": "yes"})).is_err());
 }

@@ -338,9 +338,12 @@ fn place_take(
         }
         sources.push((src, name, span));
     }
+    let last_offset = kept_passes.iter().map(|(offset, _, _)| *offset).max().unwrap_or(0);
+    let single_playlist = s.edit.flag("options.loop_takes_single_playlist");
+    let punch_fade = s.edit.value("edit.punch_crossfade_samples", 0.0).max(0.0) as Samples;
     let mut out = Vec::new();
     for (offset, kept, clip_start) in kept_passes {
-        if offset > 0 {
+        if offset > 0 && !single_playlist {
             append_recording_playlist(s, tid);
         }
         let color = color_passes.then(|| {
@@ -355,7 +358,30 @@ fn place_take(
             let at = clip_start.saturating_add(piece.start - kept.start);
             let mut clip = Clip::audio(cid, name.as_str(), *src, piece.start - span.start, at, piece.len());
             clip.color = color;
-            crate::edit::place_clip(s, tid, clip);
+            if let Some(p) = punch {
+                let len = punch_fade.min(clip.length / 2);
+                if at == p.start {
+                    clip.fade_in.len = len;
+                }
+                if at.saturating_add(clip.length) == p.end {
+                    clip.fade_out.len = len;
+                }
+            }
+            let earlier = single_playlist && offset < last_offset;
+            if single_playlist && offset > 0 {
+                if let Some(pl) = s.track_mut(tid).and_then(|t| t.playlist_mut()) {
+                    pl.clips.push(clip);
+                    pl.sort();
+                }
+                if earlier && let Some(c) = s.find_clip_mut(cid) {
+                    c.muted = true;
+                }
+            } else {
+                crate::edit::place_recorded_clip(s, tid, clip);
+                if earlier && let Some(c) = s.find_clip_mut(cid) {
+                    c.muted = true;
+                }
+            }
             out.push(cid);
         }
     }
@@ -383,6 +409,7 @@ mod record_tests {
     use super::super::plan_takes;
     use super::*;
     use serde_json::json;
+    use soundcraft_model::SourceId;
 
     fn armed(e: &mut Engine, name: &str, format: &str, input: &str) -> TrackId {
         let id = e.execute("track.new", &json!({"name": name, "format": format})).unwrap()["tracks"][0].as_u64().unwrap();
@@ -605,6 +632,73 @@ mod record_tests {
         assert_eq!((t.active_playlist, t.playlists[2].name.as_str()), (2, "Vox.03"));
         e.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(e.session().track(vox).unwrap().playlists.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_complete_clip_covered_by_a_pass_moves_to_an_alternate_playlist() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-record-preserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Audio Files/Vox_01.wav");
+        write_take(&path, 400);
+        let mut e = Engine::default();
+        let vox = armed(&mut e, "Vox", "mono", "In 1");
+        let old = Clip::audio(e.session_mut().new_clip_id(), "Kept", SourceId(1), 0, 1_000, 400);
+        e.session_mut().track_mut(vox).unwrap().playlist_mut().unwrap().clips.push(old.clone());
+        e.execute("mix.overlap_to_playlist", &json!({"recording":true})).unwrap();
+        add_recording(&mut e, 1_000, vec![(vox, path)], None);
+        let track = e.session().track(vox).unwrap();
+        assert_eq!(track.playlists.len(), 2);
+        assert_eq!(track.playlists[1].clips, vec![old], "the covered take keeps its source, position and name");
+        assert!(track.playlist().unwrap().clips.iter().any(|clip| clip.name == "Vox_01"), "the new take stays active");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn configured_punch_crossfades_fade_only_the_take_edges() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-punch-fade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Audio Files/Vox_01.wav");
+        write_take(&path, 400);
+        let mut e = Engine::default();
+        let vox = armed(&mut e, "Vox", "mono", "In 1");
+        assert_eq!(
+            e.execute("setup.punch_crossfade", &json!({"length":{"seconds":0.25}})).unwrap()["length"],
+            12_000,
+            "the stored length accepts a seconds object"
+        );
+        e.execute("setup.punch_crossfade", &json!({"length":50})).unwrap();
+        let take = Take { track: vox, path: path.clone(), channels: 1, split_mono: false };
+        let plan = Recording { start: 1_000, pass: None, punch: Some(Range::new(1_200, 1_400)), rate: 48_000, takes: vec![take] };
+        let clips = place_recording(&mut e, &plan, vec![(vox, path)]);
+        assert_eq!(clips.len(), 1);
+        let clip = e.session().find_clip(clips[0]).unwrap().1;
+        assert_eq!((clip.start, clip.length), (1_200, 200), "the fade does not move the take");
+        assert_eq!((clip.fade_in.len, clip.fade_out.len), (50, 50), "both punch edges get the configured fade");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loop_passes_stay_on_one_playlist_with_earlier_passes_muted_when_asked() {
+        let dir = std::env::temp_dir().join(format!("soundcraft-loop-single-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Audio Files/Vox_01.wav");
+        write_take(&path, 1_050);
+        let mut e = Engine::default();
+        let vox = armed(&mut e, "Vox", "mono", "In 1");
+        e.execute("mix.loop_takes_new_playlists", &json!({"value":false})).unwrap();
+        assert_eq!(add_recording(&mut e, 1_000, vec![(vox, path.clone())], Some(400)).len(), 3);
+        let track = e.session().track(vox).unwrap();
+        assert_eq!((track.playlists.len(), track.active_playlist), (1, 0));
+        let clips = &track.playlists[0].clips;
+        assert_eq!(clips.len(), 3, "all three passes stay available on the active playlist");
+        assert_eq!(clips.iter().filter(|clip| !clip.muted).count(), 1, "only the last pass is active");
+        assert!(clips.last().is_some_and(|clip| !clip.muted));
+
+        let mut on = Engine::default();
+        let vox = armed(&mut on, "Vox", "mono", "In 1");
+        assert_eq!(add_recording(&mut on, 1_000, vec![(vox, path.clone())], Some(400)).len(), 3);
+        assert_eq!(on.session().track(vox).unwrap().playlists.len(), 3, "with the option back on, each pass gets its own playlist");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -921,5 +1015,28 @@ mod record_tests {
         let punch = Some(Range::new(1_200, 1_400));
         assert_eq!(live_span(1_000, None, punch, 150), None);
         assert_eq!(live_span(1_000, None, punch, 500), Some((1_000, Range::new(1_200, 1_400))));
+    }
+
+    #[test]
+    fn monitor_levels_leave_captured_take_pcm_unchanged() {
+        use soundcraft_model::ClipContent;
+
+        let dir = std::env::temp_dir().join(format!("soundcraft-monitor-take-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Audio Files/Vox_01.wav");
+        let mut bytes = craft_audio::wav_float_header(48_000, 1, 400).unwrap();
+        bytes.extend((0..400).flat_map(|_| 0.25f32.to_le_bytes()));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+
+        let mut e = Engine::default();
+        let vox = armed(&mut e, "Vox", "mono", "In 1");
+        e.execute("mix.monitor_level", &json!({"tracks":[vox],"playback_db":-6.0,"record_db":-12.0,"linked":false})).unwrap();
+        let clips = add_recording(&mut e, 0, vec![(vox, path)], None);
+        let clip = e.session().find_clip(clips[0]).unwrap().1;
+        let ClipContent::Audio { source, .. } = &clip.content else { panic!("expected audio") };
+        let audio = &e.session().pool.get(*source).unwrap().buffer.channels[0];
+        assert!(audio.iter().all(|sample| (*sample - 0.25).abs() < 1e-6), "the captured PCM keeps the input level");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

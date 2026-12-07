@@ -962,6 +962,9 @@ impl AudioState {
         self.mix.mute_armed_while_stopped = self.shared.mute_armed_while_stopped.load(Ordering::Relaxed);
         self.mix.audition = self.note_audition.block(n, self.session.sample_rate.hz());
         self.mix.recording = self.recording;
+        let punch_start = self.shared.record_punch_start.load(Ordering::Relaxed);
+        let punch_end = self.shared.record_punch_end.load(Ordering::Relaxed);
+        self.mix.punch = (punch_start != i64::MIN && punch_end > punch_start).then(|| Range::new(punch_start, punch_end));
         self.mix.render(&self.session, self.pos, n, &mut self.pending);
         if self.mix.clip_midi_activity() {
             self.shared.clip_midi_blocks.fetch_add(1, Ordering::Relaxed);

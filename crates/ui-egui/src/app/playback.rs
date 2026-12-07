@@ -9,6 +9,21 @@ use soundcraft_model::{
 
 use std::path::{Path, PathBuf};
 
+/// Record preparation parks the armed takes without starting the transport.
+const PREPARED_FLAG: &str = "transport.prepared";
+/// A Record request from the Prepare Record command.
+const PREPARE_ONLY_FLAG: &str = "transport.prepare_only";
+/// A count-in is rolling before the take starts.
+const COUNT_IN_FLAG: &str = "transport.count_in";
+/// Whether click was on before a count-in forced it for the count.
+const COUNT_IN_CLICK_VALUE: &str = "transport.count_in_click";
+/// Whether click was limited to record before a count-in forced it on.
+const COUNT_IN_ONLY_VALUE: &str = "transport.count_in_click_only_record";
+/// Stop discards the pass instead of placing it.
+const CANCEL_TAKE_FLAG: &str = "transport.cancel_take";
+const PRE_ROLL_DISABLED_FLAG: &str = "options.pre_roll_disabled";
+const POST_ROLL_DISABLED_FLAG: &str = "options.post_roll_disabled";
+
 mod latch_resume;
 mod ltc_input;
 mod track_punch;
@@ -178,6 +193,42 @@ impl SoundApp {
         }
     }
 
+    /// The note pairs played on live inputs recently, positioned against the current playhead.
+    pub(crate) fn recent_midi_notes(&self) -> Vec<serde_json::Value> {
+        let Some(inputs) = &self.midi_inputs else { return Vec::new() };
+        let now = inputs.feed().clock();
+        let s = self.engine.session();
+        let rate = s.sample_rate.hz() as f64;
+        let playhead = self.position();
+        let at = |micros: i64| {
+            let back = ((now.saturating_sub(micros)) as f64 * rate / 1_000_000.0).round() as i64;
+            playhead.saturating_sub(back).max(0)
+        };
+        let mut open = std::collections::BTreeMap::<u8, (i64, u8)>::new();
+        let mut out = Vec::new();
+        let mut note = |pitch: u8, velocity: u8, start: Samples, end: Samples| {
+            let start_ticks = s.tempo.samples_to_ticks(start, s.sample_rate);
+            let end_ticks = s.tempo.samples_to_ticks(end.max(start + 1), s.sample_rate);
+            out.push(json!({
+                "pitch": pitch,
+                "velocity": velocity.max(1),
+                "start": start,
+                "length_ticks": end_ticks.saturating_sub(start_ticks).max(1),
+            }));
+        };
+        for (micros, pitch, velocity, on) in inputs.feed().recent_notes() {
+            if on {
+                open.insert(pitch, (micros, velocity));
+            } else if let Some((started, velocity)) = open.remove(&pitch) {
+                note(pitch, velocity, at(started), at(micros));
+            }
+        }
+        for (pitch, (started, velocity)) in open {
+            note(pitch, velocity, at(started), playhead);
+        }
+        out
+    }
+
     pub(crate) fn picture_position(&self) -> Samples {
         if let Some((position, _)) = self.picture_ltc {
             return position;
@@ -310,6 +361,8 @@ impl SoundApp {
     }
 
     pub(crate) fn stop_play(&mut self) {
+        self.cancel_count_in();
+        self.cancel_prepared_recording();
         self.cancel_picture_start();
         self.cancel_online_recording();
         self.midi_chase_clock = None;
@@ -413,6 +466,18 @@ impl SoundApp {
             self.ui.status = crate::localization::text("Online recording canceled").into();
             return;
         }
+        if self.engine.session().edit.flag(PREPARE_ONLY_FLAG) {
+            self.engine.session_mut().edit.set_flag(PREPARE_ONLY_FLAG, false);
+            self.prepare_recording();
+            return;
+        }
+        if self.engine.session().edit.flag(PREPARED_FLAG) {
+            self.engine.session_mut().edit.set_flag(PREPARED_FLAG, false);
+            let takes = self.take_plan.take().map_or_else(Vec::new, |plan| plan.takes);
+            self.take_plan = None;
+            self.begin_recording(takes, false, RecordStart::Local);
+            return;
+        }
         let playing = self.is_playing();
         if self.engine.transport.recording {
             if playing {
@@ -427,6 +492,202 @@ impl SoundApp {
         } else {
             self.start_recording(None);
         }
+    }
+
+    /// Open the inputs and park the takes for the armed tracks without rolling the transport or
+    /// writing audio. The next Record starts the pass from the same plan.
+    fn prepare_recording(&mut self) -> bool {
+        if self.engine.transport.recording || self.is_playing() {
+            self.ui.status = crate::localization::text("Stop the transport before preparing a recording.").into();
+            return false;
+        }
+        if self.engine.session().edit.flag("options.record_half_speed") {
+            self.ui.status = crate::localization::text("Half-speed recording cannot be prepared in advance.").into();
+            return false;
+        }
+        let audio = soundcraft_engine::io::records_audio(&self.engine);
+        let midi = soundcraft_engine::io::records_midi(&self.engine);
+        if !audio && !midi {
+            let why = crate::localization::text("No track is record-enabled: click the R button on the track to record.");
+            self.ui.status = why.into();
+            self.record_hint = Some((self.last_frame.unwrap_or_default(), why));
+            return false;
+        }
+        let takes = if audio {
+            if super::audio::wants_audio_input(self.engine.session()) {
+                self.ensure_input();
+            }
+            match self.arm_recorder(None, None, false) {
+                Ok(takes) => takes,
+                Err(error) => {
+                    self.ui.status = crate::localized_format!("Cannot prepare recording: {err}", err = error);
+                    return false;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let e = self.engine.session().edit.clone();
+        let sel = e.selection;
+        let (from, punch, pass) = if e.loop_record && !sel.is_empty() && soundcraft_playback::loops(sel) {
+            (sel.start, None, Some(sel.len()))
+        } else {
+            let pre = if e.pre_post_roll && !e.flag(PRE_ROLL_DISABLED_FLAG) { e.pre_roll } else { 0 };
+            ((sel.start - pre).max(0), (!sel.is_empty()).then_some(sel), None)
+        };
+        self.record_start = from;
+        self.punch = punch;
+        self.plan_recording(takes, pass);
+        self.engine.session_mut().edit.set_flag(PREPARED_FLAG, true);
+        self.ui.status = crate::localization::text("Recording prepared: press Record to capture.").into();
+        true
+    }
+
+    /// Roll a count-in of the configured bars, then start the take at `record_start`. The click is
+    /// forced on for the count and restored when the take begins, so no count-in audio is
+    /// captured.
+    fn start_count_in(&mut self, takes: Vec<soundcraft_engine::io::Take>) -> bool {
+        let e = self.engine.session().edit.clone();
+        let sel = e.selection;
+        if e.loop_record && !sel.is_empty() && soundcraft_playback::loops(sel) {
+            return false;
+        }
+        let (from, punch, end) = if sel.is_empty() {
+            (sel.start, None, None)
+        } else {
+            let pre = if e.pre_post_roll && !e.flag(PRE_ROLL_DISABLED_FLAG) { e.pre_roll } else { 0 };
+            let post = if e.pre_post_roll && !e.flag(POST_ROLL_DISABLED_FLAG) { e.post_roll } else { 0 };
+            ((sel.start - pre).max(0), Some(sel), Some(sel.end + post))
+        };
+        if from <= 0 {
+            return false;
+        }
+        let session = self.engine.session();
+        let tick = session.tempo.samples_to_ticks(from, session.sample_rate);
+        let bars = i64::from(session.edit.countoff_bars.max(1));
+        let count_end = tick.saturating_add(session.tempo.meter_at_tick(tick).ticks_per_bar().saturating_mul(bars));
+        let count_in = session.tempo.tick_to_samples(count_end, session.sample_rate).saturating_sub(from);
+        if count_in <= 0 || from < count_in {
+            return false;
+        }
+        let start = from - count_in;
+        self.record_start = from;
+        self.punch = punch;
+        self.plan_recording(takes, None);
+        let click_was_on = self.engine.session().edit.click;
+        let only_during_record = self.engine.session().edit.flag("click.only_during_record");
+        {
+            let session = self.engine.session_mut();
+            session.edit.values.insert(COUNT_IN_CLICK_VALUE.into(), if click_was_on { 1.0 } else { 0.0 });
+            session.edit.values.insert(COUNT_IN_ONLY_VALUE.into(), if only_during_record { 1.0 } else { 0.0 });
+            session.edit.click = true;
+            session.edit.set_flag("click.only_during_record", false);
+            session.edit.set_flag(COUNT_IN_FLAG, true);
+        }
+        self.engine.transport.record_ready = false;
+        self.ui.status = crate::localized_format!("Count-in: {} bar(s)", bars);
+        self.start_play(start, end, None);
+        true
+    }
+
+    /// The count reached the take start: capture the parked takes where playback already stands.
+    fn finish_count_in(&mut self) {
+        let takes = self.take_plan.as_ref().map_or_else(Vec::new, |plan| plan.takes.clone());
+        self.restore_count_in_audio();
+        self.lost_shown = 0;
+        self.renderer_punch.clear();
+        self.begin_midi_take(false);
+        if let Some(p) = &self.player {
+            p.set_recording(true);
+        }
+        self.engine.transport.record_ready = false;
+        self.engine.transport.recording = true;
+        if !self.automation_recording_allowed() {
+            self.reset_record_automation_span();
+        }
+        if self.take_plan.is_none() {
+            self.plan_recording(takes, None);
+        }
+        self.ui.status = crate::localization::text("Recording").into();
+    }
+
+    /// Stop during the count-in before any take began: leave the edit untouched.
+    fn cancel_count_in(&mut self) -> bool {
+        if !self.engine.session().edit.flag(COUNT_IN_FLAG) {
+            return false;
+        }
+        self.restore_count_in_audio();
+        self.discard_armed_takes();
+        self.ui.status = crate::localization::text("Count-in canceled").into();
+        true
+    }
+
+    /// Return click to its state before the count-in forced it on.
+    fn restore_count_in_audio(&mut self) {
+        let click_was_on = self.engine.session().edit.value(COUNT_IN_CLICK_VALUE, 0.0) != 0.0;
+        let only_during_record = self.engine.session().edit.value(COUNT_IN_ONLY_VALUE, 0.0) != 0.0;
+        let session = self.engine.session_mut();
+        session.edit.set_flag(COUNT_IN_FLAG, false);
+        session.edit.click = click_was_on;
+        session.edit.set_flag("click.only_during_record", only_during_record);
+        session.edit.values.remove(COUNT_IN_CLICK_VALUE);
+        session.edit.values.remove(COUNT_IN_ONLY_VALUE);
+    }
+
+    /// Drop a recording prepared in advance when another transport action takes over.
+    fn cancel_prepared_recording(&mut self) -> bool {
+        if !self.engine.session().edit.flag(PREPARED_FLAG) {
+            return false;
+        }
+        self.engine.session_mut().edit.set_flag(PREPARED_FLAG, false);
+        self.discard_armed_takes();
+        self.ui.status = crate::localization::text("Recording preparation canceled").into();
+        true
+    }
+
+    fn discard_armed_takes(&mut self) {
+        if let Some(mut recorder) = self.routed_recorder.take() {
+            let _ = recorder.finish();
+            if let Some(player) = &self.player {
+                player.clear_routed_recorder();
+            }
+        } else if let Some(recorder) = self.recorder.as_mut() {
+            let _ = recorder.finish();
+        }
+        self.take_plan = None;
+        self.punch = None;
+        self.engine.transport.recording = false;
+        self.engine.transport.record_ready = false;
+    }
+
+    /// Discard the pass in progress without placing any take.
+    fn discard_active_recording(&mut self) {
+        self.engine.session_mut().edit.set_flag(CANCEL_TAKE_FLAG, false);
+        self.engine.transport.recording = false;
+        self.engine.transport.record_ready = false;
+        if let Some(player) = &self.player {
+            player.set_recording(false);
+        }
+        if let Some(mut recorder) = self.routed_recorder.take() {
+            let _ = recorder.finish();
+            if let Some(player) = &self.player {
+                player.clear_routed_recorder();
+            }
+        }
+        if let Some(recorder) = self.recorder.as_mut() {
+            let _ = recorder.finish();
+        }
+        if let Some(inputs) = &self.midi_inputs {
+            inputs.feed().take_recorded(&mut self.midi_take);
+        }
+        self.midi_take.clear();
+        self.midi_take_inputs.clear();
+        self.midi.recorded_pitches.clear();
+        self.take_plan = None;
+        self.punch = None;
+        self.renderer_punch.clear();
+        self.autosaved_rev = 0;
+        self.ui.status = crate::localization::text("Recording canceled: no take was placed.").into();
     }
 
     fn start_recording(&mut self, fallback: Option<RecordingFallback<'_>>) -> bool {
@@ -554,6 +815,17 @@ impl SoundApp {
         if half_speed && let Some(player) = &self.player {
             player.set_speed(0.5);
         }
+        if !wait_for_note
+            && matches!(start, RecordStart::Local)
+            && !self.is_playing()
+            && self.engine.session().edit.countoff
+            && self.engine.session().edit.countoff_bars > 0
+        {
+            let count_takes = takes.clone();
+            if self.start_count_in(count_takes) {
+                return true;
+            }
+        }
         self.begin_recording(takes, wait_for_note, start);
         true
     }
@@ -607,7 +879,8 @@ impl SoundApp {
         } else {
             // Record into the selection when there is one (punch), with pre/post-roll if enabled;
             // the take is trimmed back to the punch range afterwards.
-            let (pre, post) = if e.pre_post_roll { (e.pre_roll, e.post_roll) } else { (0, 0) };
+            let pre = if e.pre_post_roll && !e.flag(PRE_ROLL_DISABLED_FLAG) { e.pre_roll } else { 0 };
+            let post = if e.pre_post_roll && !e.flag(POST_ROLL_DISABLED_FLAG) { e.post_roll } else { 0 };
             let from = if wait_for_note { sel.start } else { (sel.start - pre).max(0) };
             self.record_start = from;
             self.punch = (!sel.is_empty()).then_some(sel);
@@ -638,6 +911,9 @@ impl SoundApp {
     fn plan_recording(&mut self, takes: Vec<soundcraft_engine::io::Take>, pass: Option<Samples>) {
         let rate = self.routed_recorder.as_ref().or(self.recorder.as_ref()).map_or(0, |r| r.take_rate());
         self.take_plan = Some(soundcraft_engine::io::Recording { start: self.record_start, pass, punch: self.punch, rate, takes });
+        if let Some(player) = &self.player {
+            player.set_record_punch(self.punch);
+        }
         if let Some(root) = self.autosave_dir.clone() {
             self.queue_autosave(root);
         }
@@ -788,6 +1064,10 @@ impl SoundApp {
     }
 
     fn finish_recording(&mut self) {
+        if self.engine.session().edit.flag(CANCEL_TAKE_FLAG) {
+            self.discard_active_recording();
+            return;
+        }
         if !self.track_punches.is_empty() {
             self.finish_track_punches();
             return;
@@ -815,6 +1095,9 @@ impl SoundApp {
         // The audio thread writes down what was played up to the stop; the clips wait for that.
         let plan = self.take_plan.take();
         self.punch = None;
+        if let Some(player) = &self.player {
+            player.set_record_punch(None);
+        }
         self.autosaved_rev = 0;
         // The recorder can already be gone (tests run headless): the plan still names the takes,
         // so place what it holds; with neither, there is nothing to place.
@@ -2356,8 +2639,8 @@ impl SoundApp {
             return;
         }
         let sel = s.edit.selection;
-        let preroll = if s.edit.pre_post_roll { s.edit.pre_roll } else { 0 };
-        let postroll = if s.edit.pre_post_roll { s.edit.post_roll } else { 0 };
+        let preroll = if s.edit.pre_post_roll && !s.edit.flag(PRE_ROLL_DISABLED_FLAG) { s.edit.pre_roll } else { 0 };
+        let postroll = if s.edit.pre_post_roll && !s.edit.flag(POST_ROLL_DISABLED_FLAG) { s.edit.post_roll } else { 0 };
         if s.edit.loop_playback && !sel.is_empty() {
             self.start_local_play(sel.start, None, Some(sel));
         } else if !sel.is_empty() {
@@ -2727,6 +3010,8 @@ impl SoundApp {
                 TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::TrackPunch { tracks, value } => self.apply_track_punches(tracks, value),
                 TransportRequest::Locate(at) => {
+                    self.cancel_count_in();
+                    self.cancel_prepared_recording();
                     self.cancel_picture_start();
                     self.video.break_presentation_span();
                     self.last_pulled_picture_position = None;
@@ -2907,6 +3192,9 @@ impl SoundApp {
                 self.video.finish_presentation_span(end);
                 self.stop_play();
             }
+        }
+        if self.engine.session().edit.flag(COUNT_IN_FLAG) && self.engine.transport.position >= self.record_start {
+            self.finish_count_in();
         }
         if !self.meters_live() {
             let meter_config = MeterConfig::from_edit(&self.engine.session().edit);
@@ -3976,5 +4264,183 @@ mod tests {
         assert!(!app.engine.transport.recording);
         assert!(!app.is_playing());
         assert_eq!(app.engine.transport.position, 96_000, "the playhead stays where it stopped");
+    }
+    fn recording_fixture(name: &str, start: Samples) -> (SoundApp, PathBuf, TrackId, impl FnMut(&mut [f32]), impl FnMut(&[f32])) {
+        let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), name).unwrap();
+        let mut app = SoundApp::new(crate::Engine::default(), None, crate::Services::default());
+        app.run("session.new", json!({"name": name, "location": root})).unwrap();
+        app.handle_transport(0.0);
+        let track = TrackId(app.run("track.new", json!({"name": "Take", "format": "mono"})).unwrap()["tracks"][0].as_u64().unwrap());
+        app.run("track.input", json!({"track": track, "input": "In 1"})).unwrap();
+        app.run("mix.record_arm", json!({"track": track, "value": true})).unwrap();
+        app.run("edit.select", json!({"start": start})).unwrap();
+        let (player, output) = crate::Player::callback_fixture(app.engine.session_arc());
+        let (recorder, input) = soundcraft_playback::record::Recorder::callback_fixture(48_000, 1);
+        app.player = Some(player);
+        app.recorder = Some(recorder);
+        (app, root, track, output, input)
+    }
+
+    #[test]
+    fn two_bar_count_in_clicks_first_and_keeps_the_count_out_of_the_take() {
+        let start = 480_000;
+        let (mut app, root, track, mut output, mut input) = recording_fixture("SoundCraft-CountIn", start);
+        let undo = app.engine.undo_history().len();
+        app.run("options.click", json!({"value": false})).unwrap();
+        app.engine.session_mut().edit.set_flag("click.only_during_record", true);
+        app.run("setup.click_countoff", json!({"countoff": true, "countoff_bars": 2})).unwrap();
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(!app.engine.transport.recording, "the take waits for the count");
+        assert!(app.is_playing(), "the count-in rolls");
+        assert_eq!(app.position(), start - 2 * 96_000);
+        assert!(app.engine.session().edit.click, "the count is audible");
+        assert_eq!(app.take_plan.as_ref().unwrap().start, start);
+        let mut peak = 0.0f32;
+        let mut blocks = 0;
+        while !app.engine.transport.recording && blocks < 400 {
+            let mut out = [0.0; 1024];
+            output(&mut out);
+            peak = peak.max(out.iter().fold(0.0f32, |p, s| p.max(s.abs())));
+            app.handle_transport(0.0);
+            blocks += 1;
+        }
+        assert!(app.engine.transport.recording, "the take starts at the count boundary");
+        assert!(peak > 0.01, "the count-in plays click");
+        assert!(!app.engine.session().edit.click, "the click returns to its prior state");
+        assert!(app.engine.session().edit.flag("click.only_during_record"), "the click limit is restored too");
+        input(&vec![0.3; 4_800]);
+        for _ in 0..8 {
+            let mut out = [0.0; 1024];
+            output(&mut out);
+            app.handle_transport(0.0);
+        }
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        let clips = app.engine.session().track(track).unwrap().clips().to_vec();
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].start, start, "the count-in is outside the captured clip");
+        assert_eq!(app.engine.undo_history().len(), undo + 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn preparing_a_recording_parks_the_takes_until_record_starts_the_pass() {
+        let start = 96_000;
+        let (mut app, root, track, mut output, mut input) = recording_fixture("SoundCraft-Prepare", start);
+        let undo = app.engine.undo_history().len();
+        app.run("transport.prepare_record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(!app.is_playing(), "preparation leaves the playhead stopped");
+        assert!(!app.engine.transport.recording);
+        assert!(app.engine.session().edit.flag("transport.prepared"));
+        let plan = app.take_plan.as_ref().unwrap();
+        assert_eq!(plan.start, start);
+        assert!(!plan.takes.is_empty(), "the armed audio path is ready");
+        assert!(app.engine.session().track(track).unwrap().clips().is_empty(), "nothing is committed");
+        assert_eq!(app.engine.undo_history().len(), undo);
+
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(app.is_playing() && app.engine.transport.recording, "the prepared pass starts");
+        input(&vec![0.25; 4_800]);
+        for _ in 0..8 {
+            let mut out = [0.0; 1024];
+            output(&mut out);
+            app.handle_transport(0.0);
+        }
+        app.run("transport.stop", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert_eq!(app.engine.session().track(track).unwrap().clips().len(), 1);
+        assert_eq!(app.engine.undo_history().len(), undo + 1);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn canceling_a_take_leaves_the_edit_and_undo_history_untouched() {
+        let start = 96_000;
+        let (mut app, root, track, mut output, mut input) = recording_fixture("SoundCraft-Cancel", start);
+        let undo = app.engine.undo_history().len();
+        app.run("transport.record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(app.engine.transport.recording);
+        input(&vec![0.4; 4_800]);
+        for _ in 0..4 {
+            let mut out = [0.0; 1024];
+            output(&mut out);
+            app.handle_transport(0.0);
+        }
+        assert!(app.take_plan.is_some());
+        app.run("transport.cancel_record", json!({})).unwrap();
+        app.handle_transport(0.0);
+        assert!(!app.engine.transport.recording);
+        assert!(app.take_plan.is_none());
+        assert!(app.engine.session().track(track).unwrap().clips().is_empty(), "no take is placed");
+        assert_eq!(app.engine.undo_history().len(), undo, "cancel adds no undo step");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn independent_roll_enables_change_only_the_active_side_of_the_punch() {
+        let selection = Range::new(48_000, 96_000);
+        let app_with_rolls = |pre_on: bool, post_on: bool| {
+            let mut engine = crate::Engine::default();
+            {
+                let edit = &mut engine.session_mut().edit;
+                edit.selection = selection;
+                edit.pre_roll = 1_000;
+                edit.post_roll = 2_000;
+                edit.pre_post_roll = true;
+            }
+            if !pre_on {
+                engine.execute("options.pre_roll_enabled", &json!({"value": false})).unwrap();
+            }
+            if !post_on {
+                engine.execute("options.post_roll_enabled", &json!({"value": false})).unwrap();
+            }
+            let mut app = SoundApp::new(engine, None, crate::Services::default());
+            app.begin_recording(Vec::new(), false, RecordStart::Local);
+            let sim = app.sim.as_ref().unwrap();
+            assert_eq!(app.punch, Some(selection), "the punch range never moves");
+            (sim.0, sim.1)
+        };
+        assert_eq!(app_with_rolls(true, true), (47_000, Some(98_000)));
+        assert_eq!(app_with_rolls(true, false), (47_000, Some(96_000)), "only the post-roll is off");
+        assert_eq!(app_with_rolls(false, true), (48_000, Some(98_000)), "only the pre-roll is off");
+        assert_eq!(app_with_rolls(false, false), (48_000, Some(96_000)));
+    }
+    #[test]
+    fn retrospective_capture_places_recent_live_notes_with_performance_timing() {
+        use soundcraft_model::{ChannelFormat, Session, TrackKind};
+        use soundcraft_playback::midi::MidiInputs;
+
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Instrument, ChannelFormat::Stereo, Some("Retro keys"));
+        session.edit.selection = Range::new(48_000, 48_000);
+        let expected_second = session.tempo.samples_to_ticks(24_000, session.sample_rate);
+        let engine = crate::Engine::new(session);
+        let mut app = SoundApp::new(engine, None, crate::Services::default());
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Fixture keys".into()]);
+        let feed = std::sync::Arc::clone(inputs.feed());
+        feed.set_clock(1_000_000);
+        feed.receive(0, &[0x90, 60, 100]);
+        feed.set_clock(1_250_000);
+        feed.receive(0, &[0x80, 60, 0]);
+        feed.set_clock(1_500_000);
+        feed.receive(0, &[0x90, 64, 90]);
+        feed.set_clock(2_000_000);
+        feed.receive(0, &[0x80, 64, 0]);
+        app.midi_inputs = Some(inputs);
+
+        let report = app.run("event.retrospective_record", json!({"track": track})).unwrap();
+        assert_eq!(report["recorded"], 2);
+        let s = app.engine.session();
+        let clip = s.track(track).unwrap().clips().first().unwrap();
+        let soundcraft_model::ClipContent::Midi { sequence } = &clip.content else { panic!("expected a MIDI clip") };
+        assert_eq!(sequence.notes.len(), 2);
+        assert_eq!(sequence.notes[0].pitch, 60);
+        assert_eq!(sequence.notes[0].start, 0, "the first note keeps its earlier position");
+        assert_eq!(sequence.notes[1].pitch, 64);
+        assert_eq!(sequence.notes[1].start, expected_second, "the second note starts two beats after the first");
     }
 }
