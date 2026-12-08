@@ -363,12 +363,24 @@ pub fn render_track_pre_fader(s: &Session, track: TrackId, range: Range) -> Vec<
 /// Commit a selection after processing its preceding timeline context, keeping only the
 /// selected frames in memory. Effects started before the selection can still ring into it.
 pub fn render_track_selection(s: &Session, track: TrackId, range: Range) -> Option<Vec<Vec<f32>>> {
-    let solo = track_render_session(s, track, None);
-    let render = RangeRender::new(&solo, None, Range::new(range.start.min(0), range.end), 1024);
-    Some(fold_committed_mono(s, track, collect_selection(&solo, render, range)?))
+    render_track_selection_cancelable(s, track, range, || false)
 }
 
-fn collect_selection(s: &Session, mut render: RangeRender, range: Range) -> Option<Vec<Vec<f32>>> {
+/// Like selection rendering, but permits canceling between blocks during long prerolls.
+pub fn render_track_selection_cancelable(s: &Session, track: TrackId, range: Range, canceled: impl Fn() -> bool) -> Option<Vec<Vec<f32>>> {
+    if canceled() {
+        return None;
+    }
+    let solo = track_render_session(s, track, None);
+    let render = RangeRender::new(&solo, None, Range::new(range.start.min(0), range.end), 1024);
+    Some(fold_committed_mono(s, track, collect_selection_cancelable(&solo, render, range, canceled)?))
+}
+
+fn collect_selection(s: &Session, render: RangeRender, range: Range) -> Option<Vec<Vec<f32>>> {
+    collect_selection_cancelable(s, render, range, || false)
+}
+
+fn collect_selection_cancelable(s: &Session, mut render: RangeRender, range: Range, canceled: impl Fn() -> bool) -> Option<Vec<Vec<f32>>> {
     let start = usize::try_from(range.start.checked_sub(render.start)?).ok()?;
     let end = render.total;
     let channels = render.tmp.len();
@@ -377,14 +389,15 @@ fn collect_selection(s: &Session, mut render: RangeRender, range: Range) -> Opti
     }
     let mut out: Vec<Vec<f32>> = (0..channels).map(|_| Vec::with_capacity(end - start)).collect();
     let mut rendered = 0_usize;
-    while let Some((block, frames)) = render.next_block(s) {
+    while !canceled() {
+        let Some((block, frames)) = render.next_block(s) else { break };
         let first = start.saturating_sub(rendered).min(frames);
         for (out, channel) in out.iter_mut().zip(block) {
             out.extend_from_slice(&channel[first..frames]);
         }
         rendered += frames;
     }
-    successful_strip_capture(s, &render).then_some(out)
+    (rendered == end && !canceled() && successful_strip_capture(s, &render)).then_some(out)
 }
 
 /// Capture a full track render plus the tail allowed by the live instances' reports.

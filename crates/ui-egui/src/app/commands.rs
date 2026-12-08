@@ -36,6 +36,9 @@ impl SoundApp {
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
+        if matches!(id, "stem.clear" | "stem.separate") {
+            crate::stem_window::cleanup(self);
+        }
         if id == "event.retrospective_record" && params.get("notes").is_none() {
             params["notes"] = serde_json::json!(self.recent_midi_notes());
         }

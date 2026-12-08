@@ -116,7 +116,6 @@ pub use strip::{
     StripMode, StripNames, StripScan, TransientBand, bounded_to_track, name_stripped_clips, strip_silence, strip_silence_ranges, transients_in,
 };
 pub(crate) use wav_recorded_channels::{recorded_channel_names, rename_recorded_channel};
-pub(crate) use workspace::create_workspace_catalog_snapshot;
 pub use workspace::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, CatalogTagQuery, WorkspaceAudioFilter, WorkspaceAudioInspection,
     WorkspaceCatalog, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField,
@@ -128,6 +127,7 @@ pub use workspace::{
     search_workspace_library, search_workspace_media, search_workspace_production_channels,
 };
 pub use workspace::{WorkspaceSpeechIndex, WorkspaceSpeechTranscript, index_workspace_speech, load_workspace_speech, parse_catalog_tags};
+pub(crate) use workspace::{create_workspace_catalog_snapshot, decode_stem_file};
 pub(crate) use workspace::{edit_workspace_file_comment, read_workspace_file_comment, workspace_file_comment_edit};
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 

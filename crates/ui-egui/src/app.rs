@@ -110,6 +110,7 @@ impl SoundApp {
             last_autosave: None,
             dialogs: dialogs::Dialogs::default(),
             aaf_import: aaf_import::ImportState::default(),
+            stem_window: crate::stem_window::State::default(),
             updates_rt: updates_ui::Runtime::default(),
             meters: HashMap::new(),
             main_meter: MeterDisplay::default(),
@@ -283,6 +284,7 @@ impl SoundApp {
         let _language = crate::localization::enter(self.ui.language);
         self.ui.undo_levels = self.ui.undo_levels.clamp(1, 64);
         self.engine.set_history_limit(self.ui.undo_levels);
+        crate::stem_window::step(self, ctx);
         // A saved state (a hand-edited `ui.json`) can hold more than the menu keeps: keep the newest
         // (the list is newest first) and have the host save the corrected list.
         if self.ui.recent_sessions.len() > crate::dialogs::recent::MAX_RECENT {
@@ -561,6 +563,7 @@ impl SoundApp {
         palette::show(self, &ctx);
         dialogs::show(self, &ctx);
         aaf_import::show(self, &ctx);
+        crate::stem_window::show(self, &ctx);
         updates_ui::show(self, &ctx);
         self.run_framework_dialogs(ui);
         crate::midi_keyboard::release_unfocused(self, &ctx);

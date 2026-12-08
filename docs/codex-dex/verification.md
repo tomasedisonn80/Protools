@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **974** of the [1,000 inventoried workflows](parity.md).
-**26** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **981** of the [1,000 inventoried workflows](parity.md).
+**19** inventory entries remain open.
+
+DX-048–050 and DX-752–755 now have Linux evidence for [local stem separation](stem-separation.md). The original openly licensed model separates a generated sustained tone from impulses at their original sample positions. The three results reconstruct the input, and tonal correlation and transient isolation are checked against the original signals. The desktop audition sends one result and then two synchronized results to the real playback callback, including after a seek, without changing the edit or undo history. A pointer drag lands two exact stem sources on existing compatible tracks without creating tracks. A separate operation places all three on new tracks at a nonzero selection start and one undo removes them. An original generated WAV opens without creating a project, and a placed stem still renders after clearing the cache, saving, and reopening. The model separates sustained, transient, and residual material, not named instruments or vocals.
 
 DX-034 and DX-943 now have Linux evidence for [local virtual MIDI outputs](midi-loopback.md). The native MIDI worker delivers a clip's note-on and note-off to an actual loopback socket on the selected channel, with no events at the unselected receiver. Two live Beat Clock receivers observe the configured relative timing of a 2,400-sample offset. Removing the first port sends it Stop while the second continues receiving pulses without a transport restart. A desktop test drives the second destination field and applies it without replacing the first port or its saved offset. The loopback protocol provides actual local endpoints without an ALSA sequencer, which this runner does not have.
 
@@ -141,6 +143,9 @@ that made Windows checkouts of every build fail.
 | DX-045 | Read field-recorder metadata in a source listing | `polyphonic_wave_production_tags_survive_portable_session_reopen` · `invalid_ixml_does_not_block_decoding_the_wave` · `clip_list_shows_saved_field_recorder_tags_from_a_polyphonic_wave` |
 | DX-046 | Replace a guide clip with the matched source channel | `selects_the_matching_take_and_replaces_its_channel_at_the_original_edit_clock` · `omits_recordings_without_a_clock_or_without_the_full_synchronized_edit` · `guide_dialog_returns_the_explicit_recording_and_named_channel` |
 | DX-047 | Expand a guide edit to new tracks for its production microphones | `expands_two_takes_to_named_microphone_tracks_without_changing_the_guide_comp` · `expansion_dialog_keeps_a_recording_choice_per_guide_edit` |
+| DX-048 | Separate a timeline selection into constituent stems | `original_stem_model_isolates_sustained_tone_and_broadband_impulses_without_shifting_time` · `stem_selection_stays_intact_and_three_aligned_tracks_undo_together` |
+| DX-049 | Audition individual separated stems before committing them | `stem_window_auditions_individual_stems_and_a_synchronized_subset_through_a_seek` |
+| DX-050 | Place separated stems on aligned new tracks in one operation | `stem_selection_stays_intact_and_three_aligned_tracks_undo_together` |
 | DX-051 | Record and play per-note MIDI polyphonic expression | `an_expressive_take_replays_equal_pitches_as_independent_member_voices` |
 | DX-052 | Edit a recorded note's expression together with that note | `moving_and_deleting_an_expressive_note_keeps_other_members_and_restores_the_take_on_undo` · `piano_roll_moves_and_deletes_only_one_expressive_notes_member_events` |
 | DX-053 | Automatically distinguish alternate audio takes by color | `color_loop_takes_is_a_keyboard_operable_options_checkbox` · `recorded_loop_colors_are_drawn_in_their_own_playlist_lanes` · `colored_loop_passes_keep_distinct_playlist_colors_after_reopen` |
@@ -827,6 +832,10 @@ that made Windows checkouts of every build fail.
 | DX-749 | Convert audio to MIDI by dropping it onto an instrument track | `audio_drop_sounds_on_the_existing_instrument_at_the_drop_time_and_keeps_the_source` · `dragging_audio_onto_an_instrument_converts_in_place_and_audio_onto_audio_still_moves` |
 | DX-750 | Extract percussive MIDI hits using onset and level rather than pitched tracking | `percussive_extraction_copies_broadband_hits_with_timing_velocity_and_no_stereo_cancellation` · `edit_copy_special_percussion_as_midi_is_reachable_and_pastes_velocity_ordered_hits` |
 | DX-751 | Choose whether audio-to-MIDI extraction preserves clip boundaries | `individual_and_consolidated_extraction_preserve_note_timing_and_the_gap_across_a_tempo_change` · `audio_extraction_dialog_preserves_two_editable_clip_boundaries_and_the_gap` |
+| DX-752 | Separate a standalone audio file without a project edit | `stem_file_needs_no_project_and_placed_audio_survives_cache_clear_and_reopen` |
+| DX-753 | Audition a synchronized subset of separated stems together | `stem_window_auditions_individual_stems_and_a_synchronized_subset_through_a_seek` |
+| DX-754 | Drag aligned separated stems onto existing tracks | `dragging_two_stem_results_places_them_on_existing_tracks_aligned_at_drop` |
+| DX-755 | Clear cached results without removing already placed stems | `stem_file_needs_no_project_and_placed_audio_survives_cache_clear_and_reopen` · `stem_window_auditions_individual_stems_and_a_synchronized_subset_through_a_seek` |
 | DX-756 | Identify clips that peak beyond full scale during elastic rendering | `elastic_render_overs_warn_only_on_the_affected_clip_and_clear_after_rerender` |
 | DX-757 | Reset edited analysis events and detection sensitivity to their source defaults | `resetting_analysis_restores_source_events_and_default_sensitivity_without_touching_audio` |
 | DX-758 | Move a loop as a unit from any of its repetitions | `moving_from_a_middle_repetition_shifts_the_whole_loop_and_preserves_pcm` · `grabbing_a_middle_loop_repetition_moves_every_repeat_as_one_edit` |
@@ -1073,9 +1082,6 @@ that made Windows checkouts of every build fail.
 
 Each row stays open for a stated prerequisite; none is counted as verified above.
 
-- `DX-048` — Source separation needs an openly licensed separation model; no separation workflow exists.
-- `DX-049` — Stem audition depends on source separation (DX-048).
-- `DX-050` — Placing separated stems depends on source separation (DX-048).
 - `DX-123` — Video is drawn in the desktop viewport; no selectable video output device exists.
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
@@ -1091,10 +1097,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
-- `DX-752` — Project-free stem separation needs a separation model (DX-048).
-- `DX-753` — Synchronized stem audition depends on separated results (DX-049).
-- `DX-754` — Dragging separated stems depends on separated results (DX-048).
-- `DX-755` — Clearing a stem result cache depends on a stem result workflow (DX-048).
 - `DX-779` — An external video device color transform needs a selectable video output (DX-123).
 - `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
 - `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.

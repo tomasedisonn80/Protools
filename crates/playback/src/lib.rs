@@ -846,6 +846,22 @@ impl Player {
         true
     }
 
+    /// Audition on the file-preview bus with a token so this tool cannot stop another tool's audio.
+    pub fn play_owned_file_preview(&self, frames: Vec<[f32; 2]>, start: usize) -> Option<u64> {
+        if self.silent {
+            return None;
+        }
+        self.shared.file_preview.play_owned(frames, start)
+    }
+
+    pub fn owned_file_preview_cursor(&self, owner: u64) -> Option<(usize, bool)> {
+        self.shared.file_preview.owned_cursor(owner)
+    }
+
+    pub fn stop_owned_file_preview(&self, owner: u64) {
+        self.shared.file_preview.clear_owned(owner);
+    }
+
     /// Stop Workspace audio without affecting playback, scrubbing or Clip List audition.
     pub fn stop_file_preview(&self) {
         self.shared.file_preview.clear();

@@ -20,6 +20,7 @@ impl SoundApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.unlink_transport();
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        crate::stem_window::cleanup(self);
         crate::import::resume_saved(self);
         self.plugin_window_ids.clear();
         self.preset_comparisons.clear();

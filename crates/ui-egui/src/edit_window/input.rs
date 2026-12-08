@@ -136,6 +136,12 @@ struct LaneCtx<'a> {
     command_point: bool,
 }
 
+/// Egui takes the payload before checking its type. A lane accepting several kinds must probe first.
+fn lane_drop<T: std::any::Any + Send + Sync>(response: &egui::Response) -> Option<std::sync::Arc<T>> {
+    response.dnd_hover_payload::<T>()?;
+    response.dnd_release_payload::<T>()
+}
+
 /// The lane's response, with its clip context menu and the drops it accepts.
 fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rect, tl: Rect) -> egui::Response {
     let id = ui.scope_id().with(("lane", track.id.0));
@@ -186,7 +192,7 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
         if resp.dnd_hover_payload::<crate::state::DragPicture>().is_some() {
             ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
         }
-        if let Some(source) = resp.dnd_release_payload::<crate::state::DragPicture>()
+        if let Some(source) = lane_drop::<crate::state::DragPicture>(&resp)
             && let Some(pointer) = ui.ctx().pointer_latest_pos()
         {
             let s = app.engine.session();
@@ -195,7 +201,7 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
         }
     }
     // Audio files dropped from the Clip List.
-    if let Some(src) = resp.dnd_release_payload::<crate::DragSource>()
+    if let Some(src) = lane_drop::<crate::DragSource>(&resp)
         && let Some(p) = ui.ctx().pointer_latest_pos()
     {
         let s = app.engine.session();
@@ -215,12 +221,24 @@ fn lane_menu_and_drops(app: &mut SoundApp, ui: &mut Ui, track: &Track, lane: Rec
     if resp.dnd_hover_payload::<crate::DragCapture>().is_some_and(|capture| capture.accepts(track.kind)) {
         ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
     }
-    if let Some(capture) = resp.dnd_release_payload::<crate::DragCapture>().filter(|capture| capture.accepts(track.kind))
+    if let Some(capture) = lane_drop::<crate::DragCapture>(&resp).filter(|capture| capture.accepts(track.kind))
         && let Some(pointer) = ui.ctx().pointer_latest_pos()
     {
         let session = app.engine.session();
         let at = drag_snap(session, sample_at(session, tl, pointer.x).max(0), ui.input(|i| i.modifiers.command));
         let _ = app.run("clip.place_captured", json!({"capture": capture.id, "track": track.id, "at": at}));
+    }
+    if resp.dnd_hover_payload::<crate::stem_window::DragStems>().is_some_and(|stems| {
+        crate::stem_window::drop_targets(app.engine.session(), &stems, track.id, app.engine.stem_results().map(AsRef::as_ref)).is_some()
+    }) {
+        ui.painter().rect_stroke(lane, 0.0, Stroke::new(2.0, Tokens::current().accent), StrokeKind::Inside);
+    }
+    if let Some(stems) = lane_drop::<crate::stem_window::DragStems>(&resp)
+        && let Some(pointer) = ui.input(|i| i.pointer.interact_pos())
+    {
+        let session = app.engine.session();
+        let at = drag_snap(session, sample_at(session, tl, pointer.x).max(0), ui.input(|i| i.modifiers.command));
+        crate::stem_window::drop_stems(app, &stems, track.id, at);
     }
     // Audio files dropped from outside onto an instrument track load its sampler.
     if track.kind == soundcraft_model::TrackKind::Instrument {

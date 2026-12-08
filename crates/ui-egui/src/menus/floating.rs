@@ -44,6 +44,9 @@ pub(super) fn close_foreground(app: &mut SoundApp) {
     .filter(|(_, open)| **open)
     .map(|(name, open)| (Id::unique(name), Tool::Flag(open)))
     .collect();
+    if app.stem_window.open {
+        tools.push((Id::unique("stem_separator"), Tool::Flag(&mut app.stem_window.open)));
+    }
     let doc = app.doc_epoch;
     tools.extend(ui.output_windows.iter().map(|&track| (crate::mix_window::output_window_id(doc, track), Tool::Output(track))));
     tools.extend(ui.send_windows.iter().map(|&(track, slot)| (crate::mix_window::send_window_id(doc, track, slot), Tool::Send(track, slot))));

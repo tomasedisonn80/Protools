@@ -107,7 +107,7 @@ pub use mpe::{MIDI_EXPRESSION_PREFIX, midi_expression_enabled};
 pub use offline::{
     MAX_RENDER_SAMPLES, RangeRender, fold_down_stereo, render_aligned_commit_stems, render_bus, render_clips, render_one_clip, render_range,
     render_track_commit_controls, render_track_insert_prefix, render_track_insert_prefix_with_tail, render_track_pre_fader,
-    render_track_pre_fader_with_tail, render_track_selection, source_channels, track_insert_tail_end,
+    render_track_pre_fader_with_tail, render_track_selection, render_track_selection_cancelable, source_channels, track_insert_tail_end,
 };
 pub use pan::itu_stereo_fold;
 use pan::{PanSpec, apply_matrix_span, build_matrix};

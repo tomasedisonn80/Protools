@@ -421,6 +421,15 @@ pub fn decode_workspace_preview(path: &Path, canceled: impl Fn() -> bool) -> Res
     decode_workspace_audio(path, false, &canceled).map(|decoded| decoded.map(|decoded| decoded.audio))
 }
 
+/// Decode a bounded complete mono or stereo file without creating any session assets.
+pub(crate) fn decode_stem_file(path: &Path, canceled: impl Fn() -> bool) -> Result<Option<AudioBuffer>> {
+    let Some(decoded) = decode_workspace_audio_with_layout(path, false, false, 30, MAX_PREVIEW_FRAMES, true, &canceled)? else { return Ok(None) };
+    if !decoded.complete() {
+        return Err(EngineError::Io("The audio file exceeds the stem analysis limit. Choose a shorter mono or stereo file.".into()));
+    }
+    Ok(Some(decoded.audio))
+}
+
 /// A loop may only repeat a complete file. Normal preview can still audition its bounded prefix.
 pub fn decode_workspace_preview_loop(path: &Path, split_stereo: bool, canceled: impl Fn() -> bool) -> Result<Option<AudioBuffer>> {
     let Some(decoded) = decode_workspace_audio(path, false, &canceled)? else { return Ok(None) };
@@ -582,6 +591,18 @@ fn decode_workspace_audio_bounded(
     max_frames: usize,
     canceled: &impl Fn() -> bool,
 ) -> Result<Option<DecodedAudio>> {
+    decode_workspace_audio_with_layout(path, inspect_loop, canonical_only, seconds, max_frames, false, canceled)
+}
+
+fn decode_workspace_audio_with_layout(
+    path: &Path,
+    inspect_loop: bool,
+    canonical_only: bool,
+    seconds: usize,
+    max_frames: usize,
+    strict_channels: bool,
+    canceled: &impl Fn() -> bool,
+) -> Result<Option<DecodedAudio>> {
     if canceled() {
         return Ok(None);
     }
@@ -602,6 +623,8 @@ fn decode_workspace_audio_bounded(
         }
         let channels = if block.channels.len() <= 2 {
             block.channels
+        } else if strict_channels {
+            return Err(EngineError::Io("Stem separation requires a mono or stereo audio file.".into()));
         } else {
             soundcraft_mix::fold_down_stereo(ChannelFormat::for_channels(block.channels.len()), &block.channels)
         };

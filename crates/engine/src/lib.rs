@@ -32,6 +32,7 @@ pub mod score_annotation;
 pub mod session_metadata;
 pub use pending_audio_imports::PendingAudioImport;
 pub mod shared_project;
+pub mod stem_tools;
 pub mod tap_tempo;
 pub mod tempo_draw;
 pub mod track_names;
@@ -343,6 +344,8 @@ pub struct Engine {
     last_track_settings: Option<(TrackKind, ChannelFormat, bool)>,
     playlist_range_preview: Option<edit::playlist_cycle::RangePreview>,
     scene_preview: Option<scene_sketch::ScenePreview>,
+    stem_results: Option<Arc<stem_tools::Results>>,
+    stem_generation: u64,
     /// Audio decoded off the UI thread, waiting for its `file.import_audio` (see `offer_import`).
     imports: Vec<io::DecodedImport>,
     progressive_waveforms: bool,
@@ -403,6 +406,8 @@ impl Engine {
             last_track_settings: None,
             playlist_range_preview: None,
             scene_preview: None,
+            stem_results: None,
+            stem_generation: 0,
             imports: Vec::new(),
             progressive_waveforms: false,
             session_waveforms: Default::default(),
@@ -669,6 +674,7 @@ impl Engine {
         self.last_selection = None;
         self.playlist_range_preview = None;
         self.scene_preview = None;
+        self.stem_results = None;
         self.sketch = None;
         self.sketch_path = None;
         self.scene_launch = None;

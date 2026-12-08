@@ -5523,3 +5523,67 @@ fn sample_zoom_pencil_repairs_the_clicked_source_sample() {
     assert_eq!(repairs.len(), 1, "the pencil repairs the sample under the pointer: {repairs:?}");
     assert!((repairs[0].sample - 500).abs() <= 2, "the repaired frame is under the pointer: {repairs:?}");
 }
+
+#[test]
+fn dragging_two_stem_results_places_them_on_existing_tracks_aligned_at_drop() {
+    use soundcraft_model::{ChannelFormat, FileFormat};
+    let mut s = Session::default();
+    let original = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Mixed clip"));
+    let first = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Existing tonal"));
+    s.add_track(TrackKind::Midi, ChannelFormat::Mono, Some("Skip this MIDI track"));
+    let second = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Existing transient"));
+    let audio: Vec<_> =
+        (0..8000).map(|frame| (std::f32::consts::TAU * frame as f32 / 64.0).sin() * 0.25 + if frame == 4007 { 0.58 } else { 0.0 }).collect();
+    let source = soundcraft_engine::io::add_source(
+        &mut s,
+        "Mixed clip",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![audio] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(s.new_clip_id(), "Mixed clip", source, 0, 1_000, 8_000);
+    soundcraft_engine::edit::place_clip(&mut s, original, clip);
+    s.edit.edit_mode = soundcraft_model::EditMode::Slip;
+    let mut engine = soundcraft_engine::Engine::new(s);
+    engine.execute("stem.separate", &json!({"track":original,"start":1000,"end":9000})).unwrap();
+    let results = engine.stem_results().unwrap().clone();
+    let mut h = harness_with(engine);
+    h.state_mut().run("window.stem_separator", json!({"value":true})).unwrap();
+    h.run_steps(3);
+    h.get_by_label("Residual").click();
+    h.run_steps(2);
+
+    let from = h.get_by_label("Drag Selected Stems to Timeline").rect().center();
+    let index = row_ids(&h).iter().position(|&id| id == first).unwrap();
+    let tl = timeline(&h);
+    let s = h.state().engine.session();
+    let lane = lane_rect(s.track(first).unwrap(), row(&h, index), tl);
+    let destination = pos2(tl.max.x - 130.0, lane.center().y);
+    let at = super::layout::sample_at(s, tl, destination.x);
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    h.hover_at(from + vec2(20.0, 0.0));
+    h.step();
+    assert!(egui::DragAndDrop::payload::<crate::stem_window::DragStems>(&h.ctx).is_some(), "could not start dragging stems from {from}");
+    h.hover_at(destination);
+    h.step();
+    h.drop_at(destination);
+    h.run_steps(2);
+
+    let app = h.state();
+    let session = app.engine.session();
+    assert_eq!(session.tracks.len(), 4);
+    assert_eq!(session.track(original).unwrap().clips()[0].start, 1000);
+    let span = soundcraft_time::Range::new(at, at + 8000);
+    for (index, id) in [first, second].into_iter().enumerate() {
+        let [clip] = session.track(id).unwrap().clips() else { panic!("expected one stem in track {id:?}: {}", app.ui.status) };
+        assert_eq!(clip.range(), span);
+        let stored = &session.pool.get(clip.source().unwrap()).unwrap().buffer;
+        assert_eq!(stored.channels, results.stem(index).unwrap().channels);
+    }
+    assert!(h.state_mut().engine.undo());
+    assert!(h.state().engine.session().track(first).unwrap().clips().is_empty());
+    assert!(h.state().engine.session().track(second).unwrap().clips().is_empty());
+}

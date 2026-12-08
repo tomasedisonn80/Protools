@@ -3451,3 +3451,22 @@ MIDI Clock	Beat Clock Offset {} (samples)	节拍时钟偏移 {}（采样）
 MIDI Clock	For a local virtual MIDI receiver, enter loop-midi:PORT.	对于本地虚拟 MIDI 接收器，请输入 loop-midi:PORT。
 MIDI Clock	Apply Beat Clock Routes	应用节拍时钟路由
 MIDI Clock	Available MIDI Outputs for Clock {}	时钟 {} 的可用 MIDI 输出
+	Stem Separator	分轨分离器
+	Separate Audio into Stems	将音频分离成分轨
+	Inspect Stem Results	检查分轨分离结果
+	Clear Stem Results	清除分轨分离结果
+	Place Separated Stems	放置已分离的分轨
+	Stem analysis stopped before returning results	分轨分析在返回结果前已停止
+	Separate Timeline Selection	分离时间线选区
+	Separate Audio File	分离音频文件
+	Separating Audio	正在分离音频
+	Stem Audition Position	分轨试听位置
+	Audition Stems	试听分轨
+	Stop Stem Audition	停止试听分轨
+	Place Stems on New Tracks	将分轨放置到新轨道
+	Drag Selected Stems to Timeline	将选中的分轨拖到时间线
+	The selected file path cannot be read	无法读取所选文件的路径
+	Drop on compatible audio tracks with room for the selected stems	请拖放到能容纳所选分轨的兼容音频轨道
+	Tonal	音调成分
+	Transient	瞬态成分
+	Residual	残余成分

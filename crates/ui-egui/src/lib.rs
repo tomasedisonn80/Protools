@@ -37,6 +37,7 @@ mod midi_clipboard;
 pub mod mix_window;
 pub mod os_window;
 pub mod palette;
+mod stem_window;
 
 pub mod panels;
 pub use panels::windows::WorkspaceColumnViews;
@@ -832,6 +833,7 @@ pub struct SoundApp {
     last_autosave: Option<std::time::Instant>,
     pub dialogs: dialogs::Dialogs,
     pub aaf_import: aaf_import::ImportState,
+    stem_window: stem_window::State,
     pub(crate) updates_rt: updates_ui::Runtime,
     pub meters: HashMap<TrackId, MeterDisplay>,
     pub main_meter: MeterDisplay,
