@@ -628,6 +628,12 @@ impl Player {
         self.side().tracking_dsp.as_ref().is_some_and(|backend| backend.available())
     }
 
+    /// Query the selected adapter without constructing or allocating an insert processor.
+    pub fn tracking_dsp_supports_insert(&self, session: &Session, track: TrackId, slot: usize, plugin: &str) -> bool {
+        let Some(spec) = soundcraft_mix::tracking_dsp::prospective_insert(session, track, slot, plugin) else { return false };
+        self.side().tracking_dsp.as_ref().is_some_and(|backend| backend.available() && backend.supports(&spec))
+    }
+
     /// Reads the state of every live third-party plugin, for saving the session.
     pub fn capture_states(&self) -> PluginStates {
         self.side().capture_states()

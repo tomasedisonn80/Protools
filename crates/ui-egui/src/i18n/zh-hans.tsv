@@ -3347,3 +3347,11 @@ Tracking DSP	Tracking DSP capacity unavailable	监听 DSP 容量不足
 Tracking DSP	DSP active from track mode	DSP 因轨道模式启用
 Tracking DSP	DSP active from upstream routing	DSP 因上游路由启用
 Tracking DSP	DSP capacity unavailable. Insert bypassed.	DSP 容量不足。插入已旁通。
+DSP insert chooser	DSP-capable only	仅显示支持 DSP 的效果
+DSP insert chooser	Show effects that can run on the selected DSP backend.	显示可在所选 DSP 后端运行的效果。
+DSP insert chooser	This effect is no longer available on the selected DSP backend.	所选 DSP 后端已无法运行此效果。
+DSP insert chooser	{effect} · DSP	{effect} · DSP
+DSP insert chooser	Available on the host and the selected DSP backend	可在主机和所选 DSP 后端运行
+DSP insert chooser	Host and DSP	主机和 DSP
+DSP insert chooser	Host only	仅主机
+DSP insert chooser	Available on the host only for this insert	此插入仅可在主机上运行

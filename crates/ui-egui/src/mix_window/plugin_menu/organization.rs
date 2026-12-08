@@ -1,4 +1,4 @@
-use super::{PluginMenuOrganization, SoundApp, Ui, hosted_label, plugin_choice};
+use super::{DspTarget, PluginMenuOrganization, SoundApp, Ui, hosted_label, plugin_choice};
 use crate::localization::text;
 use soundcraft_dsp::Category;
 use std::collections::BTreeMap;
@@ -65,24 +65,30 @@ fn groups<'a>(effects: &'a [Effect], key: impl Fn(&'a Effect) -> &'a str) -> BTr
     groups
 }
 
-pub(super) fn insert_catalog_menu(app: &mut SoundApp, ui: &mut Ui) -> Option<String> {
+pub(super) fn insert_catalog_menu(app: &mut SoundApp, ui: &mut Ui, target: Option<DspTarget>) -> Option<String> {
     use PluginMenuOrganization::*;
     let effects = installed_effects();
     let by_category = || groups(&effects, |effect| category_label(effect.category));
     let by_vendor = || groups(&effects, |effect| if effect.vendor.trim().is_empty() { text("Unknown vendor") } else { effect.vendor.trim() });
     match app.ui.plugin_menu_organization {
         Format => None,
-        Category => effect_groups(app, ui, by_category(), true),
-        Manufacturer => effect_groups(app, ui, by_vendor(), false),
+        Category => effect_groups(app, ui, by_category(), true, target),
+        Manufacturer => effect_groups(app, ui, by_vendor(), false, target),
         CategoryAndManufacturer => {
-            let category = ui.menu_button(text("By Category"), |ui| effect_groups(app, ui, by_category(), true)).inner.flatten();
-            let vendor = ui.menu_button(text("By Manufacturer"), |ui| effect_groups(app, ui, by_vendor(), false)).inner.flatten();
+            let category = ui.menu_button(text("By Category"), |ui| effect_groups(app, ui, by_category(), true, target)).inner.flatten();
+            let vendor = ui.menu_button(text("By Manufacturer"), |ui| effect_groups(app, ui, by_vendor(), false, target)).inner.flatten();
             category.or(vendor)
         }
     }
 }
 
-fn effect_groups(app: &mut SoundApp, ui: &mut Ui, groups: BTreeMap<&str, Vec<&Effect>>, label_vendor: bool) -> Option<String> {
+fn effect_groups(
+    app: &mut SoundApp,
+    ui: &mut Ui,
+    groups: BTreeMap<&str, Vec<&Effect>>,
+    label_vendor: bool,
+    target: Option<DspTarget>,
+) -> Option<String> {
     let max_h = (ui.ctx().content_rect().height() - 80.0).max(160.0);
     egui::ScrollArea::vertical()
         .id_salt("effect groups")
@@ -98,7 +104,7 @@ fn effect_groups(app: &mut SoundApp, ui: &mut Ui, groups: BTreeMap<&str, Vec<&Ef
                                 let vendor = if label_vendor { &effect.vendor } else { "" };
                                 let label =
                                     effect.format.map_or_else(|| text(&effect.name).to_owned(), |format| hosted_label(&effect.name, vendor, format));
-                                plugin_choice(app, ui, &effect.id, &label, false).then(|| effect.id.clone())
+                                plugin_choice(app, ui, &effect.id, &label, false, target).then(|| effect.id.clone())
                             })
                         })
                         .inner

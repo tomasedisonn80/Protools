@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// A prepared processor performs audio work on the selected backend and reports real latency.
 pub trait Backend: Send {
     fn available(&self) -> bool;
+    /// Cheap metadata check. This must not instantiate a processor or reserve a slot.
     fn supports(&self, spec: &InstanceSpec) -> bool;
     /// Total simultaneously available insert slots (not the number currently free).
     /// Adapters without a negotiated slot budget may leave this unknown.
@@ -72,6 +73,30 @@ pub struct Plan {
 struct Path {
     inserts: Vec<InstanceSpec>,
     downstream: Vec<TrackId>,
+}
+
+/// The candidate as it would enter an empty or replaced insert slot. Replacing an insert
+/// clears that slot's state, sidechain, media and auxiliary assignments.
+pub fn prospective_insert(session: &Session, track: TrackId, slot: usize, plugin: &str) -> Option<InstanceSpec> {
+    let track = session.track(track)?;
+    if !matches!(track.kind, TrackKind::Audio | TrackKind::Aux | TrackKind::Folder) || slot >= INSERT_SLOTS {
+        return None;
+    }
+    let channels = super::track_processing_width(track.kind, track.format, super::master_path_width(session, track));
+    let widening_id = soundcraft_dsp::plugins::auto_pan::STEREO_FROM_MONO_INFO.id;
+    if track.kind == TrackKind::Audio
+        && channels == 1
+        && (plugin == widening_id
+            || track
+                .mixer
+                .inserts
+                .iter()
+                .enumerate()
+                .any(|(index, current)| index != slot && current.as_ref().is_some_and(|insert| insert.active && insert.plugin == widening_id)))
+    {
+        return None;
+    }
+    Some(InstanceSpec { track: track.id, slot, id: plugin.to_owned(), ch: channels, state: None })
 }
 
 fn candidates(session: &Session, track: &Track) -> Vec<InstanceSpec> {
@@ -185,6 +210,20 @@ pub fn prepare(backend: &mut dyn Backend, plan: &Plan, sample_rate: f32, max_blo
 mod tests {
     use super::*;
     use soundcraft_model::{ChannelFormat, SendSlot, inactive_input_flag, inactive_send_flag};
+
+    #[test]
+    fn prospective_dsp_insert_checks_the_layout_after_replacing_the_insert() {
+        let mut session = Session::default();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, None);
+        let widening = soundcraft_dsp::plugins::auto_pan::STEREO_FROM_MONO_INFO.id;
+        session.track_mut(track).unwrap().mixer.inserts[1] = Some(soundcraft_model::Insert::new(widening));
+        assert!(prospective_insert(&session, track, 0, "gain").is_none());
+        assert!(prospective_insert(&session, track, 1, widening).is_none());
+        let replacement = prospective_insert(&session, track, 1, "gain").unwrap();
+        assert_eq!(replacement.ch, 1);
+        assert!(replacement.state.is_none());
+        assert!(prospective_insert(&session, track, INSERT_SLOTS, "gain").is_none());
+    }
 
     #[test]
     fn tracking_dsp_plan_follows_bus_edges_once_and_ignores_disconnected_or_pinned_returns() {

@@ -3,6 +3,41 @@ use crate::preferences::PluginMenuOrganization;
 
 mod organization;
 
+#[derive(Clone, Copy)]
+struct DspTarget {
+    track: TrackId,
+    slot: usize,
+}
+
+impl DspTarget {
+    fn for_insert(app: &SoundApp, track: TrackId, slot: usize) -> Option<Self> {
+        let use_dsp = app.engine.session().track(track).is_some_and(|track| {
+            matches!(track.kind, soundcraft_model::TrackKind::Audio | soundcraft_model::TrackKind::Aux | soundcraft_model::TrackKind::Folder)
+        });
+        (use_dsp && app.player.as_ref().is_some_and(soundcraft_playback::Player::tracking_dsp_available)).then_some(Self { track, slot })
+    }
+
+    fn supports(self, app: &SoundApp, plugin: &str) -> bool {
+        app.player.as_ref().is_some_and(|p| p.tracking_dsp_supports_insert(app.engine.session(), self.track, self.slot, plugin))
+    }
+}
+
+fn dsp_filter(ui: &mut Ui, search_id: egui::Id, target: Option<DspTarget>) -> bool {
+    let id = search_id.with("dsp-only");
+    let pass = ui.ctx().cumulative_pass_nr();
+    let mut dsp_only = ui.data(|data| data.get_temp::<(u64, bool)>(id)).is_some_and(|(last, checked)| last.saturating_add(1) >= pass && checked);
+    // If the selected backend goes away while filtering, do not silently replace a DSP-only
+    // list with host results under the cursor. The checkbox remains available to undo the filter.
+    if target.is_none() && !dsp_only {
+        ui.data_mut(|data| data.remove_temp::<(u64, bool)>(id));
+        return false;
+    }
+    ui.checkbox(&mut dsp_only, crate::localization::text("DSP-capable only"))
+        .on_hover_text(crate::localization::text("Show effects that can run on the selected DSP backend."));
+    ui.data_mut(|data| data.insert_temp(id, (pass, dsp_only)));
+    dsp_only
+}
+
 /// An insert's menu: a search field that takes typing at once, then (until something is typed)
 /// Bypass and removal and the plugins by category and format.
 pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, occupied: bool) {
@@ -21,10 +56,17 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
             && !track.clips().is_empty()
             && matches!(track.kind, soundcraft_model::TrackKind::Audio | soundcraft_model::TrackKind::Instrument)
     });
-    let search = MenuSearch::show(ui, egui::Id::unique(("plugin-search", id.0, slot)), crate::localization::text("Search plugins…"));
-    if search.typing() {
-        if let Some(plugin) = plugin_search(app, ui, &search, false) {
-            pick_insert(app, ui, id, slot, &plugin);
+    let target = DspTarget::for_insert(app, id, slot);
+    let search_id = egui::Id::unique(("plugin-search", id.0, slot));
+    let search = MenuSearch::show(ui, search_id, crate::localization::text("Search plugins…"));
+    let dsp_only = dsp_filter(ui, search_id, target);
+    if search.typing() || dsp_only {
+        if let Some(plugin) = plugin_search(app, ui, &search, false, target, dsp_only) {
+            if dsp_only && !target.is_some_and(|target| target.supports(app, &plugin)) {
+                app.ui.status = crate::localization::text("This effect is no longer available on the selected DSP backend.").into();
+            } else {
+                pick_insert(app, ui, id, slot, &plugin);
+            }
         }
         return;
     }
@@ -74,16 +116,16 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
         ui.close();
         return;
     }
-    if let Some(plugin) = default_effect_menu(app, ui, id) {
+    if let Some(plugin) = default_effect_menu(app, ui, id, target) {
         pick_insert(app, ui, id, slot, plugin);
         return;
     }
-    if let Some(plugin) = favorites_menu(app, ui, false) {
+    if let Some(plugin) = favorites_menu(app, ui, false, target) {
         pick_insert(app, ui, id, slot, &plugin);
         return;
     }
     if app.ui.plugin_menu_organization != PluginMenuOrganization::Format {
-        if let Some(plugin) = organization::insert_catalog_menu(app, ui) {
+        if let Some(plugin) = organization::insert_catalog_menu(app, ui, target) {
             pick_insert(app, ui, id, slot, &plugin);
         }
         return;
@@ -97,18 +139,18 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
     for c in cats {
         ui.menu_button(format!("{c:?}"), |ui| {
             for p in soundcraft_dsp::plugins().iter().filter(|p| p.category == c && !p.is_instrument) {
-                if plugin_choice(app, ui, p.id, p.name, false) {
+                if plugin_choice(app, ui, p.id, p.name, false, target) {
                     pick_insert(app, ui, id, slot, p.id);
                 }
             }
         });
     }
-    if let Some(plugin) = hosted_menus(app, ui, false) {
+    if let Some(plugin) = hosted_menus(app, ui, false, target) {
         pick_insert(app, ui, id, slot, &plugin);
     }
 }
 
-fn default_effect_menu(app: &SoundApp, ui: &mut Ui, id: TrackId) -> Option<&'static str> {
+fn default_effect_menu(app: &SoundApp, ui: &mut Ui, id: TrackId, target: Option<DspTarget>) -> Option<&'static str> {
     use soundcraft_dsp::Category;
 
     if !app.engine.session().track(id).is_some_and(|track| track.kind.is_audio_path()) {
@@ -119,7 +161,8 @@ fn default_effect_menu(app: &SoundApp, ui: &mut Ui, id: TrackId) -> Option<&'sta
     entries.into_iter().find_map(|(label, plugin, category)| {
         let effect = crate::preferences::default_effect(plugin, category)?;
         let text = crate::localization::text;
-        ui.button(format!("{} · {}", text(label), text(effect.name))).clicked().then_some(effect.id)
+        let label = format!("{} · {}", text(label), text(effect.name));
+        effect_row(ui, false, &label, target.map(|target| target.supports(app, effect.id))).then_some(effect.id)
     })
 }
 
@@ -130,7 +173,7 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     let slot = soundcraft_mix::INSTRUMENT_SLOT;
     let search = MenuSearch::show(ui, egui::Id::unique(("instrument-search", id.0)), crate::localization::text("Search instruments…"));
     if search.typing() {
-        if let Some(plugin) = plugin_search(app, ui, &search, true) {
+        if let Some(plugin) = plugin_search(app, ui, &search, true, None, false) {
             run_pick(app, ui, "mix.instrument", json!({"track": id.0, "plugin": plugin}));
         }
         return;
@@ -174,15 +217,15 @@ pub fn instrument_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
         crate::panels::plugin_aux_menu(app, ui, id, None, &instrument.plugin);
         ui.separator();
     }
-    let mut picked = favorites_menu(app, ui, true);
+    let mut picked = favorites_menu(app, ui, true, None);
     ui.menu_button(crate::localization::text("Built-in"), |ui| {
         for p in soundcraft_dsp::plugins().iter().filter(|p| p.is_instrument) {
-            if plugin_choice(app, ui, p.id, p.name, false) {
+            if plugin_choice(app, ui, p.id, p.name, false, None) {
                 picked = Some(p.id.to_string());
             }
         }
     });
-    if let Some(p) = hosted_menus(app, ui, true) {
+    if let Some(p) = hosted_menus(app, ui, true, None) {
         picked = Some(p);
     }
     if let Some(plugin) = picked {
@@ -238,7 +281,14 @@ fn run_pick(app: &mut SoundApp, ui: &Ui, cmd: &str, params: serde_json::Value) {
 /// The plugins whose name or vendor holds the search text: the built-in ones, then Audio Units
 /// (listing them creates no instances) and whichever of CLAP and VST3 have been scanned, with a
 /// button to scan each of the others. Returns the id picked.
-fn plugin_search(app: &mut SoundApp, ui: &mut Ui, search: &MenuSearch, instruments: bool) -> Option<String> {
+fn plugin_search(
+    app: &mut SoundApp,
+    ui: &mut Ui,
+    search: &MenuSearch,
+    instruments: bool,
+    target: Option<DspTarget>,
+    dsp_only: bool,
+) -> Option<String> {
     let mut built_in: Vec<&soundcraft_dsp::PluginInfo> =
         soundcraft_dsp::plugins().iter().copied().filter(|p| p.is_instrument == instruments && search.matches(p.name)).collect();
     built_in.sort_by_cached_key(|p| p.name.to_lowercase());
@@ -255,12 +305,16 @@ fn plugin_search(app: &mut SoundApp, ui: &mut Ui, search: &MenuSearch, instrumen
     }
     hosted.retain(|(p, _)| search.matches(&p.name) || search.matches(&p.vendor));
     hosted.sort_by_cached_key(|(p, format)| (p.name.to_lowercase(), *format));
+    if dsp_only {
+        built_in.retain(|p| target.is_some_and(|target| target.supports(app, p.id)));
+        hosted.retain(|(p, _)| target.is_some_and(|target| target.supports(app, &p.id)));
+    }
     let n = built_in.len() + hosted.len();
-    let picked = search.rows(ui, n, 320.0, |ui, i, highlighted| match built_in.get(i) {
-        Some(p) => plugin_choice(app, ui, p.id, p.name, highlighted),
+    let picked = search.rows_with_navigation(ui, n, 320.0, dsp_only, |ui, i, highlighted| match built_in.get(i) {
+        Some(p) => plugin_choice(app, ui, p.id, p.name, highlighted, target),
         None => {
             let (p, format) = &hosted[i - built_in.len()];
-            plugin_choice(app, ui, &p.id, &hosted_label(&p.name, &p.vendor, format), highlighted)
+            plugin_choice(app, ui, &p.id, &hosted_label(&p.name, &p.vendor, format), highlighted, target)
         }
     });
     if n == 0 {
@@ -321,11 +375,22 @@ impl MenuSearch {
     /// `n` matches in a scrolling list, each drawn by `row` (told whether it is highlighted);
     /// returns the one clicked, or the highlighted one on Enter.
     pub(super) fn rows(&self, ui: &mut Ui, n: usize, max_height: f32, row: impl FnMut(&mut Ui, usize, bool) -> bool) -> Option<usize> {
+        self.rows_with_navigation(ui, n, max_height, false, row)
+    }
+
+    fn rows_with_navigation(
+        &self,
+        ui: &mut Ui,
+        n: usize,
+        max_height: f32,
+        navigate_empty: bool,
+        row: impl FnMut(&mut Ui, usize, bool) -> bool,
+    ) -> Option<usize> {
         let row_h = ui.spacing().interact_size.y;
         egui::ScrollArea::vertical()
             .id_salt(self.id.with("rows"))
             .max_height(max_height)
-            .show_rows(ui, row_h, n, |ui, range| self.list_rows(ui, range, n, row))
+            .show_rows(ui, row_h, n, |ui, range| self.navigate_rows(ui, range, n, navigate_empty || self.typing(), row))
             .inner
     }
 
@@ -336,10 +401,20 @@ impl MenuSearch {
         ui: &mut Ui,
         range: std::ops::Range<usize>,
         n: usize,
+        row: impl FnMut(&mut Ui, usize, bool) -> bool,
+    ) -> Option<usize> {
+        self.navigate_rows(ui, range, n, self.typing(), row)
+    }
+
+    fn navigate_rows(
+        &self,
+        ui: &mut Ui,
+        range: std::ops::Range<usize>,
+        n: usize,
+        typing: bool,
         mut row: impl FnMut(&mut Ui, usize, bool) -> bool,
     ) -> Option<usize> {
         let [up, down, enter] = self.keys;
-        let typing = self.typing();
         let highlight = match (up, down) {
             (_, true) => self.highlight + 1,
             (true, _) => self.highlight.saturating_sub(1),
@@ -376,12 +451,34 @@ pub(super) fn menu_row_named(ui: &mut Ui, selected: bool, text: &str, name: &str
     response.clicked()
 }
 
+fn effect_row(ui: &mut Ui, selected: bool, label: &str, mode: Option<bool>) -> bool {
+    use crate::localization::text;
+    let Some(dsp) = mode else {
+        return menu_row(ui, selected, label);
+    };
+    let label =
+        if dsp { std::borrow::Cow::Owned(crate::localized_format!("{effect} · DSP", effect = label)) } else { std::borrow::Cow::Borrowed(label) };
+    let rich = if selected { egui::RichText::new(label.as_ref()).color(Color32::WHITE) } else { egui::RichText::new(label.as_ref()) };
+    let (mode, detail) = if dsp {
+        ("Host and DSP", "Available on the host and the selected DSP backend")
+    } else {
+        ("Host only", "Available on the host only for this insert")
+    };
+    let response = ui.add(egui::Button::selectable(selected, rich).min_size(vec2(0.0, ui.spacing().interact_size.y))).on_hover_text(text(detail));
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label.as_ref());
+        info.current_text_value = Some(text(mode).into());
+        info
+    });
+    response.clicked()
+}
+
 /// The two buttons serve different actions, so favoriting a result leaves the chooser and slot alone.
-fn plugin_choice(app: &mut SoundApp, ui: &mut Ui, id: &str, label: &str, highlighted: bool) -> bool {
+fn plugin_choice(app: &mut SoundApp, ui: &mut Ui, id: &str, label: &str, highlighted: bool, target: Option<DspTarget>) -> bool {
     ui.push_id(id, |ui| {
         ui.horizontal(|ui| {
             let favorite = app.ui.favorite_plugins.contains(id);
-            let picked = menu_row(ui, highlighted, label);
+            let picked = effect_row(ui, highlighted, label, target.map(|target| target.supports(app, id)));
             let action = if favorite {
                 crate::localized_format!("Remove {} from favorites", label)
             } else {
@@ -409,7 +506,7 @@ fn hosted_label(name: &str, vendor: &str, format: &str) -> String {
     if vendor.is_empty() { format!("{name} ({format})") } else { format!("{name} — {vendor} ({format})") }
 }
 
-fn favorites_menu(app: &mut SoundApp, ui: &mut Ui, instruments: bool) -> Option<String> {
+fn favorites_menu(app: &mut SoundApp, ui: &mut Ui, instruments: bool, target: Option<DspTarget>) -> Option<String> {
     ui.menu_button(crate::localization::text("Favorites"), |ui| {
         let favorites = &app.ui.favorite_plugins;
         let mut entries = Vec::new();
@@ -442,7 +539,7 @@ fn favorites_menu(app: &mut SoundApp, ui: &mut Ui, instruments: bool) -> Option<
         let max_h = (ui.ctx().content_rect().height() - 80.0).max(160.0);
         egui::ScrollArea::vertical()
             .max_height(max_h)
-            .show(ui, |ui| entries.into_iter().find_map(|(id, label)| plugin_choice(app, ui, &id, &label, false).then_some(id)))
+            .show(ui, |ui| entries.into_iter().find_map(|(id, label)| plugin_choice(app, ui, &id, &label, false, target).then_some(id)))
             .inner
     })
     .inner
@@ -458,12 +555,12 @@ struct MenuPlugin {
 
 /// The CLAP, VST3 and (on macOS) Audio Units submenus, of effects or of instruments; returns the
 /// id picked. Each format is scanned the first time its submenu opens, then cached by its host.
-fn hosted_menus(app: &mut SoundApp, ui: &mut Ui, instruments: bool) -> Option<String> {
+fn hosted_menus(app: &mut SoundApp, ui: &mut Ui, instruments: bool, target: Option<DspTarget>) -> Option<String> {
     let mut picked = None;
     ui.menu_button(crate::localization::text("CLAP"), |ui| {
         let list = soundcraft_clap_host::scan().into_iter().filter(|d| d.is_instrument == instruments);
         if let Some(p) =
-            vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No CLAP plugins found")
+            vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No CLAP plugins found", target)
         {
             picked = Some(p);
         }
@@ -471,7 +568,7 @@ fn hosted_menus(app: &mut SoundApp, ui: &mut Ui, instruments: bool) -> Option<St
     ui.menu_button(crate::localization::text("VST3"), |ui| {
         let list = soundcraft_vst3_host::scan().into_iter().filter(|d| d.is_instrument == instruments);
         if let Some(p) =
-            vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No VST3 plugins found")
+            vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No VST3 plugins found", target)
         {
             picked = Some(p);
         }
@@ -480,7 +577,7 @@ fn hosted_menus(app: &mut SoundApp, ui: &mut Ui, instruments: bool) -> Option<St
         ui.menu_button(crate::localization::text("Audio Units"), |ui| {
             let list = soundcraft_au_host::scan().into_iter().filter(|d| d.is_instrument == instruments);
             if let Some(p) =
-                vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No Audio Units found")
+                vendor_menus(app, ui, list.map(|d| MenuPlugin { id: d.id, name: d.name, vendor: d.vendor }).collect(), "No Audio Units found", target)
             {
                 picked = Some(p);
             }
@@ -491,7 +588,7 @@ fn hosted_menus(app: &mut SoundApp, ui: &mut Ui, instruments: bool) -> Option<St
 
 /// One submenu per vendor (as Pro Tools lists plug-ins by manufacturer), each list scrolling
 /// within the screen so that every plugin stays reachable however many are installed.
-fn vendor_menus(app: &mut SoundApp, ui: &mut Ui, mut list: Vec<MenuPlugin>, none: &str) -> Option<String> {
+fn vendor_menus(app: &mut SoundApp, ui: &mut Ui, mut list: Vec<MenuPlugin>, none: &str, target: Option<DspTarget>) -> Option<String> {
     if list.is_empty() {
         ui.label(crate::localization::text(none));
         return None;
@@ -506,7 +603,7 @@ fn vendor_menus(app: &mut SoundApp, ui: &mut Ui, mut list: Vec<MenuPlugin>, none
             ui.menu_button(if v.is_empty() { crate::localization::text("Unknown vendor") } else { v }, |ui| {
                 egui::ScrollArea::vertical().id_salt("plugins").max_height(max_h).show(ui, |ui| {
                     for p in list.iter().filter(|p| p.vendor == v) {
-                        if plugin_choice(app, ui, &p.id, &p.name, false) {
+                        if plugin_choice(app, ui, &p.id, &p.name, false, target) {
                             picked = Some(p.id.clone());
                         }
                     }
@@ -600,5 +697,129 @@ mod midi_transposer_tests {
         assert_eq!(render(h.state()), dry);
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert_eq!(render(h.state()), shifted);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod dsp_catalog_tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_mix::{
+        InstanceSpec,
+        tracking_dsp::{Backend, InsertStatus},
+    };
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    struct StereoAdapter {
+        queries: Arc<AtomicUsize>,
+        preparations: Arc<AtomicUsize>,
+    }
+
+    impl Backend for StereoAdapter {
+        fn available(&self) -> bool {
+            true
+        }
+
+        fn supports(&self, spec: &InstanceSpec) -> bool {
+            self.queries.fetch_add(1, Ordering::Relaxed);
+            spec.id == "gain" && spec.ch == 2
+        }
+
+        fn prepare(&mut self, spec: &InstanceSpec, rate: f32, block: usize) -> Option<Box<dyn soundcraft_dsp::Plugin>> {
+            self.preparations.fetch_add(1, Ordering::Relaxed);
+            let mut gain = soundcraft_dsp::create(&spec.id)?;
+            gain.prepare(rate, block, spec.ch);
+            Some(gain)
+        }
+    }
+
+    #[test]
+    fn insert_chooser_marks_only_backend_supported_effects_and_loads_the_requested_dsp_version() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut engine = soundcraft_engine::Engine::default();
+        let stereo = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Tracking"));
+        let mono = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Mono"));
+        let session = engine.session_mut();
+        let source = soundcraft_engine::io::add_source(
+            session,
+            "Generated signal",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.15; 2048]; 2] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Generated signal", source, 0, 0, 2048);
+        session.track_mut(stereo).unwrap().playlist_mut().unwrap().clips.push(clip);
+        engine.execute("setup.tracking_dsp", &json!({"enabled":true})).unwrap();
+        engine.execute("mix.record_arm", &json!({"track":stereo,"value":true})).unwrap();
+        let (player, mut callback) = soundcraft_playback::Player::callback_fixture(engine.session_arc());
+        let preparations = Arc::new(AtomicUsize::new(0));
+        let queries = Arc::new(AtomicUsize::new(0));
+        player.set_tracking_dsp_backend(
+            Some(Box::new(StereoAdapter { queries: Arc::clone(&queries), preparations: Arc::clone(&preparations) })),
+            engine.session_arc(),
+        );
+        assert!(!player.tracking_dsp_supports_insert(engine.session(), mono, 0, "gain"));
+        let app = SoundApp::new(engine, Some(player), Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(1160.0, 780.0))
+            .build_ui_state(
+                move |ui, app| {
+                    ui.menu_button("Open Insert Chooser", |ui| {
+                        let occupied = app.engine.session().track(stereo).unwrap().mixer.inserts[0].is_some();
+                        plugin_menu(app, ui, stereo, 0, occupied);
+                    });
+                },
+                app,
+            );
+        h.run_steps(4);
+        h.get_by_label("Open Insert Chooser").click();
+        h.run_steps(3);
+        h.get_by_label("Other").click();
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Gain · DSP").value().as_deref(), Some("Host and DSP"));
+        assert_eq!(h.get_by_label("Invert").value().as_deref(), Some("Host only"));
+        assert!(h.query_by_label("Invert · DSP").is_none());
+        assert!(queries.load(Ordering::Relaxed) > 1);
+        assert_eq!(preparations.load(Ordering::Relaxed), 0, "the chooser is a metadata query, not an allocation");
+
+        h.get_by_label("Invert").click();
+        h.run_steps(3);
+        {
+            let app = h.state();
+            assert_eq!(app.engine.session().track(stereo).unwrap().mixer.inserts[0].as_ref().unwrap().plugin, "invert");
+            app.player.as_ref().unwrap().update_session(app.engine.session_arc());
+        }
+        assert_eq!(preparations.load(Ordering::Relaxed), 0, "the ordinary host-only selection still works");
+
+        h.get_by_label("Open Insert Chooser").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::CheckBox, "DSP-capable only").focus();
+        h.step();
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        assert!(h.query_by_label("Invert").is_none());
+        h.get_by_label("Gain · DSP").focus();
+        h.step();
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        let app = h.state();
+        assert_eq!(app.engine.session().track(stereo).unwrap().mixer.inserts[0].as_ref().unwrap().plugin, "gain");
+        let player = app.player.as_ref().unwrap();
+        player.update_session(app.engine.session_arc());
+        player.play(0, None, None);
+        let mut output = vec![0.0; 1024];
+        callback(&mut output);
+        assert_eq!(preparations.load(Ordering::Relaxed), 1);
+        assert_eq!(player.meters().tracks[&stereo].tracking_dsp_inserts[0], InsertStatus::Direct);
+        assert!(output.iter().any(|sample| sample.abs() > 0.1));
     }
 }

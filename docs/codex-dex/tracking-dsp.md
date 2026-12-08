@@ -4,6 +4,8 @@ In **Setup → Playback Engine → Tracking DSP**, enable **Request DSP for Arme
 
 Availability is separate from the session setting. If the selected backend is missing or cannot prepare a compatible insert, the track keeps its host processing. An ordinary desktop build without an installed vendor adapter reports the backend as unavailable. The Linux regression uses an instrumented adapter, not a hardware DSP device. Offline renders do not use tracking DSP.
 
+The insert chooser marks effects that can run on both the host and the selected backend with **DSP**. The check uses the destination strip's channel count and does not load the effect or reserve DSP resources. Enable **DSP-capable only** to choose from compatible effects without losing the ordinary chooser. On an armed or monitored track using tracking DSP, the compatible insert is prepared on the selected backend. On other tracks the same effect runs on the host. A compatibility badge is not a promise of free capacity.
+
 Tracking DSP follows enabled program bus outputs and sends to compatible auxiliary or folder returns. A host-pinned path or a path without an allocated DSP processor stops propagation. Returns that inherit DSP revert to their host inserts when their last upstream DSP source leaves the mode. Sidechains do not propagate the mode.
 
 The mixer marks a directly enabled insert with **DSP**, an inherited one with **DSP+**, and an insert bypassed because capacity is exhausted with **DSP!**. The tooltip and accessible insert value spell out the reason. When a backend reports a fixed slot budget, armed or monitored tracks get priority over inherited paths. Capacity-bypassed inserts resume when a slot becomes available. The session's insert assignment, user bypass setting, and audio routing do not change.
@@ -14,5 +16,5 @@ The callback test routes an original pulse through a gain insert and a host-only
 
 ```sh
 cargo test --locked -p soundcraft-playback --features test-support --lib tracking_dsp
-cargo test --locked -p soundcraft-ui-egui --lib tracking_dsp
+cargo test --locked -p soundcraft-ui-egui --lib -- tracking_dsp dsp_catalog
 ```

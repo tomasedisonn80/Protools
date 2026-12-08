@@ -1,6 +1,14 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Host only" => "Somente host",
+        "Available on the host only for this insert" => "Disponível apenas no host para esta inserção",
+        "DSP-capable only" => "Somente efeitos compatíveis com DSP",
+        "Show effects that can run on the selected DSP backend." => "Mostra os efeitos que podem ser executados no backend de DSP selecionado.",
+        "This effect is no longer available on the selected DSP backend." => "Este efeito não está mais disponível no backend de DSP selecionado.",
+        "{effect} · DSP" => "{effect} · DSP",
+        "Available on the host and the selected DSP backend" => "Disponível no host e no backend de DSP selecionado",
+        "Host and DSP" => "Host e DSP",
         "Tracking DSP inherited from upstream" => "DSP herdado do roteamento anterior",
         "Tracking DSP capacity unavailable" => "Capacidade de DSP de monitoramento indisponível",
         "DSP active from track mode" => "DSP ativo pelo modo da faixa",
