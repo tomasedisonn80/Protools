@@ -25,6 +25,8 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     #[cfg(not(target_arch = "wasm32"))]
     ("ui.transport_link_status", "Transport Link Status", "", None),
     ("app.checkForUpdates", "Check for Updates…", "", None),
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    (crate::ara_editor::COMMAND, "Integrated Audio Editor", "", None),
     ("ui.preset_cycle_start", "Audition Presets", "", None),
     ("ui.preset_cycle_use", "Use Auditioned Preset", "", None),
     ("ui.preset_cycle_cancel", "Cancel Preset Audition", "", None),
@@ -1063,6 +1065,10 @@ fn headphone_profile(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
 }
 
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    if id == crate::ara_editor::COMMAND {
+        return Some(crate::ara_editor::command(app, p));
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(result) = crate::transport_link::command(app, id, p) {
         return Some(result);

@@ -11,6 +11,7 @@ mod midi_studio;
 pub use midi_studio::{MidiStudioProfile, midi_studio_input_alias, midi_studio_profiles};
 mod aaf;
 mod adm;
+mod ara;
 mod audio_midi;
 mod audiosuite;
 mod auto_rename;
@@ -285,6 +286,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(metering::specs());
         v.extend(io_profiles::specs());
         v.extend(clap::specs());
+        v.extend(ara::specs());
         v.extend(vst3::specs());
         v.extend(surround::specs());
         v.extend(plugin_state::specs());

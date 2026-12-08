@@ -68,6 +68,8 @@ impl SoundApp {
         if id == "view.waveform_match" {
             self.apply_waveform_reference(&mut params);
         }
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        crate::ara_editor::before_save(self, id)?;
         if id.starts_with("session.save") {
             self.prepare_session_save(id, &mut params);
         }

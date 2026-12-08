@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **988** of the [1,000 inventoried workflows](parity.md).
-**12** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **990** of the [1,000 inventoried workflows](parity.md).
+**10** inventory entries remain open.
+
+DX-203 and DX-204 now have Linux evidence for the [integrated ARA audio editor](ara-editor.md). An original CLAP test editor opens a native X11 window and reads a selected stereo clip at nonzero source and timeline offsets. It reads both ends of the source out of order in 32-bit and 64-bit modes. A normal trim updates its source offset, timeline start and duration without changing the source identifier, PCM or WAV bytes. A keyboard edit in the native window halves the audition gain. The actual Linux playback callback produces the same exact edited stereo samples after saving, reopening in a fresh app and explicitly reconnecting the editor to the original source. This verifies ARA audition, not processing on the ordinary timeline or compatibility with proprietary editors.
 
 DX-263 now has Linux evidence for [tempo and beat-phase following](tempo-sync.md). A separate Pure Data application sends paired OSC phase updates and changes its tempo from 120 to 180 BPM. The native SoundCraft callback renders audible source audio within one eighth of a quarter note of the peer phase at both rates after settling. Disconnect restores normal speed and releases playback without changing the session tempo map, undo history, edit selection, or an unrelated open session. This evidence is for the documented local OSC profile, not Ableton Link.
 
@@ -305,6 +307,8 @@ that made Windows checkouts of every build fail.
 | DX-197 | Pad a selected bounce range to picture-frame boundaries | `bounce_frame_padding_preserves_an_exact_exclusive_end_at_fractional_rates` · `bounce_dialog_pads_to_picture_frames_without_changing_the_selection` |
 | DX-198 | Import a bounce back into the project after successful delivery | `a_successful_bounce_imports_the_delivery_at_its_original_start` · `a_failed_bounce_publication_does_not_import_a_clip` · `a_bounce_import_never_crosses_documents_while_queued_or_decoding` |
 | DX-199 | Bounce through a real-time execution mode | `desktop_realtime_bounce_is_paced_and_prints_the_playback_only_plugin_in_every_block` · `realtime_bounce_clocks_padded_audio_before_publication_and_validates_pass_options` |
+| DX-203 | Give an integrated audio editor random access to clip source and placement | `native_clip_editor_follows_trim_without_mutating_media_and_relinks_on_open` · `native_ara_document_reads_immutable_samples_and_relinks_its_archive` |
+| DX-204 | Retain integrated audio editor state across session reopen | `native_clip_editor_follows_trim_without_mutating_media_and_relinks_on_open` |
 | DX-205 | Save a named shared-project version and restore it later | `named_shared_versions_preserve_both_snapshots_and_restore_as_a_new_working_copy` |
 | DX-206 | Import selected content from another project version without restoring that version | `shared_version_import_copies_only_checked_tracks_without_restoring_the_donor` |
 | DX-207 | Save a local session as a synchronized project and export it back to an independent local copy | `local_session_becomes_a_shared_project_and_exports_an_independent_offline_copy` |
@@ -1102,8 +1106,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
-- `DX-203` — The [ARA-over-CLAP host bridge](ara-editor.md) passes the native Linux SDK fixture for source reads and changed bounds. The desktop editor link and trim-command acceptance test remain open.
-- `DX-204` — Native ARA archive save, restore, and source identity checks pass the SDK fixture. Project save/reopen and audible processing of the restored modification remain open.
 - `DX-333` — REX slice import needs a documented or otherwise authorized REX reader.
 - `DX-424` — No MPEG-H writer or renderer adapter exists for a production master.
 - `DX-425` — No MPEG-H program metadata reader exists for import.

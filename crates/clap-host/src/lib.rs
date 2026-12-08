@@ -219,6 +219,12 @@ pub fn add_search_dir(dir: &Path) -> usize {
     api::add_search_dir(dir)
 }
 
+/// Discover permitted installed plug-ins without loading a library that the caller refused.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn scan_allowed(allow: impl Fn(&Path) -> bool) -> Vec<ClapDescriptor> {
+    registry::scan_allowed(allow)
+}
+
 /// Scans the given folders without touching the cache.
 pub fn scan_paths(dirs: &[PathBuf]) -> Vec<ClapDescriptor> {
     api::scan_paths(dirs)

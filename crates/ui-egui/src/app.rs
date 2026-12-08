@@ -110,6 +110,8 @@ impl SoundApp {
             last_autosave: None,
             dialogs: dialogs::Dialogs::default(),
             aaf_import: aaf_import::ImportState::default(),
+            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+            ara_editor: None,
             stem_window: crate::stem_window::State::default(),
             updates_rt: updates_ui::Runtime::default(),
             meters: HashMap::new(),
@@ -292,6 +294,8 @@ impl SoundApp {
         let _language = crate::localization::enter(self.ui.language);
         self.ui.undo_levels = self.ui.undo_levels.clamp(1, 64);
         self.engine.set_history_limit(self.ui.undo_levels);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        crate::ara_editor::step(self, ctx);
         crate::stem_window::step(self, ctx);
         // A saved state (a hand-edited `ui.json`) can hold more than the menu keeps: keep the newest
         // (the list is newest first) and have the host save the corrected list.

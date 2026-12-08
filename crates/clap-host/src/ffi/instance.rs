@@ -363,7 +363,7 @@ impl Instance {
         }
     }
 
-    fn stop_processing(&mut self) {
+    pub(super) fn stop_processing(&mut self) {
         if self.processing {
             if let Some(f) = self.vt().stop_processing {
                 // SAFETY: valid instance in the processing state.

@@ -2,9 +2,15 @@
 // Its archive is a diagnostic fixture format, not an implementation of any vendor's editor.
 #include <ARACLAP.h>
 #include <cassert>
+#include <cmath>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <string>
+#if defined(TEST_X11_EDITOR)
+#include <X11/Xlib.h>
+#include <X11/keysym.h>
+#endif
 
 using namespace ARA;
 
@@ -26,13 +32,17 @@ struct Inspect {
 };
 
 struct Editor {
-    explicit Editor(const ARADocumentControllerHostInstance *h) : host(h) {}
+    explicit Editor(const ARADocumentControllerHostInstance *h) : host(h) { inspect.values[7] = 1.; }
 
     const ARADocumentControllerHostInstance *host;
     ARADocumentControllerInstance instance{};
     bool editing = false;
+    bool pending = false;
     bool enabled = false;
     ARAAudioSourceHostRef audio{};
+    ARAAudioReaderHostRef reader{};
+    ARAAudioModificationHostRef modification_host{};
+    double rate = 0.;
     std::string source_id;
     std::string modification_id;
     Inspect inspect{};
@@ -75,8 +85,15 @@ Editor &editor(ARADocumentControllerRef ref) { return *reinterpret_cast<Editor *
 
 struct Instance {
     clap_plugin_t plugin{};
+    const clap_host_t *host = nullptr;
     ARAPlugInExtensionInstance extension{};
     Editor *document = nullptr;
+    bool rendering = false;
+    bool region_attached = false;
+#if defined(TEST_X11_EDITOR)
+    Display *display = nullptr;
+    Window window = 0;
+#endif
 };
 
 const ARADocumentControllerInterface controller = [] {
@@ -97,6 +114,15 @@ const ARADocumentControllerInterface controller = [] {
         auto &e = editor(ref);
         assert(e.editing);
         e.editing = false;
+    };
+    api.notifyModelUpdates = [](ARADocumentControllerRef ref) {
+        auto &e = editor(ref);
+        assert(!e.editing);
+        if (!e.pending) return;
+        e.pending = false;
+        if (const auto *model = e.host->modelUpdateControllerInterface)
+            model->notifyAudioModificationContentChanged(
+                e.host->modelUpdateControllerHostRef, e.modification_host, nullptr, 0);
     };
     api.createMusicalContext = [](ARADocumentControllerRef ref, ARAMusicalContextHostRef host, const ARAMusicalContextProperties *p) {
         auto &e = editor(ref);
@@ -124,8 +150,9 @@ const ARADocumentControllerInterface controller = [] {
     api.createAudioSource = [](ARADocumentControllerRef ref, ARAAudioSourceHostRef host, const ARAAudioSourceProperties *p) {
         auto &e = editor(ref);
         assert(e.editing && host && p->structSize == sizeof(*p));
-        assert(p->sampleCount == 8 && p->sampleRate == 8. && p->channelCount == 2);
+        assert(p->sampleCount == 8 && (p->sampleRate == 8. || p->sampleRate == 48000.) && p->channelCount == 2);
         e.audio = host;
+        e.rate = p->sampleRate;
         e.source_id = p->persistentID;
         return from<ARAAudioSourceRef>(&e.source);
     };
@@ -133,11 +160,23 @@ const ARADocumentControllerInterface controller = [] {
         auto &e = editor(ref);
         assert(source == from<ARAAudioSourceRef>(&e.source));
         e.enabled = enabled != 0;
-        if (enabled) e.read_source();
+        const auto *a = e.host->audioAccessControllerInterface;
+        auto host = e.host->audioAccessControllerHostRef;
+        if (enabled) {
+            e.read_source();
+            e.reader = a->createAudioReaderForSource(host, e.audio, kARAFalse);
+        } else if (e.reader) {
+            a->destroyAudioReader(host, e.reader);
+            e.reader = nullptr;
+        }
     };
     api.destroyAudioSource = [](ARADocumentControllerRef ref, ARAAudioSourceRef source) {
         auto &e = editor(ref);
         assert(e.editing && !e.modification && source == from<ARAAudioSourceRef>(&e.source));
+        if (e.reader) {
+            e.host->audioAccessControllerInterface->destroyAudioReader(e.host->audioAccessControllerHostRef, e.reader);
+            e.reader = nullptr;
+        }
         e.enabled = false;
     };
     api.createAudioModification = [](ARADocumentControllerRef ref, ARAAudioSourceRef source, ARAAudioModificationHostRef host, const ARAAudioModificationProperties *p) {
@@ -145,6 +184,7 @@ const ARADocumentControllerInterface controller = [] {
         assert(e.editing && host && p->structSize == sizeof(*p));
         assert(source == from<ARAAudioSourceRef>(&e.source) && !e.source_id.empty());
         e.modification = 1;
+        e.modification_host = host;
         e.modification_id = p->persistentID;
         return from<ARAAudioModificationRef>(&e.modification);
     };
@@ -192,6 +232,7 @@ const ARADocumentControllerInterface controller = [] {
             || !a->readBytesFromArchive(host, reader, 0, sizeof(stored), reinterpret_cast<ARAByte *>(&stored)))
             return kARAFalse;
         e.inspect.edit = stored.edit;
+        e.inspect.values[7] = stored.values[7];
         return kARATrue;
     };
     return api;
@@ -237,19 +278,141 @@ const ARAEditorViewInterface view_api = {
     nullptr
 };
 
+Instance &instance(const clap_plugin_t *plug) { return *static_cast<Instance *>(plug->plugin_data); }
+
+const ARAPlaybackRendererInterface renderer_api = {
+    sizeof(ARAPlaybackRendererInterface),
+    [](ARAPlaybackRendererRef ref, ARAPlaybackRegionRef region) {
+        auto &i = *reinterpret_cast<Instance *>(ref);
+        assert(!i.rendering && !i.region_attached);
+        assert(region == from<ARAPlaybackRegionRef>(&i.document->region));
+        i.region_attached = true;
+    },
+    [](ARAPlaybackRendererRef ref, ARAPlaybackRegionRef region) {
+        auto &i = *reinterpret_cast<Instance *>(ref);
+        assert(!i.rendering && i.region_attached);
+        assert(region == from<ARAPlaybackRegionRef>(&i.document->region));
+        i.region_attached = false;
+    }
+};
+
+int32_t render(const clap_plugin_t *plugin, const clap_process_t *p) {
+    auto &i = instance(plugin);
+    assert(i.rendering && i.document && i.region_attached && p->transport);
+    auto &e = *i.document;
+    assert(p->audio_outputs_count == 1 && p->audio_outputs[0].channel_count == 2 && !p->audio_inputs_count);
+    assert(p->transport->flags & CLAP_TRANSPORT_IS_PLAYING);
+    auto &audio = p->audio_outputs[0];
+    const double time = double(p->transport->song_pos_seconds) / CLAP_SECTIME_FACTOR;
+    const auto first = std::llround((e.inspect.values[0] + time - e.inspect.values[1]) * e.rate);
+    void *planes[] = {audio.data32[0], audio.data32[1]};
+    if (!e.host->audioAccessControllerInterface->readAudioSamples(e.host->audioAccessControllerHostRef, e.reader, first, p->frames_count, planes))
+        return CLAP_PROCESS_ERROR;
+    for (uint32_t c = 0; c < 2; ++c)
+        for (uint32_t f = 0; f < p->frames_count; ++f)
+            audio.data32[c][f] *= static_cast<float>(e.inspect.values[7]);
+    return CLAP_PROCESS_CONTINUE;
+}
+
+const clap_plugin_audio_ports_t ports = {
+    [](const clap_plugin_t *, bool input) -> uint32_t { return input ? 0 : 1; },
+    [](const clap_plugin_t *, uint32_t index, bool input, clap_audio_port_info_t *port) {
+        if (input || index) return false;
+        *port = {};
+        port->flags = CLAP_AUDIO_PORT_IS_MAIN;
+        port->channel_count = 2;
+        port->port_type = CLAP_PORT_STEREO;
+        port->in_place_pair = CLAP_INVALID_ID;
+        return true;
+    }
+};
+
 const clap_ara_plugin_extension_t extension_api = {
     [](const clap_plugin_t *) { return &factory; },
     [](const clap_plugin_t *plugin, ARADocumentControllerRef doc, ARAPlugInInstanceRoleFlags known, ARAPlugInInstanceRoleFlags roles) -> const ARAPlugInExtensionInstance * {
         auto &i = *static_cast<Instance *>(plugin->plugin_data);
-        assert(initialized && !i.document && known == kARAEditorViewRole && roles == kARAEditorViewRole);
+        assert(initialized && !i.document && known == (kARAEditorViewRole | kARAPlaybackRendererRole));
+        assert(roles == kARAEditorViewRole || roles == kARAPlaybackRendererRole);
         i.document = &editor(doc);
         ++bindings;
         i.extension.structSize = sizeof(i.extension);
-        i.extension.editorViewRef = from<ARAEditorViewRef>(i.document);
-        i.extension.editorViewInterface = &view_api;
+        if (roles == kARAEditorViewRole) {
+            i.extension.editorViewRef = from<ARAEditorViewRef>(i.document);
+            i.extension.editorViewInterface = &view_api;
+        } else {
+            i.extension.playbackRendererRef = from<ARAPlaybackRendererRef>(&i);
+            i.extension.playbackRendererInterface = &renderer_api;
+        }
         return &i.extension;
     }
 };
+
+#if defined(TEST_X11_EDITOR)
+void gui_tick(const clap_plugin_t *plug) {
+    auto &i = instance(plug);
+    if (!i.display) return;
+    while (XPending(i.display)) {
+        XEvent event{};
+        XNextEvent(i.display, &event);
+        if (event.type == KeyPress && XLookupKeysym(&event.xkey, 0) == XK_g) {
+            i.document->inspect.values[7] = i.document->inspect.values[7] == 1. ? 0.5 : 1.;
+            i.document->pending = true;
+        }
+    }
+    char info[128];
+    const auto &values = i.document->inspect.values;
+    std::snprintf(info, sizeof(info), "Source %.7fs | Timeline %.7fs | Gain %.1f | Press G", values[0], values[1], values[7]);
+    XClearWindow(i.display, i.window);
+    XDrawString(i.display, i.window, DefaultGC(i.display, DefaultScreen(i.display)), 12, 36, info, std::strlen(info));
+    XFlush(i.display);
+    i.host->request_callback(i.host);
+}
+
+const clap_plugin_gui_t gui_api = [] {
+    clap_plugin_gui_t gui{};
+    gui.is_api_supported = [](const clap_plugin_t *, const char *api, bool floating) {
+        return floating && std::strcmp(api, CLAP_WINDOW_API_X11) == 0;
+    };
+    gui.create = [](const clap_plugin_t *plug, const char *, bool floating) {
+        auto &i = instance(plug);
+        if (!floating || !i.document || i.display) return false;
+        i.display = XOpenDisplay(nullptr);
+        if (!i.display) return false;
+        const auto screen = DefaultScreen(i.display);
+        i.window = XCreateSimpleWindow(i.display, RootWindow(i.display, screen), 50, 50, 360, 90, 1,
+                                       BlackPixel(i.display, screen), WhitePixel(i.display, screen));
+        XSelectInput(i.display, i.window, ExposureMask | KeyPressMask);
+        return i.window != 0;
+    };
+    gui.destroy = [](const clap_plugin_t *plug) {
+        auto &i = instance(plug);
+        if (!i.display) return;
+        if (i.window) XDestroyWindow(i.display, i.window);
+        XCloseDisplay(i.display);
+        i.display = nullptr;
+        i.window = 0;
+    };
+    gui.suggest_title = [](const clap_plugin_t *plug, const char *title) {
+        auto &i = instance(plug);
+        XStoreName(i.display, i.window, title);
+    };
+    gui.show = [](const clap_plugin_t *plug) {
+        auto &i = instance(plug);
+        XMapRaised(i.display, i.window);
+        XSync(i.display, False);
+        XWindowAttributes attrs{};
+        i.host->request_callback(i.host);
+        return XGetWindowAttributes(i.display, i.window, &attrs) && attrs.map_state == IsViewable;
+    };
+    gui.hide = [](const clap_plugin_t *plug) {
+        auto &i = instance(plug);
+        XUnmapWindow(i.display, i.window);
+        XFlush(i.display);
+        return true;
+    };
+    return gui;
+}();
+#endif
 
 const char *const features[] = {CLAP_PLUGIN_FEATURE_ARA_REQUIRED, nullptr};
 const clap_plugin_descriptor_t descriptor = {
@@ -259,9 +422,10 @@ const clap_plugin_descriptor_t descriptor = {
 const clap_plugin_factory_t clap_factory = {
     [](const clap_plugin_factory_t *) -> std::uint32_t { return 1; },
     [](const clap_plugin_factory_t *, std::uint32_t index) { return index == 0 ? &descriptor : nullptr; },
-    [](const clap_plugin_factory_t *, const clap_host_t *, const char *id) -> const clap_plugin_t * {
+    [](const clap_plugin_factory_t *, const clap_host_t *host, const char *id) -> const clap_plugin_t * {
         if (std::strcmp(id, plugin_id) != 0) return nullptr;
         auto *i = new Instance;
+        i->host = host;
         i->plugin.desc = &descriptor;
         i->plugin.plugin_data = i;
         i->plugin.init = [](const clap_plugin_t *) { return true; };
@@ -270,7 +434,22 @@ const clap_plugin_factory_t clap_factory = {
             if (instance->document) --bindings;
             delete instance;
         };
+        i->plugin.activate = [](const clap_plugin_t *plugin, double, uint32_t, uint32_t) {
+            auto &i = instance(plugin);
+            assert(i.region_attached && !i.rendering);
+            i.rendering = true;
+            return true;
+        };
+        i->plugin.deactivate = [](const clap_plugin_t *plugin) { instance(plugin).rendering = false; };
+        i->plugin.process = render;
+#if defined(TEST_X11_EDITOR)
+        i->plugin.on_main_thread = gui_tick;
+#endif
         i->plugin.get_extension = [](const clap_plugin_t *, const char *id) -> const void * {
+#if defined(TEST_X11_EDITOR)
+            if (std::strcmp(id, CLAP_EXT_GUI) == 0) return &gui_api;
+#endif
+            if (std::strcmp(id, CLAP_EXT_AUDIO_PORTS) == 0) return &ports;
             return std::strcmp(id, CLAP_EXT_ARA_PLUGINEXTENSION) == 0 ? &extension_api : nullptr;
         };
         return &i->plugin;

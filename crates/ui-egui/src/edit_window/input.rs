@@ -806,6 +806,8 @@ fn clip_context_menu(app: &mut SoundApp, ui: &mut Ui, clip: Option<ClipId>) {
         }
     }
     ui.separator();
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    crate::ara_editor::show_menu(app, ui, c);
     matching_playlist_menu(app, ui, c);
     if ui.button(crate::localization::text("Rename...")).clicked() {
         let name = app.engine.session().find_clip(c).map(|(_, x)| x.name.clone()).unwrap_or_default();

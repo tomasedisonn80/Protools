@@ -1,15 +1,41 @@
-use super::abi::{ArchiveHost, AudioHost, Ref, Str};
+use super::abi::{ArchiveHost, AudioHost, ModelHost, Ref, Str};
+use soundcraft_dsp::SampleSource;
 use std::ffi::{CString, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const MAX_ARCHIVE_BYTES: usize = 64 << 20;
 
-pub(super) struct Audio(pub Arc<[Vec<f32>]>);
+pub(super) struct Audio(pub Arc<dyn SampleSource>, pub usize);
 
 struct Reader {
-    channels: Arc<[Vec<f32>]>,
+    channels: Arc<dyn SampleSource>,
+    count: usize,
     double: bool,
+}
+
+pub(super) static MODEL: ModelHost = ModelHost {
+    size: size_of::<ModelHost>(),
+    analysis,
+    source_changed: content_changed,
+    modification_changed: content_changed,
+    region_changed: content_changed,
+    document_changed,
+};
+
+extern "C" fn analysis(_: Ref, _: Ref, _: i32, _: f32) {}
+
+unsafe extern "C" fn content_changed(host: Ref, _: Ref, _: *const c_void, _: i32) {
+    // SAFETY: notifications use the same live model host context as document_changed.
+    unsafe { document_changed(host) }
+}
+
+unsafe extern "C" fn document_changed(host: Ref) {
+    // SAFETY: this is the stable flag owned by the controller's host.
+    if let Some(changed) = unsafe { host.cast::<AtomicBool>().as_ref() } {
+        changed.store(true, Ordering::Relaxed);
+    }
 }
 
 pub(super) static AUDIO: AudioHost = AudioHost { size: size_of::<AudioHost>(), create: create_reader, read: read_samples, destroy: destroy_reader };
@@ -18,7 +44,7 @@ unsafe extern "C" fn create_reader(_: Ref, source: Ref, double: i32) -> Ref {
     // SAFETY: the plug-in passes back the Audio handle supplied at source creation. The
     // stable Audio is retained until the document is destroyed.
     let Some(source) = (unsafe { source.cast::<Audio>().as_ref() }) else { return null_mut() };
-    Box::into_raw(Box::new(Reader { channels: source.0.clone(), double: double != 0 })).cast()
+    Box::into_raw(Box::new(Reader { channels: source.0.clone(), count: source.1, double: double != 0 })).cast()
 }
 
 unsafe extern "C" fn read_samples(_: Ref, reader: Ref, start: i64, count: i64, buffers: *const Ref) -> i32 {
@@ -34,11 +60,12 @@ unsafe extern "C" fn read_samples(_: Ref, reader: Ref, start: i64, count: i64, b
         return 0;
     }
     // SAFETY: array has one entry per channel of the source, per the audio reader contract.
-    let buffers = unsafe { std::slice::from_raw_parts(buffers, reader.channels.len()) };
+    let buffers = unsafe { std::slice::from_raw_parts(buffers, reader.count) };
     if buffers.iter().any(|buffer| buffer.is_null()) {
         return 0;
     }
-    for (channel, &buffer) in reader.channels.iter().zip(buffers) {
+    for (channel, &buffer) in buffers.iter().enumerate() {
+        let Some(channel) = reader.channels.channel(channel) else { return 0 };
         if reader.double {
             // SAFETY: 64-bit output was requested for this reader.
             let output = unsafe { std::slice::from_raw_parts_mut(buffer.cast::<f64>(), count) };

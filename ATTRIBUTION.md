@@ -60,6 +60,13 @@ PCM room tone, distinct copy-batch takes, a playback-deferral cue, and a generat
 `craft-audio` to test missing-media discovery, verification and playback. These test files are
 original work by the SoundCraft contributors (MIT OR Apache-2.0) and are not bundled.
 
+The integrated ARA editor tests synthesize original stereo PCM in
+`crates/clap-host/tests/ara_bridge.rs` and `crates/ui-egui/tests/ara_editor.rs`, by SoundCraft
+contributors (MIT OR Apache-2.0). The tests build the original native test plug-in and X11
+keyboard helper from `crates/clap-host/tests/ara_fixture/`, under the same licence. The generated
+media and binaries are not bundled. The published test-only header versions and their licences
+are listed in [the ARA verification guide](docs/codex-dex/ara-editor.md).
+
 The RustCrypto `sha2` 0.10.9 dependency fingerprints native media before a managed copy.
 It is maintained by RustCrypto and licensed MIT OR Apache-2.0.
 https://github.com/RustCrypto/hashes/tree/sha2-v0.10.9/sha2

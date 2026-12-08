@@ -17,6 +17,8 @@ pub mod aaf_import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agents;
 pub mod appearance;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod ara_editor;
 pub mod bounce;
 pub mod channel_titles;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -841,6 +843,8 @@ pub struct SoundApp {
     last_autosave: Option<std::time::Instant>,
     pub dialogs: dialogs::Dialogs,
     pub aaf_import: aaf_import::ImportState,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    ara_editor: Option<ara_editor::Active>,
     stem_window: stem_window::State,
     pub(crate) updates_rt: updates_ui::Runtime,
     pub meters: HashMap<TrackId, MeterDisplay>,

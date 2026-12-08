@@ -4,7 +4,8 @@ use soundcraft_model::{AutomationLane, AutomationLaneAccess::Read, EditState, au
 
 pub(crate) mod surround;
 
-pub(crate) fn transport_at(s: &Session, pos: Samples, playing: bool, recording: bool) -> Transport {
+/// Companion plug-in transport at one project sample (also used for offline audition).
+pub fn transport_at(s: &Session, pos: Samples, playing: bool, recording: bool) -> Transport {
     let sr = s.sample_rate;
     let ticks = Some(s.tempo.samples_to_ticks_f(pos, sr)).filter(|t| t.is_finite()).unwrap_or(0.0);
     let tick = ticks.floor() as i64;

@@ -17,6 +17,7 @@ pub(super) type AssertFn = Option<unsafe extern "C" fn(i32, *const c_void, Str)>
 
 pub(super) const GENERATION: i32 = 4;
 pub(super) const EDITOR_VIEW: i32 = 4;
+pub(super) const PLAYBACK_RENDERER: i32 = 1;
 
 // CLAP's extensions use the platform C layout, not ARA's historical packing.
 #[repr(C)]
@@ -188,7 +189,23 @@ ara_struct! {
         pub audio: *const AudioHost,
         pub archive_ref: Ref,
         pub archive: *const ArchiveHost,
-        pub optional: [Ref; 6],
+        pub content: [Ref; 2],
+        pub model_ref: Ref,
+        pub model: *const ModelHost,
+        pub playback: [Ref; 2],
+    }
+}
+
+type ContentChanged = unsafe extern "C" fn(Ref, Ref, *const c_void, i32);
+
+ara_struct! {
+    ModelHost {
+        pub size: usize,
+        pub analysis: extern "C" fn(Ref, Ref, i32, f32),
+        pub source_changed: ContentChanged,
+        pub modification_changed: ContentChanged,
+        pub region_changed: ContentChanged,
+        pub document_changed: unsafe extern "C" fn(Ref),
     }
 }
 
@@ -217,10 +234,19 @@ ara_struct! {
     ExtensionInstance {
         pub size: usize,
         pub legacy: [Ref; 2],
-        pub playback: [Ref; 2],
+        pub playback: Ref,
+        pub playback_interface: *const PlaybackRenderer,
         pub editor_renderer: [Ref; 2],
         pub editor_view: Ref,
         pub view_interface: *const EditorView,
+    }
+}
+
+ara_struct! {
+    PlaybackRenderer {
+        pub size: usize,
+        pub add_region: Remove,
+        pub remove_region: Remove,
     }
 }
 

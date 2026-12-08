@@ -2,21 +2,15 @@
 #![cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
 
 use soundcraft_clap_host::{AraClip, AraEditor, AraPlacement};
+use soundcraft_dsp::SampleBuffer;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
 
 const ID: &str = "org.soundcraft.fixture.ara";
 
-fn clip(channels: &Arc<[Vec<f32>]>, placement: AraPlacement) -> AraClip {
-    AraClip {
-        name: "Test source".into(),
-        source_id: "source-3".into(),
-        modification_id: "clip-17".into(),
-        sample_rate: 8,
-        channels: Arc::clone(channels),
-        placement,
-    }
+fn clip(channels: &Arc<SampleBuffer>, placement: AraPlacement) -> AraClip {
+    AraClip { name: "Test source".into(), source_id: "source-3".into(), modification_id: "clip-17".into(), audio: channels.clone(), placement }
 }
 
 fn observed(bytes: &[u8]) -> ([f64; 8], i32) {
@@ -44,8 +38,11 @@ fn native_ara_document_reads_immutable_samples_and_relinks_its_archive() {
         .expect("compile the original CLAP fixture against the SDK headers");
     assert!(status.success());
 
-    let channels: Arc<[Vec<f32>]> = vec![(0..8).map(|i| (i as f32 + 1.) / 16.).collect(), (0..8).map(|i| -(i as f32 + 1.) / 8.).collect()].into();
-    let original_pcm = channels.to_vec();
+    let channels = Arc::new(SampleBuffer {
+        sample_rate: 8.,
+        channels: vec![(0..8).map(|i| (i as f32 + 1.) / 16.).collect(), (0..8).map(|i| -(i as f32 + 1.) / 8.).collect()],
+    });
+    let original_pcm = channels.channels.clone();
     let initial = AraPlacement { source_start: 0.125, timeline_start: 2., duration: 0.5 };
     let trimmed = AraPlacement { source_start: 0.375, timeline_start: 2.25, duration: 0.25 };
     assert!(AraEditor::open(&path, "unknown", clip(&channels, initial)).is_err());
@@ -79,6 +76,6 @@ fn native_ara_document_reads_immutable_samples_and_relinks_its_archive() {
     restored.restore(&archive).unwrap();
     assert_eq!(restored.save().unwrap(), archive);
     drop(restored);
-    assert_eq!(&*channels, original_pcm.as_slice());
+    assert_eq!(channels.channels, original_pcm);
     std::fs::remove_file(&path).unwrap();
 }

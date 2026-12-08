@@ -3,17 +3,20 @@
 mod abi;
 mod host;
 
-use super::{Bundle, Instance, MAX_PLUGINS_PER_FACTORY};
+use super::{Bundle, Instance, MAX_PLUGINS_PER_FACTORY, PortBuffers, ProcessInput};
 use crate::ClapError;
 use abi::{
     AssertFn, ClapExtension, ClapFactory, Configuration, ContextProperties, Document, DocumentInstance, DocumentProperties, EDITOR_VIEW, EditorView,
-    Factory, GENERATION, Host, ModificationProperties, Ref, RegionProperties, Selection, SequenceProperties, SourceProperties, Str,
+    ExtensionInstance, Factory, GENERATION, Host, ModificationProperties, PLAYBACK_RENDERER, Ref, RegionProperties, Selection, SequenceProperties,
+    SourceProperties, Str,
 };
-use host::{ARCHIVE, AUDIO, Audio, MAX_ARCHIVE_BYTES, ReaderArchive, WriterArchive};
+use host::{ARCHIVE, AUDIO, Audio, MAX_ARCHIVE_BYTES, MODEL, ReaderArchive, WriterArchive};
+use soundcraft_dsp::{SampleSource, Transport};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::path::Path;
 use std::ptr::{NonNull, null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, ThreadId};
 
@@ -30,8 +33,7 @@ pub struct AraClip {
     pub name: String,
     pub source_id: String,
     pub modification_id: String,
-    pub sample_rate: u32,
-    pub channels: Arc<[Vec<f32>]>,
+    pub audio: Arc<dyn SampleSource>,
     pub placement: AraPlacement,
 }
 
@@ -93,7 +95,7 @@ static mut ARA_ASSERT: AssertFn = None;
 struct Lease {
     key: usize,
     uninitialize: unsafe extern "C" fn(),
-    _bundle: Arc<Bundle>,
+    bundle: Arc<Bundle>,
 }
 
 impl Lease {
@@ -119,7 +121,7 @@ impl Lease {
             unsafe { initialize(&config) };
             leases.insert(key, (current, 1));
         }
-        Ok(Self { key, uninitialize, _bundle: bundle })
+        Ok(Self { key, uninitialize, bundle })
     }
 }
 
@@ -155,7 +157,7 @@ unsafe fn required_id(ptr: Str) -> Result<CString, ClapError> {
 }
 
 /// A main-thread document with a companion CLAP instance and a single linked clip.
-/// This bridge owns the editor view and archive. It does not install a playback renderer.
+/// This bridge owns the editor view and archive. Its transient renderer is used only for audition.
 pub struct AraEditor {
     plugin: Option<Instance>,
     view: Option<(Ref, EditorView)>,
@@ -176,22 +178,27 @@ pub struct AraEditor {
     modification_id: CString,
     _audio: Box<Audio>,
     _host: Box<Host>,
-    _lease: Lease,
+    model_changed: Box<AtomicBool>,
+    lease: Lease,
+    factory_ptr: *const Factory,
+    plugin_id: String,
 }
 
 impl AraEditor {
     /// Open a document in an already trusted, explicitly selected CLAP bundle.
     /// Must be used on the application's CLAP main thread.
     pub fn open(path: &Path, plugin_id: &str, clip: AraClip) -> Result<Self, ClapError> {
-        let frames = clip.channels.first().map_or(0, Vec::len);
+        let frames = clip.audio.frames();
+        let channels = clip.audio.num_channels();
+        let rate = f64::from(clip.audio.sample_rate());
         if frames == 0
-            || !(1..=2).contains(&clip.channels.len())
-            || clip.channels.iter().any(|channel| channel.len() != frames)
-            || clip.sample_rate == 0
+            || !(1..=2).contains(&channels)
+            || (0..channels).any(|i| clip.audio.channel(i).is_none_or(|channel| channel.len() != frames))
+            || !rate.is_finite()
+            || !(1.0..=384_000.0).contains(&rate)
         {
             return Err(error("a non-empty mono or stereo source is required"));
         }
-        let rate = f64::from(clip.sample_rate);
         validate_placement(clip.placement, frames, rate)?;
         let name = cstring(&clip.name, "clip name")?;
         let source_id = cstring(&clip.source_id, "source ID")?;
@@ -205,27 +212,21 @@ impl AraEditor {
         let (factory_id, archive_id) = unsafe { (required_id(factory.factory_id)?, required_id(factory.archive_id)?) };
         let lease = Lease::open(bundle.clone(), factory_ptr, factory)?;
         let plugin = bundle.instantiate(plugin_id)?;
-        let ptr = plugin.extension::<ClapExtension>(c"org.ara-audio.ara.pluginextension/2");
-        // SAFETY: extension ID specifies this CLAP vtable.
-        let ext = unsafe { ptr.as_ref() }.ok_or_else(|| error("the CLAP instance does not expose the ARA extension"))?;
-        let (Some(get_factory), Some(bind)) = (ext.factory, ext.bind) else {
-            return Err(error("incomplete CLAP ARA extension"));
-        };
-        // SAFETY: the instance is live, initialized, and owns the extension.
-        if unsafe { get_factory(plugin.plugin) } != factory_ptr {
-            return Err(error("the CLAP ARA extension reports a different factory"));
-        }
-        let audio = Box::new(Audio(clip.channels));
+        let audio = Box::new(Audio(clip.audio, channels));
         // The host controller refs are opaque markers. Callbacks take their actual context
         // from their individual source/reader/writer handle arguments, not these markers.
         let opaque = NonNull::<u8>::dangling().as_ptr().cast();
+        let model_changed = Box::new(AtomicBool::new(false));
         let host = Box::new(Host {
             size: size_of::<Host>(),
             audio_ref: opaque,
             audio: &AUDIO,
             archive_ref: opaque,
             archive: &ARCHIVE,
-            optional: [null_mut(); 6],
+            content: [null_mut(); 2],
+            model_ref: std::ptr::from_ref(&*model_changed).cast_mut().cast(),
+            model: &MODEL,
+            playback: [null_mut(); 2],
         });
         let props = DocumentProperties { size: size_of::<DocumentProperties>(), name: name.as_ptr() };
         let create = factory.create.ok_or_else(|| error("the ARA factory cannot create a document"))?;
@@ -258,13 +259,14 @@ impl AraEditor {
             modification_id,
             _audio: audio,
             _host: host,
-            _lease: lease,
+            model_changed,
+            lease,
+            factory_ptr,
+            plugin_id: plugin_id.to_owned(),
         };
         result.create_graph()?;
         let plugin = result.plugin.as_ref().ok_or_else(|| error("CLAP instance is unavailable"))?;
-        // SAFETY: bind happens once, after CLAP init and before activation or creation of the GUI.
-        let extension = unsafe { sized(bind(plugin.plugin, result.document, EDITOR_VIEW, EDITOR_VIEW)) }
-            .ok_or_else(|| error("the editor refused the ARA view role"))?;
+        let extension = result.bind(plugin, EDITOR_VIEW)?;
         // SAFETY: the bound instance retains the reported editor-view table.
         let view = unsafe { sized(extension.view_interface) }.ok_or_else(|| error("the plug-in did not provide an ARA editor view"))?;
         let select = view.select;
@@ -273,6 +275,103 @@ impl AraEditor {
         }
         result.view = Some((extension.editor_view, view));
         Ok(result)
+    }
+
+    fn bind(&self, plugin: &Instance, role: i32) -> Result<ExtensionInstance, ClapError> {
+        let ptr = plugin.extension::<ClapExtension>(c"org.ara-audio.ara.pluginextension/2");
+        // SAFETY: extension ID specifies this CLAP vtable.
+        let ext = unsafe { ptr.as_ref() }.ok_or_else(|| error("the CLAP instance does not expose the ARA extension"))?;
+        let (Some(get_factory), Some(bind)) = (ext.factory, ext.bind) else {
+            return Err(error("incomplete CLAP ARA extension"));
+        };
+        // SAFETY: the instance is live, initialized, and owns the extension.
+        if unsafe { get_factory(plugin.plugin) } != self.factory_ptr {
+            return Err(error("the CLAP ARA extension reports a different factory"));
+        }
+        // SAFETY: bind happens once per instance, after CLAP init and before audio or GUI setup.
+        unsafe { sized(bind(plugin.plugin, self.document, EDITOR_VIEW | PLAYBACK_RENDERER, role)) }
+            .ok_or_else(|| error("the editor refused the ARA companion role"))
+    }
+
+    /// Render a bounded audition of the current linked region, without rewriting source audio.
+    /// The view remains inactive. A separate CLAP playback renderer processes on an audio thread.
+    pub fn render_preview(&self, start: i64, frames: usize, transport: impl Fn(i64) -> Transport + Send) -> Result<Vec<Vec<f32>>, ClapError> {
+        const BLOCK: usize = 512;
+        if frames == 0 || frames > (self.sample_rate * 30.) as usize {
+            return Err(error("Integrated editor audition supports up to 30 seconds"));
+        }
+        let mut plugin = self.lease.bundle.instantiate(&self.plugin_id)?;
+        let ext = self.bind(&plugin, PLAYBACK_RENDERER)?;
+        // SAFETY: extension and table belong to the live playback instance.
+        let table = unsafe { sized(ext.playback_interface) }.ok_or_else(|| error("The editor has no ARA playback renderer"))?;
+        let add = table.add_region.ok_or_else(|| error("The ARA playback renderer cannot attach regions"))?;
+        if ext.playback.is_null() {
+            return Err(error("The editor did not provide an ARA playback renderer"));
+        }
+        // SAFETY: renderer is not active and this region belongs to its bound document.
+        // Destroying this transient plug-in instance implicitly removes its attached regions.
+        unsafe { add(ext.playback, self.region) };
+        let input_ports = plugin.audio_ports(true)?;
+        let output_ports = plugin.audio_ports(false)?;
+        let (index, main) = output_ports
+            .iter()
+            .enumerate()
+            .find(|(_, p)| p.main)
+            .or_else(|| output_ports.iter().enumerate().next())
+            .ok_or_else(|| error("The ARA playback renderer has no audio output"))?;
+        let channels = main.channels as usize;
+        if channels != self._audio.1 {
+            return Err(error("The renderer output channel count does not match the linked source"));
+        }
+        let widths = |ports: &[crate::AudioPort]| ports.iter().map(|p| p.channels).collect::<Vec<_>>();
+        let mut inputs = PortBuffers::new(&widths(&input_ports), BLOCK);
+        let mut outputs = PortBuffers::new(&widths(&output_ports), BLOCK);
+        plugin.request_offline_render().map_err(error)?;
+        plugin.activate(self.sample_rate, 1, BLOCK as u32)?;
+        if plugin.latency() != 0 {
+            return Err(error("The renderer requires latency compensation, which audition does not support"));
+        }
+        thread::scope(|scope| {
+            let plugin = &mut plugin;
+            scope
+                .spawn(move || {
+                    let mut result = vec![Vec::with_capacity(frames); channels];
+                    let run = (|| {
+                        for cursor in (0..frames).step_by(BLOCK) {
+                            let count = (frames - cursor).min(BLOCK);
+                            let time = transport(start.saturating_add(cursor as i64));
+                            for channel in 0..channels {
+                                if let Some(buffer) = outputs.channel_mut(index, channel) {
+                                    buffer[..count].fill(0.);
+                                }
+                            }
+                            plugin.process(ProcessInput {
+                                frames: count,
+                                steady_time: cursor as i64,
+                                inputs: &mut inputs,
+                                outputs: &mut outputs,
+                                events: &[],
+                                offset: 0,
+                                transport: Some(&time),
+                            })?;
+                            for (channel, samples) in result.iter_mut().enumerate() {
+                                let output = outputs.channel(index, channel).ok_or_else(|| error("The renderer output channel disappeared"))?;
+                                if output[..count].iter().any(|sample| !sample.is_finite()) {
+                                    return Err(error("The renderer returned nonfinite audio samples"));
+                                }
+                                samples.extend_from_slice(&output[..count]);
+                            }
+                        }
+                        Ok(result)
+                    })();
+                    // CLAP processing starts and stops on the same audio thread. Deactivation
+                    // and instance destruction happen only after the join, back on the main thread.
+                    plugin.stop_processing();
+                    run
+                })
+                .join()
+                .map_err(|_| error("Integrated editor audition did not complete"))?
+        })
     }
 
     fn create_graph(&mut self) -> Result<(), ClapError> {
@@ -317,7 +416,7 @@ impl AraEditor {
                     persistent_id: self.source_id.as_ptr(),
                     frames: self.frames as i64,
                     rate: self.sample_rate,
-                    channels: self._audio.0.len() as i32,
+                    channels: self._audio.1 as i32,
                     merits_f64: 0,
                     arrangement_kind: 0,
                     arrangement: null(),
@@ -400,6 +499,10 @@ impl AraEditor {
         Ok(())
     }
 
+    pub fn window_is_open(&self) -> bool {
+        self.plugin.as_ref().is_some_and(|plugin| plugin.gui.is_open())
+    }
+
     pub fn close_window(&self) {
         if let Some(plugin) = &self.plugin {
             plugin.gui.close();
@@ -415,6 +518,11 @@ impl AraEditor {
             // SAFETY: document is live and not in an editing scope.
             unsafe { notify(self.document) };
         }
+    }
+
+    /// Whether the native document reported an edit since the last check.
+    pub fn take_model_changed(&self) -> bool {
+        self.model_changed.swap(false, Ordering::Relaxed)
     }
 
     pub fn save(&self) -> Result<AraArchive, ClapError> {

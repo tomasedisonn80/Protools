@@ -84,8 +84,9 @@ mod threads;
 pub mod tracking_dsp;
 
 use automation::surround::SurroundAutomation;
+pub use automation::transport_at;
 pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
-use automation::{copy_with_gain, pan_at, pan_segment, send_level, transport_at};
+use automation::{copy_with_gain, pan_at, pan_segment, send_level};
 pub use clip_filters::{CLIP_CUT_MAX_HZ, CLIP_CUT_MIN_HZ, CLIP_EQ_BYPASS, ClipInputCut};
 pub use clips::{
     AUTO_CLIP_FADE_KEY, CLIP_DYNAMICS_MODE, CLIP_FX_INPUT_INVERT, CLIP_FX_INPUT_TRIM, CLIP_FX_STAGE_ORDER, ClipDynamics, ClipEffectOrder,

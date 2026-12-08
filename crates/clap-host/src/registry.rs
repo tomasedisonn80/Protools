@@ -54,8 +54,15 @@ pub fn load_bundle(path: &Path) -> Result<Vec<ClapDescriptor>, ClapError> {
 /// Scans `dirs` (uncached). Unloadable files are logged and skipped; the first plugin with a
 /// given id wins.
 pub fn scan_paths(dirs: &[PathBuf]) -> Vec<ClapDescriptor> {
+    scan_paths_with(dirs, |_| true)
+}
+
+fn scan_paths_with(dirs: &[PathBuf], allow: impl Fn(&Path) -> bool) -> Vec<ClapDescriptor> {
     let mut out: Vec<ClapDescriptor> = Vec::new();
     for path in paths::find_bundles(dirs) {
+        if !allow(&path) {
+            continue;
+        }
         match load_bundle(&path) {
             Ok(ds) => {
                 for d in ds {
@@ -87,6 +94,20 @@ pub fn scan() -> Vec<ClapDescriptor> {
 
 pub fn cached() -> Option<Vec<ClapDescriptor>> {
     registry().lock().unwrap_or_else(PoisonError::into_inner).scanned.clone()
+}
+
+pub(crate) fn scan_allowed(allow: impl Fn(&Path) -> bool) -> Vec<ClapDescriptor> {
+    let allows_bundle = |bundle: &Path| paths::bundle_executable(bundle).is_some_and(|binary| allow(&binary));
+    let (cached, extra_dirs) = {
+        let r = registry().lock().unwrap_or_else(PoisonError::into_inner);
+        (r.scanned.clone(), r.extra_dirs.clone())
+    };
+    if let Some(cached) = cached {
+        return cached.into_iter().filter(|p| allows_bundle(&p.path)).collect();
+    }
+    let mut dirs = paths::default_search_paths();
+    dirs.extend(extra_dirs);
+    scan_paths_with(&dirs, allows_bundle)
 }
 
 pub fn rescan() -> Vec<ClapDescriptor> {

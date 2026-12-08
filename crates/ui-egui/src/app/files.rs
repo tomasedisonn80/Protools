@@ -20,6 +20,8 @@ impl SoundApp {
         #[cfg(not(target_arch = "wasm32"))]
         self.unlink_transport();
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        crate::ara_editor::close(self);
         crate::stem_window::cleanup(self);
         #[cfg(not(target_arch = "wasm32"))]
         self.video_output.disable();
