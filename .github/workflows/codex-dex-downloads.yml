@@ -144,3 +144,33 @@ jobs:
           path: ${{ runner.temp }}/codex-dex-dist
           if-no-files-found: error
           retention-days: 90
+
+  verify-downloads:
+    name: Verify published downloads
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: soundcraft-codex-dex-*
+          path: ${{ runner.temp }}/codex-dex-downloads
+          digest-mismatch: error
+      - name: Check downloaded packages and source revision
+        working-directory: ${{ runner.temp }}/codex-dex-downloads
+        run: |
+          for platform in linux-x86_64 macos-aarch64 macos-x86_64 windows-i686; do
+            (
+              cd "soundcraft-codex-dex-$platform"
+              test "$(tr -d '\r\n' < SOURCE-COMMIT)" = "$SOUNDCRAFT_BUILD_SHA"
+              sha256sum --strict -c SHA256SUMS
+              case "$platform" in
+                linux-*) tar -tzf ./*.tar.gz >/dev/null ;;
+                macos-*) test -s ./*.dmg && unzip -tq ./*.zip ;;
+                windows-*) test -s ./*.msi && unzip -tq ./*.zip ;;
+              esac
+            )
+          done
