@@ -79,6 +79,7 @@ pub use setup_more::{
     online_record_policy, surface_fader_track,
 };
 pub(crate) use setup_more::{import_revision_tracks, revision_track_supported};
+mod sliced_loop;
 mod strip_silence;
 mod surround;
 mod tab;
@@ -177,6 +178,7 @@ pub use file::{bounce_job, movie_bounce_job};
 pub use track::frozen_track_ids;
 pub use track_bounce::track_bounce_job;
 
+pub use crate::io::sliced_loop::MAX_FADE_MS as SLICED_LOOP_MAX_FADE_MS;
 pub(crate) use edit::remember_selection;
 pub use strip_silence::strip_silence_scan;
 pub use tab::{MidiTabLane, tab_stop_ahead};
@@ -299,6 +301,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(drum_pattern_step::specs());
         v.extend(video::specs());
         v.extend(zoom_toggle::specs());
+        v.extend(sliced_loop::specs());
         v.extend(strip_silence::specs());
         v.extend(room_tone::specs());
         v.extend(transcript::specs());

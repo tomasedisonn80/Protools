@@ -52,6 +52,7 @@ pub(crate) mod session_peaks;
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) mod session_writer;
 pub use session_peaks::{SessionWaveformJob, SessionWaveformResult};
+pub(crate) mod sliced_loop;
 mod source_folders;
 pub(crate) mod split_source;
 mod strip;

@@ -331,6 +331,12 @@ impl SoundApp {
     }
 
     fn apply_editing_preferences(&self, id: &str, params: &mut Value) {
+        if id == "file.import_wave_slices"
+            && let Some(params) = params.as_object_mut()
+        {
+            params.entry("fade_ms").or_insert(json!(self.ui.sliced_loop_fade_ms));
+            params.entry("fade_shape").or_insert(json!(self.ui.sliced_loop_fade_shape.label()));
+        }
         if id == "edit.separate"
             && self.ui.preserve_fades_when_editing
             && params.get("preserve_fades").is_none()

@@ -299,6 +299,10 @@ pub enum Dialog {
         path: String,
         number: u8,
     },
+    ImportSlicedWave {
+        path: String,
+        source_bpm: Option<f64>,
+    },
     ImportMidi {
         path: String,
         split_channels: bool,
@@ -718,6 +722,7 @@ impl Dialogs {
             Dialog::TrackBounce { .. } => "track_bounce",
             Dialog::PathPrompt { .. } | Dialog::ImportMidi { .. } | Dialog::ExportAaf { .. } | Dialog::ExportMidi { .. } => "path",
             Dialog::ImportCdTrack { .. } => "import_cd_track",
+            Dialog::ImportSlicedWave { .. } => "import_sliced_wave",
             Dialog::ImportVideo(_) => "import_video",
             Dialog::FieldRecorderMatch(_) => "field_recorder_match",
             Dialog::FieldRecorderExpansion(_) => "field_recorder_expand",
@@ -1067,6 +1072,7 @@ impl Dialogs {
                 io_profile: String::new(),
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
+            "file.import_wave_slices" => Dialog::ImportSlicedWave { path: home, source_bpm: None },
             "file.import_midi" => Dialog::ImportMidi {
                 path: home,
                 split_channels: false,
@@ -1529,6 +1535,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "file.import_clip_groups" => &["scgrp"],
         "setup.import_midi_patch_names" => &["midnam"],
         "file.import_cd_track" => &["cue"],
+        "file.import_wave_slices" => &["wav", "wave", "rf64"],
         "setup.midi_studio_import" | "setup.io_profile_import" => &["json"],
         _ => &[],
     };
@@ -2021,6 +2028,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::AdmExport { .. } => "Export ADM Master",
         Dialog::ImportCdTrack { .. } => "Import Audio CD Track",
         Dialog::ImportMidi { .. } => "Import MIDI",
+        Dialog::ImportSlicedWave { .. } => "Import Sliced WAVE Loop",
         Dialog::ImportVideo(_) => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
         Dialog::FieldRecorderExpansion(_) => "Expand Field Recorder Channels",
@@ -2253,6 +2261,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 }
                 Dialog::ImportCdTrack { path, number } => {
                     action = import_cd_track_form(app, ui, path, number, enter);
+                }
+                Dialog::ImportSlicedWave { path, source_bpm } => {
+                    action = import_sliced_wave_form(app, ui, path, source_bpm, enter);
                 }
                 dialog @ Dialog::ImportMidi { .. } => {
                     action = import_midi_form(app, ui, dialog, enter);
@@ -2689,6 +2700,34 @@ fn import_cd_track_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String
     });
     path_prompt_form(app, ui, "file.import_cd_track", path, "path", enter).map(|(cmd, mut params)| {
         params["number"] = json!(number);
+        (cmd, params)
+    })
+}
+
+fn import_sliced_wave_form(
+    app: &mut SoundApp,
+    ui: &mut egui::Ui,
+    path: &mut String,
+    source_bpm: &mut Option<f64>,
+    enter: bool,
+) -> Option<DialogCommand> {
+    use crate::localization::text;
+    ui.label(text("Open a WAVE loop with slice cue points"));
+    let mut override_tempo = source_bpm.is_some();
+    crate::widgets::checkbox(ui, &mut override_tempo, text("Set source tempo"));
+    if override_tempo {
+        ui.horizontal(|ui| {
+            let label = ui.label(text("Source tempo"));
+            ui.add(egui::DragValue::new(source_bpm.get_or_insert(120.)).range(5.0..=1000.0).suffix(text(" BPM"))).labelled_by(label.id);
+        });
+    } else {
+        *source_bpm = None;
+        ui.label(text("Use the file tempo when present, or preserve the original timing"));
+    }
+    path_prompt_form(app, ui, "file.import_wave_slices", path, "path", enter).map(|(cmd, mut params)| {
+        if let Some(tempo) = source_bpm {
+            params["source_bpm"] = json!(tempo);
+        }
         (cmd, params)
     })
 }

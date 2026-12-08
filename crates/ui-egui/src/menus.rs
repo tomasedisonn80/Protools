@@ -376,6 +376,7 @@ pub fn tree() -> Vec<MenuNode> {
             insert_path(&mut roots, "Options > Color Loop Takes");
         }
     }
+    insert_path(&mut roots, "File > Import > Sliced WAVE Loop…");
     insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
     insert_path(&mut roots, "Window > Sketch");
@@ -988,7 +989,7 @@ pub fn invoke_shortcut_dialog(app: &mut SoundApp, id: &str) -> bool {
 
 /// Commands that open a dialog first: the listed ones, Score Setup, and anything that needs a path.
 fn wants_dialog(id: &str) -> bool {
-    DIALOG_COMMANDS.contains(&id) || id == "file.score_setup" || crate::dialogs::takes_path(id)
+    DIALOG_COMMANDS.contains(&id) || matches!(id, "file.score_setup" | "file.import_wave_slices") || crate::dialogs::takes_path(id)
 }
 
 fn set_session_launcher(app: &mut SoundApp, p: &Value) -> Result<Value, String> {

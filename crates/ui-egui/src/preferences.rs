@@ -7,8 +7,8 @@ use crate::theme::{ThemeMode, Tokens};
 use egui::{Key, Modifiers, RichText, Stroke, vec2};
 use serde_json::json;
 use soundcraft_engine::{cmd::RecordLocks, io::MidiMergeRelease};
-use soundcraft_model::TransportStep;
 use soundcraft_model::metering::{ClearMode, HoldMode, MeterConfig, MeterKind};
+use soundcraft_model::{FadeShape, TransportStep};
 
 const HIDDEN_TRACK_NUMBERS_LABEL: &str = "Track Position Numbers Stay with Hidden Tracks";
 const EDIT_FOLLOWS_CLIP_LIST_LABEL: &str = "Edit Selection Follows Clip List Selection";
@@ -371,6 +371,8 @@ struct PreferencesDraft {
     undo_levels: usize,
     auto_name_separated_clips: bool,
     preserve_fades_when_editing: bool,
+    sliced_loop_fade_ms: f64,
+    sliced_loop_fade_shape: FadeShape,
     auto_name_memory_locations: bool,
     auto_marker_color: bool,
     clip_gain_nudge_db: f64,
@@ -521,6 +523,8 @@ impl PreferencesDraft {
             undo_levels: app.ui.undo_levels,
             auto_name_separated_clips: app.ui.auto_name_separated_clips,
             preserve_fades_when_editing: app.ui.preserve_fades_when_editing,
+            sliced_loop_fade_ms: app.ui.sliced_loop_fade_ms,
+            sliced_loop_fade_shape: app.ui.sliced_loop_fade_shape,
             auto_name_memory_locations: app.ui.auto_name_memory_locations,
             auto_marker_color: app.ui.auto_marker_color,
             clip_gain_nudge_db: app.ui.clip_gain_nudge_db,
@@ -1036,6 +1040,7 @@ enum Control {
     UndoLevels,
     AutoNameSeparatedClips,
     PreserveFadesWhenEditing,
+    SlicedLoopFade,
     EnglishAutomaticNames,
     AutoNameMemoryLocations,
     AutoMarkerColor,
@@ -1125,6 +1130,7 @@ impl Control {
             Self::UndoLevels => "Levels of Undo",
             Self::AutoNameSeparatedClips => "Auto-Name Separated Clips",
             Self::PreserveFadesWhenEditing => "Preserve Fades when Editing",
+            Self::SlicedLoopFade => "Default Sliced-Loop Fade",
             Self::EnglishAutomaticNames => "Default Automatic Naming to English",
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
@@ -1402,7 +1408,7 @@ const EDITING: &[Section] = &[
             Control::Button("Default Fade In"),
             Control::Button("Default Fade Out"),
             Control::Button("Default Crossfade"),
-            Control::Button("Default Sliced-Loop Fade"),
+            Control::SlicedLoopFade,
         ],
     },
     Section {
@@ -1829,6 +1835,10 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("ui.auto_name_separated_clips", json!({"value": draft.auto_name_separated_clips}));
             app.recent_changed |= app.ui.preserve_fades_when_editing != draft.preserve_fades_when_editing;
             app.ui.preserve_fades_when_editing = draft.preserve_fades_when_editing;
+            app.recent_changed |=
+                app.ui.sliced_loop_fade_ms != draft.sliced_loop_fade_ms || app.ui.sliced_loop_fade_shape != draft.sliced_loop_fade_shape;
+            app.ui.sliced_loop_fade_ms = draft.sliced_loop_fade_ms;
+            app.ui.sliced_loop_fade_shape = draft.sliced_loop_fade_shape;
             let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
             let _ = app.run(crate::video_track::PROCESSING_COMMAND, json!({"accelerated":draft.video_accelerate}));
             let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
@@ -2338,6 +2348,23 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoNameSeparatedClips => {
             ui.checkbox(&mut draft.auto_name_separated_clips, label(control.label()));
+        }
+        Control::SlicedLoopFade => {
+            ui.horizontal(|ui| {
+                let length = ui.label(label(control.label()));
+                ui.add(
+                    egui::DragValue::new(&mut draft.sliced_loop_fade_ms)
+                        .range(0.0..=soundcraft_engine::cmd::SLICED_LOOP_MAX_FADE_MS)
+                        .suffix(label(" ms"))
+                        .max_decimals(2),
+                )
+                .labelled_by(length.id);
+                egui::ComboBox::new(id, label("Slice fade shape")).selected_text(label(draft.sliced_loop_fade_shape.label())).show_ui(ui, |ui| {
+                    for shape in FadeShape::ALL {
+                        ui.selectable_value(&mut draft.sliced_loop_fade_shape, shape, label(shape.label()));
+                    }
+                });
+            });
         }
         Control::PreserveFadesWhenEditing => {
             ui.checkbox(&mut draft.preserve_fades_when_editing, label(control.label()));
