@@ -2233,6 +2233,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
             });
             ui.separator();
             ui.label(egui::RichText::new(crate::localization::text("Inputs")).strong());
+            let mut preserve = app.ui.preserve_preamp_gains_on_open;
+            if ui.checkbox(&mut preserve, crate::localization::text("Keep Preamp Gains When Opening Sessions")).changed() {
+                let _ = app.run("ui.set", json!({"preserve_preamp_gains_on_open":preserve}));
+            }
             let input_paths =
                 app.run("setup.io_inputs", json!({"action": "list"})).ok().and_then(|report| report["paths"].as_array().cloned()).unwrap_or_default();
             for path in &input_paths {
@@ -2249,6 +2253,10 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                     match &bound {
                         Some(binding) => {
                             ui.label(crate::localized_format!("{} ch {}", binding.device, binding.channel));
+                            if let Some(gain) = app.engine.preamp_hardware_gain(&binding.device, binding.channel) {
+                                ui.label(crate::localized_format!("Current gain: {} dB", gain));
+                            }
+
                             if ui.small_button(crate::localized_format!("Unbind preamp from {}", name)).clicked() {
                                 let _ = app.run("setup.preamp_bindings", json!({"action":"remove","input":name}));
                             }
@@ -3182,6 +3190,54 @@ mod io_setup_tests {
         h.get_by_label("Restore Monitor Path").click();
         h.run_steps(2);
         assert_eq!(h.state().engine.session().track(master).unwrap().mixer.output, Route::Hardware("Studio 5.1".into()));
+    }
+
+    #[test]
+    fn keep_preamp_on_open_adopts_the_live_channel_gain_without_touching_the_saved_project() {
+        const DEVICE: &str = soundcraft_model::preamp::MOCK_DEVICE;
+        let project = |input: &str, gain: f32, digital: f32| {
+            let mut e = soundcraft_engine::Engine::default();
+            e.execute("setup.io_inputs", &json!({"action":"create","name":input,"format":"mono","first_channel":0})).unwrap();
+            e.execute("setup.preamp_bindings", &json!({"action":"bind","input":input,"channel":1,"gain_db":gain})).unwrap();
+            let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+            let track = e.session_mut().track_mut(track).unwrap();
+            track.mixer.input = Route::Hardware(input.into());
+            track.mixer.trim_db = digital;
+            e
+        };
+        let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "SoundCraft-Keep-Preamp").unwrap();
+        let path = folder.join("Other.scraft");
+        let mut other = project("Booth A", 35.0, -4.0);
+        other.execute("setup.io_inputs", &json!({"action":"create","name":"Booth B","format":"mono","first_channel":1})).unwrap();
+        other.execute("setup.preamp_bindings", &json!({"action":"bind","input":"Booth B","channel":2,"gain_db":18.0})).unwrap();
+        soundcraft_engine::io::save_session(&mut other, path.to_str().unwrap()).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        let mut h = harness(project("Studio A", 12.0, 1.0).session().clone());
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Keep Preamp Gains When Opening Sessions").click_accesskit();
+        h.run_steps(3);
+        assert!(h.state().ui.preserve_preamp_gains_on_open);
+        assert!(h.state_mut().take_recent_changed(), "the preference is scheduled for persistence");
+        h.state_mut().run("session.open", json!({"path":path})).unwrap();
+        h.run_steps(3);
+        h.get_by_label("Current gain: 12 dB");
+        let app = h.state_mut();
+        assert_eq!(app.engine.preamp_hardware_gain(DEVICE, 1), Some(12.0), "adoption follows the device channel, not the project's input name");
+        assert_eq!(app.engine.preamp_hardware_gain(DEVICE, 2), Some(18.0), "a new channel has no previously established live gain");
+        let track = app.engine.session().track_by_name("Dialogue").unwrap();
+        assert_eq!(track.mixer.trim_db, -4.0);
+        assert_eq!(track.mixer.input, Route::Hardware("Booth A".into()));
+        let track = track.id;
+        let gain = app.run("mix.preamp_gain", json!({"track":track.0})).unwrap();
+        assert_eq!(gain["hardware_gain_db"], 12.0);
+        assert_eq!(gain["gain_db"], 12.0, "the working session and readback agree");
+        assert_eq!(std::fs::read(&path).unwrap(), original, "opening leaves the saved project unchanged");
+
+        app.run("ui.set", json!({"preserve_preamp_gains_on_open":false})).unwrap();
+        app.run("session.open", json!({"path":path})).unwrap();
+        assert_eq!(app.engine.preamp_hardware_gain(DEVICE, 1), Some(35.0), "disabling the preference restores normal recall");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

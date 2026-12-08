@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **932** of the [1,000 inventoried workflows](parity.md).
-**68** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **933** of the [1,000 inventoried workflows](parity.md).
+**67** inventory entries remain open.
+DX-471 now has Linux evidence for [keeping live preamp gain on open](preamp-recall.md). The Setup › I/O test opens a second saved project with different gains and bindings, keeps the gain on the same Mock Preamp device channel, reports the effective value, and verifies that the file is unchanged. An uninitialized channel uses its saved value, and turning preservation off restores regular recall. No physical hardware is claimed.
+
 DX-443 now has Linux evidence for the [Score editor grand-staff split](score-staff-split.md). The test moves a rendered middle-C note head from treble to bass by changing the written pitch threshold from 60 to 61. The stored MIDI and instrument audio remain identical, and the custom split survives reopening. This is an editor display setting, not a change to export layout.
 
 DX-473 now has Linux evidence for [MIDI surface feedback](midi-surface-feedback.md). A simulated surface receives the software fader CC on its mapped channel and strip. Loopback leaves the precise software level unchanged, and a manually moved control updates the DAW without sending the originating control a reply. The runner has no ALSA sequencer, so this is simulated-device evidence, not a physical surface test.
@@ -479,6 +481,7 @@ that made Windows checkouts of every build fail.
 | DX-468 | Route newly created audio paths to a chosen default bus | `defaults_drive_new_paths_and_new_track_routing` |
 | DX-469 | Bind supported microphone preamps to hardware input paths | `two_mock_preamps_follow_renamed_input_paths_through_reopen` · `the_input_rows_bind_and_release_a_mock_preamp` |
 | DX-470 | Adjust the linked hardware preamp's gain from its track | `linked_gain_reaches_the_mock_preamp_and_leaves_digital_trim_alone` · `the_linked_preamp_gain_widget_commands_the_mock_device_and_keeps_digital_trim` |
+| DX-471 | Preserve live gains on connected preamp channels when opening a project | `keep_preamp_on_open_adopts_the_live_channel_gain_without_touching_the_saved_project` |
 | DX-473 | Send mapped fader changes back to a MIDI control surface | `a_surface_gets_software_fader_feedback_but_its_echo_and_manual_move_do_not_loop` |
 | DX-474 | Change which tracks a limited surface bank controls | `banking_a_limited_surface_moves_its_eight_strips_to_the_next_tracks` · `a_master_track_does_not_create_a_blank_surface_page` · `banking_clamps_to_the_last_page_inside_the_strip_map` · `the_bank_buttons_move_a_limited_surface_to_the_next_tracks` |
 | DX-476 | Correct transcript text without changing its source timing | `selected_transcript_result_can_be_corrected_from_its_labelled_editor` · `transcript_word_correction_preserves_both_endpoints_and_original_audio_on_reopen` |
@@ -1026,7 +1029,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-437` — Coordinating solo across systems needs linked peer sessions (DX-435).
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
 - `DX-444` — Score printing needs a desktop print dialog; the engine only exports SVG.
-- `DX-471` — Preserving connected preamp state on open needs device integration and a retention preference.
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-475` — No per-track transcription analysis policy exists; only project settings and a lane flag are stored.
 - `DX-477` — Transcription has no channel-selective analysis option.

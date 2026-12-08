@@ -1630,7 +1630,9 @@ fn set_ui_state(app: &mut SoundApp, patch: &Value) -> Result<Value, String> {
         app.recent_changed = true;
     }
     crate::docking::cancel_replaced_state(app, &next);
-    app.recent_changed |= app.ui.console_monitor_indicators != next.console_monitor_indicators
+    app.engine.set_preserve_preamp_gains_on_open(next.preserve_preamp_gains_on_open);
+    app.recent_changed |= app.ui.preserve_preamp_gains_on_open != next.preserve_preamp_gains_on_open
+        || app.ui.console_monitor_indicators != next.console_monitor_indicators
         || app.ui.mute_armed_while_stopped != next.mute_armed_while_stopped
         || app.ui.noise_burst_protection != next.noise_burst_protection;
     let was_allowed = app.automation_recording_allowed();

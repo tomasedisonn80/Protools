@@ -227,6 +227,8 @@ pub struct UiState {
     pub undo_levels: usize,
     pub auto_name_separated_clips: bool,
     pub preserve_fades_when_editing: bool,
+    /// Keep live preamp gains on the same device and channel when opening a session.
+    pub preserve_preamp_gains_on_open: bool,
     /// Use the displayed position for unnamed Memory Locations created during playback.
     pub auto_name_memory_locations: bool,
     /// Choose a palette swatch for new timed markers that do not specify a color.
@@ -426,6 +428,7 @@ impl Default for UiState {
             undo_levels: 64,
             auto_name_separated_clips: false,
             preserve_fades_when_editing: false,
+            preserve_preamp_gains_on_open: false,
             auto_name_memory_locations: false,
             auto_marker_color: false,
             clip_gain_nudge_db: 1.0,

@@ -347,6 +347,7 @@ pub struct Engine {
     video_timing: Vec<(SourceId, String, io::VideoTiming)>,
     /// Simulated preamp gains keyed by (device, one-based channel). Hardware state, not document state.
     preamp_gains: std::collections::BTreeMap<(String, u16), f32>,
+    preserve_preamp_gains_on_open: bool,
     /// Standalone scene sketch, kept out of the edit document and saved in its own file.
     pub sketch: Option<scene_sketch::SceneSketch>,
     pub sketch_path: Option<String>,
@@ -399,6 +400,7 @@ impl Engine {
             session_waveforms: Default::default(),
             video_timing: Vec::new(),
             preamp_gains: std::collections::BTreeMap::new(),
+            preserve_preamp_gains_on_open: false,
             sketch: None,
             sketch_path: None,
             scene_launch: None,
@@ -421,10 +423,29 @@ impl Engine {
         self.preamp_gains.remove(&(device.to_owned(), channel));
     }
 
+    /// A workstation preference. It does not change any gain until another session is opened.
+    pub fn set_preserve_preamp_gains_on_open(&mut self, enabled: bool) {
+        self.preserve_preamp_gains_on_open = enabled;
+    }
+
+    fn adopt_live_preamp_gains(&self, session: &mut Session) {
+        use soundcraft_model::preamp;
+        for mut binding in preamp::bindings(&session.edit) {
+            if let Some(gain) = self.preamp_hardware_gain(&binding.device, binding.channel)
+                && gain != binding.gain_db
+            {
+                binding.gain_db = gain;
+                preamp::set_binding(&mut session.edit, &binding);
+            }
+        }
+    }
+
     /// Bring the simulated hardware back to the gains stored in the document after a reopen or undo.
     pub(crate) fn sync_preamp_hardware(&mut self) {
         let bindings = soundcraft_model::preamp::bindings(&self.session().edit);
-        self.preamp_gains.retain(|(device, channel), _| bindings.iter().any(|binding| binding.device == *device && binding.channel == *channel));
+        if !self.preserve_preamp_gains_on_open {
+            self.preamp_gains.retain(|(device, channel), _| bindings.iter().any(|binding| binding.device == *device && binding.channel == *channel));
+        }
         for binding in bindings {
             self.preamp_gains.insert((binding.device, binding.channel), binding.gain_db);
         }
@@ -628,6 +649,9 @@ impl Engine {
         self.transport = TransportStatus { position: s.edit.selection.start.max(0), ..TransportStatus::default() };
         self.transport_requests.clear();
         self.transport_requests.push(TransportRequest::ResetSession);
+        if self.preserve_preamp_gains_on_open {
+            self.adopt_live_preamp_gains(&mut s);
+        }
         self.doc = Arc::new(s);
         self.sync_preamp_hardware();
         self.saved = Arc::clone(&self.doc);
