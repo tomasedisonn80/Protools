@@ -17,6 +17,8 @@ use std::{
 };
 
 mod document;
+mod downmix;
+pub(crate) use downmix::ProgramDownmix;
 mod export;
 pub(crate) use export::write as export_master;
 pub(crate) use export::write_group as render_group;

@@ -84,6 +84,28 @@ pub(super) fn controls(app: &mut SoundApp, ui: &mut Ui) {
     });
 }
 
+pub(super) fn program_downmix_controls(app: &mut SoundApp, ui: &mut Ui) {
+    let loaded = app.run("file.program_downmix_info", json!({})).is_ok_and(|result| !result["profile"].is_null());
+    ui.horizontal_wrapped(|ui| {
+        let status = text(if loaded { "Program downmix configured" } else { "Standard stereo delivery downmix" });
+        ui.label(status).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status));
+        if ui.add_enabled(app.services.pick_open.is_some(), egui::Button::new(text("Import Program Downmix…"))).clicked()
+            && let Some(path) = app.services.pick_open.as_ref().and_then(|pick| pick("file.program_downmix", &["json"]))
+        {
+            match crate::dialogs::unicode(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|path| app.run("file.program_downmix", json!({"path":path})))
+            {
+                Ok(_) => {}
+                Err(error) => app.ui.status = crate::localization::error_text(&error),
+            }
+        }
+        if ui.add_enabled(loaded, egui::Button::new(text("Clear Program Downmix"))).clicked() {
+            let _ = app.run("file.program_downmix", json!({"clear":true}));
+        }
+    });
+}
+
 fn headphone_controls(app: &mut SoundApp, ui: &mut Ui) {
     let loaded = app.ui.headphone_profile.is_some_and(|profile| profile.is_valid());
     ui.horizontal_wrapped(|ui| {
@@ -114,6 +136,88 @@ fn comparison(ui: &mut Ui, label: impl Into<String>, differs: bool) {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn imported_program_downmix_routes_and_trims_each_delivery_speaker_without_altering_the_master() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, Speaker, TrackKind};
+        let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-downmix-ui").unwrap();
+        let matrix = folder.join("delivery.json");
+        let route = |trim_db, left, right| json!({"trim_db":trim_db,"left":left,"right":right});
+        let profile = json!({"version":1,"channels":{
+            "L":route(-6.0,0.0,1.0), "R":route(0.0,1.0,0.0), "C":route(-12.0,0.5,0.25),
+            "LFE":route(0.0,0.0,0.0), "Ls":route(0.0,-0.5,0.0), "Rs":route(0.0,0.0,0.5)
+        }});
+        std::fs::write(&matrix, serde_json::to_vec(&profile).unwrap()).unwrap();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(matrix.clone()))), ..Default::default() };
+        let mut engine = soundcraft_engine::Engine::default();
+        let s = engine.session_mut();
+        let format = ChannelFormat::Surround51;
+        let track = s.add_track(TrackKind::Audio, format, Some("Generated surround bed"));
+        let mut pcm = vec![vec![0.0; 1024]; format.channels()];
+        for (speaker, range) in [
+            (Speaker::L, 32..160),
+            (Speaker::R, 224..352),
+            (Speaker::C, 416..544),
+            (Speaker::Lfe, 608..736),
+            (Speaker::Ls, 768..864),
+            (Speaker::Rs, 896..992),
+        ] {
+            let i = format.speakers().iter().position(|candidate| *candidate == speaker).unwrap();
+            pcm[i][range].fill(0.25);
+        }
+        let source = soundcraft_engine::io::add_source(
+            s,
+            "Generated channels",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: pcm },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(s.new_clip_id(), "Calibration bed", source, 0, 0, 1024);
+        soundcraft_engine::edit::place_clip(s, track, clip);
+
+        let export = |engine: &mut soundcraft_engine::Engine, name: &str| {
+            let path = folder.join(format!("{name}.wav"));
+            let report = engine
+                .execute("file.export_adm_bundle", &json!({"path":path,"tracks":[track.0],"start":0,"end":1024,"renders":["stereo","5.1"]}))
+                .unwrap();
+            let read = |index: usize| std::fs::read(report["renders"][index]["path"].as_str().unwrap()).unwrap();
+            (std::fs::read(path).unwrap(), read(0), read(1))
+        };
+        let before = export(&mut engine, "Before");
+        let app = SoundApp::new(engine, None, services);
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .build_ui_state(|ui, app| program_downmix_controls(app, ui), app);
+        h.run_steps(2);
+        h.get_by_label("Import Program Downmix…").click_accesskit();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Status, "Program downmix configured");
+        assert_eq!(h.state_mut().run("file.program_downmix_info", json!({})).unwrap()["profile"], profile);
+
+        let (bundle, _) = soundcraft_engine::io::session_bundle(h.state().engine.session()).unwrap();
+        let mut reopened = soundcraft_engine::Engine::default();
+        soundcraft_engine::io::open_session_bytes(&mut reopened, "Delivery session", &bundle).unwrap();
+        let after = export(&mut reopened, "After");
+        assert_eq!(after.0, before.0, "master audio and authored metadata do not change");
+        assert_eq!(after.2, before.2, "the discrete speaker re-render does not change");
+        let (_, decoded) = craft_audio::decode(&after.1, Some("wav")).unwrap();
+        let sample = |frame| [decoded.channels[0][frame], decoded.channels[1][frame]];
+        let close = |actual: [f32; 2], expected: [f32; 2]| {
+            assert!(actual.iter().zip(expected).all(|(a, b)| (a - b).abs() < 2e-6), "{actual:?} != {expected:?}")
+        };
+        close(sample(90), [0.0, 0.25 * 10.0_f32.powf(-6.0 / 20.0)]);
+        close(sample(280), [0.25, 0.0]);
+        close(sample(470), [0.125, 0.0625].map(|value| value * 10.0_f32.powf(-12.0 / 20.0)));
+        close(sample(680), [0.0, 0.0]);
+        close(sample(810), [-0.125, 0.0]);
+        close(sample(950), [0.0, 0.125]);
+
+        h.get_by_label("Clear Program Downmix").click_accesskit();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Status, "Standard stereo delivery downmix");
+        assert!(h.state_mut().run("file.program_downmix_info", json!({})).unwrap()["profile"].is_null());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn headphone_calibration_button_loads_and_clears_a_local_profile_without_an_edit() {

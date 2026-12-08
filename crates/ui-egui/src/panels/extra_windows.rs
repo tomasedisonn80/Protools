@@ -312,6 +312,9 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             renderer_monitor_controls(app, ui);
             renderer_monitor::source_controls(app, ui);
             renderer_monitor::controls(app, ui);
+            ui.collapsing(crate::localization::text("Program Stereo Downmix"), |ui| {
+                renderer_monitor::program_downmix_controls(app, ui);
+            });
             renderer_input_controls(app, ui);
             delivery_groups::show(app, ui);
             #[cfg(not(target_arch = "wasm32"))]

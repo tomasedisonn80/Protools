@@ -169,6 +169,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "setup.midi_studio_import" => d.add_filter("SoundCraft MIDI Studio", &["json"]),
                 "setup.io_profile_import" => d.add_filter("SoundCraft I/O Profile", &["json"]),
                 "workspace.catalog_open" => d.add_filter("SoundCraft Media Catalog", &["json"]),
+                "file.program_downmix" => d.add_filter("SoundCraft Program Stereo Downmix", &["json"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
                 "setup.import_midi_patch_names" => d.add_filter("MIDI Name Document", &["midnam"]),
                 "file.import_clip_groups" => d.add_filter("SoundCraft Clip Group", &["scgrp"]),

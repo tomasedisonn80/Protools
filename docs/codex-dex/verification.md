@@ -1,7 +1,10 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **933** of the [1,000 inventoried workflows](parity.md).
-**67** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **934** of the [1,000 inventoried workflows](parity.md).
+**66** inventory entries remain open.
+
+DX-098 now has Linux evidence for [importing a program stereo downmix](program-downmix.md). The Renderer test imports a version 1 matrix through the picker, reopens the session, and measures all six speaker routes in the stereo delivery. It checks distinct decibel trims, swapped destinations, a split center, muted LFE, and inverted left surround. The ADM master and discrete 5.1 render remain byte-for-byte identical. Clearing restores the standard matrix.
+
 DX-471 now has Linux evidence for [keeping live preamp gain on open](preamp-recall.md). The Setup › I/O test opens a second saved project with different gains and bindings, keeps the gain on the same Mock Preamp device channel, reports the effective value, and verifies that the file is unchanged. An uninitialized channel uses its saved value, and turning preservation off restores regular recall. No physical hardware is claimed.
 
 DX-443 now has Linux evidence for the [Score editor grand-staff split](score-staff-split.md). The test moves a rendered middle-C note head from treble to bass by changing the written pitch threshold from 60 to 61. The stored MIDI and instrument audio remain identical, and the custom split survives reopening. This is an editor display setting, not a change to export layout.
@@ -143,6 +146,7 @@ that made Windows checkouts of every build fail.
 | DX-095 | Monitor a spatial mix binaurally on headphones | `binaural_headphones_render_distinct_directions_without_altering_the_authored_mix` · `renderer_headphone_downmix_is_available_in_the_monitor_and_persists_on_reopen` |
 | DX-096 | Store a per-object binaural render setting for delivery | `adm_round_trips_independent_headphone_metadata_for_two_object_channels` · `the_panner_sets_and_clears_headphone_delivery_modes_independently` |
 | DX-097 | Render a selected set of objects to a separate delivery mix | `the_renderer_writes_the_chosen_delivery_group_and_leaves_other_object_pcm_out` |
+| DX-098 | Apply an imported immersive trim and downmix configuration | `imported_program_downmix_routes_and_trims_each_delivery_speaker_without_altering_the_master` |
 | DX-099 | Keep reference tracks visible when scrolling the edit window | `pinning_from_the_track_header_keeps_reference_visible_on_the_shared_timeline` |
 | DX-100 | Move keyboard focus between pinned and scrolling tracks | `keyboard_switch_focuses_operable_headers_in_both_edit_track_regions` |
 | DX-101 | Recall favorite media folders | `workspace_favorite_folders_survive_restart_and_an_unavailable_favorite` |
@@ -994,7 +998,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-048` — Source separation needs an openly licensed separation model; no separation workflow exists.
 - `DX-049` — Stem audition depends on source separation (DX-048).
 - `DX-050` — Placing separated stems depends on source separation (DX-048).
-- `DX-098` — No importer or processor applies a program-level immersive trim and downmix configuration.
 - `DX-123` — Video is drawn in the desktop viewport; no selectable video output device exists.
 - `DX-162` — External hardware insert loopback routing is absent from the insert signal path.
 - `DX-163` — Per-path hardware insert latency needs a loopback with a known delay; no hardware insert path exists.

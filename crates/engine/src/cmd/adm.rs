@@ -9,7 +9,7 @@ const MOTION: &str = "file.apply_adm_motion";
 const EXPORT: &str = "file.export_adm";
 const BUNDLE: &str = "file.export_adm_bundle";
 
-pub(super) fn specs() -> [CommandSpec; 6] {
+pub(super) fn specs() -> [CommandSpec; 8] {
     [
         cmd!(query "file.preview_adm", "Inspect ADM Master", [], None,
         "{path} — list ADM timing, beds, objects and physical channel assignments", always, |_, params| {
@@ -34,6 +34,19 @@ pub(super) fn specs() -> [CommandSpec; 6] {
             stopped,
             apply_motion
         ),
+        cmd!(
+            "file.program_downmix",
+            "Program Stereo Downmix",
+            [],
+            None,
+            "{path: version 1 JSON} or {clear: true} — import or clear the stereo delivery matrix",
+            always,
+            program_downmix
+        ),
+        cmd!(query "file.program_downmix_info", "Inspect Program Stereo Downmix", [], None,
+        "{} — read the configured stereo delivery matrix", always, |engine, _| {
+            Ok(serde_json::json!({"profile":crate::adm::ProgramDownmix::in_session(&engine.session().edit)?}))
+        }),
         cmd!(noundo "file.render_adm_group", "Render Delivery Group", [], None,
             "{group: id, path, format?: stereo|5.1|7.1.4, start?, end?} — aligned speaker delivery for the selected group", always, render_group),
         cmd!(noundo "file.export_adm", "Selected Tracks as ADM Master…", ["File", "Export"], None,
@@ -42,6 +55,21 @@ pub(super) fn specs() -> [CommandSpec; 6] {
             "{path, tracks?, start?, end?, renders?: [stereo, 5.1]} — write the shared master and speaker versions", has_selection,
             |engine, params| export_with_renders(engine, params, BUNDLE)),
     ]
+}
+
+fn program_downmix(engine: &mut Engine, params: &Value) -> Result<Value> {
+    use crate::adm::ProgramDownmix;
+    const ID: &str = "file.program_downmix";
+    match (params.get("path"), params.get("clear")) {
+        (Some(path), None) => {
+            let path = path.as_str().filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(ID, "choose a configuration file"))?;
+            let profile = ProgramDownmix::read_file(Path::new(path))?;
+            ProgramDownmix::set(&mut engine.session_mut().edit, Some(&profile))?;
+        }
+        (None, Some(clear)) if clear.as_bool() == Some(true) => ProgramDownmix::set(&mut engine.session_mut().edit, None)?,
+        _ => return Err(bad(ID, "pass a configuration path or clear: true")),
+    }
+    Ok(serde_json::json!({"profile":ProgramDownmix::in_session(&engine.session().edit)?}))
 }
 
 fn stopped(engine: &Engine) -> std::result::Result<(), String> {

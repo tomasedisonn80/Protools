@@ -144,7 +144,7 @@ pub(crate) fn write_group(session: &Session, path: &Path, group: u16, range: Ran
     let layout = if format == ChannelFormat::Stereo { ChannelFormat::Surround51 } else { format };
     let mut channels = render_scene(session, &components, &source, range, layout)?;
     if format == ChannelFormat::Stereo {
-        channels = soundcraft_mix::fold_down_stereo(layout, &channels);
+        channels = super::downmix::stereo(&session.edit, &channels)?;
     }
     let result = AudioBuffer { sample_rate: source.sample_rate, channels };
     let data = encode_speakers(&result, &session.name, stamp, path)?;
@@ -174,8 +174,7 @@ fn render_versions(
     let speaker_audio = render_scene(session, components, audio, original, surround)?;
     let mut files = Vec::new();
     for &format in formats {
-        let channels =
-            if format == ChannelFormat::Stereo { soundcraft_mix::fold_down_stereo(surround, &speaker_audio) } else { speaker_audio.clone() };
+        let channels = if format == ChannelFormat::Stereo { super::downmix::stereo(&session.edit, &speaker_audio)? } else { speaker_audio.clone() };
         let rendered = AudioBuffer { sample_rate: audio.sample_rate, channels };
         let path = master.with_file_name(format!("{stem} {}.wav", format.label()));
         let encoded = encode_speakers(&rendered, &session.name, stamp, &path)?;
