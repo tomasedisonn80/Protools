@@ -754,6 +754,7 @@ fn route_text(route: &Route) -> String {
         Route::None => "none".into(),
         Route::Bus(bus) => format!("bus:{}", bus.0),
         Route::Hardware(name) => format!("hardware:{name}"),
+        Route::Instrument { track, bus } => format!("instrument:{}:{bus}", track.0),
     }
 }
 

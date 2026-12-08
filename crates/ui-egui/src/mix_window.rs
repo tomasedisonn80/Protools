@@ -1591,10 +1591,7 @@ fn insert_slots_show_their_own_gain_reduction_and_the_rule_switches_the_track_re
 
 #[test]
 fn the_linked_preamp_gain_widget_commands_the_mock_device_and_keeps_digital_trim() {
-    use egui_kittest::{
-        Harness,
-        kittest::{NodeT, Queryable},
-    };
+    use egui_kittest::{Harness, kittest::Queryable};
     let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
     app.run("window.mix", json!({})).unwrap();
     app.run("setup.io_inputs", json!({"action":"create","name":"Host Mic","format":"mono","first_channel":0})).unwrap();
