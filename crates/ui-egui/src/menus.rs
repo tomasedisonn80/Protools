@@ -27,6 +27,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("app.checkForUpdates", "Check for Updates…", "", None),
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     (crate::ara_editor::COMMAND, "Integrated Audio Editor", "", None),
+    (crate::video_track::PROCESSING_COMMAND, "Enable GPU Processing", "", None),
     ("ui.preset_cycle_start", "Audition Presets", "", None),
     ("ui.preset_cycle_use", "Use Auditioned Preset", "", None),
     ("ui.preset_cycle_cancel", "Cancel Preset Audition", "", None),
@@ -1065,6 +1066,9 @@ fn headphone_profile(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
 }
 
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    if id == crate::video_track::PROCESSING_COMMAND {
+        return Some(crate::video_track::processing_command(app, p));
+    }
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     if id == crate::ara_editor::COMMAND {
         return Some(crate::ara_editor::command(app, p));

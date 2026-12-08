@@ -71,6 +71,11 @@ The RustCrypto `sha2` 0.10.9 dependency fingerprints native media before a manag
 It is maintained by RustCrypto and licensed MIT OR Apache-2.0.
 https://github.com/RustCrypto/hashes/tree/sha2-v0.10.9/sha2
 
+The picture processing tests in `crates/ui-egui/src/video_track.rs` and
+`crates/ui-egui/src/video_track/gpu.rs` generate original H.264 movies and synthetic image planes
+in code, by SoundCraft contributors (MIT OR Apache-2.0). The H.264 files are written only to
+disposable test folders and are not bundled.
+
 ## Fonts
 
 SoundCraft ships one font file, for the web build only. Everything else is the default fonts

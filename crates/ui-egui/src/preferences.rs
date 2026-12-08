@@ -380,6 +380,7 @@ struct PreferencesDraft {
     midi_merge_release: MidiMergeRelease,
     global_midi_playback_offset: i64,
     clip_auto_fade_ms: f64,
+    video_accelerate: bool,
     new_tracks_tick_timebase: bool,
     new_audio_tracks_elastic: &'static str,
     new_playlists_at_top: bool,
@@ -529,6 +530,7 @@ impl PreferencesDraft {
             midi_merge_release: MidiMergeRelease::of(&app.engine.session().edit),
             global_midi_playback_offset: soundcraft_mix::global_midi_playback_offset(app.engine.session()),
             clip_auto_fade_ms: soundcraft_mix::automatic_clip_fade_ms(app.engine.session()),
+            video_accelerate: app.ui.video_accelerate,
             new_tracks_tick_timebase: app.ui.new_tracks_tick_timebase,
             new_audio_tracks_elastic: default_track_elastic(app),
             new_playlists_at_top: app.ui.new_playlists_at_top,
@@ -1039,6 +1041,7 @@ enum Control {
     AutoMarkerColor,
     ClipGainNudge,
     ClipAutoFade,
+    VideoAccelerate,
     AudioClipDoubleClick,
     MidiClipDoubleClick,
     ControllerPencilResolution,
@@ -1126,6 +1129,7 @@ impl Control {
             Self::AutoNameMemoryLocations => "Auto-Name Memory Locations when Playing",
             Self::AutoMarkerColor => "Randomize Marker Color Upon Creation",
             Self::ClipAutoFade => "Clip Auto Fade In/Out Length",
+            Self::VideoAccelerate => "Enable GPU Processing",
             Self::ClipGainNudge => "Clip Gain Nudge Value",
             Self::AudioClipDoubleClick => "Double-Clicking an Audio Clip Opens",
             Self::MidiClipDoubleClick => "Double-Clicking a MIDI Clip Opens",
@@ -1355,7 +1359,7 @@ const OPERATION: &[Section] = &[
     Section {
         title: "Video",
         controls: &[
-            Control::Check("Enable GPU Processing"),
+            Control::VideoAccelerate,
             Control::Check("Prevent Tearing"),
             Control::Choice("Play Start Latency", "1 — Shortest"),
             Control::Choice("Slewing", "Disabled While Looping"),
@@ -1826,6 +1830,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             app.recent_changed |= app.ui.preserve_fades_when_editing != draft.preserve_fades_when_editing;
             app.ui.preserve_fades_when_editing = draft.preserve_fades_when_editing;
             let _ = app.run("ui.auto_name_memory_locations", json!({"value": draft.auto_name_memory_locations}));
+            let _ = app.run(crate::video_track::PROCESSING_COMMAND, json!({"accelerated":draft.video_accelerate}));
             let _ = app.run("ui.auto_marker_color", json!({"value": draft.auto_marker_color}));
             let _ = app.run("ui.clip_gain_nudge", json!({"step_db": draft.clip_gain_nudge_db}));
             let _ = app.run("ui.audio_clip_double_click", json!({"action": draft.audio_clip_double_click}));
@@ -2342,6 +2347,9 @@ fn control_ui(ui: &mut egui::Ui, page: PreferencesPage, section: &str, index: us
         }
         Control::AutoMarkerColor => {
             ui.checkbox(&mut draft.auto_marker_color, label(control.label()));
+        }
+        Control::VideoAccelerate => {
+            ui.checkbox(&mut draft.video_accelerate, label(control.label()));
         }
         Control::ClipAutoFade => {
             ui.horizontal(|ui| {

@@ -198,6 +198,26 @@ fn preview_quality_control(app: &mut SoundApp, ui: &mut egui::Ui, current: sound
     });
 }
 
+fn picture_processing_control(app: &mut SoundApp, ui: &mut egui::Ui) {
+    use crate::localization::text;
+    let mut accelerate = app.ui.video_accelerate;
+    if ui.checkbox(&mut accelerate, text("Enable GPU Processing")).changed() {
+        let _ = app.run(crate::video_track::PROCESSING_COMMAND, json!({"accelerated":accelerate}));
+    }
+    match app.video.processing(app.ui.video_accelerate) {
+        crate::video_track::Processing::Software => {}
+        crate::video_track::Processing::Pending => {
+            ui.label(text("Waiting for GPU picture processing"));
+        }
+        crate::video_track::Processing::Accelerated(name) => {
+            ui.label(crate::localized_format!("GPU picture processing on {device}", device = name));
+        }
+        crate::video_track::Processing::Fallback(reason) => {
+            ui.label(crate::localized_format!("Using software picture processing ({reason})", reason = text(reason)));
+        }
+    }
+}
+
 fn video(app: &mut SoundApp, ctx: &egui::Context) {
     app.video.poll(ctx);
     let pos = app.picture_position();
@@ -206,7 +226,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
     let raster = soundcraft_engine::cmd::picture_raster(&s);
     let space = soundcraft_engine::cmd::picture_viewing_space(&s);
     let quality = soundcraft_engine::cmd::picture_preview_quality(&s);
-    let preview = crate::video_track::PreviewOptions { raster, space, quality };
+    let preview = crate::video_track::PreviewOptions { raster, space, quality, accelerate: app.ui.video_accelerate };
     let on = online(&s);
     let active_picture = pic.as_ref().filter(|pic| on && pic.path.is_ok());
     if let Some(picture) = active_picture
@@ -305,6 +325,7 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             #[cfg(not(target_arch = "wasm32"))]
             crate::video_output::controls(app, ui);
             preview_quality_control(app, ui, quality);
+            picture_processing_control(app, ui);
             ui.horizontal(|ui| {
                 let mut frames = soundcraft_engine::cmd::picture_start_buffer(&s);
                 let label = ui.label(text("Picture start buffer (frames)"));

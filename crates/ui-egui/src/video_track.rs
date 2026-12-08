@@ -15,6 +15,9 @@ use soundcraft_video::{Frame, FrameSchedule, Movie, MovieInfo, PreviewQuality, c
 use std::collections::HashMap;
 use std::sync::Arc;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod gpu;
+
 /// `edit.flags` key set while the Video track is offline (Options › Video Track Online).
 pub const OFFLINE_FLAG: &str = "video.offline";
 /// Most thumbnail textures kept; beyond that the cache is cleared and refilled on demand.
@@ -40,6 +43,50 @@ pub(crate) struct PreviewOptions {
     pub raster: Option<(u32, u32)>,
     pub space: ViewingSpace,
     pub quality: PreviewQuality,
+    pub accelerate: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Processing {
+    Software,
+    Pending,
+    Accelerated(String),
+    Fallback(&'static str),
+}
+
+#[derive(Clone)]
+enum SelectedProcessor {
+    Software,
+    Unavailable(&'static str),
+    #[cfg(not(target_arch = "wasm32"))]
+    Gpu(Arc<gpu::Gpu>),
+}
+
+impl SelectedProcessor {
+    fn attach(&self, movie: &mut Movie) {
+        let converter: Option<Arc<dyn soundcraft_video::convert::PlaneConverter>> = match self {
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Gpu(gpu) if movie.supports_preview_conversion() && !gpu.failed() => Some(gpu.clone()),
+            _ => None,
+        };
+        movie.set_preview_converter(converter);
+    }
+
+    fn status(&self, movie: &Movie) -> Processing {
+        // This is only for the native GPU branch.
+        #[cfg(target_arch = "wasm32")]
+        let _ = movie;
+        match self {
+            Self::Software => Processing::Software,
+            Self::Unavailable(why) => Processing::Fallback(why),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Gpu(_) if !movie.supports_preview_conversion() => Processing::Fallback("Picture codec uses the software path"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Gpu(gpu) if gpu.failed() => Processing::Fallback("GPU picture conversion failed"),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Gpu(gpu) => Processing::Accelerated(gpu.name.clone()),
+        }
+    }
 }
 
 struct PrimeRequest {
@@ -73,6 +120,7 @@ enum Done {
     Info(MovieKey, CachedMovieInfo),
     Schedule(MovieKey, FrameSchedule),
     Frame(MovieKey, PreviewOptions, Result<Arc<Frame>, String>),
+    Processing(MovieKey, PreviewOptions, Processing),
     Thumb(ThumbKey, Result<Arc<Frame>, String>),
 }
 
@@ -81,6 +129,8 @@ enum Done {
 struct Worker {
     movies: HashMap<MovieKey, Result<Movie, String>>,
     schedule_sent: Option<MovieKey>,
+    #[cfg(not(target_arch = "wasm32"))]
+    processor: Option<SelectedProcessor>,
 }
 
 impl Worker {
@@ -99,16 +149,47 @@ impl Worker {
         self.movies.get_mut(&key).and_then(|m| m.as_mut().ok())
     }
 
+    fn processor(&mut self, accelerate: bool) -> SelectedProcessor {
+        if !accelerate {
+            #[cfg(not(target_arch = "wasm32"))]
+            if matches!(self.processor.as_ref(), Some(SelectedProcessor::Unavailable(_)))
+                || matches!(self.processor.as_ref(), Some(SelectedProcessor::Gpu(gpu)) if gpu.failed())
+            {
+                self.processor = None;
+            }
+            return SelectedProcessor::Software;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            SelectedProcessor::Unavailable("GPU picture processing is unavailable in the browser")
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.processor
+                .get_or_insert_with(|| match gpu::Gpu::hardware() {
+                    Ok(gpu) => SelectedProcessor::Gpu(Arc::new(gpu)),
+                    Err(error) => SelectedProcessor::Unavailable(error),
+                })
+                .clone()
+        }
+    }
+
     fn run(&mut self, job: Job, send_schedule: impl FnOnce(Done)) -> Vec<Done> {
         let mut out = Vec::new();
         match job {
             Job::Prime(request) => {
                 let PrimeRequest { token, key, path, start, end, frames, preview } = request;
                 self.schedule_sent = Some(key);
+                let processor = self.processor(preview.accelerate);
                 let prepared = match self.open(key, &path, &mut out) {
                     Some(movie) => {
                         send_schedule(Done::Schedule(key, movie.frame_schedule()));
-                        prime_movie(movie, start, end, frames, preview).map_err(|error| error.to_string())
+                        processor.attach(movie);
+                        let result = prime_movie(movie, start, end, frames, preview).map_err(|error| error.to_string());
+                        if result.is_ok() {
+                            out.push(Done::Processing(key, preview, processor.status(movie)));
+                        }
+                        result
                     }
                     None => Err("movie offline".into()),
                 };
@@ -116,6 +197,7 @@ impl Worker {
             }
             Job::Frame { key, path, secs, preview } => {
                 let announce = self.schedule_sent.replace(key) != Some(key) || !self.movies.contains_key(&key);
+                let processor = self.processor(preview.accelerate);
                 let decoded = match self.open(key, &path, &mut out) {
                     Some(m) => {
                         if announce && m.info().decodable {
@@ -123,9 +205,15 @@ impl Worker {
                             send_schedule(Done::Schedule(key, m.frame_schedule()));
                         }
                         let aspect = m.info().pixel_aspect;
-                        m.preview_frame_at(secs, preview.quality)
+                        processor.attach(m);
+                        let result = m
+                            .preview_frame_at(secs, preview.quality)
                             .and_then(|frame| present_frame(frame, aspect, preview))
-                            .map_err(|error| error.to_string())
+                            .map_err(|error| error.to_string());
+                        if result.is_ok() {
+                            out.push(Done::Processing(key, preview, processor.status(m)));
+                        }
+                        result
                     }
                     None => Err("movie offline".to_string()),
                 };
@@ -170,6 +258,28 @@ fn prime_movie(movie: &mut Movie, start: f64, end: f64, frames: u8, preview: Pre
         prepared += 1;
     }
     Ok((prepared, present_frame(picture, movie.info().pixel_aspect, preview)?))
+}
+
+pub(crate) const PROCESSING_COMMAND: &str = "video.processing_backend";
+
+pub(crate) fn processing_command(app: &mut SoundApp, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+    if let Some(value) = params.get("accelerated") {
+        let enable = value.as_bool().ok_or("Use true or false for accelerated picture processing")?;
+        if enable != app.ui.video_accelerate {
+            app.ui.video_accelerate = enable;
+            app.recent_changed = true;
+            app.video.cancel_prime();
+            app.video.processing = None;
+        }
+    }
+    let accelerated = app.ui.video_accelerate;
+    let (backend, detail) = match app.video.processing(accelerated) {
+        Processing::Software => ("software", None),
+        Processing::Pending => ("pending", None),
+        Processing::Accelerated(name) => ("gpu", Some(name)),
+        Processing::Fallback(error) => ("software_fallback", Some(error.to_owned())),
+    };
+    Ok(serde_json::json!({"accelerated": accelerated, "backend": backend, "detail": detail}))
 }
 
 pub(crate) fn open_movie(path: &str) -> Result<Movie, String> {
@@ -417,6 +527,7 @@ pub struct VideoPool {
     /// The latest playhead picture: movie, its frame index, texture.
     current: Option<(MovieKey, usize, egui::TextureHandle)>,
     current_err: Option<(MovieKey, String)>,
+    processing: Option<(MovieKey, PreviewOptions, Processing)>,
     /// Last frame request (to avoid re-sending identical requests).
     last_req: Option<(MovieKey, i64, PreviewOptions)>,
     prime_sequence: u64,
@@ -474,6 +585,11 @@ impl VideoPool {
                     span.schedule = Some(schedule.clone());
                 }
                 self.latest_schedule = Some((k, schedule));
+            }
+            Done::Processing(key, preview, processing) => {
+                if self.last_req.is_none_or(|(last_key, _, requested)| last_key == key && requested == preview) {
+                    self.processing = Some((key, preview, processing));
+                }
             }
             Done::Frame(_, _, _) if matches!(self.prime, Some(PrimeState::Pending(_))) => {}
             Done::Frame(_, preview, _) if self.last_req.is_some_and(|(_, _, requested)| requested != preview) => {}
@@ -533,6 +649,19 @@ impl VideoPool {
             self.apply_done(ctx, done);
         }
         picture
+    }
+
+    pub(crate) fn processing(&self, accelerate: bool) -> Processing {
+        if !accelerate {
+            return Processing::Software;
+        }
+        if let Some((key, preview, processing)) = &self.processing
+            && preview.accelerate
+            && self.last_req.is_none_or(|(requested_key, _, _)| *key == requested_key)
+        {
+            return processing.clone();
+        }
+        Processing::Pending
     }
 
     pub fn info(&self, key: MovieKey) -> Option<&Result<MovieInfo, String>> {
@@ -686,6 +815,7 @@ impl VideoPool {
             return;
         }
         if self.last_req.is_some_and(|(_, _, old)| old != preview) {
+            self.processing = None;
             self.current = None;
             self.current_err = None;
         }
@@ -905,6 +1035,90 @@ mod tests {
     use super::{Done, Slot, draw_lane, open_movie, picture_at};
     use egui::{Rect, pos2, vec2};
     use serde_json::json;
+
+    fn preview_comparison(processor: Option<super::SelectedProcessor>, expected_status: &str) {
+        use super::{Job, MovieKey, PreviewOptions, Worker};
+        use soundcraft_model::SourceId;
+        use soundcraft_video::{Frame, PreviewQuality};
+        use std::sync::Arc;
+        let dir = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-picture-processing").unwrap();
+        let path = dir.join("animated.mp4");
+        let movie = soundcraft_video::synth::h264_mp4_with(5, 3, 5, 3, 24, &|i, x, y| {
+            [(16 + 31 * i + 3 * x + 4 * y) as u8, (81 + 19 * x) as u8, (129 + 22 * y) as u8]
+        })
+        .unwrap();
+        std::fs::write(&path, movie).unwrap();
+        let path = path.to_str().unwrap();
+        let key = MovieKey::new(SourceId(7), path);
+        let mut worker = Worker::default();
+        let ctx = egui::Context::default();
+        let mut app = crate::SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let frame = |app: &mut crate::SoundApp, worker: &mut Worker, time: f64, preview: PreviewOptions| -> Arc<Frame> {
+            let output = worker.run(Job::Frame { key, path: path.to_owned(), secs: time, preview }, |_| {});
+            let mut result = None;
+            for msg in output {
+                if let Done::Frame(_, _, Ok(frame)) = &msg {
+                    result = Some(Arc::clone(frame));
+                }
+                app.video.apply_done(&ctx, msg);
+            }
+            result.expect("preview must remain usable")
+        };
+        let set = |app: &mut crate::SoundApp, accelerated| app.run(super::PROCESSING_COMMAND, json!({"accelerated":accelerated})).unwrap();
+        let status = |app: &mut crate::SoundApp| app.run(super::PROCESSING_COMMAND, json!({})).unwrap();
+        for quality in [PreviewQuality::Full, PreviewQuality::Draft] {
+            // Seek backwards and then forward again. Switching modes must not substitute
+            // an old cached RGBA frame or change the selected timeline picture.
+            for (time, index) in [(0.152, 3), (0.042, 1), (0.169, 4)] {
+                let preview = PreviewOptions { quality, ..Default::default() };
+                set(&mut app, false);
+                let software = frame(&mut app, &mut worker, time, preview);
+                assert_eq!(software.index, index);
+                assert!((software.time - index as f64 / 24.).abs() < 1e-9);
+                assert_eq!(status(&mut app)["backend"], "software");
+
+                set(&mut app, true);
+                worker.processor.clone_from(&processor);
+                let selected = frame(&mut app, &mut worker, time, PreviewOptions { accelerate: true, ..preview });
+                assert_eq!(status(&mut app)["backend"], expected_status);
+                assert_eq!(*selected, *software, "all pixels, frame index and timestamp must match");
+                if expected_status == "software_fallback" {
+                    assert!(status(&mut app)["detail"].as_str().is_some_and(|why| !why.is_empty()));
+                }
+                assert!(app.video.current(key).is_some());
+            }
+        }
+        let prefs = serde_json::to_value(&app.ui).unwrap();
+        assert_eq!(prefs["video_accelerate"], true);
+        assert!(serde_json::from_value::<crate::UiState>(prefs).unwrap().video_accelerate);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unavailable_picture_gpu_reports_software_fallback_and_keeps_frames() {
+        preview_comparison(Some(super::SelectedProcessor::Unavailable("No compatible picture GPU is available")), "software_fallback");
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan CPU adapter (Lavapipe); exercises the shader but is not GPU verification"]
+    fn picture_compute_shader_matches_the_reference_on_vulkan_cpu() {
+        let gpu = super::gpu::Gpu::software_test_adapter().expect("install a Vulkan CPU adapter");
+        preview_comparison(Some(super::SelectedProcessor::Gpu(std::sync::Arc::new(gpu))), "gpu");
+    }
+
+    #[test]
+    #[ignore = "run with only a Vulkan CPU driver visible, such as Lavapipe"]
+    fn software_only_vulkan_discovery_keeps_the_software_backend() {
+        assert!(super::gpu::Gpu::software_test_adapter().is_ok());
+        preview_comparison(None, "software_fallback");
+    }
+
+    #[test]
+    #[ignore = "requires an actual compatible GPU; run on a supported Linux workstation"]
+    fn hardware_picture_processing_matches_the_reference() {
+        let gpu = super::gpu::Gpu::hardware().expect("the hardware check requires a physical or virtual GPU, not a CPU adapter");
+        preview_comparison(Some(super::SelectedProcessor::Gpu(std::sync::Arc::new(gpu))), "gpu");
+    }
 
     #[test]
     fn only_a_regular_movie_file_is_opened() {

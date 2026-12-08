@@ -339,6 +339,8 @@ pub struct UiState {
     pub show_video: bool,
     pub show_video_universe: bool,
     pub video_burn_in: bool,
+    /// Prefer GPU color conversion in the native video preview when available.
+    pub video_accelerate: bool,
     /// Placement and appearance of the Video window's timecode overlay.
     pub video_timecode_style: panels::video_window::VideoTimecodeStyle,
     /// Keep the floating Video window above other editing panels.
@@ -507,6 +509,7 @@ impl Default for UiState {
             show_video: false,
             show_video_universe: false,
             video_burn_in: false,
+            video_accelerate: false,
             video_timecode_style: Default::default(),
             video_always_on_top: false,
             video_stretch_picture: false,

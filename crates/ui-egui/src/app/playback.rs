@@ -342,6 +342,7 @@ impl SoundApp {
                 raster: soundcraft_engine::cmd::picture_raster(&session),
                 space: soundcraft_engine::cmd::picture_viewing_space(&session),
                 quality: soundcraft_engine::cmd::picture_preview_quality(&session),
+                accelerate: self.ui.video_accelerate,
             };
             if crate::video_track::picture_at(&session, pending.from)
                 .is_some_and(|picture| self.video.begin_prime(ctx, &picture, picture.target.secs_at(pending.from), frames, preview))

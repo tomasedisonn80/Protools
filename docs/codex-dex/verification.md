@@ -1111,5 +1111,5 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-425` — No MPEG-H program metadata reader exists for import.
 - `DX-426` — No Audio Vivid production renderer or delivery interface exists.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
-- `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
+- `DX-790` — The [native GPU picture processor](picture-processing.md) selects a compute backend for planar preview conversion. Local software-fallback and Vulkan shader evidence do not replace the outstanding Linux hardware run.
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.

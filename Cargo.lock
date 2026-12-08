@@ -6479,6 +6479,7 @@ dependencies = [
  "egui_kittest",
  "image",
  "log",
+ "pollster 0.4.0",
  "rustix 1.1.6",
  "serde",
  "serde_json",
@@ -6495,6 +6496,7 @@ dependencies = [
  "soundcraft-vst3-host",
  "toml",
  "web-time",
+ "wgpu",
  "zbus",
 ]
 

@@ -1,6 +1,6 @@
 //! [`Movie`]: index a movie and decode frames at times to RGBA.
 
-use crate::convert::{Matrix, Planes, planar_to_rgba_at_step, scale_rgba};
+use crate::convert::{Matrix, PlaneConverter, Planes, planar_to_rgba_at_step, scale_rgba};
 use crate::isobmff::{self, ByteSource, CodecConfig, Mp4File, TrackKind};
 use crate::{Result, VideoError};
 use craft_media::mxf;
@@ -320,6 +320,7 @@ pub struct Movie {
     rank: Vec<usize>,
     schedule: FrameSchedule,
     inter: Option<InterState>,
+    preview_converter: Option<Arc<dyn PlaneConverter>>,
     cache: Lru<(usize, PreviewQuality)>,
     thumbs: Lru<(usize, u32)>,
     /// Decoded frames since open (statistics for tests and the UI).
@@ -590,6 +591,7 @@ impl Movie {
             rank,
             schedule: FrameSchedule { times: times.into(), duration },
             inter: None,
+            preview_converter: None,
             cache: Lru::new(12),
             thumbs: Lru::new(256),
             decoded: 0,
@@ -658,6 +660,7 @@ impl Movie {
             rank: Vec::new(),
             schedule: FrameSchedule { times: times.into(), duration },
             inter: None,
+            preview_converter: None,
             cache: Lru::new(12),
             thumbs: Lru::new(256),
             decoded: 0,
@@ -693,6 +696,34 @@ impl Movie {
     /// Presentation time (seconds) of frame `index`.
     pub fn frame_time(&self, index: usize) -> Option<f64> {
         self.schedule.times.get(index).copied()
+    }
+
+    /// Whether this decoder produces a supported planar picture for preview conversion.
+    pub fn supports_preview_conversion(&self) -> bool {
+        matches!(self.codec, Codec::Dnx { .. } | Codec::ProRes | Codec::H264 { .. } | Codec::Hevc { .. })
+    }
+
+    /// Choose the preview pixel processor. Retain the source index and codec state but
+    /// discard cached RGBA when changing processor so the next frame uses the new path.
+    pub fn set_preview_converter(&mut self, converter: Option<Arc<dyn PlaneConverter>>) {
+        let same = match (&self.preview_converter, &converter) {
+            (Some(previous), Some(next)) => Arc::ptr_eq(previous, next),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.cache.items.clear();
+            self.preview_converter = converter;
+        }
+    }
+
+    fn preview_rgba(&self, planes: &Planes<'_>, matrix: &Matrix, step: usize) -> Vec<u8> {
+        let output_size = planes.width.div_ceil(step).checked_mul(planes.height.div_ceil(step)).and_then(|n| n.checked_mul(4));
+        self.preview_converter
+            .as_ref()
+            .and_then(|processor| processor.rgba(planes, *matrix, step))
+            .filter(|bytes| Some(bytes.len()) == output_size)
+            .unwrap_or_else(|| planar_to_rgba_at_step(planes, matrix, step))
     }
 
     /// Decode the frame shown at `secs` (full size).
@@ -819,7 +850,7 @@ impl Movie {
                 let preview = |plane: &[u16]| plane.iter().map(|value| (value >> shift).min(255) as u8).collect::<Vec<_>>();
                 let (y, u, v) = (preview(&frame.y), preview(&frame.cb), preview(&frame.cr));
                 let matrix = Matrix::for_code(if frame.color_volume == dnx::ColorVolume::Bt2020Ncl { 9 } else { 1 }, frame.height, false);
-                let rgba = planar_to_rgba_at_step(
+                let rgba = self.preview_rgba(
                     &Planes {
                         width: frame.width as usize,
                         height: frame.height as usize,
@@ -852,7 +883,7 @@ impl Movie {
                 let (y, u, v) = (narrow(&f.y), narrow(&f.cb), narrow(&f.cr));
                 let cx = if cw < w { 2 } else { 1 };
                 let m = Matrix::for_code(f.color.matrix, f.height, false);
-                let rgba = planar_to_rgba_at_step(
+                let rgba = self.preview_rgba(
                     &Planes { width: w, height: h, y: &y, y_stride: w, u: &u, v: &v, uv_stride: cw, cx, cy: 1 },
                     &m,
                     quality.step(),
@@ -877,7 +908,7 @@ impl Movie {
 
     fn h264_to_frame(&self, p: &crate::h264::Picture, index: usize, quality: PreviewQuality) -> Frame {
         let m = Matrix::for_code(p.color.matrix, p.height, p.color.full_range);
-        let rgba = planar_to_rgba_at_step(
+        let rgba = self.preview_rgba(
             &Planes {
                 width: p.width as usize,
                 height: p.height as usize,
@@ -913,7 +944,7 @@ impl Movie {
         let u = preview_plane(&picture.u, picture.bit_depth_chroma);
         let v = preview_plane(&picture.v, picture.bit_depth_chroma);
         let matrix = Matrix::for_code(picture.color.matrix, picture.height, picture.color.full_range);
-        let rgba = planar_to_rgba_at_step(
+        let rgba = self.preview_rgba(
             &Planes {
                 width: picture.width as usize,
                 height: picture.height as usize,

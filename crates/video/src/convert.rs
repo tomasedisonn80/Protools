@@ -36,6 +36,11 @@ impl Matrix {
         Matrix::new(bt709, full_range)
     }
 
+    /// Fixed-point parameters shared by software and external pixel processors.
+    pub fn fixed_point(self) -> ([i32; 4], bool) {
+        ([self.cr_r, self.cb_g, self.cr_g, self.cb_b], self.full_range)
+    }
+
     /// Convert one 8-bit sample triple.
     #[inline]
     pub fn rgb(&self, y: u8, cb: u8, cr: u8) -> [u8; 3] {
@@ -66,6 +71,12 @@ pub struct Planes<'a> {
     pub uv_stride: usize,
     pub cx: usize,
     pub cy: usize,
+}
+
+/// Optional post-decode processor for planar pictures. The decoder retains ownership of
+/// timestamps, pixels and buffers. Returning None leaves software conversion available.
+pub trait PlaneConverter: Send + Sync {
+    fn rgba(&self, planes: &Planes<'_>, matrix: Matrix, step: usize) -> Option<Vec<u8>>;
 }
 
 /// Planar 8-bit Y'CbCr with chroma subsampled by `cx` horizontally and `cy` vertically
