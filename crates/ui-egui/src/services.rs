@@ -17,6 +17,8 @@ pub struct Services {
     pub launch_notation_companion: Option<NotationLaunchFn>,
     /// Write a fresh archive of the desktop application's own diagnostic logs.
     pub save_logs: Option<SaveLogsFn>,
+    /// Optional on-device speech recognition. It receives only 16 kHz mono PCM.
+    pub recognize_speech: Option<RecognizeSpeechFn>,
     /// Desktop profile storage for browser waveform data. Source files are only read.
     pub workspace_waveform_cache: Option<PathBuf>,
     /// Desktop profile storage for recursively indexed audio metadata.
@@ -40,6 +42,11 @@ pub type NotationLaunchFn = Box<dyn Fn(&Path, &Path) -> Result<(), String>>;
 
 /// Save logs to the requested local file and return how many logs were included.
 pub type SaveLogsFn = Box<dyn Fn(&Path) -> Result<usize, String>>;
+
+/// Worker-safe local recognizer. Timestamp offsets are in milliseconds relative to the PCM span.
+pub type RecognizeSpeechFn = std::sync::Arc<
+    dyn Fn(&[i16], &std::sync::atomic::AtomicBool) -> Result<Vec<soundcraft_engine::transcript::speech::ModelWord>, String> + Send + Sync,
+>;
 
 impl Services {
     /// Run [`Services::at_exit`] at most once: a second exit, or a hook that already ran from the

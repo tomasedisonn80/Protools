@@ -1,6 +1,13 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Transcribe selected clip" => "Transcrever o clipe selecionado",
+        "Cancel transcription" => "Cancelar transcrição",
+        "Transcription canceled." => "Transcrição cancelada.",
+        "Transcribing locally…" => "Transcrevendo localmente…",
+        "The local recognizer stopped without returning a result." => "O reconhecedor local parou sem retornar um resultado.",
+        "The clip or transcript changed. Transcribe the current clip again." => "O clipe ou a transcrição mudou. Transcreva o clipe atual novamente.",
+        "Transcribed words: {count}" => "Palavras transcritas: {count}",
         "Program metadata source" => "Fonte dos metadados do programa",
         "Standard program defaults" => "Padrões do programa",
         "Current renderer settings" => "Configurações atuais do renderizador",

@@ -162,6 +162,7 @@ fn audio_import_extensions() -> &'static [&'static str] {
 
 fn services(log_dir: Option<std::path::PathBuf>) -> Services {
     Services {
+        recognize_speech: Some(std::sync::Arc::new(soundcraft_engine::transcript::speech::recognize_local)),
         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
             let d = rfd::FileDialog::new();
             let d = match purpose {

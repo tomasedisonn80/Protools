@@ -5,6 +5,9 @@ use soundcraft_engine::transcript::{self, Hit, MAX_PHRASE_WORDS, MAX_TRANSCRIPT_
 use soundcraft_model::{ClipId, Session, TrackId, TrackKind};
 use soundcraft_time::{TimeFormat, format_position, to_samples};
 
+#[path = "transcript_speech.rs"]
+mod speech;
+
 struct PhraseSpot {
     track: TrackId,
     at: i64,
@@ -15,6 +18,7 @@ struct PhraseSpot {
 #[derive(Default)]
 pub(crate) struct TranscriptWindow {
     pub(crate) open: bool,
+    speech: speech::LocalSpeech,
     importing: bool,
     draft: String,
     query: String,
@@ -30,11 +34,15 @@ pub(crate) struct TranscriptWindow {
 
 pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
     if !app.transcript_window.open {
+        app.transcript_window.speech.cancel();
         return;
     }
     let mut panel = std::mem::take(&mut app.transcript_window);
     let mut open = true;
     super::win(ctx, &mut open, "Transcript", vec2(540.0, 370.0), |ui| panel.draw(ui, app));
+    if !open {
+        panel.speech.cancel();
+    }
     panel.open = open;
     app.transcript_window = panel;
 }
@@ -53,6 +61,7 @@ impl TranscriptWindow {
         if self.importing {
             self.import(ui, app);
         }
+        self.speech.controls(ui, app);
         self.separation_controls(ui, app);
         if let Some(error) = &self.error {
             ui.label(crate::localization::error_text(error));

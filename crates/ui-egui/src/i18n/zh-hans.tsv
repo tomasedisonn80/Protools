@@ -3243,3 +3243,10 @@ ADM program metadata	Binaural	双耳
 ADM program metadata	Program downmix: {mode}	节目缩混：{mode}
 ADM program metadata	Program trims (dB) · output {output} · center {center} · surround {surround} · height {height}	节目增益微调 (dB) · 输出 {output} · 中置 {center} · 环绕 {surround} · 高度 {height}
 ADM program metadata	Unsupported program metadata. Audio, beds and objects can still be imported.	不支持这些节目元数据。仍可导入音频、声床和对象。
+Local speech recognition	Transcribe selected clip	转录所选片段
+Local speech recognition	Cancel transcription	取消转录
+Local speech recognition	Transcription canceled.	已取消转录。
+Local speech recognition	Transcribing locally…	正在本地转录…
+Local speech recognition	The local recognizer stopped without returning a result.	本地识别器已停止，未返回结果。
+Local speech recognition	The clip or transcript changed. Transcribe the current clip again.	片段或转录已更改。请重新转录当前片段。
+Local speech recognition	Transcribed words: {count}	已转录词数：{count}

@@ -9,6 +9,9 @@ use std::collections::{BTreeMap, HashMap};
 /// The input limit also keeps the escaped Paste command small enough for recovery journaling.
 pub const MAX_TRANSCRIPT_INPUT: usize = 24 * 1024;
 pub const MAX_TRANSCRIPT_RESULTS: usize = 500;
+#[path = "transcript/speech.rs"]
+pub mod speech;
+
 const MAX_SOURCE_TRANSCRIPT: usize = 256 * 1024;
 
 #[derive(Serialize, Deserialize)]

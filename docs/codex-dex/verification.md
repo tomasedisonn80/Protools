@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **938** of the [1,000 inventoried workflows](parity.md).
-**62** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **939** of the [1,000 inventoried workflows](parity.md).
+**61** inventory entries remain open.
+
+DX-025 now has Linux evidence for [local selected-clip transcription](local-transcription.md). The desktop test sends a trimmed span of original generated speech to the installed PocketSphinx US English model. It finds all nine recognized words at their expected clip-relative positions, then undoes the transcript without changing the source audio or unrelated edits. An engine test also verifies stretch-aware timing and rejects obsolete results when the trim or transcript changes.
 
 DX-842 now has Linux evidence for [choosing ADM program metadata](adm-program-metadata.md). The desktop test selects defaults, the current renderer, and a different saved master. It inspects each private BW64 record, compares PCM, ADM XML and channel assignments byte-for-byte to the legacy export, and verifies the session and donor master remain unchanged. Unreadable program records and destination collisions are refused without writing a file. An independent probe reads seven 24-bit PCM channels, and an XML parse confirms the authored bed, object and changing position.
 
@@ -86,6 +88,7 @@ that made Windows checkouts of every build fail.
 | DX-022 | Stretch percussion while retaining distinct onsets | `rhythmic_audio_stretch_repositions_attacks_without_smearing_them_or_retuning_the_tail` |
 | DX-023 | Stretch monophonic material with a source-appropriate method | `monophonic_elastic_properties_and_stretch_drag_keep_the_voiced_melody_and_its_rest` |
 | DX-024 | Correct a clip's pitch without changing its length or replacing its original audio | `pitch_shift_changes_pcm_and_reopens_with_a_restorable_original_source` |
+| DX-025 | Transcribe a selected audio clip | `selected_clip_transcribes_original_speech_with_local_model_without_editing_audio` · `source_snapshot_maps_stretched_word_times_and_refuses_a_stale_audio_span` |
 | DX-026 | Search a transcript and place the edit cursor at a result | `repeated_transcript_search_goes_to_the_second_word_after_moving_its_clip` |
 | DX-027 | Use an external sidechain to control a dynamics insert | `compressor_key_assignment_is_undoable_and_follows_its_insert_slot` · `external_compressor_key_ducks_program_without_summing_the_key_bus` · `compressor_key_selector_connects_an_external_bus_and_restores_internal_detection` |
 | DX-028 | Compensate latency on the sidechain route | `sidechain_delay_keeps_gain_reduction_on_the_program_event` |
@@ -1005,7 +1008,6 @@ that made Windows checkouts of every build fail.
 
 Each row stays open for a stated prerequisite; none is counted as verified above.
 
-- `DX-025` — Transcription needs a permitted speech model; the session only stores transcription settings and a lane flag.
 - `DX-034` — External MIDI playback needs a real ALSA sequencer receiver; this Linux runner has none.
 - `DX-048` — Source separation needs an openly licensed separation model; no separation workflow exists.
 - `DX-049` — Stem audition depends on source separation (DX-048).
