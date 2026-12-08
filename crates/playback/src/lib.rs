@@ -37,6 +37,7 @@ pub mod linear_timecode_input;
 pub mod midi;
 mod midi_output;
 mod program_output;
+pub mod sample_clock_device;
 pub use midi_output::{MachineControlPacket, SurfaceOutput};
 mod linear_timecode;
 pub mod record;

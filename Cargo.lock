@@ -6435,6 +6435,7 @@ dependencies = [
 name = "soundcraft-playback"
 version = "0.21.0"
 dependencies = [
+ "alsa",
  "cpal",
  "craft-audio",
  "log",

@@ -47,6 +47,8 @@ pub mod preferences;
 mod regular_windows;
 #[cfg(not(target_arch = "wasm32"))]
 mod renderer_link;
+#[cfg(target_os = "linux")]
+mod sample_clock;
 pub mod shortcuts;
 pub mod theme;
 pub mod toolbar;
@@ -1023,6 +1025,8 @@ pub struct SoundApp {
     video_output: video_output::State,
     #[cfg(not(target_arch = "wasm32"))]
     network_surface: network_surface::State,
+    #[cfg(target_os = "linux")]
+    sample_clock: sample_clock::State,
     /// The Bounce Mix in progress, rendered a slice per frame.
     pub bounce: Option<bounce::RunningBounce>,
     /// Audio files importing in the background (issue #597).

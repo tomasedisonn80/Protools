@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **985** of the [1,000 inventoried workflows](parity.md).
-**15** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **987** of the [1,000 inventoried workflows](parity.md).
+**13** inventory entries remain open.
+
+DX-430 and DX-800 now have Linux evidence for [hardware sample clock controls](hardware-sample-clock.md). An instrumented ALSA device uses the same enumerated, Boolean, and integer control API as the production backend. The desktop selects an external reference and reports waiting, lock at the measured rate, and loss after the incoming pulses stop. For output, an independent follower counts rising edges from the device at 48 and 96 kHz and sees no edges after disabling the generator. The desktop selects the project rate, which is distinct from the incoming reference rate. A rejected output rate preserves the prior clock. These tests exercise an instrumented device and are not physical Word Clock certification.
 
 DX-556 now has Linux evidence for [named auxiliary audio endpoints](auxiliary-audio-endpoints.md). An isolated ALSA configuration opens the primary output, an independent auxiliary output, and a separate virtual auxiliary input at the same time. The primary and cue output files contain different expected PCM with no crossfeed. The mixer input menu selects the named hardware path even if an output bus has the same name. The take planner resolves that input and the saved stereo WAV contains the generated auxiliary signal on both channels. Both auxiliary endpoints reopen under their configured names, then pass the same recording and playback checks. This verifies the Linux virtual device backend, not hardware clock synchronization.
 
@@ -521,6 +523,7 @@ that made Windows checkouts of every build fail.
 | DX-427 | Create lower-order Ambisonics subpaths within a parent path | `a_lower_order_subpath_receives_only_its_parent_coefficients` · `output_fanout_and_lower_order_subpath_are_checked_and_saved` |
 | DX-428 | Chase linear timecode received on a supported audio or hardware input | `hardware_ltc_input_locks_to_adjacent_frames_and_surfaces_a_discontinuity` |
 | DX-429 | Generate a linear timecode signal for a selected output | `hardware_ltc_output_encodes_located_frame_labels_and_leaves_the_project_mix_clean` |
+| DX-430 | Select an external device clock and show measured lock and loss | `alsa_clock_reference_locks_to_observed_edges_and_word_output_drives_an_independent_follower` · `hardware_clock_controls_follow_actual_alsa_lock_loss_and_use_the_project_rate` |
 | DX-431 | Lock picture presentation to a supported external frame reference | `picture_reference_presents_the_external_frame_and_holds_it_on_loss` |
 | DX-432 | Locate an external deck from the application transport | `serial_deck_cue_requires_ack_and_reports_the_returned_position_without_recording` |
 | DX-433 | Follow external deck play and stop in a remote machine role | `deck_follow_only_uses_remote_play_and_stop_while_connected` · `stale_deck_transport_actions_are_ignored_in_local_mode` |
@@ -888,6 +891,7 @@ that made Windows checkouts of every build fail.
 | DX-797 | Burn session timecode into bounced picture frames | `burn_timecode_draws_the_start_and_last_labels_only_into_enabled_picture` · `bounce_movie_dialog_offers_source_packets_and_visible_timecode_as_distinct_choices` |
 | DX-798 | Encode movie delivery using the configured video color space | `rec709_delivery_signals_and_converts_black_and_white_to_the_selected_range` · `bounce_movie_dialog_signals_the_chosen_rec709_range` |
 | DX-799 | Produce a companion MP3 alongside a lossless master in one bounce | `companion_mp3_encodes_the_same_render_and_reports_publication_independently` · `the_bounce_dialog_delivers_a_lossless_master_and_its_companion_mp3` |
+| DX-800 | Drive a Word Clock output at the project sample rate | `alsa_clock_reference_locks_to_observed_edges_and_word_output_drives_an_independent_follower` · `hardware_clock_controls_follow_actual_alsa_lock_loss_and_use_the_project_rate` |
 | DX-801 | Limit which timecode positions an external transport may address | `an_invalid_drop_frame_label_keeps_the_saved_bounds_and_clear_restores_unrestricted_input` · `external_timecode_span_admits_only_in_range_locates_across_midnight` |
 | DX-802 | Choose a Feet+Frames rate independently of the SMPTE counter | `feet_frames_rate_changes_spot_and_the_film_counter_without_changing_smpte` |
 | DX-803 | Fine-tune session speed and the clock output using a continuous override | `internal_clock_override_scales_pcm_and_emitted_midi_pulses_until_bypassed` · `playback_engine_clock_override_changes_native_pcm_and_preserves_the_bypassed_ratio` |
@@ -1102,8 +1106,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-424` — No MPEG-H writer or renderer adapter exists for a production master.
 - `DX-425` — No MPEG-H program metadata reader exists for import.
 - `DX-426` — No Audio Vivid production renderer or delivery interface exists.
-- `DX-430` — External sample-clock selection and lock reporting need supported or instrumented hardware.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
 - `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
-- `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.

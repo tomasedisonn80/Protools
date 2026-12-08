@@ -2074,6 +2074,8 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("options.delay_compensation", json!({"value": dc}));
         }
         clock_override(app, ui);
+        #[cfg(target_os = "linux")]
+        crate::sample_clock::controls(app, ui);
         if (app.ui.audio.aux_input.is_some() || app.ui.audio.aux_output.is_some())
             && ui
                 .add_enabled(!app.engine.transport.recording, egui::Button::new(crate::localization::text("Create Auxiliary Audio Routes")))

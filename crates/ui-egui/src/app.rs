@@ -224,6 +224,8 @@ impl SoundApp {
             video_output: crate::video_output::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
             network_surface: crate::network_surface::State::default(),
+            #[cfg(target_os = "linux")]
+            sample_clock: crate::sample_clock::State::default(),
             bounce: None,
             imports: import::Imports::default(),
             catalog_audio,
@@ -353,6 +355,8 @@ impl SoundApp {
                 self.engine.end_merge();
             }
         }
+        #[cfg(target_os = "linux")]
+        crate::sample_clock::step(self, ctx);
         self.watch_output();
         self.watch_input();
         if let Some(player) = &self.player {

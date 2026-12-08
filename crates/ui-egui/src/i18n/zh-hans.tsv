@@ -3495,3 +3495,36 @@ MIDI Clock	Available MIDI Outputs for Clock {}	时钟 {} 的可用 MIDI 输出
 	Auxiliary output device	辅助输出设备
 	Create Auxiliary Audio Routes	创建辅助音频路由
 	Not open	未打开
+	Hardware Sample Clock	硬件采样时钟
+	ALSA control device	ALSA 控制设备
+	Configure clock reference	配置时钟参考
+	Clock source control ID	时钟源控制 ID
+	Internal enum value	内部枚举值
+	External enum value	外部枚举值
+	Reference lock control ID	参考锁定控制 ID
+	Measured rate control ID (optional)	实测采样率控制 ID（可选）
+	Configure Word Clock output	配置字时钟输出
+	Word Clock switch control ID	字时钟开关控制 ID
+	Word Clock rate control ID	字时钟速率控制 ID
+	Connect clock controls	连接时钟控制
+	Disconnect clock controls	断开时钟控制
+	Use Internal Clock	使用内部时钟
+	Use External Clock	使用外部时钟
+	External sample clock locked	外部采样时钟已锁定
+	External sample clock lost	外部采样时钟已丢失
+	Waiting for external sample clock	正在等待外部采样时钟
+	Internal sample clock selected	已选择内部采样时钟
+	Another clock reference is selected	已选择其他时钟参考
+	Clock reference unavailable	时钟参考不可用
+	Measured clock: {} Hz	实测时钟：{} Hz
+	Enable Word Clock Output	启用字时钟输出
+	Word Clock output: {} Hz	字时钟输出：{} Hz
+	A hardware clock change is pending	硬件时钟更改正在等待处理
+	Connect a hardware clock profile first	请先连接硬件时钟配置
+	This profile does not configure a clock reference	此配置未设置时钟参考
+	This profile does not configure a Word Clock output	此配置未设置字时钟输出
+	Apply one hardware clock change at a time	每次只应用一项硬件时钟更改
+	Stop recording before changing the hardware clock	更改硬件时钟之前请停止录音
+	Clock control disconnected	时钟控制已断开
+	Project rate changed before the clock request was applied	应用时钟请求前项目采样率已更改
+	Match Word Clock to Project Rate	使字时钟匹配项目采样率
