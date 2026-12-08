@@ -704,26 +704,30 @@ fn io_section(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) ->
             route_popup(app, &resp, id, true);
         }
         let mut c = ui.new_child(egui::UiBuilder::new().id_salt(("mix-output", id.0)).max_rect(out_r));
-        let output = output_name(app, track);
-        let resp = selector_box_named(
-            &mut c,
-            out_r.width(),
-            out_r.height(),
-            &output,
-            t.text,
-            SelectorLabels {
-                name: &crate::localized_format!("Output for {}", track.name),
-                value: &output,
-                tooltip: crate::localization::text("Output"),
-            },
-        );
-        paint_route_color(app, &c, resp.rect, &track.mixer.output);
-        route_popup(app, &resp, id, false);
+        output_selector(app, &mut c, track, out_r.size());
         let am_r = Rect::from_min_size(pos2(x0 + 2.0, sec.min.y + 15.0 + 2.0 * 18.0), vec2(inner_w - 4.0, 16.0));
         automation_selector(app, ui, cx, am_r);
         y = sec.max.y + 4.0;
     }
     y
+}
+
+fn output_selector(app: &mut SoundApp, ui: &mut Ui, track: &Track, size: egui::Vec2) {
+    let t = Tokens::current();
+    let output = output_name(app, track);
+    let failure = routing::output_dsp_failure(app, track.id);
+    let visible = failure.as_ref().map_or_else(|| output.clone(), |_| format!("DSP! {output}"));
+    let value = failure.as_ref().map_or_else(|| output.clone(), |reason| format!("{output} · {reason}"));
+    let resp = selector_box_named(
+        ui,
+        size.x,
+        size.y,
+        &visible,
+        if failure.is_some() { t.mute } else { t.text },
+        SelectorLabels { name: &crate::localized_format!("Output for {}", track.name), value: &value, tooltip: crate::localization::text("Output") },
+    );
+    paint_route_color(app, ui, resp.rect, &track.mixer.output);
+    route_popup(app, &resp, track.id, false);
 }
 
 fn automation_selector(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, rect: Rect) {
@@ -1616,4 +1620,56 @@ fn the_linked_preamp_gain_widget_commands_the_mock_device_and_keeps_digital_trim
     h.run_steps(3);
     assert_eq!(h.state().engine.session().track(track).unwrap().mixer.trim_db, -6.0);
     assert_eq!(h.state().engine.preamp_hardware_gain("Mock Preamp", 2), Some(23.5), "digital trim does not move the hardware");
+}
+
+#[cfg(test)]
+mod tracking_route_tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, SendSlot};
+
+    #[test]
+    fn tracking_dsp_send_and_output_controls_keep_destinations_and_explain_capacity() {
+        let mut engine = soundcraft_engine::Engine::default();
+        let session = engine.session_mut();
+        let dry = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Dry"));
+        let wet = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Wet"));
+        let primary = session.add_bus("Primary", ChannelFormat::Stereo);
+        let extra = session.add_bus("Extra", ChannelFormat::Stereo);
+        let room = session.add_bus("Room", ChannelFormat::Stereo);
+        soundcraft_model::output_fanout::set(session, dry, &[Route::Bus(primary), Route::Bus(extra)]);
+        session.track_mut(wet).unwrap().mixer.sends[0] = Some(SendSlot::new(Route::Bus(room)));
+        let mut app = SoundApp::new(engine, None, Services::default());
+        app.meter_snapshot.tracks.entry(dry).or_default().tracking_dsp_routes.outputs = Some(vec![Route::Bus(extra)].into());
+        app.meter_snapshot.tracks.entry(wet).or_default().tracking_dsp_routes.sends[0] = true;
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(450.0, 260.0))
+            .build_ui_state(
+                move |ui, app: &mut SoundApp| {
+                    let session = app.engine.session_arc();
+                    output_selector(app, ui, session.track(dry).unwrap(), vec2(130.0, 20.0));
+                    let (r, _) = ui.allocate_exact_size(vec2(130.0, 24.0), Sense::hover());
+                    sends::send_slot(app, ui, session.track(wet).unwrap(), 0, r);
+                },
+                app,
+            );
+        h.run_steps(3);
+        let inaccessible = "DSP capacity unavailable. Assignment deactivated.";
+        let output = h.get_by_label("Output for Dry").value().unwrap();
+        assert_eq!(output, format!("Primary +1 · {inaccessible} · Extra"));
+        let send = h.get_by_label("Send A for Wet").value().unwrap();
+        assert_eq!(send, format!("Room · {inaccessible}"));
+
+        for id in [dry, wet] {
+            h.state_mut().meter_snapshot.tracks.get_mut(&id).unwrap().tracking_dsp_routes = Default::default();
+        }
+        h.run_steps(2);
+        assert_eq!(h.get_by_label("Output for Dry").value().as_deref(), Some("Primary +1"));
+        assert_eq!(h.get_by_label("Send A for Wet").value().as_deref(), Some("Room"));
+    }
 }

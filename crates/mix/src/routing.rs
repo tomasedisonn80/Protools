@@ -18,6 +18,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(crate) struct RouteSettings {
     sends: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
+    dsp_failures: HashMap<TrackId, super::tracking_dsp::RouteFailures>,
     stereo_send_pan_links: HashMap<TrackId, [bool; soundcraft_model::SEND_SLOTS]>,
     inputs: HashSet<TrackId>,
     outputs: HashSet<TrackId>,
@@ -45,6 +46,7 @@ pub(crate) struct RendererSwitch {
 impl RouteSettings {
     pub(crate) fn sync(&mut self, s: &Session) {
         self.sends.clear();
+        self.dsp_failures.clear();
         for (track, slot) in soundcraft_model::inactive_send_slots(&s.edit) {
             self.sends.entry(track).or_default()[slot] = true;
         }
@@ -142,7 +144,23 @@ impl RouteSettings {
     }
 
     pub(crate) fn sends(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
-        self.sends.get(&track).copied().unwrap_or_default()
+        let mut mask = self.sends.get(&track).copied().unwrap_or_default();
+        if let Some(failed) = self.dsp_failures.get(&track) {
+            for (slot, denied) in mask.iter_mut().zip(failed.sends) {
+                *slot |= denied;
+            }
+        }
+        mask
+    }
+
+    pub(crate) fn set_dsp_failures(&mut self, track: TrackId, failed: &super::tracking_dsp::RouteFailures) {
+        if failed.any() {
+            self.dsp_failures.insert(track, failed.clone());
+        }
+    }
+
+    pub(crate) fn dsp_failures(&self, track: TrackId) -> Option<&super::tracking_dsp::RouteFailures> {
+        self.dsp_failures.get(&track)
     }
 
     pub(crate) fn stereo_send_pan_links(&self, track: TrackId) -> [bool; soundcraft_model::SEND_SLOTS] {
@@ -157,6 +175,7 @@ impl RouteSettings {
         std::iter::once(&track.mixer.output)
             .chain(self.renderer_switch(track.id).map(|switch| &switch.bed))
             .chain(self.additional_outputs.get(&track.id).into_iter().flatten())
+            .filter(|route| self.dsp_failures(track.id).and_then(|failed| failed.outputs.as_deref()).is_none_or(|failed| !failed.contains(route)))
     }
 
     pub(crate) fn renderer_switch(&self, track: TrackId) -> Option<&RendererSwitch> {

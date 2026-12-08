@@ -49,6 +49,14 @@ pub(crate) fn output_name(app: &SoundApp, track: &Track) -> String {
     }
 }
 
+/// Names of exactly the denied bindings, including when the primary output still works.
+pub(super) fn output_dsp_failure(app: &SoundApp, id: TrackId) -> Option<String> {
+    let failed = app.meter_snapshot.tracks.get(&id)?.tracking_dsp_routes.outputs.as_deref()?;
+    let targets = failed.iter().map(|route| route_name(app, route)).collect::<Vec<_>>().join(", ");
+    let reason = crate::localization::text("DSP capacity unavailable. Assignment deactivated.");
+    Some(format!("{reason} · {targets}"))
+}
+
 /// Meter the route's summed destination rather than the source strip.
 pub(super) fn destination_meter(app: &SoundApp, ui: &mut Ui, route: &Route, label: &str) {
     let meter = match route {
@@ -179,9 +187,16 @@ pub(crate) fn input_name(app: &SoundApp, track: &Track) -> String {
 pub(crate) fn route_popup(app: &mut SoundApp, resp: &egui::Response, id: TrackId, input: bool) {
     // The input of a MIDI or instrument track is a MIDI device and channel.
     let midi = input && app.engine.session().track(id).is_some_and(|t| t.kind.is_midi());
-    egui::Popup::menu(resp)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| if midi { midi_input_menu(app, ui, id) } else { route_menu(app, ui, resp.id, id, input) });
+    egui::Popup::menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        if midi {
+            midi_input_menu(app, ui, id);
+        } else {
+            if !input && let Some(reason) = output_dsp_failure(app, id) {
+                ui.colored_label(super::Tokens::current().mute, reason);
+            }
+            route_menu(app, ui, resp.id, id, input);
+        }
+    });
 }
 
 fn toggle_assignment(app: &mut SoundApp, ui: &mut Ui, id: TrackId, input: bool) -> bool {

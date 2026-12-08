@@ -1526,8 +1526,10 @@ pub(crate) struct Side {
     pub(crate) program_output: crate::program_output::Connections,
     pub(crate) external_monitor: crate::external_monitor::Connection,
     pub(crate) tracking_dsp: Option<Box<dyn soundcraft_mix::tracking_dsp::Backend>>,
-    pub(crate) tracking_signature: Option<(bool, u32, Option<usize>, soundcraft_mix::tracking_dsp::Plan)>,
+    pub(crate) tracking_signature: Option<TrackingSignature>,
 }
+
+type TrackingSignature = (bool, u32, Option<(Option<usize>, soundcraft_mix::tracking_dsp::RouteCapacity)>, soundcraft_mix::tracking_dsp::Plan);
 
 impl Side {
     pub(crate) fn new(rate: f32, garbage: Receiver<Vec<Box<dyn Plugin>>>) -> Side {
@@ -1553,7 +1555,7 @@ impl Side {
         use soundcraft_mix::tracking_dsp as dsp;
         let available = self.tracking_dsp.as_ref().is_some_and(|backend| backend.available());
         let plan = if available { dsp::plan(session) } else { dsp::Plan::default() };
-        let capacity = self.tracking_dsp.as_ref().and_then(|backend| backend.insert_capacity());
+        let capacity = self.tracking_dsp.as_ref().map(|backend| (backend.insert_capacity(), backend.route_capacity()));
         let signature = (available, session.sample_rate.hz(), capacity, plan);
         if self.tracking_signature.as_ref() == Some(&signature) {
             return None;

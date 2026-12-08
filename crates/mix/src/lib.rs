@@ -518,6 +518,11 @@ impl MixEngine {
                     Status::NoCompatibleInsert
                 }
             };
+            if strip.dsp_status.active()
+                && let Some(plan) = allocation.filter(|plan| plan.inherited != direct)
+            {
+                self.route_settings.set_dsp_failures(t.id, &plan.routes);
+            }
             strip.key_inputs = self.route_settings.keys(t.id);
             strip.input_inactive = self.route_settings.input(t.id);
             strip.renderer_return = strip::RendererReturn::of(s, t);
@@ -1275,6 +1280,7 @@ impl MixEngine {
         m.plugin_failures = strip.failures;
         m.tracking_dsp = strip.dsp_status;
         m.tracking_dsp_inserts = strip.dsp_insert_status;
+        m.tracking_dsp_routes = self.route_settings.dsp_failures(t.id).cloned().unwrap_or_default();
         m.delay =
             Some(StripDelay { reported: strip.reported_latency, compensation: strip.key_program_delay + strip.align.len + strip.out_extra.len });
         if !strip.muted {

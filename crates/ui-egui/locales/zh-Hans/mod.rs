@@ -723,6 +723,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "DESTINATION" => "目标",
         "DSP active from track mode" => "DSP 因轨道模式启用",
         "DSP active from upstream routing" => "DSP 因上游路由启用",
+        "DSP capacity unavailable. Assignment deactivated." => "DSP 容量不足。分配已停用。",
         "DSP capacity unavailable. Insert bypassed." => "DSP 容量不足。插入已旁通。",
         "DSP-capable only" => "仅显示支持 DSP 的效果",
         "Dark" => "深色",

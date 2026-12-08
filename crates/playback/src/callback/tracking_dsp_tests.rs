@@ -4,7 +4,7 @@ use soundcraft_dsp::PluginInfo;
 use soundcraft_engine::Engine;
 use soundcraft_mix::{
     InstanceSpec,
-    tracking_dsp::{Backend, Status},
+    tracking_dsp::{Backend, RouteCapacity, Status},
 };
 use soundcraft_model::{ChannelFormat, Clip, FileFormat, Insert, Route, SendSlot, TrackKind};
 use std::sync::atomic::AtomicUsize;
@@ -13,6 +13,7 @@ struct FixtureAdapter {
     processed: Arc<AtomicUsize>,
     connected: bool,
     capacity: Option<Arc<AtomicUsize>>,
+    route_slots: Option<Arc<[AtomicUsize; 2]>>,
 }
 
 impl Backend for FixtureAdapter {
@@ -22,6 +23,13 @@ impl Backend for FixtureAdapter {
 
     fn insert_capacity(&self) -> Option<usize> {
         self.capacity.as_ref().map(|slots| slots.load(Ordering::Relaxed))
+    }
+
+    fn route_capacity(&self) -> RouteCapacity {
+        self.route_slots.as_ref().map_or_else(RouteCapacity::default, |slots| RouteCapacity {
+            sends: Some(slots[0].load(Ordering::Relaxed)),
+            outputs: Some(slots[1].load(Ordering::Relaxed)),
+        })
     }
 
     fn supports(&self, spec: &InstanceSpec) -> bool {
@@ -117,7 +125,7 @@ fn tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_ret
         samples
     };
     player.set_tracking_dsp_backend(
-        Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: true, capacity: None })),
+        Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: true, capacity: None, route_slots: None })),
         engine.session_arc(),
     );
     let host = run(&player);
@@ -158,7 +166,7 @@ fn tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_ret
 
     engine.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
     player.set_tracking_dsp_backend(
-        Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: false, capacity: None })),
+        Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: false, capacity: None, route_slots: None })),
         engine.session_arc(),
     );
     let offline = run(&player);
@@ -207,7 +215,12 @@ fn tracking_dsp_propagates_to_related_returns_and_recovers_from_insert_capacity(
     let capacity = Arc::new(AtomicUsize::new(2));
     let processed = Arc::new(AtomicUsize::new(0));
     player.set_tracking_dsp_backend(
-        Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: true, capacity: Some(Arc::clone(&capacity)) })),
+        Some(Box::new(FixtureAdapter {
+            processed: Arc::clone(&processed),
+            connected: true,
+            capacity: Some(Arc::clone(&capacity)),
+            route_slots: None,
+        })),
         engine.session_arc(),
     );
     let mut run = |player: &Player| {
@@ -251,4 +264,106 @@ fn tracking_dsp_propagates_to_related_returns_and_recovers_from_insert_capacity(
     let aux = engine.session().track(dependent).unwrap();
     assert_eq!(aux.mixer.input, Route::Bus(bus));
     assert!(!aux.mixer.inserts[0].as_ref().unwrap().bypass);
+}
+
+#[test]
+fn tracking_dsp_routes_lose_and_recover_independent_send_and_output_allocations() {
+    let mut engine = Engine::default();
+    let dry = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Dry with fanout"));
+    let first_send = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("First send"));
+    let next_send = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Next send"));
+    let aux = engine.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Fanout return"));
+    let session = engine.session_mut();
+    session.edit.click = false;
+    let main_bus = session.add_bus("Primary path", ChannelFormat::Stereo);
+    let fanout_bus = session.add_bus("Extra output path", ChannelFormat::Stereo);
+    let first_bus = session.add_bus("First send path", ChannelFormat::Stereo);
+    let next_bus = session.add_bus("Next send path", ChannelFormat::Stereo);
+    soundcraft_model::output_fanout::set(session, dry, &[Route::Bus(main_bus), Route::Bus(fanout_bus)]);
+    let return_strip = session.track_mut(aux).unwrap();
+    return_strip.mixer.input = Route::Bus(fanout_bus);
+    return_strip.mixer.output = Route::None;
+    return_strip.mixer.inserts[0] = Some(Insert::new("gain"));
+    const PULSE: usize = 1024;
+    for (offset, track, send) in [(0, dry, None), (16, first_send, Some(first_bus)), (32, next_send, Some(next_bus))] {
+        let mut pcm = vec![0.0; 4096];
+        pcm[PULSE + offset] = 0.125;
+        let source = soundcraft_engine::io::add_source(
+            session,
+            "Route impulse",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm.clone(), pcm] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Route impulse", source, 0, 0, 4096);
+        let strip = session.track_mut(track).unwrap();
+        strip.playlist_mut().unwrap().clips.push(clip);
+        strip.mixer.inserts[0] = Some(Insert::new("gain"));
+        if let Some(bus) = send {
+            strip.mixer.output = Route::None;
+            let mut assignment = SendSlot::new(Route::Bus(bus));
+            assignment.level_db = 0.0;
+            strip.mixer.sends[0] = Some(assignment);
+        }
+    }
+    engine.execute("setup.tracking_dsp", &json!({"enabled":true})).unwrap();
+    for track in [dry, first_send, next_send] {
+        engine.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
+    }
+    let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+    let route_slots = Arc::new([AtomicUsize::new(1), AtomicUsize::new(1)]);
+    player.set_tracking_dsp_backend(
+        Some(Box::new(FixtureAdapter {
+            processed: Arc::new(AtomicUsize::new(0)),
+            connected: true,
+            capacity: None,
+            route_slots: Some(Arc::clone(&route_slots)),
+        })),
+        engine.session_arc(),
+    );
+    let mut run = |bus, offset, expected| {
+        let mut monitoring = engine.session().clone();
+        soundcraft_model::renderer_monitor::set_bus(&mut monitoring.edit, Some(bus));
+        player.update_session(Arc::new(monitoring));
+        player.play(0, None, None);
+        let mut samples = vec![0.0f32; 4096 * 2];
+        callback(&mut samples);
+        assert_eq!(samples[(PULSE + offset) * 2], expected);
+        assert_eq!(samples[(PULSE + offset) * 2 + 1], expected);
+        if expected == 0.0 {
+            assert!(samples.iter().all(|&sample| sample == 0.0), "unallocated route must carry no audio");
+        }
+        player.meters()
+    };
+    run(main_bus, 0, 0.25);
+    run(first_bus, 16, 0.25);
+    run(fanout_bus, 0, 0.0);
+    let limited = run(next_bus, 32, 0.0);
+    assert_eq!(limited.tracks[&dry].tracking_dsp, Status::Active);
+    assert_eq!(limited.tracks[&dry].tracking_dsp_routes.outputs.as_deref(), Some([Route::Bus(fanout_bus)].as_slice()));
+    assert!(!limited.tracks[&dry].tracking_dsp_routes.sends.contains(&true));
+    assert!(limited.tracks[&next_send].tracking_dsp_routes.sends[0]);
+    assert_eq!(limited.tracks[&next_send].tracking_dsp_routes.outputs, None);
+    assert_eq!(limited.tracks[&next_send].send_peaks[0], 0.0);
+    assert_eq!(limited.tracks[&aux].tracking_dsp, Status::Host);
+
+    route_slots[1].store(2, Ordering::Relaxed);
+    let output_restored = run(fanout_bus, 0, 0.25);
+    assert_eq!(output_restored.tracks[&dry].tracking_dsp_routes.outputs, None);
+    assert!(output_restored.tracks[&next_send].tracking_dsp_routes.sends[0]);
+    assert_eq!(output_restored.tracks[&aux].tracking_dsp, Status::Inherited);
+    run(next_bus, 32, 0.0);
+
+    route_slots[0].store(2, Ordering::Relaxed);
+    let all_restored = run(next_bus, 32, 0.25);
+    assert_eq!(all_restored.tracks[&next_send].tracking_dsp_routes, Default::default());
+    assert_eq!(all_restored.tracks[&next_send].send_peaks[0], 0.25);
+    let session = engine.session();
+    assert_eq!(
+        soundcraft_model::output_fanout::routes(session, session.track(dry).unwrap()).collect::<Vec<_>>(),
+        [Route::Bus(main_bus), Route::Bus(fanout_bus)]
+    );
+    assert_eq!(session.track(next_send).unwrap().mixer.sends[0].as_ref().unwrap().target, Route::Bus(next_bus));
+    assert!(!session.edit.flag(&soundcraft_model::inactive_send_flag(next_send, 0)));
+    assert!(!session.edit.flag(&soundcraft_model::inactive_output_flag(dry)));
 }

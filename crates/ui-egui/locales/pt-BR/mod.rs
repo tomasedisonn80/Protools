@@ -13,6 +13,7 @@ pub(super) fn translate(source: &str) -> Option<&'static str> {
         "Tracking DSP capacity unavailable" => "Capacidade de DSP de monitoramento indisponível",
         "DSP active from track mode" => "DSP ativo pelo modo da faixa",
         "DSP active from upstream routing" => "DSP ativo pelo roteamento anterior",
+        "DSP capacity unavailable. Assignment deactivated." => "Capacidade de DSP indisponível. Atribuição desativada.",
         "DSP capacity unavailable. Insert bypassed." => "Capacidade de DSP indisponível. Inserção em bypass.",
         "Tracking DSP" => "DSP de monitoramento",
         "Keep Track on Host DSP" => "Manter faixa no processamento do host",

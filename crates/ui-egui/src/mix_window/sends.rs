@@ -17,20 +17,24 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
     // destination. A short track's square has no icon, so all of it is the level.
     let level_r = if compact { r } else { level_icon(r).expand2(vec2(3.0, 0.0)).with_min_y(r.min.y).with_max_y(r.max.y) };
     let route_r = Rect::from_min_max(r.min, pos2((level_r.min.x - 1.0).max(r.min.x), r.max.y));
+    let dsp_denied = app.meter_snapshot.tracks.get(&id).is_some_and(|meter| meter.tracking_dsp_routes.sends[slot]);
+    let dsp_reason = crate::localization::text("DSP capacity unavailable. Assignment deactivated.");
     let route_resp = ui.interact(if current.is_some() { route_r } else { r }, ui.scope_id().with(("snd-route", id.0, slot)), Sense::click());
     route_resp.widget_info(|| {
         let mut info =
             egui::WidgetInfo::labeled(egui::Role::Button, true, crate::localized_format!("Send {} for {}", (b'A' + slot as u8) as char, track.name));
-        info.current_text_value = current.as_ref().map(|(_, name)| name.clone());
+        info.current_text_value = current.as_ref().map(|(_, name)| if dsp_denied { format!("{name} · {dsp_reason}") } else { name.clone() });
         info
     });
     let mark = if compact { Mark::Arrow } else { Mark::Letter((b'a' + slot as u8) as char) };
     match &current {
         Some((s, name)) => {
-            let active = send_is_active(app, id, slot);
+            let active = send_is_active(app, id, slot) && !dsp_denied;
             let displayed_db = app.displayed_send_level(id, slot, s.level_db);
             let level = soundcraft_model::fader_db_to_pos(displayed_db);
-            let color = if !active {
+            let color = if dsp_denied {
+                t.mute
+            } else if !active {
                 t.text_dim
             } else if s.mute {
                 t.mute
@@ -38,18 +42,26 @@ pub(crate) fn send_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: us
                 t.text
             };
             let faces = if active { t.slot_face } else { t.slot_bypassed };
-            used_slot(ui.painter(), r, faces, mark, name, color, Some(SendSlotFace { level, pre_fader: s.pre_fader, active }));
+            let visible = if dsp_denied { std::borrow::Cow::Owned(format!("DSP! {name}")) } else { std::borrow::Cow::Borrowed(name.as_str()) };
+            used_slot(ui.painter(), r, faces, mark, &visible, color, Some(SendSlotFace { level, pre_fader: s.pre_fader, active }));
             paint_route_color(app, ui, r, &s.target);
             if app.ui.show_send_assignment_meter {
                 assignment_meter(app, ui, track, slot, r);
             }
-            let mode = crate::localization::text(if !active {
-                "Inactive"
-            } else if s.pre_fader {
-                "Pre-fader"
+            let mode = if dsp_denied {
+                dsp_reason
             } else {
-                "Post-fader"
-            });
+                crate::localization::text(if !active {
+                    "Inactive"
+                } else if s.pre_fader {
+                    "Pre-fader"
+                } else {
+                    "Post-fader"
+                })
+            };
+            if dsp_denied {
+                let _ = route_resp.clone().on_hover_text(format!("{name} · {dsp_reason}"));
+            }
             route_resp.ctx.accesskit_node_builder(route_resp.id, |node| node.set_description(mode));
             let which = (b'A' + slot as u8) as char;
             let shown = app.ui.send_windows.contains(&(id, slot));

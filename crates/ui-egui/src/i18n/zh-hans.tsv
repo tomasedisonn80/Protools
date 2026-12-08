@@ -3346,6 +3346,7 @@ Tracking DSP	Tracking DSP inherited from upstream	从上游继承的监听 DSP
 Tracking DSP	Tracking DSP capacity unavailable	监听 DSP 容量不足
 Tracking DSP	DSP active from track mode	DSP 因轨道模式启用
 Tracking DSP	DSP active from upstream routing	DSP 因上游路由启用
+Tracking DSP	DSP capacity unavailable. Assignment deactivated.	DSP 容量不足。分配已停用。
 Tracking DSP	DSP capacity unavailable. Insert bypassed.	DSP 容量不足。插入已旁通。
 DSP insert chooser	DSP-capable only	仅显示支持 DSP 的效果
 DSP insert chooser	Show effects that can run on the selected DSP backend.	显示可在所选 DSP 后端运行的效果。

@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **952** of the [1,000 inventoried workflows](parity.md).
-**48** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **954** of the [1,000 inventoried workflows](parity.md).
+**46** inventory entries remain open.
+
+DX-675 and DX-977 now have Linux evidence for [independent DSP route budgets and recovery](tracking-dsp.md). The real playback callback with an instrumented backend exhausts a secondary output on one armed track and a send on another while their allocated counterparts continue to carry the expected PCM. Each denied destination is silent. The output alone recovers when output capacity returns, including DSP inheritance on its auxiliary return. The send recovers only when send capacity returns. The saved bindings and activation flags remain intact. Desktop tests verify the reason and destination are accessible on the affected controls and that the failure text clears on recovery. The insert regression independently exercises depletion and recovery. No physical DSP hardware is claimed.
 
 DX-674 and DX-975 now have Linux evidence for [backend-aware insert selection](tracking-dsp.md). An instrumented stereo backend advertises Gain but not Invert. The chooser marks only Gain, exposes the two available modes to assistive technology, and prepares no processor while browsing. Invert still inserts normally with the filter off. Selecting Gain from the DSP-only list on an armed stereo track prepares exactly one DSP instance, and the playback callback confirms the active DSP slot and signal. The same backend declines the mono width. A mixer test verifies eligibility against the layout after an occupied insert is replaced.
 
@@ -719,6 +721,7 @@ that made Windows checkouts of every build fail.
 | DX-672 | Restore host-only inserts when leaving a low-latency DSP mode | `tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_return` · `tracking_dsp_controls_report_an_unavailable_backend_and_save_the_host_pin` |
 | DX-673 | Apply low-latency DSP mode to dependent paths automatically | `tracking_dsp_propagates_to_related_returns_and_recovers_from_insert_capacity` · `tracking_dsp_plan_follows_bus_edges_once_and_ignores_disconnected_or_pinned_returns` |
 | DX-674 | Identify inserts that can run on the selected DSP backend before loading them | `insert_chooser_marks_only_backend_supported_effects_and_loads_the_requested_dsp_version` · `prospective_dsp_insert_checks_the_layout_after_replacing_the_insert` |
+| DX-675 | Locate inserts, sends and outputs affected by exhausted DSP resources | `tracking_dsp_propagates_to_related_returns_and_recovers_from_insert_capacity` · `tracking_dsp_mixer_insert_exposes_direct_inherited_and_capacity_reasons` · `tracking_dsp_routes_lose_and_recover_independent_send_and_output_allocations` · `tracking_dsp_send_and_output_controls_keep_destinations_and_explain_capacity` |
 | DX-676 | Open an AAF sequence directly from Workspace | `workspace_opens_a_generated_aaf_in_session_data_and_cancel_keeps_the_project` |
 | DX-677 | Create a folder in the current Workspace location | `workspace_creates_and_opens_a_named_folder_and_preserves_a_conflicting_folder` |
 | DX-678 | Browse two independent folders in separate Workspace windows | `two_workspace_windows_navigate_independently_and_preserve_the_first_selection` |
@@ -1009,6 +1012,7 @@ that made Windows checkouts of every build fail.
 | DX-974 | See how strongly shared coloration is acting on tracks and across the mix | `saturation_activity_reflects_signal_strength_and_excludes_bypassed_tracks` · `meter_snapshot_tracks_saturation_for_the_latest_block` · `saturation_meters_expose_track_values_and_inactive_bypass_to_accessibility` |
 | DX-975 | Identify which plugins can run on a dedicated DSP backend in the insert chooser | `insert_chooser_marks_only_backend_supported_effects_and_loads_the_requested_dsp_version` · `prospective_dsp_insert_checks_the_layout_after_replacing_the_insert` |
 | DX-976 | See why a DSP insert is active or unavailable in the mixer | `tracking_dsp_propagates_to_related_returns_and_recovers_from_insert_capacity` · `tracking_dsp_mixer_insert_exposes_direct_inherited_and_capacity_reasons` |
+| DX-977 | Identify sends and outputs deactivated by insufficient DSP resources | `tracking_dsp_routes_lose_and_recover_independent_send_and_output_allocations` · `tracking_dsp_send_and_output_controls_keep_destinations_and_explain_capacity` |
 | DX-978 | Choose the automation mode that follows a completed Write pass | `automation_write_pass_switches_only_tracks_that_wrote` |
 | DX-979 | Set how quickly a released fader returns to its underlying automation | `automation_touch_release_matches_the_old_curve_over_the_configured_time` |
 | DX-980 | Exclude send levels from relative Trim recording while still trimming the main volume | `send_trim_preference_gates_only_the_send_ride` |
@@ -1072,7 +1076,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
-- `DX-675` — Insert capacity is reported, but sends and outputs do not yet consume a backend route budget.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
 - `DX-752` — Project-free stem separation needs a separation model (DX-048).
 - `DX-753` — Synchronized stem audition depends on separated results (DX-049).
@@ -1084,4 +1087,3 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.
 - `DX-943` — Two live clock destinations need an ALSA sequencer or virtual MIDI ports; this runner has none.
 - `DX-956` — Leaving a shared project needs a collaboration membership service.
-- `DX-977` — DSP sends and outputs do not yet have separate allocation states or routing indicators.

@@ -37,6 +37,7 @@ pub struct StripMeter {
     pub plugin_failures: PluginFailures,
     pub delay: Option<StripDelay>,
     pub tracking_dsp: crate::tracking_dsp::Status,
+    pub tracking_dsp_routes: crate::tracking_dsp::RouteFailures,
     pub tracking_dsp_inserts: [crate::tracking_dsp::InsertStatus; soundcraft_model::INSERT_SLOTS],
 }
 
@@ -54,6 +55,7 @@ impl StripMeter {
         self.delay = o.delay;
         self.tracking_dsp = o.tracking_dsp;
         self.tracking_dsp_inserts = o.tracking_dsp_inserts;
+        self.tracking_dsp_routes = o.tracking_dsp_routes.clone();
     }
 
     /// Fold another (later) measurement in: per-channel peaks and the gain reduction keep their
@@ -90,6 +92,7 @@ impl StripMeter {
         self.delay = o.delay;
         self.tracking_dsp = o.tracking_dsp;
         self.tracking_dsp_inserts = o.tracking_dsp_inserts;
+        self.tracking_dsp_routes = o.tracking_dsp_routes.clone();
     }
 
     /// Zero the signal levels after a reader took them, keeping the channel
