@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **927** of the [1,000 inventoried workflows](parity.md).
-**73** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **928** of the [1,000 inventoried workflows](parity.md).
+**72** inventory entries remain open.
+DX-476 now has Linux evidence for correcting a selected word in the Transcript window. The keyboard-accessible correction field edits the text only. Engine tests check stale results, undo and redo, both word endpoints, and unchanged audio after reopening the session.
+
 DX-422 now has Linux evidence for [local headphone calibration](headphone-calibration.md). The Renderer UI test loads and clears an authorized synthetic calibration and checks its preference round-trip without editing the document. Playback of a generated object proves the measured far-ear delay and gain change, while the authored session and ADM master remain byte-for-byte identical. The test uses a simulated stereo device.
 
 DX-547 now has Linux playback evidence. A generated 5.1 session is bundled and reopened, the monitor path is remapped to a local stereo pair, and the output callback is checked for surround fold-down, placement on a non-default physical pair, and channel order. Delivery assignments and the six-channel offline bounce remain unchanged. The test uses a simulated device, not physical audio hardware.
@@ -469,6 +471,7 @@ that made Windows checkouts of every build fail.
 | DX-469 | Bind supported microphone preamps to hardware input paths | `two_mock_preamps_follow_renamed_input_paths_through_reopen` · `the_input_rows_bind_and_release_a_mock_preamp` |
 | DX-470 | Adjust the linked hardware preamp's gain from its track | `linked_gain_reaches_the_mock_preamp_and_leaves_digital_trim_alone` · `the_linked_preamp_gain_widget_commands_the_mock_device_and_keeps_digital_trim` |
 | DX-474 | Change which tracks a limited surface bank controls | `banking_a_limited_surface_moves_its_eight_strips_to_the_next_tracks` · `a_master_track_does_not_create_a_blank_surface_page` · `banking_clamps_to_the_last_page_inside_the_strip_map` · `the_bank_buttons_move_a_limited_surface_to_the_next_tracks` |
+| DX-476 | Correct transcript text without changing its source timing | `selected_transcript_result_can_be_corrected_from_its_labelled_editor` · `transcript_word_correction_preserves_both_endpoints_and_original_audio_on_reopen` |
 | DX-482 | Correct a recorded channel name without changing the channel index | `workspace_renames_one_recorded_bwf_channel_without_changing_indices_metadata_or_pcm` |
 | DX-483 | Search selected source roots for production-channel candidates without importing them | `workspace_finds_production_channels_only_in_selected_folders_without_importing_media` |
 | DX-484 | Choose production metadata criteria used to match audio against a guide | `selected_guide_criteria_filter_overlapping_takes_and_guard_channel_replacement` |
@@ -1016,7 +1019,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-473` — No outbound surface-feedback path exists for software fader changes.
 - `DX-475` — No per-track transcription analysis policy exists; only project settings and a lane flag are stored.
-- `DX-476` — Transcription has no word model or timed word editor.
 - `DX-477` — Transcription has no channel-selective analysis option.
 - `DX-478` — Transcript phrase spotting has no timed-text source range model.
 - `DX-479` — Sentence and speaker boundary splitting needs a timed transcript model.

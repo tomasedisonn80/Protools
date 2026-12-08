@@ -14,6 +14,8 @@ pub(crate) struct TranscriptWindow {
     results: Vec<Hit>,
     revision: Option<u64>,
     selected: Option<(ClipId, usize)>,
+    correction: String,
+    correction_original: Option<String>,
     error: Option<String>,
 }
 
@@ -73,11 +75,33 @@ impl TranscriptWindow {
             match app.run("transcript.locate", json!({"clip": clip.0, "word": word})) {
                 Ok(result) => {
                     self.selected = Some((clip, word));
+                    self.correction.clear();
+                    self.correction_original = self.results.iter().find(|hit| (hit.clip, hit.word) == (clip, word)).map(|hit| hit.text.clone());
                     self.error = None;
                     reveal(app, &result);
                 }
                 Err(error) => self.error = Some(error),
             }
+        }
+        if let Some((clip, word)) = self.selected
+            && let Some(original) = self.correction_original.as_deref()
+            && self.results.iter().any(|hit| (hit.clip, hit.word) == (clip, word) && hit.text == original)
+        {
+            ui.horizontal(|ui| {
+                let label = text("Correct selected transcript word");
+                let input = ui.add(TextEdit::singleline(&mut self.correction).hint_text(original).char_limit(256));
+                crate::widgets::named_text_field(input, label);
+                if ui.add_enabled(!self.correction.trim().is_empty(), egui::Button::new(text("Apply Word Correction"))).clicked() {
+                    match app.run("transcript.correct", json!({"clip":clip.0,"word":word,"expected":original,"text":self.correction})) {
+                        Ok(_) => {
+                            self.selected = None;
+                            self.correction.clear();
+                            self.error = None;
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+            });
         }
     }
 
@@ -212,5 +236,45 @@ mod tests {
         let mut reopened = soundcraft_engine::Engine::default();
         soundcraft_engine::io::open_session_bytes(&mut reopened, "Transcript.scraftz", &bundle).unwrap();
         assert_eq!(transcript::search(reopened.session(), "echo"), matches);
+    }
+
+    #[test]
+    fn selected_transcript_result_can_be_corrected_from_its_labelled_editor() {
+        let mut s = Session::default();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Speaker"));
+        let rate = s.sample_rate.hz();
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            "Dialogue",
+            craft_audio::AudioBuffer { sample_rate: rate, channels: vec![vec![0.0; 48_000]] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(s.new_clip_id(), "Cue", source, 0, 0, 24_000);
+        soundcraft_engine::edit::place_clip(&mut s, track, clip.clone());
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, crate::Services::default());
+        app.run("transcript.attach", json!({"clip":clip.id.0,"tsv":"10\t24\tMisheard"})).unwrap();
+        let original = transcript::search(app.engine.session(), "Misheard").pop().unwrap();
+        app.transcript_window.query = original.text.clone();
+        app.transcript_window.open = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(900.0, 600.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let label = result_label(h.state().engine.session(), &original);
+        h.get_by_label(&label).click_accesskit();
+        h.run_steps(3);
+        h.get_by_label("Correct selected transcript word").focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("Corrected".into()));
+        h.run_steps(2);
+        h.get_by_label("Apply Word Correction").click_accesskit();
+        h.run_steps(3);
+        let s = h.state().engine.session();
+        assert!(transcript::search(s, "Misheard").is_empty());
+        let matches = transcript::search(s, "Corrected");
+        assert_eq!(matches[0].at, original.at);
+        assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
     }
 }

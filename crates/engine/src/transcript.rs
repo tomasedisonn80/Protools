@@ -126,14 +126,39 @@ pub(crate) fn attach(s: &mut Session, id: ClipId, input: &str) -> std::result::R
     saved.retain(|word| word.start < projection.first || word.start >= projection.last);
     saved.extend(added);
     saved.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)));
-    let encoded = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
+    store_words(s, projection.source, &saved)?;
+    Ok(count)
+}
+
+fn store_words(s: &mut Session, source: SourceId, saved: &[Word]) -> Result<(), String> {
+    let encoded = serde_json::to_string(saved).map_err(|error| error.to_string())?;
     if encoded.len() > MAX_SOURCE_TRANSCRIPT {
         return Err("This source has reached its timed transcript limit.".into());
     }
-    let prefix = prefix(projection.source);
+    let prefix = prefix(source);
     s.edit.flags.retain(|flag| !flag.starts_with(&prefix));
     s.edit.flags.insert(prefix + &encoded);
-    Ok(count)
+    Ok(())
+}
+
+/// Correct the text only. A stale selection cannot overwrite an occurrence with different text.
+pub(crate) fn correct(s: &mut Session, id: ClipId, index: usize, expected: &str, replacement: &str) -> Result<String, String> {
+    let replacement = replacement.trim();
+    if replacement.is_empty() || replacement.len() > 256 || replacement.chars().any(char::is_control) {
+        return Err("Enter nonempty replacement text of at most 256 bytes, without control characters.".into());
+    }
+    let (_, clip) = active_audio(s, id).ok_or("Select an audio clip on the active playlist.")?;
+    let projection = Projection::from_clip(s, clip).ok_or("The clip has no timed audio source.")?;
+    let mut saved = words(s, projection.source);
+    let word = saved.get_mut(index).filter(|word| projection.at(clip, word).is_some()).ok_or("This occurrence is no longer in the active clip.")?;
+    if word.text != expected {
+        return Err("The transcript changed. Select the occurrence again before correcting it.".into());
+    }
+    if word.text != replacement {
+        word.text = replacement.to_owned();
+        store_words(s, projection.source, &saved)?;
+    }
+    Ok(replacement.to_owned())
 }
 
 /// Case-insensitive search of active playlists, returning the first 500 timeline occurrences.
@@ -170,4 +195,52 @@ pub(crate) fn locate(s: &Session, id: ClipId, index: usize) -> Option<(TrackId, 
     let projection = Projection::from_clip(s, clip)?;
     let words = words(s, projection.source);
     Some((track, projection.at(clip, words.get(index)?)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use soundcraft_model::{ChannelFormat, FileFormat, TrackKind};
+
+    #[test]
+    fn transcript_word_correction_preserves_both_endpoints_and_original_audio_on_reopen() {
+        let mut engine = crate::Engine::default();
+        let session = engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let pcm: Vec<_> = (0..48_000).map(|i| (i as f32 * 0.02).sin() * 0.25).collect();
+        let source = crate::io::add_source(
+            session,
+            "Dialogue",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm.clone()] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Line read", source, 480, 960, 24_000);
+        let id = clip.id.0;
+        crate::edit::place_clip(session, track, clip.clone());
+        engine.execute("transcript.attach", &json!({"clip":id,"tsv":"5\t20\tdraft\n25\t38\tfollow"})).unwrap();
+        let before = words(engine.session(), source);
+        assert!(engine.execute("transcript.correct", &json!({"clip":id,"word":0,"expected":"stale","text":"wrong"})).is_err());
+        engine.execute("transcript.correct", &json!({"clip":id,"word":0,"expected":"draft","text":"final"})).unwrap();
+        assert!(search(engine.session(), "draft").is_empty());
+        assert_eq!(search(engine.session(), "final").len(), 1);
+        engine.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(search(engine.session(), "draft").len(), 1);
+        engine.execute("edit.redo", &json!({})).unwrap();
+
+        let (bundle, _) = crate::io::session_bundle(engine.session()).unwrap();
+        let mut reopened = crate::Engine::default();
+        assert!(crate::io::open_session_bytes(&mut reopened, "Transcript.scraftz", &bundle).unwrap().is_empty());
+        let s = reopened.session();
+        let after = words(s, source);
+        assert_eq!(
+            after.iter().map(|word| (word.start, word.end)).collect::<Vec<_>>(),
+            before.iter().map(|word| (word.start, word.end)).collect::<Vec<_>>()
+        );
+        assert_eq!(after[1].text, before[1].text);
+        assert_eq!(search(s, "final").len(), 1);
+        assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
+        assert_eq!(s.pool.get(source).unwrap().buffer.channels[0], pcm);
+    }
 }
