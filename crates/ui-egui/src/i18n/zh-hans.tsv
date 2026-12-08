@@ -3280,3 +3280,21 @@ Automatic track transcription	Select one audio track to keep it transcribed.	选
 Automatic track transcription	Choose an audio track for automatic transcription.	请选择要自动转录的音频轨道。
 Automatic track transcription	The automatic transcription clip is no longer active.	自动转录片段已不再启用。
 Automatic track transcription	The track or its transcript changed during automatic transcription.	自动转录期间轨道或其转录已更改。
+Renderer switches	Bed/Object Automation	声床与对象自动化
+Renderer switches	Write Bed Switch	写入声床切换点
+Renderer switches	Write Object Switch	写入对象切换点
+Renderer switches	Remove Switch at Edit Position	移除编辑位置的切换点
+Renderer switches	Edit position: {sample} samples	编辑位置：{sample} 个采样
+Renderer switches	At the edit position: {route} · Switch points: {count}	编辑位置：{route} · 切换点：{count}
+Renderer switches	{sample} samples · {route}	{sample} 个采样 · {route}
+Renderer switches	Renderer Bed	渲染器声床
+Renderer switches	Renderer Object	渲染器对象
+Renderer switches	Edit Bed/Object Switch	编辑声床与对象切换点
+Renderer switches	Read Bed/Object Switches	读取声床与对象切换点
+Renderer switches	Bed/object automation is idle until both renderer inputs are available.	两个渲染器输入都可用后，声床与对象自动化才会运行。
+Renderer switches	Automation is suspended. The assigned object output is active.	自动化已暂停，当前使用指定的对象输出。
+Renderer switches	Choose a valid switch position.	请选择有效的切换位置。
+Renderer switches	Choose bed, object, remove, or clear.	请选择声床、对象、移除或清除。
+Renderer switches	Assign a renderer object output and create a renderer bed first.	请先分配渲染器对象输出并创建渲染器声床。
+Renderer switches	This track has reached the bed/object switch limit.	此轨道已达到声床与对象切换点的上限。
+Renderer switches	Track automation is off. The assigned object output is active.	轨道自动化已关闭，当前使用指定的对象输出。

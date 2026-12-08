@@ -14,6 +14,7 @@ use soundcraft_model::{
 mod delivery_groups;
 mod renderer_monitor;
 mod renderer_scene;
+mod renderer_switch;
 
 /// How often an auto-updating configuration is refreshed (seconds).
 const AUTO_UPDATE_SECS: f64 = 2.0;
@@ -182,13 +183,22 @@ fn renderer_monitor_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
 fn renderer_input_status(app: &SoundApp, ui: &mut egui::Ui) {
     let text = crate::localization::text;
     let session = app.engine.session();
-    let inputs: Vec<_> = soundcraft_model::renderer_inputs::inputs(session).collect();
+    use soundcraft_model::renderer_inputs;
+    let inputs: Vec<_> = renderer_inputs::inputs(session).collect();
+    let switched_beds = renderer_inputs::switch_tracks(session)
+        .filter_map(|track| {
+            (!renderer_inputs::switch_lane(session, track).is_empty() && session.track(track).is_some_and(|track| !track.inactive))
+                .then(|| renderer_inputs::switch_bed(session, track))
+                .flatten()
+        })
+        .collect::<std::collections::HashSet<_>>();
     if inputs.is_empty() {
         return;
     }
     ui.label(egui::RichText::new(text("Renderer Inputs")).small());
     for (address, bus) in inputs {
-        let routed = session.tracks.iter().any(|track| !track.inactive && track.mixer.output == Route::Bus(bus.id));
+        let routed =
+            switched_beds.contains(&bus.id) || session.tracks.iter().any(|track| !track.inactive && track.mixer.output == Route::Bus(bus.id));
         let meter = app.meter_snapshot.busses.get(&bus.id);
         let connected = routed || meter.is_some();
         let level = meter.map_or(0.0, |meter| meter.peaks.iter().copied().fold(0.0f32, f32::max));
@@ -246,6 +256,7 @@ fn renderer_input_controls(app: &mut SoundApp, ui: &mut egui::Ui) {
     } else if promote {
         let _ = app.run("mix.renderer_object_controller", json!({"track":track_id}));
     }
+    renderer_switch::controls(app, ui, *track_id);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -1325,7 +1325,7 @@ impl MixEngine {
                 FaderListen::After => &strip.buf,
                 FaderListen::Before => &strip.pre,
             };
-            pan_track_output(session, t, tap, (&mut self.listen, self.listen_fmt, false), &self.route_settings, blk, law);
+            pan_track_output(session, t, tap, (&mut self.listen, self.listen_fmt, OutputPan::Normal), &self.route_settings, (blk, 0..frames), law);
         }
         if strip.out_extra.len > 0 {
             if strip.outbuf.len() != strip.buf.len() {
@@ -1341,21 +1341,56 @@ impl MixEngine {
         if self.route_settings.output(t.id) {
             return;
         }
+        let switch = self.route_settings.renderer_switch(t.id);
+        let switching = !automation_suspended && t.mixer.automation_mode.reads();
         for route in self.route_settings.direct_outputs(t) {
-            let delayed = strip.out_extra.len > 0 && route_waits_for_aux(route, &self.aux_fed);
+            let alternate_bed = switch.is_some_and(|switch| route == &switch.bed);
+            let pair = switch.filter(|_| alternate_bed || route == &t.mixer.output);
+            if alternate_bed && !switching {
+                continue;
+            }
+            // Both sides must use the same delay and clock. Routing them from buffers of
+            // different ages would repeat or drop samples when crossing a switch.
+            let delay_for = |route| route_waits_for_aux(route, &self.aux_fed);
+            let delayed = strip.out_extra.len > 0
+                && pair.filter(|_| switching).map_or_else(|| delay_for(route), |switch| delay_for(&switch.bed) || delay_for(&t.mixer.output));
+            let age = strip.send_post_age.delayed(if delayed { strip.out_extra.len } else { 0 });
             let src = if delayed { &strip.outbuf } else { &strip.buf };
-            let dry_object_output = matches!(route, Route::Bus(bus) if self.route_settings.is_renderer_object(*bus));
-            let (dst, dst_fmt) = match route {
-                Route::Main => (&mut self.main, self.main_fmt),
+            let mode = if alternate_bed {
+                OutputPan::Bed
+            } else if matches!(route, Route::Bus(bus) if self.route_settings.is_renderer_object(*bus)) {
+                OutputPan::Object
+            } else {
+                OutputPan::Normal
+            };
+            let (dst, dst_fmt, mut bus_age) = match route {
+                Route::Main => (&mut self.main, self.main_fmt, None),
                 Route::Bus(bus) => {
                     let Some(destination) = self.busses.get_mut(bus) else { continue };
-                    let delay = if delayed { strip.out_extra.len } else { 0 };
-                    destination.age.include(strip.send_post_age.delayed(delay));
-                    (&mut destination.buf, destination.fmt)
+                    (&mut destination.buf, destination.fmt, Some(&mut destination.age))
                 }
                 _ => continue,
             };
-            pan_track_output(session, t, src, (dst, dst_fmt, dry_object_output), &self.route_settings, blk, law);
+            if let Some(switch) = pair.filter(|_| switching) {
+                let clock = age.clock(pos);
+                let mut start = 0;
+                while start < frames {
+                    let (mode_at, next) = soundcraft_model::renderer_inputs::switch_at(&switch.points, clock.at(start));
+                    let end = next.map_or(frames, |at| first_switch_frame(clock, start + 1, frames, at));
+                    if alternate_bed == (mode_at == soundcraft_model::renderer_inputs::Destination::Bed) {
+                        if let Some(bus_age) = bus_age.take() {
+                            bus_age.include(age);
+                        }
+                        pan_track_output(session, t, src, (dst, dst_fmt, mode), &self.route_settings, (blk, start..end), law);
+                    }
+                    start = end;
+                }
+            } else {
+                if let Some(bus_age) = bus_age {
+                    bus_age.include(age);
+                }
+                pan_track_output(session, t, src, (dst, dst_fmt, mode), &self.route_settings, (blk, 0..frames), law);
+            }
         }
     }
 }
@@ -1368,19 +1403,38 @@ fn route_waits_for_aux(route: &Route, aux_fed: &[BusId]) -> bool {
     }
 }
 
+fn first_switch_frame(clock: send_automation::Clock, mut low: usize, mut high: usize, at: Samples) -> usize {
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if clock.at(mid) < at {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    low
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputPan {
+    Normal,
+    Bed,
+    Object,
+}
+
 fn pan_track_output(
     session: &Session,
     t: &Track,
     src: &[Vec<f32>],
-    destination: (&mut [Vec<f32>], ChannelFormat, bool),
+    destination: (&mut [Vec<f32>], ChannelFormat, OutputPan),
     settings: &RouteSettings,
-    block: Block,
+    (block, span): (Block, std::ops::Range<usize>),
     law: PanLaw,
 ) {
-    let (dst, dst_fmt, dry_object_output) = destination;
-    let Block { pos, frames, automation_suspended, .. } = block;
+    let (dst, dst_fmt, mode) = destination;
+    let Block { pos, automation_suspended, .. } = block;
     if src.len() == 1 && dst.len() == 1 && settings.printed_mono(t.id) {
-        apply_matrix_span(src, 0..frames, dst, &pan::identity_matrix(1), 1.0);
+        apply_matrix_span(src, span, dst, &pan::identity_matrix(1), 1.0);
         return;
     }
     let edit = &session.edit;
@@ -1393,7 +1447,7 @@ fn pan_track_output(
             pan.z = settings.height_mode(t.id).elevation(pan);
             pan
         });
-    let object = settings.object_presentation(t.id);
+    let object = (mode != OutputPan::Bed).then(|| settings.object_presentation(t.id)).flatten();
     let divergence = settings.surround_divergence(t.id).filter(|_| soundcraft_model::surround_path::SurroundPath::supports(dst_fmt));
     let surround_lanes = SurroundAutomation::new(t, edit, automation_suspended);
     let automate_surround = dst_fmt.channels() > 2 && !dst_fmt.is_ambisonic() && surround_lanes.active();
@@ -1404,9 +1458,9 @@ fn pan_track_output(
     } else {
         track_surround
     };
-    let mut start = 0;
-    while start < frames {
-        let (at, end) = pan_segment(t, pos, start, frames, automation_suspended, automate_surround);
+    let mut start = span.start;
+    while start < span.end {
+        let (at, end) = pan_segment(t, pos, start, span.end, automation_suspended, automate_surround);
         let stereo = stereo_pan_positions(t, src.len(), at, automation_suspended, edit);
         let position = output_pan.map(|base| {
             if automate_surround {
@@ -1420,7 +1474,7 @@ fn pan_track_output(
         let spec = PanSpec { stereo, surround: position.as_ref(), spatial: settings.spatial_cluster(t.id), object, path: trajectory, divergence };
         let destinations = dst.len();
         let matrix = |panner: &PanSpec<'_>| {
-            if dry_object_output && src.len() == destinations {
+            if mode == OutputPan::Object && src.len() == destinations {
                 return pan::identity_matrix(destinations);
             }
             let mut matrix = build_matrix(src_fmt, src.len(), dst_fmt, destinations, panner, law);

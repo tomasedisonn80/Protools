@@ -3,7 +3,7 @@ use crate::cmd::always;
 use soundcraft_model::{ChannelFormat, Route, TrackKind, renderer_inputs};
 use std::collections::BTreeSet;
 
-pub(super) fn specs() -> [CommandSpec; 7] {
+pub(super) fn specs() -> [CommandSpec; 9] {
     [
         cmd!("setup.create_renderer_inputs", "Create Renderer Inputs", [], None, "{}", always, create),
         cmd!(query "setup.renderer_inputs", "List Renderer Inputs", [], None, "{}", always, list),
@@ -18,6 +18,16 @@ pub(super) fn specs() -> [CommandSpec; 7] {
             assign_object
         ),
         cmd!("mix.renderer_object_controller", "Choose Renderer Metadata Controller", [], None, "{track?}", has_selection, set_controller),
+        cmd!(
+            "automation.renderer_switch_point",
+            "Edit Bed/Object Switch",
+            [],
+            None,
+            "{track, at?, destination: bed|object|remove|clear}",
+            always,
+            switch_point
+        ),
+        cmd!(query "automation.renderer_switch_lane", "Read Bed/Object Switches", [], None, "{track}", always, switch_lane),
         cmd!(query "setup.renderer_input_status", "Renderer Input Status", [], None, "{}", always, status),
         cmd!(
             "setup.import_renderer_metadata",
@@ -265,6 +275,53 @@ fn set_controller(engine: &mut Engine, params: &Value) -> Result<Value> {
         .ok_or_else(|| bad(ID, "assign an object input first"))?;
     renderer_inputs::set_object_controller(engine.session_mut(), address, Some(*track));
     Ok(json!({"track":track,"address":address}))
+}
+
+fn switch_lane(engine: &mut Engine, params: &Value) -> Result<Value> {
+    const ID: &str = "automation.renderer_switch_lane";
+    let track = crate::cmd::track_param(engine, ID, params, "track")?.ok_or_else(|| bad(ID, "track is required"))?;
+    let session = engine.session();
+    Ok(json!({"track":track,"bed":renderer_inputs::switch_bed(session, track),"points":renderer_inputs::switch_lane(session, track)}))
+}
+
+fn switch_point(engine: &mut Engine, params: &Value) -> Result<Value> {
+    use renderer_inputs::{Destination, MAX_SWITCH_POINTS, SwitchPoint};
+    const ID: &str = "automation.renderer_switch_point";
+    let track = crate::cmd::track_param(engine, ID, params, "track")?.ok_or_else(|| bad(ID, "track is required"))?;
+    let op = params.get("destination").and_then(Value::as_str);
+    let session = engine.session();
+    let mut points = renderer_inputs::switch_lane(session, track);
+    if op == Some("clear") {
+        points.clear();
+    } else {
+        let at = crate::cmd::position_param(engine, ID, params, "at")?.unwrap_or(session.edit.selection.start);
+        if !(0..=soundcraft_time::MAX_POSITION).contains(&at) {
+            return Err(bad(ID, "Choose a valid switch position."));
+        }
+        let slot = points.binary_search_by_key(&at, |point| point.at);
+        if op == Some("remove") {
+            if let Ok(index) = slot {
+                points.remove(index);
+            }
+        } else {
+            let destination = match op {
+                Some("bed") => Destination::Bed,
+                Some("object") => Destination::Object,
+                _ => return Err(bad(ID, "Choose bed, object, remove, or clear.")),
+            };
+            if renderer_inputs::switch_bed(session, track).is_none() {
+                return Err(bad(ID, "Assign a renderer object output and create a renderer bed first."));
+            }
+            let point = SwitchPoint { at, destination };
+            match slot {
+                Ok(index) => points[index] = point,
+                Err(index) if points.len() < MAX_SWITCH_POINTS => points.insert(index, point),
+                Err(_) => return Err(bad(ID, "This track has reached the bed/object switch limit.")),
+            }
+        }
+    }
+    renderer_inputs::replace_switch_lane(engine.session_mut(), track, &points);
+    Ok(json!({"track":track,"points":points}))
 }
 
 #[cfg(test)]

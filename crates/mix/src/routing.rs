@@ -30,10 +30,16 @@ pub(crate) struct RouteSettings {
     side_contributions: HashMap<TrackId, f32>,
     surround_divergence: HashMap<TrackId, SurroundDivergence>,
     renderer_objects: HashSet<BusId>,
+    renderer_switches: HashMap<TrackId, RendererSwitch>,
     surround_paths: HashMap<TrackId, SurroundPath>,
     object_presentations: HashMap<TrackId, ObjectPresentation>,
     keys: HashMap<TrackId, [Option<BusId>; INSERT_SLOTS]>,
     plugin_aux: HashMap<TrackId, Vec<BusId>>,
+}
+
+pub(crate) struct RendererSwitch {
+    pub(crate) bed: Route,
+    pub(crate) points: Vec<soundcraft_model::renderer_inputs::SwitchPoint>,
 }
 
 impl RouteSettings {
@@ -80,6 +86,18 @@ impl RouteSettings {
         }
         self.renderer_objects.clear();
         self.renderer_objects.extend(soundcraft_model::renderer_inputs::inputs(s).filter(|(address, _)| *address > 0).map(|(_, bus)| bus.id));
+        self.renderer_switches.clear();
+        for track in soundcraft_model::renderer_inputs::switch_tracks(s) {
+            let Some(bed) = soundcraft_model::renderer_inputs::switch_bed(s, track) else { continue };
+            let points = soundcraft_model::renderer_inputs::switch_lane(s, track);
+            if !points.is_empty() {
+                let bed = Route::Bus(bed);
+                if let Some(outputs) = self.additional_outputs.get_mut(&track) {
+                    outputs.retain(|route| route != &bed);
+                }
+                self.renderer_switches.insert(track, RendererSwitch { bed, points });
+            }
+        }
         self.surround_paths.clear();
         for id in surround_path::active_tracks(&s.edit) {
             let path = SurroundPath::read(&s.edit, id);
@@ -136,7 +154,13 @@ impl RouteSettings {
     }
 
     pub(crate) fn direct_outputs<'a>(&'a self, track: &'a Track) -> impl Iterator<Item = &'a Route> + 'a {
-        std::iter::once(&track.mixer.output).chain(self.additional_outputs.get(&track.id).into_iter().flatten())
+        std::iter::once(&track.mixer.output)
+            .chain(self.renderer_switch(track.id).map(|switch| &switch.bed))
+            .chain(self.additional_outputs.get(&track.id).into_iter().flatten())
+    }
+
+    pub(crate) fn renderer_switch(&self, track: TrackId) -> Option<&RendererSwitch> {
+        self.renderer_switches.get(&track)
     }
 
     pub(crate) fn printed_mono(&self, track: TrackId) -> bool {
@@ -301,7 +325,7 @@ fn hash_spatial_settings(session: &Session, hash: &mut impl Hasher) {
             value.to_bits().hash(hash);
         }
     }
-    for prefix in ["mix.spatial_cluster.", "object.", "renderer.local.input."] {
+    for prefix in ["mix.spatial_cluster.", "object.", "renderer.local.input.", soundcraft_model::renderer_inputs::SWITCH_PREFIX] {
         for key in session.edit.flags.range::<str, _>((Included(prefix), Unbounded)).take_while(|key| key.starts_with(prefix)) {
             key.hash(hash);
         }

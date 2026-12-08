@@ -183,3 +183,30 @@ fn renderer_input_status_separates_a_connected_feed_from_an_unavailable_one() {
     assert_eq!(by_address(2)["connected"], false);
     assert_eq!(by_address(2)["available"], true, "an idle input remains available for routing");
 }
+
+#[test]
+fn renderer_switch_lane_edits_equal_times_atomically_and_preserves_unassigned_points() {
+    use renderer_inputs::{Destination, switch_at, switch_bed, switch_lane};
+    let mut engine = Engine::default();
+    engine.execute("track.new", &json!({"name":"A","format":"mono"})).unwrap();
+    let track = engine.session().track_by_name("A").unwrap().id;
+    let point = |at, dest| json!({"track":track,"at":at,"destination":dest});
+    assert!(engine.execute("automation.renderer_switch_point", &point(128, "object")).is_err());
+    engine.execute("setup.create_renderer_inputs", &json!({})).unwrap();
+    engine.execute("mix.assign_renderer_object", &json!({"track":track,"address":1})).unwrap();
+    assert!(engine.execute("automation.renderer_switch_point", &point(-1, "bed")).is_err());
+    for (at, mode) in [(600, "bed"), (128, "bed"), (128, "object")] {
+        engine.execute("automation.renderer_switch_point", &point(at, mode)).unwrap();
+    }
+    assert_eq!(switch_at(&switch_lane(engine.session(), track), 127), (Destination::Bed, Some(128)));
+    assert_eq!(switch_at(&switch_lane(engine.session(), track), 128), (Destination::Object, Some(600)));
+    let before = engine.execute("automation.renderer_switch_lane", &json!({"track":track})).unwrap();
+    assert_eq!(before["points"].as_array().unwrap().len(), 2);
+    engine.execute("automation.renderer_switch_point", &point(0, "clear")).unwrap();
+    assert!(switch_lane(engine.session(), track).is_empty());
+    engine.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(engine.execute("automation.renderer_switch_lane", &json!({"track":track})).unwrap(), before);
+    engine.execute("mix.assign_renderer_object", &json!({"track":track,"address":null})).unwrap();
+    assert!(switch_bed(engine.session(), track).is_none());
+    assert_eq!(switch_lane(engine.session(), track).len(), 2);
+}

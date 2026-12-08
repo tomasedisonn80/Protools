@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **943** of the [1,000 inventoried workflows](parity.md).
-**57** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **944** of the [1,000 inventoried workflows](parity.md).
+**56** inventory entries remain open.
+
+DX-418 now has Linux evidence for [automating a track between its bed and object outputs](renderer-bed-object.md). The Renderer controls author switches at samples 137 and 389, inside differently sized mixer blocks. The fixture taps both address buses at once and checks every sample against an unswitched reference, with no direct signal on the other bus. It also checks a fresh locate into the object span, track and global automation bypass, stored points after reopening, and removal of an individual point. This verifies the local input buses, not an external renderer device.
 
 DX-475 now has Linux evidence for [keeping an opted-in audio track transcribed](local-transcription.md). The desktop test turns on the Dialogue track, imports different generated phrases on Dialogue and Guide, and uses the local PocketSphinx model to verify timed words on Dialogue only. After disabling Dialogue and importing another file, the saved words keep their original times and no additional recognition runs. A separate test discards an in-flight result after disabling the track. The engine also verifies that a track sharing the same source does not gain those words and that the saved words remain searchable after reopening.
 
@@ -460,6 +462,7 @@ that made Windows checkouts of every build fail.
 | DX-415 | Apply a velocity ramp over selected notes | `velocity_ramp_uses_timeline_positions_across_selected_midi_parts` · `velocity_ramp_updates_only_selected_notes_and_interpolates_by_onset` |
 | DX-416 | Transpose by scale degrees according to the key | `scale_degree_transpose_uses_the_key_at_each_selected_notes_attack` |
 | DX-417 | Select top or bottom notes of each chord as a voice | `select_chord_voice_then_velocity_edits_only_the_chosen_extremes` |
+| DX-418 | Automate a track's switch between bed and object outputs | `renderer_switch_points_send_each_sample_only_to_the_bed_or_the_object` · `renderer_switch_lane_edits_equal_times_atomically_and_preserves_unassigned_points` |
 | DX-419 | Solo or mute an immersive delivery group while monitoring | `renderer_monitor_soloes_one_delivery_group_without_changing_delivery_data` · `the_renderer_delivery_group_selector_drives_the_monitor_solo` |
 | DX-420 | Inspect individual renderer inputs for signal and availability | `renderer_input_status_separates_a_connected_feed_from_an_unavailable_one` · `renderer_inputs_show_a_live_level_and_a_disconnected_input_separately` |
 | DX-421 | Recall renderer monitoring layouts independently of the project output | `selecting_a_renderer_monitor_layout_leaves_the_project_output_alone` · `stereo_and_multichannel_monitor_layouts_change_device_pcm_without_changing_the_project_output` |
@@ -1045,7 +1048,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-204` — Integrated editor state depends on ARA integration (DX-203).
 - `DX-263` — Beat-phase synchronization needs authorized local peer applications and a network protocol.
 - `DX-333` — REX slice import needs a documented or otherwise authorized REX reader.
-- `DX-418` — The mixer stores the object flag but has no timed bed/object renderer switch lane for playback.
 - `DX-424` — No MPEG-H writer or renderer adapter exists for a production master.
 - `DX-425` — No MPEG-H program metadata reader exists for import.
 - `DX-426` — No Audio Vivid production renderer or delivery interface exists.
