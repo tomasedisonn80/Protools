@@ -3491,3 +3491,7 @@ MIDI Clock	Available MIDI Outputs for Clock {}	时钟 {} 的可用 MIDI 输出
 	Network surface disconnected	网络控制台已断开
 	Waiting for network surface	正在等待网络控制台
 	Network surface is off	网络控制台已关闭
+	Auxiliary input device	辅助输入设备
+	Auxiliary output device	辅助输出设备
+	Create Auxiliary Audio Routes	创建辅助音频路由
+	Not open	未打开

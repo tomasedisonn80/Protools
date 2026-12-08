@@ -28,7 +28,9 @@ pub fn loops(range: Range) -> bool {
     range.len() > 64
 }
 
+mod auxiliary;
 pub mod beat_clock;
+pub use auxiliary::{AUX_FIRST, AUX_WIDTH};
 pub mod devices;
 mod external_monitor;
 pub mod linear_timecode_input;
@@ -176,7 +178,7 @@ enum Cmd {
     /// Where the callback sends the snapshots it replaces (freeing one takes thousands of frees).
     OldSessions(SyncSender<Arc<Session>>),
     ScrubOutput(Arc<scrub::ScrubOutput>),
-    Input(Arc<record::InputRing>),
+    Input(Option<Arc<record::InputRing>>),
     RoutedCapture(Option<record::RoutedCapture>),
     TrackPunch(TrackId, Option<record::RoutedCapture>),
     Midi(Arc<midi::MidiFeed>),
@@ -295,6 +297,7 @@ pub struct Player {
     _stream: Option<cpal::Stream>,
     #[cfg(target_arch = "wasm32")]
     _stream: Option<cpal::Stream>,
+    aux_output: auxiliary::Optional,
     pub device_name: String,
     pub device_rate: u32,
     /// Output channels the device was opened with (0 for the silent clock).
@@ -344,6 +347,7 @@ impl Player {
             side: Mutex::new(Side::new(rate as f32, garbage_rx)),
             scrub: Arc::default(),
             _stream: None,
+            aux_output: None,
             device_name: "Fixture output".into(),
             device_rate: rate,
             device_channels: channels,
@@ -410,7 +414,8 @@ impl Player {
         let shared = Arc::new(Shared::default());
         let want = session.sample_rate.hz();
         let want_ch = u16::try_from(main_channels(&session)).unwrap_or(2);
-        let output_width = required_output_channels(&session);
+        let reserved = soundcraft_model::io_paths::auxiliary_endpoint(&session.edit, true).is_some();
+        let output_width = auxiliary::first_primary_width(&session, cfg.aux_output.is_some() || reserved, required_output_channels(&session));
         let side_rate = session.sample_rate.as_f64() as f32;
         let new_side = |garbage: Receiver<Vec<Box<dyn Plugin>>>| {
             let mut side = Side::new(side_rate, garbage);
@@ -433,17 +438,22 @@ impl Player {
                         let (gtx, grx) = channel();
                         let state = AudioState::new(rx, Arc::clone(&shared), Arc::clone(&session), f64::from(rate), gtx);
                         let fault = Arc::new(Fault::default());
+                        let aux_output = auxiliary::open(cfg, rate, &name, channels, true);
+                        let aux_queue = aux_output
+                            .as_ref()
+                            .and_then(|endpoint| endpoint.as_ref().ok())
+                            .map(|endpoint| (endpoint.queue.clone(), endpoint.name.clone()));
                         let stream = match format {
-                            cpal::SampleFormat::I32 => build_output::<i32>(&device, *config, state, channels, &fault, &shared),
-                            cpal::SampleFormat::I16 => build_output::<i16>(&device, *config, state, channels, &fault, &shared),
-                            _ => build_output::<f32>(&device, *config, state, channels, &fault, &shared),
+                            cpal::SampleFormat::I32 => build_output::<i32>(&device, *config, state, channels, &fault, &shared, aux_queue),
+                            cpal::SampleFormat::I16 => build_output::<i16>(&device, *config, state, channels, &fault, &shared, aux_queue),
+                            _ => build_output::<f32>(&device, *config, state, channels, &fault, &shared, aux_queue),
                         }?;
-                        Ok(Opened { stream, tx, grx, fault })
+                        Ok(Opened { stream, tx, grx, fault, aux_output })
                     },
                     |opened| start_stream(&opened.stream),
                 );
                 match opened {
-                    Some((config, Opened { stream, tx, grx, fault })) => {
+                    Some((config, Opened { stream, tx, grx, fault, aux_output })) => {
                         let rate = config.sample_rate;
                         let channels = usize::from(config.channels);
                         let buffer = match config.buffer_size {
@@ -465,6 +475,7 @@ impl Player {
                             side: new_side(grx),
                             scrub: Arc::default(),
                             _stream: Some(stream),
+                            aux_output,
                             device_name: name,
                             device_rate: rate,
                             device_channels: config.channels,
@@ -545,6 +556,7 @@ impl Player {
             side,
             scrub: Arc::default(),
             _stream: None,
+            aux_output: None,
             device_name: "No audio device (silent)".into(),
             device_rate: rate,
             device_channels: 0,
@@ -571,6 +583,7 @@ impl Player {
             side,
             scrub: Arc::default(),
             _stream: None,
+            aux_output: None,
             device_name: "No audio device".into(),
             device_rate: session.sample_rate.hz(),
             device_channels: 0,
@@ -579,6 +592,15 @@ impl Player {
             device_buffer_running: None,
             silent: true,
         }
+    }
+
+    pub fn auxiliary_output(&self) -> Result<Option<&str>, String> {
+        auxiliary::status(&self.aux_output)
+    }
+
+    /// The available logical width including an open auxiliary pair.
+    pub fn output_route_channels(&self) -> u16 {
+        if self.auxiliary_output().ok().flatten().is_some() { AUX_WIDTH } else { self.device_channels }
     }
 
     /// Sends a new session snapshot to the audio thread, with freshly created (state-restored,
@@ -924,7 +946,12 @@ impl Player {
 
     /// Feed live input (from a `record::Recorder`) into the mix for input monitoring.
     pub fn set_input(&self, ring: Arc<record::InputRing>) {
-        let _ = self.tx.send(Cmd::Input(ring));
+        let _ = self.tx.send(Cmd::Input(Some(ring)));
+    }
+
+    /// Release the prior document's capture source before applying a new input binding.
+    pub fn clear_input(&self) {
+        let _ = self.tx.send(Cmd::Input(None));
     }
 
     /// Prepare a take recorder fed by the completed mix block. The same callback can capture

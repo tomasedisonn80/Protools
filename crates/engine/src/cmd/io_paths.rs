@@ -32,6 +32,15 @@ const ORDERS: [&str; 4] = ["type", "width", "type_width", "width_type"];
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
+            "setup.io_auxiliary_routes",
+            "Create Auxiliary Audio Routes",
+            [],
+            None,
+            "{input?: named stereo endpoint, output?: named stereo endpoint} — assign a fixed auxiliary channel pair",
+            always,
+            auxiliary_routes
+        ),
+        cmd!(
             "setup.io_output_channels",
             "Assign Output Channels",
             ["Setup"],
@@ -178,6 +187,63 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             diagnostics
         ),
     ]
+}
+
+fn auxiliary_routes(e: &mut Engine, p: &Value) -> Result<Value> {
+    const ID: &str = "setup.io_auxiliary_routes";
+    let chosen = |key| -> Result<Option<&str>> {
+        match p.get(key) {
+            None => Ok(None),
+            Some(value) => value
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && name.chars().count() <= 126 && !name.chars().any(char::is_control))
+                .map(Some)
+                .ok_or_else(|| bad(ID, format!("`{key}` must name a stereo endpoint"))),
+        }
+    };
+    let input = chosen("input")?;
+    let output = chosen("output")?;
+    if e.transport.recording && (input.is_some() || output.is_some()) {
+        return Err(bad(ID, "stop recording before changing the audio device"));
+    }
+    let first = paths::AUX_FIRST;
+    let end = paths::AUX_WIDTH;
+    if let Some(name) = input {
+        let paths = paths::input_paths(&e.session().edit);
+        let existing = paths::find_input(&paths, name);
+        if existing.is_some_and(|path| path.first_channel != first || path.channels != 2 || path.parent.is_some())
+            || paths.iter().any(|path| {
+                path.first_channel < end
+                    && path.first_channel.saturating_add(path.channels) > first
+                    && path.name != name
+                    && path.parent.as_deref() != Some(name)
+            })
+        {
+            return Err(bad(ID, "the auxiliary input pair or name is already assigned to another path"));
+        }
+        if existing.is_none() {
+            input_paths(e, &json!({"action":"create","name":name,"format":"stereo","first_channel":first}))?;
+        }
+        paths::bind_auxiliary_endpoint(&mut e.session_mut().edit, false, name);
+    }
+    if let Some(name) = output {
+        let existing = find_output(e.session(), name);
+        if existing.is_some_and(|path| path.first_channel != first || path.format != ChannelFormat::Stereo)
+            || e.session().outputs.iter().any(|path| path.first_channel < end && channel_end(path) > usize::from(first) && path.name != name)
+        {
+            return Err(bad(ID, "the auxiliary output pair or name is already assigned to another path"));
+        }
+        if existing.is_none() {
+            output_with_bus(e, &json!({"name":name,"format":"stereo","first_channel":first,"available_channels":end}))?;
+        }
+        paths::bind_auxiliary_endpoint(&mut e.session_mut().edit, true, name);
+    }
+    Ok(json!({
+        "input":paths::auxiliary_endpoint(&e.session().edit,false),
+        "output":paths::auxiliary_endpoint(&e.session().edit,true),
+        "first_channel":first,
+    }))
 }
 
 fn path_name(p: &Value, command: &str) -> Result<String> {
@@ -1159,6 +1225,37 @@ mod tests {
         let mut e = Engine::default();
         e.execute("session.open", &json!({"path":path})).unwrap();
         e
+    }
+
+    #[test]
+    fn auxiliary_paths_bind_named_hardware_and_reject_conflicting_pairs_atomically() {
+        let mut e = Engine::default();
+        let output = e.execute("setup.io_auxiliary_routes", &json!({"input":"Test Capture","output":"Test Cue"})).unwrap();
+        assert_eq!(output, json!({"input":"Test Capture","output":"Test Cue","first_channel":paths::AUX_FIRST}));
+        let inputs = paths::input_paths(&e.session().edit);
+        for (name, offset, width) in [("Test Capture", 0, 2), ("Test Capture L", 0, 1), ("Test Capture R", 1, 1)] {
+            let path = paths::find_input(&inputs, name).unwrap();
+            assert_eq!((path.first_channel, path.channels), (paths::AUX_FIRST + offset, width));
+        }
+        let cue = e.session().bus_by_name("Test Cue").unwrap();
+        assert_eq!(cue.format, ChannelFormat::Stereo);
+        assert!(e.session().outputs.iter().any(|path| path.name == cue.name && path.first_channel == paths::AUX_FIRST));
+        assert_eq!(e.execute("setup.io_auxiliary_routes", &json!({"input":"Test Capture","output":"Test Cue"})).unwrap(), output);
+        assert!(e.execute("setup.io_auxiliary_routes", &json!({"input":"Other capture","output":"Other Cue"})).is_err());
+        assert_eq!(e.execute("setup.io_auxiliary_routes", &json!({})).unwrap(), output);
+    }
+
+    #[test]
+    fn a_duplex_auxiliary_device_can_be_selected_as_hardware_input_and_as_output_bus() {
+        let mut e = Engine::default();
+        e.execute("setup.io_auxiliary_routes", &json!({"input":"Loop Duplex","output":"Loop Duplex"})).unwrap();
+        let track = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Stereo take"));
+        let bus = e.session().bus_by_name("Loop Duplex").unwrap().id;
+        e.execute("track.input", &json!({"tracks":[track],"input":"Loop Duplex","hardware":true})).unwrap();
+        e.execute("track.output", &json!({"tracks":[track],"output":"Loop Duplex"})).unwrap();
+        let mixer = &e.session().track(track).unwrap().mixer;
+        assert_eq!(mixer.input, Route::Hardware("Loop Duplex".into()));
+        assert_eq!(mixer.output, Route::Bus(bus));
     }
 
     #[test]

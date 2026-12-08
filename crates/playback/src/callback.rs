@@ -253,6 +253,7 @@ pub(crate) struct AudioState {
     timecode_output: crate::timecode_output::Schedule,
     linear_timecode: crate::linear_timecode::Encoder,
     pub(crate) clock_playback_delay: u64,
+    pub(crate) primary_output_width: Option<usize>,
     /// Times loop recording went back to the start of the loop since the take was last written
     /// to. A short loop goes round several times in one callback.
     midi_wraps: u32,
@@ -370,6 +371,7 @@ impl AudioState {
             timecode_output: Default::default(),
             linear_timecode: Default::default(),
             clock_playback_delay: 0,
+            primary_output_width: None,
             midi_wraps: 0,
             midi_ended: None,
             midi_stopped: None,
@@ -391,7 +393,7 @@ impl AudioState {
         let mut reset_position_or_processing = false;
         while let Ok(c) = self.rx.try_recv() {
             match c {
-                Cmd::Input(r) => self.input = Some(r),
+                Cmd::Input(r) => self.input = r,
                 Cmd::RoutedCapture(capture) => self.routed_capture = capture,
                 Cmd::TrackPunch(track, capture) => {
                     if let Some(index) = self.track_punches.iter().position(|(id, _)| *id == track) {
@@ -1132,6 +1134,19 @@ impl AudioState {
         let speed = clock_speed * f64::from(num) / f64::from(den);
         self.midi_speed = speed;
         let step = self.step(speed);
+        let aux_bus = (channels >= usize::from(crate::AUX_WIDTH))
+            .then(|| {
+                let s = &self.session;
+                let name = soundcraft_model::io_paths::auxiliary_endpoint(&s.edit, true)?;
+                let _path = s.outputs.iter().find(|path| {
+                    path.name == name
+                        && path.first_channel == crate::AUX_FIRST
+                        && path.format == soundcraft_model::ChannelFormat::Stereo
+                        && soundcraft_model::io_paths::output_active(&s.edit, &path.name)
+                })?;
+                s.bus_by_name(name).map(|bus| bus.id)
+            })
+            .flatten();
         if pull == AudioPull::Nominal {
             self.shared.picture_position.store(i64::MIN, Ordering::Relaxed);
         }
@@ -1236,15 +1251,20 @@ impl AudioState {
                 a * (1.0 - fr) + b * fr
             };
             let hardware = if self.pending_hardware { self.mix.hardware_send_audio() } else { &[] };
+            let aux_output = aux_bus.and_then(|id| self.mix.bus_audio(id));
             let binaural = (self.monitor.downmix == Downmix::Binaural && listen_output.is_none()).then_some(&mut self.binaural);
             write_frame(
                 frame,
                 nch,
                 sounding,
                 protect,
-                (&self.monitor, binaural),
+                (&self.monitor, binaural, self.primary_output_width.unwrap_or(channels)),
                 |channel| sample(monitor_output, channel) * fade_gain,
-                |channel| sample(hardware, channel),
+                |channel| {
+                    let aux =
+                        aux_output.and_then(|buf| channel.checked_sub(usize::from(crate::AUX_FIRST)).map(|index| sample(buf, index))).unwrap_or(0.0);
+                    sample(hardware, channel) + aux
+                },
             );
             if self.playing
                 && let Some(block) = linear_timecode
@@ -1449,12 +1469,12 @@ fn write_frame(
     nch: usize,
     sounding: bool,
     protect: bool,
-    (monitor, binaural): (&MonitorGains, Option<&mut Binaural>),
+    (monitor, binaural, primary_width): (&MonitorGains, Option<&mut Binaural>, usize),
     sample: impl Fn(usize) -> f32,
     hardware: impl Fn(usize) -> f32,
 ) {
     let destination = monitor.output.as_ref().filter(|path| path.first + path.width <= frame.len());
-    let channels = destination.map_or(frame.len(), |path| path.width);
+    let channels = destination.map_or(primary_width.min(frame.len()), |path| path.width);
     const BURST_THRESHOLD: f32 = 10.0; // +20 dBFS in floating-point audio.
     if !sounding || (protect && (0..nch).any(|channel| sample(channel).abs() > BURST_THRESHOLD)) {
         frame.fill(0.0);
@@ -1475,7 +1495,7 @@ fn write_frame(
     for (c, out) in frame.iter_mut().enumerate() {
         let logical = if let Some(path) = destination {
             c.checked_sub(path.first).filter(|&index| index < path.width).map(|index| path.logical[index])
-        } else if monitor.output.is_none() {
+        } else if monitor.output.is_none() && c < channels {
             Some(c)
         } else {
             None // Do not send a designated monitor feed to an unrelated physical pair.

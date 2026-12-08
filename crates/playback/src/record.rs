@@ -243,6 +243,7 @@ pub struct Recorder {
     pub monitor: Arc<InputRing>,
     #[cfg(not(target_os = "freebsd"))]
     _stream: Option<cpal::Stream>,
+    aux_input: crate::auxiliary::Optional,
     pub device_name: String,
     pub sample_rate: u32,
     take_rate: u32,
@@ -261,6 +262,8 @@ fn build_input<T>(
     config: cpal::StreamConfig,
     shared: &Arc<Shared>,
     monitor: &Arc<InputRing>,
+    aux: Option<Arc<crate::auxiliary::Queue>>,
+    reserve_aux: bool,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: cpal::SizedSample,
@@ -270,23 +273,38 @@ where
     use cpal::traits::DeviceTrait;
     let (sh, errors) = (Arc::clone(shared), Arc::clone(shared));
     let mon = Arc::clone(monitor);
-    let mut scratch = vec![0.0f32; 8192 * usize::from(config.channels).max(1)];
-    let chunk = scratch.len();
+    let channels = usize::from(config.channels).max(1);
+    let logical = if aux.is_some() { usize::from(crate::AUX_WIDTH) } else { channels };
+    let mut scratch = vec![0.0f32; 8192 * logical];
+    let chunk = 8192 * channels;
     let mut owed = 0;
     let mut ltc = crate::linear_timecode_input::Receiver::default();
-    let (channels, sample_rate) = (usize::from(config.channels), config.sample_rate);
+    let sample_rate = config.sample_rate;
     device.build_input_stream(
         config,
         move |data: &[T], _: &cpal::InputCallbackInfo| {
             crate::mark_audio_thread();
             sh.guarded(|| {
                 for part in data.chunks(chunk) {
-                    let Some(s) = scratch.get_mut(..part.len()) else { return };
-                    for (o, x) in s.iter_mut().zip(part) {
-                        *o = f32::from_sample(*x);
+                    let frames = part.len() / channels;
+                    let Some(s) = scratch.get_mut(..frames * logical) else { return };
+                    for (mixed, physical) in s.chunks_exact_mut(logical).zip(part.chunks_exact(channels)) {
+                        for (index, (out, value)) in mixed.iter_mut().zip(physical).enumerate() {
+                            let reserved = usize::from(crate::AUX_FIRST)..usize::from(crate::AUX_WIDTH);
+                            *out = if reserve_aux && reserved.contains(&index) { 0.0 } else { f32::from_sample(*value) };
+                        }
+                    }
+                    if let Some(aux) = &aux {
+                        let first = usize::from(crate::AUX_FIRST);
+                        aux.read(
+                            |index, pair| {
+                                s[index * logical + first..index * logical + first + 2].copy_from_slice(&pair);
+                            },
+                            frames,
+                        );
                     }
                     mon.push(s);
-                    sh.ltc.observe(&mut ltc, s, channels, sample_rate);
+                    sh.ltc.observe(&mut ltc, s, logical, sample_rate);
                     if sh.armed.load(Ordering::Acquire) {
                         sh.capture(s, &mut owed);
                     } else {
@@ -364,6 +382,7 @@ impl Recorder {
             monitor: InputRing::new(1, sample_rate),
             #[cfg(not(target_os = "freebsd"))]
             _stream: None,
+            aux_input: None,
             device_name: "Internal mix recorder".into(),
             sample_rate,
             take_rate: sample_rate,
@@ -390,6 +409,30 @@ impl Recorder {
     /// Request enough input channels for assigned external insert returns when available.
     #[cfg(not(target_os = "freebsd"))]
     pub fn open_with_channels(audio: &crate::AudioConfig, minimum: u16) -> Result<Recorder, String> {
+        Self::open_primary_and_aux(audio, minimum, audio.aux_input.is_some())
+    }
+
+    #[cfg(not(target_os = "freebsd"))]
+    pub fn open_for_session(audio: &crate::AudioConfig, minimum: u16, session: &soundcraft_model::Session) -> Result<Self, String> {
+        let expected = soundcraft_model::io_paths::auxiliary_endpoint(&session.edit, false);
+        let mut config = audio.clone();
+        if config.aux_input.as_deref() != expected {
+            config.aux_input = None;
+        }
+        Self::open_primary_and_aux(&config, minimum, expected.is_some())
+    }
+
+    #[cfg(target_os = "freebsd")]
+    pub fn open_for_session(audio: &crate::AudioConfig, minimum: u16, _session: &soundcraft_model::Session) -> Result<Self, String> {
+        Self::open_with_channels(audio, minimum)
+    }
+
+    pub fn auxiliary_input(&self) -> Result<Option<&str>, String> {
+        crate::auxiliary::status(&self.aux_input)
+    }
+
+    #[cfg(not(target_os = "freebsd"))]
+    fn open_primary_and_aux(audio: &crate::AudioConfig, minimum: u16, reserve_aux: bool) -> Result<Recorder, String> {
         use cpal::traits::{DeviceTrait, StreamTrait};
         let host = crate::devices::host(audio);
         let device = crate::devices::device(&host, audio.input.as_deref(), false).ok_or("no audio input device")?;
@@ -397,6 +440,7 @@ impl Recorder {
         // At the chosen rate when the device offers it, so input and output run together: the
         // best format first, then the most channels.
         let configs: Vec<cpal::SupportedStreamConfigRange> = device.supported_input_configs().map(|configs| configs.collect()).unwrap_or_default();
+        let minimum = if audio.aux_input.is_some() { minimum.clamp(2, crate::AUX_FIRST) } else { minimum };
         let rates = audio.sample_rate.into_iter().chain(device.default_input_config().ok().map(|c| c.sample_rate()));
         let with_paths = if minimum > 0 { rates.filter_map(|rate| pick_input_config_for_width(&configs, rate, minimum)).next() } else { None };
         let at_rate = with_paths.or_else(|| audio.sample_rate.and_then(|r| pick_input_config(&configs, r)));
@@ -420,14 +464,17 @@ impl Recorder {
         }
         let mut config = cfg.config();
         config.buffer_size = crate::devices::buffer_size(audio.buffer_size, cfg.buffer_size());
-        let channels = usize::from(config.channels).max(1);
+        let primary_channels = usize::from(config.channels).max(1);
+        let aux_input = crate::auxiliary::open(audio, config.sample_rate, &name, primary_channels, false);
+        let aux_queue = aux_input.as_ref().and_then(|endpoint| endpoint.as_ref().ok()).map(|endpoint| endpoint.queue.clone());
+        let channels = if aux_queue.is_some() { usize::from(crate::AUX_WIDTH) } else { primary_channels };
         let ring = CaptureRing::new((config.sample_rate as usize).saturating_mul(channels * RING_SECONDS).min(1 << 25));
         let shared = Arc::new(Shared::new(ring));
-        let monitor = InputRing::new(usize::from(config.channels), config.sample_rate);
+        let monitor = InputRing::new(channels, config.sample_rate);
         let build = |config: cpal::StreamConfig| match format {
-            cpal::SampleFormat::I32 => build_input::<i32>(&device, config, &shared, &monitor),
-            cpal::SampleFormat::I16 => build_input::<i16>(&device, config, &shared, &monitor),
-            _ => build_input::<f32>(&device, config, &shared, &monitor),
+            cpal::SampleFormat::I32 => build_input::<i32>(&device, config, &shared, &monitor, aux_queue.clone(), reserve_aux),
+            cpal::SampleFormat::I16 => build_input::<i16>(&device, config, &shared, &monitor, aux_queue.clone(), reserve_aux),
+            _ => build_input::<f32>(&device, config, &shared, &monitor, aux_queue.clone(), reserve_aux),
         };
         // The chosen buffer size first; if the device refuses it, its default.
         let stream = match build(config) {
@@ -445,6 +492,7 @@ impl Recorder {
             monitor,
             shared,
             _stream: Some(stream),
+            aux_input,
             device_name: name,
             sample_rate: config.sample_rate,
             take_rate: config.sample_rate,
@@ -566,6 +614,7 @@ impl Recorder {
             monitor: InputRing::new(channels, sample_rate),
             #[cfg(not(target_os = "freebsd"))]
             _stream: None,
+            aux_input: None,
             device_name: "Fixture audio input".into(),
             sample_rate,
             take_rate: sample_rate,
@@ -922,6 +971,7 @@ mod tests {
             monitor: InputRing::new(1, 48_000),
             #[cfg(not(target_os = "freebsd"))]
             _stream: None,
+            aux_input: None,
             device_name: "Mic In".into(),
             sample_rate: 48_000,
             take_rate: 48_000,

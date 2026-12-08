@@ -13,6 +13,21 @@ const SUBPATH_PREFIX: &str = "io.output_subpath.";
 const AUDITION_PREFIX: &str = "io.audition_output.";
 const MONITOR_PREFIX: &str = "io.monitor_output=";
 
+/// Stable channel pair reserved for an explicitly bound auxiliary endpoint.
+pub const AUX_FIRST: u16 = 32;
+pub const AUX_WIDTH: u16 = AUX_FIRST + 2;
+
+pub fn auxiliary_endpoint(edit: &EditState, output: bool) -> Option<&str> {
+    let prefix = if output { "io.aux_output=" } else { "io.aux_input=" };
+    edit.flags.iter().find_map(|key| key.strip_prefix(prefix))
+}
+
+pub fn bind_auxiliary_endpoint(edit: &mut EditState, output: bool, name: &str) {
+    let prefix = if output { "io.aux_output=" } else { "io.aux_input=" };
+    edit.flags.retain(|key| !key.starts_with(prefix));
+    edit.flags.insert(format!("{prefix}{name}"));
+}
+
 /// A named hardware input path. A parent path and its generated mono subpaths share a name prefix;
 /// `parent` is set on each subpath.
 #[derive(Debug, Clone, PartialEq, Eq)]

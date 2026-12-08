@@ -381,7 +381,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Track Input",
             [],
             None,
-            "{tracks?, input: none|bus name|hardware name|MIDI:<channel 1-16 or *>:<device or *> (MIDI and instrument tracks)}",
+            "{tracks?, input: none|bus name|hardware name|MIDI:<channel 1-16 or *>:<device or *> (MIDI and instrument tracks), hardware?: bool}",
             has_selection,
             |e, p| route(e, p, true)
         ),
@@ -2270,8 +2270,12 @@ fn route(e: &mut Engine, p: &Value, input: bool) -> Result<Value> {
     let v = str_param(p, key).ok_or_else(|| bad("track.route", format!("`{key}` required")))?.to_string();
     let create_bus = bool_or(p, "create_bus", true);
     let s = e.session_mut();
-    let mut r = parse_route(s, &v);
+    let paths = if input { soundcraft_model::io_paths::input_paths(&s.edit) } else { Vec::new() };
+    let named_input = soundcraft_model::io_paths::find_input(&paths, &v);
+    let hardware = input && bool_or(p, "hardware", named_input.is_some() && s.bus_by_name(&v).is_none());
+    let mut r = if hardware { Route::Hardware(named_input.map_or_else(|| v.clone(), |path| path.name.clone())) } else { parse_route(s, &v) };
     if let Route::Hardware(name) = &r
+        && !hardware
         && create_bus
         && !name.to_ascii_lowercase().starts_with("in ")
         // A MIDI input (device and channel) of a MIDI or instrument track, see `MidiInput`.

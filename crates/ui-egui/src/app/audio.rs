@@ -42,7 +42,7 @@ impl SoundApp {
             return;
         }
         let required = soundcraft_model::hardware_insert::device_widths(self.engine.session()).0;
-        match soundcraft_playback::record::Recorder::open_with_channels(&self.ui.audio, required) {
+        match soundcraft_playback::record::Recorder::open_for_session(&self.ui.audio, required, self.engine.session()) {
             Ok(r) => {
                 if let Some(p) = &self.player {
                     p.set_input(std::sync::Arc::clone(&r.monitor));
@@ -53,6 +53,14 @@ impl SoundApp {
                 self.recorder_failed = true;
                 self.ui.status = crate::localized_format!("No audio input: {e}", e = e);
             }
+        }
+    }
+
+    pub(crate) fn reset_audio_input(&mut self) {
+        self.recorder = None;
+        self.recorder_failed = false;
+        if let Some(player) = &self.player {
+            player.clear_input();
         }
     }
 

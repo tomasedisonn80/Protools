@@ -21,7 +21,7 @@ impl SoundApp {
     }
 
     pub(crate) fn session_output_channels(&self) -> u16 {
-        self.player.as_ref().filter(|player| !player.silent).map_or(0, |player| player.device_channels.min(1024))
+        self.player.as_ref().filter(|player| !player.silent).map_or(0, |player| player.output_route_channels().min(1024))
     }
 
     /// Run a command; errors go to the status line. Returns the result.
@@ -38,6 +38,11 @@ impl SoundApp {
         }
         if matches!(id, "stem.clear" | "stem.separate") {
             crate::stem_window::cleanup(self);
+        }
+        if id == "setup.io_auxiliary_routes" && !params.as_object().is_none_or(serde_json::Map::is_empty) {
+            if self.engine.transport.recording {
+                return Err(crate::localization::text("stop recording before changing the audio device").into());
+            }
         }
         if id == "event.retrospective_record" && params.get("notes").is_none() {
             params["notes"] = serde_json::json!(self.recent_midi_notes());
@@ -121,6 +126,9 @@ impl SoundApp {
         self.apply_editing_preferences(id, &mut params);
         match self.engine.execute(id, &params) {
             Ok(v) => {
+                if id == "setup.io_auxiliary_routes" && !params.as_object().is_none_or(serde_json::Map::is_empty) {
+                    self.reset_audio_input();
+                }
                 self.update_after_command(id, &v);
                 self.update_preset_comparisons(id, &params, &v);
                 if id == "session.new" {

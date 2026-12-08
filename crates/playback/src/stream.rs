@@ -25,6 +25,7 @@ pub(crate) struct Opened {
     pub(crate) tx: Sender<Cmd>,
     pub(crate) grx: Receiver<Vec<Box<dyn Plugin>>>,
     pub(crate) fault: Arc<Fault>,
+    pub(crate) aux_output: crate::auxiliary::Optional,
 }
 
 /// Build and start the attempts in order; the first that builds and starts wins. A build error or
@@ -54,14 +55,17 @@ pub(crate) fn build_output<T>(
     channels: usize,
     fault: &Arc<Fault>,
     shared: &Arc<Shared>,
+    aux: Option<(Arc<crate::auxiliary::Queue>, String)>,
 ) -> Result<cpal::Stream, cpal::Error>
 where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
     use cpal::traits::DeviceTrait;
     let frame = channels.max(1);
-    let mut scratch = vec![0.0f32; 8192 * frame];
-    let chunk = scratch.len();
+    let logical = if aux.is_some() { usize::from(crate::AUX_WIDTH) } else { frame };
+    state.primary_output_width = Some(frame);
+    let mut scratch = vec![0.0f32; 8192 * logical];
+    let chunk = 8192 * frame;
     let (failed, guard, gone) = (Arc::clone(fault), Arc::clone(shared), Arc::clone(fault));
     #[cfg(not(target_arch = "wasm32"))]
     let rate = f64::from(config.sample_rate);
@@ -85,10 +89,20 @@ where
                 } else {
                     0
                 };
-                let Some(s) = scratch.get_mut(..out.len()) else { return };
-                guarded_block(&failed, &guard, s, |d| state.fill(d, channels));
-                for (o, x) in out.iter_mut().zip(s.iter()) {
-                    *o = T::from_sample(*x);
+                let frames = out.len() / frame;
+                let Some(s) = scratch.get_mut(..frames * logical) else { return };
+                guarded_block(&failed, &guard, s, |d| state.fill(d, logical));
+                let bound = soundcraft_model::io_paths::auxiliary_endpoint(&state.session.edit, true);
+                let first = usize::from(crate::AUX_FIRST);
+                for (physical, mixed) in out.chunks_exact_mut(frame).zip(s.chunks_exact(logical)) {
+                    for (index, (out, value)) in physical.iter_mut().zip(mixed).enumerate() {
+                        let value = if bound.is_some() && (first..first + 2).contains(&index) { 0.0 } else { *value };
+                        *out = T::from_sample(value);
+                    }
+                }
+                if let Some((aux, name)) = &aux {
+                    let active = bound == Some(name.as_str());
+                    aux.push(s.chunks_exact(logical).map(|mixed| if active { [mixed[first], mixed[first + 1]] } else { [0.0; 2] }));
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]

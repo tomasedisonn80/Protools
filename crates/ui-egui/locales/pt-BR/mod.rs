@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Not open" => "Não aberto",
+        "Create Auxiliary Audio Routes" => "Criar rotas de áudio auxiliares",
+        "Auxiliary output device" => "Dispositivo de saída auxiliar",
+        "Auxiliary input device" => "Dispositivo de entrada auxiliar",
         "Network Control Surface" => "Superfície de controle em rede",
         "Surface TCP address" => "Endereço TCP da superfície",
         "Connect network surface" => "Conectar superfície em rede",

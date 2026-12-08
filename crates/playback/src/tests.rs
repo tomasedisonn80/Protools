@@ -426,7 +426,7 @@ fn bus_and_hardware_input_meter_timing_follow_the_output_independently() {
             input_pcm[16] = 0.375;
             input_pcm[17] = -0.625;
             input.push(&input_pcm);
-            tx.send(Cmd::Input(input)).unwrap();
+            tx.send(Cmd::Input(Some(input))).unwrap();
             tx.send(Cmd::Play { from: 0, end: None, looped: None }).unwrap();
             let mut pcm = vec![0.0; block * 2];
             let mut meters = MeterSnapshot::default();
@@ -1350,7 +1350,7 @@ fn armed_tracks_are_heard_and_metered_after_playback_stops() {
     let (tx, rx) = channel();
     let mut st = AudioState::new(rx, Arc::clone(&shared), Arc::new(s), 48_000.0, channel().0);
     let ring = record::InputRing::new(1, 48_000);
-    tx.send(Cmd::Input(Arc::clone(&ring))).unwrap();
+    tx.send(Cmd::Input(Some(Arc::clone(&ring)))).unwrap();
     tx.send(Cmd::Play { from: 0, end: Some(1000), looped: None }).unwrap();
     let mut out = vec![0.0f32; 4096];
     st.fill(&mut out, 2);

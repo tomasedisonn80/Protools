@@ -1244,6 +1244,38 @@ fn device_combo(ui: &mut egui::Ui, id: &str, name: &str, value: &mut Option<Stri
     combo.response.accessible_name(crate::localization::text(name));
 }
 
+fn auxiliary_device_combo(ui: &mut egui::Ui, id: &str, name: &str, value: &mut Option<String>, devices: &[DeviceInfo], primary: Option<&str>) {
+    let label = ui.label(crate::localization::text(name));
+    let none = crate::localization::text("None");
+    egui::ComboBox::from_id_salt(id)
+        .width(300.0)
+        .selected_text(value.as_deref().unwrap_or(none))
+        .show_ui(ui, |ui| {
+            ui.selectable_value(value, None, none);
+            for device in devices.iter().filter(|device| device.max_channels >= 2 && Some(device.name.as_str()) != primary) {
+                ui.selectable_value(value, Some(device.name.clone()), &device.name);
+            }
+        })
+        .response
+        .labelled_by(label.id);
+}
+
+fn auxiliary_status(ui: &mut egui::Ui, label: &str, status: Option<Result<Option<&str>, String>>) {
+    ui.label(crate::localization::text(label));
+    match status {
+        Some(Ok(Some(name))) => {
+            ui.label(name);
+        }
+        Some(Err(error)) => {
+            ui.label(error);
+        }
+        _ => {
+            ui.label(crate::localization::text("Not open"));
+        }
+    }
+    ui.end_row();
+}
+
 /// Optional-number picker with a Device default entry and a unit, labelled for accessibility.
 fn number_combo(ui: &mut egui::Ui, id: &str, name: &str, value: &mut Option<u32>, options: &[u32], unit: &str) {
     let shown = value.map_or_else(
@@ -1925,6 +1957,8 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
                     // Device names belong to a system.
                     draft.output = None;
                     draft.input = None;
+                    draft.aux_input = None;
+                    draft.aux_output = None;
                 }
             });
             system.response.labelled_by(system_label.id);
@@ -1935,6 +1969,24 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
             ui.end_row();
             ui.label(crate::localization::text("Input device"));
             device_combo(ui, "pe-in", "Input device", &mut draft.input, sys.map_or(&[][..], |s| &s.inputs));
+            ui.end_row();
+            auxiliary_device_combo(
+                ui,
+                "pe-aux-in",
+                "Auxiliary input device",
+                &mut draft.aux_input,
+                sys.map_or(&[][..], |s| &s.inputs),
+                draft.input.as_deref(),
+            );
+            ui.end_row();
+            auxiliary_device_combo(
+                ui,
+                "pe-aux-out",
+                "Auxiliary output device",
+                &mut draft.aux_output,
+                sys.map_or(&[][..], |s| &s.outputs),
+                draft.output.as_deref(),
+            );
             ui.end_row();
             let out = sys.and_then(|s| chosen_device(&s.outputs, draft.output.as_deref()));
             ui.label(crate::localization::text("Sample rate"));
@@ -1996,6 +2048,12 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
                 crate::localized_format!("{} · {} Hz · {} ch", r.device_name, r.sample_rate, r.channels)
             }));
             ui.end_row();
+            if app.ui.audio.aux_input.is_some() {
+                auxiliary_status(ui, "Auxiliary input device", app.recorder.as_ref().map(|recorder| recorder.auxiliary_input()));
+            }
+            if app.ui.audio.aux_output.is_some() {
+                auxiliary_status(ui, "Auxiliary output device", app.player.as_ref().map(|player| player.auxiliary_output()));
+            }
             ui.label(crate::localization::text("Session rate"));
             let sr = app.engine.session().sample_rate.hz();
             let note = app
@@ -2016,6 +2074,20 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
             let _ = app.run("options.delay_compensation", json!({"value": dc}));
         }
         clock_override(app, ui);
+        if (app.ui.audio.aux_input.is_some() || app.ui.audio.aux_output.is_some())
+            && ui
+                .add_enabled(!app.engine.transport.recording, egui::Button::new(crate::localization::text("Create Auxiliary Audio Routes")))
+                .clicked()
+        {
+            let mut params = serde_json::Map::new();
+            if let Some(input) = &app.ui.audio.aux_input {
+                params.insert("input".into(), json!(input));
+            }
+            if let Some(output) = &app.ui.audio.aux_output {
+                params.insert("output".into(), json!(output));
+            }
+            let _ = app.run("setup.io_auxiliary_routes", serde_json::Value::Object(params));
+        }
         if ui.button(crate::localization::text("Reconnect audio device")).clicked() {
             app.reconnect_audio();
         }
@@ -2133,7 +2205,13 @@ pub fn audio_device_command(app: &mut SoundApp, p: &serde_json::Value) -> Result
     use serde_json::Value;
     let mut changed = false;
     let mut cfg = app.ui.audio.clone();
-    for (key, slot) in [("system", &mut cfg.system), ("output", &mut cfg.output), ("input", &mut cfg.input)] {
+    for (key, slot) in [
+        ("system", &mut cfg.system),
+        ("output", &mut cfg.output),
+        ("input", &mut cfg.input),
+        ("aux_input", &mut cfg.aux_input),
+        ("aux_output", &mut cfg.aux_output),
+    ] {
         if let Some(v) = p.get(key) {
             *slot = v.as_str().map(str::to_string).filter(|s| !s.is_empty());
             changed = true;
@@ -2156,6 +2234,13 @@ pub fn audio_device_command(app: &mut SoundApp, p: &serde_json::Value) -> Result
         json!({"name": pl.device_name, "sample_rate": pl.device_rate, "channels": pl.device_channels, "buffer_size": pl.device_buffer, "buffer_range": range, "buffer_running": pl.device_buffer_running, "silent": pl.silent})
     });
     let mut out = json!({"config": app.ui.audio, "device": device, "buffer_note": buffer_note(app).map(|n| n.english())});
+    let report_aux = |state: Option<Result<Option<&str>, String>>| match state {
+        Some(Ok(Some(name))) => json!({"device":name,"first_channel":soundcraft_playback::AUX_FIRST,"channels":2}),
+        Some(Err(error)) => json!({"error":error}),
+        _ => serde_json::Value::Null,
+    };
+    out["auxiliary_input"] = report_aux(app.recorder.as_ref().map(|recorder| recorder.auxiliary_input()));
+    out["auxiliary_output"] = report_aux(app.player.as_ref().map(|player| player.auxiliary_output()));
     if p.get("list").and_then(Value::as_bool).unwrap_or(false) {
         out["systems"] = json!(soundcraft_playback::devices::audio_systems());
     }
@@ -2656,7 +2741,7 @@ pub fn io_setup(app: &mut SoundApp, ctx: &egui::Context) {
                     memory.data.insert_temp(name_key, shared_name);
                 });
             });
-            if app.player.as_ref().is_some_and(|player| width > player.device_channels)
+            if app.player.as_ref().is_some_and(|player| width > player.output_route_channels())
                 && ui.button(crate::localization::text("Reconnect audio device")).clicked()
             {
                 app.reconnect_audio();

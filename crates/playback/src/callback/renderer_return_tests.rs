@@ -28,7 +28,7 @@ fn renderer_returns_deliver_aligned_stereo_and_surround_through_the_live_callbac
     ring.push(&fixture);
     let (tx, rx) = channel();
     let mut audio = AudioState::new(rx, Arc::new(Shared::default()), Arc::new(session.clone()), 48_000.0, channel().0);
-    tx.send(Cmd::Input(Arc::clone(&ring))).unwrap();
+    tx.send(Cmd::Input(Some(Arc::clone(&ring)))).unwrap();
     tx.send(Cmd::Play { from: 1_000, end: None, looped: None }).unwrap();
     let mut out = [0.0f32; 2 * N];
     for block in 0..3 {
@@ -54,7 +54,7 @@ fn renderer_returns_deliver_aligned_stereo_and_surround_through_the_live_callbac
     }
     let missing = crate::record::InputRing::new(8, 48_000);
     missing.push(&[0.5; (N + 1) * 8]);
-    tx.send(Cmd::Input(missing)).unwrap();
+    tx.send(Cmd::Input(Some(missing))).unwrap();
     audio.fill(&mut out, 2);
     assert!(audio.mix.bus_audio(buses[1].1).unwrap().iter().all(|channel| channel[..N].iter().all(|&sample| sample == 0.0)));
     assert!(audio.mix.bus_audio(buses[0].1).unwrap()[0][..N].iter().all(|&sample| sample == 0.5));

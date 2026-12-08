@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **984** of the [1,000 inventoried workflows](parity.md).
-**16** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **985** of the [1,000 inventoried workflows](parity.md).
+**15** inventory entries remain open.
+
+DX-556 now has Linux evidence for [named auxiliary audio endpoints](auxiliary-audio-endpoints.md). An isolated ALSA configuration opens the primary output, an independent auxiliary output, and a separate virtual auxiliary input at the same time. The primary and cue output files contain different expected PCM with no crossfeed. The mixer input menu selects the named hardware path even if an output bus has the same name. The take planner resolves that input and the saved stereo WAV contains the generated auxiliary signal on both channels. Both auxiliary endpoints reopen under their configured names, then pass the same recording and playback checks. This verifies the Linux virtual device backend, not hardware clock synchronization.
 
 DX-472 now has Linux evidence for a [TCP OSC control surface](network-control-surface.md). A separate socket peer identifies itself, advances from an eight-strip bank to a two-strip bank, and updates the mapped fader. The mixer sends the updated level and later software fader changes back to the peer. A late input from the old bank cannot change the new track, and disconnect is visible without altering the mixer. This evidence uses the documented OSC profile with a simulator, not EUCON.
 
@@ -644,6 +646,7 @@ that made Windows checkouts of every build fail.
 | DX-553 | Recall distinct I/O settings when switching playback engines | `playback_engine_maps_recall_through_the_panel` |
 | DX-554 | Organize track route menus by type, channel width or both | `route_menus_order_by_kind_width_or_both` · `output_menu_organizes_destinations_by_width_from_the_ui` |
 | DX-555 | Diagnose unmapped output buses when opening a session | `opening_a_session_with_missing_routes_opens_the_repair_report` · `opening_a_session_reports_its_routing_problems_before_playback` |
+| DX-556 | Record and route audio through auxiliary host endpoints alongside the primary device | `alsa_auxiliary_plays_two_separate_named_devices_and_records_the_named_input_through_reconnect` · `auxiliary_paths_bind_named_hardware_and_reject_conflicting_pairs_atomically` · `the_auxiliary_input_row_selects_the_hardware_path_even_with_a_same_named_bus` |
 | DX-557 | Color-code routing paths consistently across track and send controls | `route_colors_follow_bus_identity_in_track_and_send_controls_after_rename_and_reopen` |
 | DX-558 | See whether a group is fully, partly or additionally selected | `groups_panel_distinguishes_partial_full_and_extra_track_selection` |
 | DX-559 | Filter the group list to Edit or Mix groups | `filtering_groups_shows_combined_groups_in_each_type_without_editing_memberships` |
@@ -1100,7 +1103,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-425` — No MPEG-H program metadata reader exists for import.
 - `DX-426` — No Audio Vivid production renderer or delivery interface exists.
 - `DX-430` — External sample-clock selection and lock reporting need supported or instrumented hardware.
-- `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
 - `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
 - `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.

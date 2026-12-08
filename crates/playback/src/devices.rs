@@ -28,6 +28,9 @@ pub struct AudioConfig {
     pub system: Option<String>,
     pub output: Option<String>,
     pub input: Option<String>,
+    /// Supplemental stereo devices on the same host, at the primary stream's nominal rate.
+    pub aux_output: Option<String>,
+    pub aux_input: Option<String>,
     /// Device sample rate; the mix resamples when it differs from the session's.
     pub sample_rate: Option<u32>,
     /// Device buffer in frames.
@@ -298,6 +301,8 @@ mod tests {
     #[test]
     fn config_round_trips_and_tolerates_missing_fields() {
         let c = AudioConfig {
+            aux_output: None,
+            aux_input: None,
             system: Some("WASAPI".into()),
             output: Some("Speakers".into()),
             input: None,

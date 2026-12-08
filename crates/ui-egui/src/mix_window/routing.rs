@@ -380,19 +380,24 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
         None => session.busses.iter().map(|bus| (bus.name.clone(), bus.name.clone(), colors(Route::Bus(bus.id)), bus.name.clone())).collect(),
     };
     if search.typing() {
-        let visible: Vec<_> = fixed.iter().chain(destinations.iter()).filter(|(label, _, _, _)| search.matches(label)).collect();
+        let visible: Vec<_> = fixed
+            .iter()
+            .map(|route| (route, input && route.1 != "none"))
+            .chain(destinations.iter().map(|route| (route, false)))
+            .filter(|((label, _, _, _), _)| search.matches(label))
+            .collect();
         let picked = search.rows(ui, visible.len(), 420.0, |ui, i, highlighted| {
-            visible.get(i).is_some_and(|(label, _, color, name)| route_menu_row(ui, highlighted, label, name, *color))
+            visible.get(i).is_some_and(|((label, _, color, name), _)| route_menu_row(ui, highlighted, label, name, *color))
         });
-        if let Some((_, value, _, _)) = picked.and_then(|i| visible.get(i)) {
-            let _ = app.run(cmd, json!({"track": id.0, key: value}));
+        if let Some(((_, value, _, _), hardware)) = picked.and_then(|i| visible.get(i)) {
+            let _ = app.run(cmd, json!({"track": id.0, key: value, "hardware":hardware}));
             ui.close();
         }
         return;
     }
     for (label, value, color, name) in &fixed {
         if route_menu_row(ui, false, label, name, *color) {
-            let _ = app.run(cmd, json!({"track": id.0, key: value}));
+            let _ = app.run(cmd, json!({"track": id.0, key: value, "hardware":input && value != "none"}));
             ui.close();
         }
     }
@@ -448,6 +453,28 @@ mod tests {
         let track = &app.engine.session().tracks[0];
 
         assert_eq!(input_name(&app, track), "In 1-2");
+    }
+
+    #[test]
+    fn the_auxiliary_input_row_selects_the_hardware_path_even_with_a_same_named_bus() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("track.new", json!({"name":"Test input","format":"stereo"})).unwrap();
+        let id = app.engine.session().tracks[0].id;
+        app.run("setup.io_auxiliary_routes", json!({"input":"Loop Duplex","output":"Loop Duplex"})).unwrap();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .build_ui_state(|ui, app| super::route_menu(app, ui, egui::Id::unique("test_auxiliary_input"), id, true), app);
+        h.run_steps(2);
+        // The hardware input rows precede the bus destinations and both have the same device name.
+        let mut choices: Vec<_> = h.get_all_by_label("Loop Duplex").collect();
+        assert_eq!(choices.len(), 2);
+        choices.sort_by(|first, second| first.rect().min.y.total_cmp(&second.rect().min.y));
+        choices[0].click();
+        h.run_steps(2);
+        let session = h.state().engine.session();
+        assert_eq!(session.track(id).unwrap().mixer.input, soundcraft_model::Route::Hardware("Loop Duplex".into()));
+        assert!(session.bus_by_name("Loop Duplex").is_some());
     }
 
     #[test]
