@@ -200,3 +200,153 @@ fn collaboration_conductor_history_orders_two_authors_and_keeps_failed_attempts(
     assert_eq!(owner.session().tempo, guest.session().tempo);
     assert_eq!(owner.session().track(source_track).unwrap().name, "Private source");
 }
+
+fn paired_project() -> (Fixture, Engine, Engine, u64) {
+    let mut server = Fixture::start();
+    let (mut owner, _) = server.account("owner");
+    let (mut guest, _) = server.account("guest");
+    let id = project(&mut owner, "Track exchange");
+    let invitation = invite(&mut owner, id, "guest");
+    accept(&mut guest, id, invitation);
+    (server, owner, guest, id)
+}
+
+fn audio_track(e: &mut Engine, name: &str, level: f32) -> soundcraft_model::TrackId {
+    let s = e.session_mut();
+    let track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some(name));
+    let audio = craft_audio::AudioBuffer {
+        sample_rate: 48_000,
+        channels: vec![vec![90.0; 2048].into_iter().chain(vec![level; 6000]).chain(vec![-90.0; 2048]).collect()],
+    };
+    let source = crate::io::add_source(s, "Generated recording with private edges", audio, None, FileFormat::Wav);
+    let clip = Clip::audio(s.new_clip_id(), "Shared excerpt", source, 2048, 6000, 6000);
+    crate::edit::place_clip(s, track, clip);
+    track
+}
+
+fn move_clip(e: &mut Engine, track: soundcraft_model::TrackId, at: i64) {
+    e.session_mut().track_mut(track).unwrap().playlist_mut().unwrap().clips[0].start = at;
+}
+
+fn place(e: &Engine, track: soundcraft_model::TrackId) -> i64 {
+    e.session().track(track).unwrap().clips()[0].start
+}
+
+fn shared(e: &mut Engine, id: u64, track: soundcraft_model::TrackId) -> (String, u64) {
+    let result = e.execute("collab.track_share", &json!({"project":id,"track":track})).unwrap();
+    (result["key"].as_str().unwrap().to_owned(), result["revision"].as_u64().unwrap())
+}
+
+fn applied(e: &mut Engine, id: u64, key: &str, revision: u64) -> (soundcraft_model::TrackId, usize) {
+    let value = e.execute("collab.track_apply", &json!({"project":id,"key":key,"revision":revision})).unwrap();
+    (soundcraft_model::TrackId(value["track"].as_u64().unwrap()), value["downloaded_chunks"].as_u64().unwrap() as usize)
+}
+
+fn published(e: &mut Engine, id: u64, key: &str) -> (u64, usize) {
+    let result = e.execute("collab.track_publish", &json!({"project":id,"key":key})).unwrap();
+    (result["revision"].as_u64().unwrap(), result["uploaded_chunks"].as_u64().unwrap() as usize)
+}
+
+#[test]
+fn collaboration_shares_only_the_selected_track_and_its_referenced_audio_frames() {
+    let (mut server, mut owner, mut guest, id) = paired_project();
+    let wanted = audio_track(&mut owner, "Public voice", 0.25);
+    let hidden = audio_track(&mut owner, "Private guide", 0.75);
+    // Put a separate private track on the same source, outside the excerpt.
+    let same = owner.session().track(wanted).unwrap().clips()[0].source().unwrap();
+    owner.session_mut().track_mut(hidden).unwrap().playlist_mut().unwrap().clips[0].content =
+        soundcraft_model::ClipContent::Audio { source: same, offset: 0 };
+    let (key, version) = shared(&mut owner, id, wanted);
+    let credential = guest.collaboration.connection.as_ref().unwrap().token.clone();
+    server.restart();
+    guest = Engine::default();
+    login(&mut guest, server.port, "guest", &credential);
+    let tracks = guest.execute("collab.tracks", &json!({"project":id})).unwrap();
+    assert_eq!(tracks["tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(tracks["tracks"][0]["name"], "Public voice");
+    let (received, downloaded) = applied(&mut guest, id, &key, version);
+    assert_eq!(downloaded, 2);
+    assert_eq!(guest.session().tracks.len(), 1);
+    assert_eq!(guest.session().sources.len(), 1);
+    let t = guest.session().track(received).unwrap();
+    assert_eq!(t.name, "Public voice");
+    assert_eq!(place(&guest, received), 6000);
+    let clip = &t.clips()[0];
+    assert_eq!(clip.source_offset(), 0);
+    let source = guest.session().pool.get(clip.source().unwrap()).unwrap();
+    assert_eq!(source.buffer.channels[0], vec![0.25; 6000]);
+    assert_eq!(std::fs::read_dir(server.store.0.join("collaboration-media").join(id.to_string())).unwrap().count(), 2);
+    let rendered = soundcraft_mix::render_range(guest.session(), soundcraft_time::Range::new(6000, 6020), 256);
+    assert!(rendered[0].iter().all(|sample| *sample > 0.0 && *sample <= 0.25));
+}
+
+#[test]
+fn collaboration_publishes_and_selectively_applies_track_updates_without_resending_audio() {
+    let (_server, mut owner, mut guest, id) = paired_project();
+    let voice = audio_track(&mut owner, "Voice", 0.25);
+    let backing = audio_track(&mut owner, "Backing", 0.125);
+    let (a, initial_a) = shared(&mut owner, id, voice);
+    let (b, initial_b) = shared(&mut owner, id, backing);
+    let (local_a, _) = applied(&mut guest, id, &a, initial_a);
+    let (local_b, _) = applied(&mut guest, id, &b, initial_b);
+    let media_count = guest.session().sources.len();
+
+    move_clip(&mut owner, voice, 28_000);
+    move_clip(&mut owner, backing, 44_000);
+    let (rev_a, sent_a) = published(&mut owner, id, &a);
+    let (rev_b, sent_b) = published(&mut owner, id, &b);
+    assert_eq!((sent_a, sent_b), (0, 0));
+    let incoming = guest.execute("collab.tracks", &json!({"project":id})).unwrap();
+    assert!(incoming["tracks"].as_array().unwrap().iter().any(|track| track["revision"] == rev_a));
+    assert!(incoming["tracks"].as_array().unwrap().iter().any(|track| track["revision"] == rev_b));
+    assert_eq!(applied(&mut guest, id, &a, rev_a), (local_a, 0));
+    assert_eq!(place(&guest, local_a), 28_000);
+    assert_eq!(place(&guest, local_b), 6000);
+    assert_eq!(guest.session().tracks.len(), 2);
+    assert_eq!(guest.session().sources.len(), media_count);
+    assert_eq!(applied(&mut guest, id, &b, rev_b), (local_b, 0));
+    assert_eq!(place(&guest, local_b), 44_000);
+}
+
+#[test]
+fn collaboration_transfers_track_ownership_and_preserves_both_conflict_choices() {
+    let (_server, mut owner, mut guest, id) = paired_project();
+    let voice = audio_track(&mut owner, "Voice", 0.25);
+    let (key, initial) = shared(&mut owner, id, voice);
+    let (local, _) = applied(&mut guest, id, &key, initial);
+
+    // Both sessions edit without sending any changes to their peer.
+    move_clip(&mut owner, voice, 12_000);
+    move_clip(&mut guest, local, 16_000);
+    let (first, _) = published(&mut owner, id, &key);
+    assert!(guest.execute("collab.track_publish", &json!({"project":id,"key":key})).is_err());
+    let info = guest.execute("collab.track_review", &json!({"project":id,"key":key,"revision":first})).unwrap();
+    assert_eq!(info["conflict"], true);
+    assert_eq!(info["local"]["clips"][0]["at"], 16_000);
+    assert_eq!(info["incoming"]["clips"][0]["at"], 12_000);
+    assert!(guest.execute("collab.track_apply", &json!({"project":id,"key":key,"revision":first})).is_err());
+    assert_eq!(place(&guest, local), 16_000);
+
+    guest.execute("collab.track_request_ownership", &json!({"project":id,"key":key})).unwrap();
+    owner.execute("collab.track_transfer_ownership", &json!({"project":id,"key":key,"member":"guest"})).unwrap();
+    move_clip(&mut owner, voice, 36_000);
+    let former = owner.execute("collab.track_publish", &json!({"project":id,"key":key})).unwrap_err();
+    assert!(former.to_string().contains("does not own"));
+    let local_choice = guest.execute("collab.track_apply", &json!({"project":id,"key":key,"revision":first,"resolution":"keep_local"})).unwrap();
+    let remote_copy = soundcraft_model::TrackId(local_choice["comparison"].as_u64().unwrap());
+    assert_eq!(place(&guest, local), 16_000);
+    assert_eq!(place(&guest, remote_copy), 12_000);
+    assert!(guest.session().track(remote_copy).unwrap().inactive);
+    let (accepted, sent) = published(&mut guest, id, &key);
+    assert_eq!(sent, 0);
+    assert!(accepted > first);
+
+    let incoming_choice =
+        owner.execute("collab.track_apply", &json!({"project":id,"key":key,"revision":accepted,"resolution":"use_incoming"})).unwrap();
+    let local_copy = soundcraft_model::TrackId(incoming_choice["comparison"].as_u64().unwrap());
+    assert_eq!(place(&owner, voice), 16_000);
+    assert_eq!(place(&owner, local_copy), 36_000);
+    assert!(owner.session().track(local_copy).unwrap().inactive);
+    let visible = owner.execute("collab.tracks", &json!({"project":id})).unwrap();
+    assert_eq!(visible["tracks"][0]["owner"], "guest");
+}

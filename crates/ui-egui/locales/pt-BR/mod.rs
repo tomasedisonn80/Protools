@@ -1,6 +1,23 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Shared Audio Tracks" => "Faixas de áudio compartilhadas",
+        "Refresh Shared Tracks" => "Atualizar faixas compartilhadas",
+        "Share Selected Audio Track" => "Compartilhar faixa de áudio selecionada",
+        "{} · owner {}" => "{} · proprietário {}",
+        "Publish Shared Track Revision" => "Publicar revisão da faixa compartilhada",
+        "Request Shared Track Ownership" => "Solicitar propriedade da faixa compartilhada",
+        "Transfer track to {}" => "Transferir faixa para {}",
+        "Review revision {} by {}" => "Revisar versão {} de {}",
+        "Applied the chosen track revision" => "A revisão escolhida da faixa foi aplicada",
+        "Review shared track revision {}" => "Revisar versão {} da faixa compartilhada",
+        "Local Track Version" => "Versão local da faixa",
+        "Incoming Track Version" => "Versão recebida da faixa",
+        "Both versions have edits. The unchosen version will be kept as an inactive comparison track." => "As duas versões têm edições. A versão não escolhida ficará guardada em uma faixa de comparação inativa.",
+        "Keep Local Version" => "Manter versão local",
+        "Use Incoming Version" => "Usar versão recebida",
+        "Apply Shared Track Revision" => "Aplicar revisão da faixa compartilhada",
+        "{} · starts at sample {} · {} samples" => "{} · inicia na amostra {} · {} amostras",
         "Project Collaboration" => "Colaboração em projetos",
         "Collaboration Host" => "Servidor de colaboração",
         "Collaboration is listening on port {}" => "A colaboração está escutando na porta {}",

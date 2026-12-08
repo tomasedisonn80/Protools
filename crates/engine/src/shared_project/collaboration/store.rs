@@ -56,10 +56,12 @@ enum Outcome {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Project {
+pub(super) struct Project {
     name: String,
-    owner: String,
-    members: BTreeSet<String>,
+    pub(super) owner: String,
+    pub(super) members: BTreeSet<String>,
+    #[serde(default)]
+    pub(super) tracks: BTreeMap<String, super::tracks::SharedTrack>,
     invitations: Vec<Invitation>,
     messages: Vec<Message>,
     conductor: Option<Conductor>,
@@ -68,7 +70,7 @@ struct Project {
 }
 
 impl Project {
-    fn issue_number(&mut self) -> u64 {
+    pub(super) fn issue_number(&mut self) -> u64 {
         let n = self.next;
         self.next = self.next.saturating_add(1);
         n
@@ -165,7 +167,7 @@ impl Store {
             if !db.accounts.get(current).is_some_and(|account| bool::from(account.verifier.ct_eq(&token_digest(token)))) {
                 return Ok(Reply::Err(Error::Unauthorized));
             }
-            let (result, changed) = db.dispatch(current, command);
+            let (result, changed) = db.dispatch(self, current, command);
             if changed {
                 self.save(&db)?;
             }
@@ -186,12 +188,12 @@ fn const_hex(bytes: &[u8]) -> String {
 type ValueResult = std::result::Result<serde_json::Value, Error>;
 
 impl Database {
-    fn dispatch(&mut self, account: &str, command: Command) -> (ValueResult, bool) {
+    fn dispatch(&mut self, store: &Store, account: &str, command: Command) -> (ValueResult, bool) {
         match command {
             Command::Ping => (Ok(json!({"account":account})), false),
             Command::Projects => (self.projects(account), false),
             Command::Create { name } => mutation(self.create(account, name)),
-            other => self.for_project(account, other),
+            other => self.for_project(store, account, other),
         }
     }
 
@@ -223,6 +225,7 @@ impl Database {
             name: name.trim().to_owned(),
             owner: account.into(),
             members: BTreeSet::from([account.into()]),
+            tracks: BTreeMap::new(),
             invitations: Vec::new(),
             messages: Vec::new(),
             conductor: None,
@@ -234,7 +237,7 @@ impl Database {
         Ok(result)
     }
 
-    fn for_project(&mut self, account: &str, command: Command) -> (ValueResult, bool) {
+    fn for_project(&mut self, store: &Store, account: &str, command: Command) -> (ValueResult, bool) {
         let Some(id) = command.project() else { return (Err(Error::InvalidInput), false) };
         let Some(project) = self.projects.get_mut(&id) else { return (Err(Error::Forbidden), false) };
         if let Command::Accept { invitation, .. } = command {
@@ -252,6 +255,7 @@ impl Database {
             Command::Leave { .. } => mutation(project.leave(account)),
             Command::Message { body, .. } => mutation(project.message(account, body)),
             Command::Publish { base, map, .. } => project.publish(account, base, map),
+            Command::Track { change, .. } => super::tracks::dispatch(project, store, id, account, change),
             _ => (Err(Error::InvalidInput), false),
         }
     }
@@ -303,6 +307,12 @@ impl Project {
         }
         if !self.members.remove(member) {
             return Err(Error::Forbidden);
+        }
+        for track in self.tracks.values_mut() {
+            track.requests.retain(|request| request != member);
+            if track.owner == member {
+                track.owner.clone_from(&self.owner);
+            }
         }
         Ok(json!({"left":true}))
     }

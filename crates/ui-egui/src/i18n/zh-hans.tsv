@@ -3418,3 +3418,20 @@ Project Collaboration	Accepted	已接受
 Project Collaboration	Revision conflict	版本冲突
 Project Collaboration	Applied project tempo and meter	已应用项目速度和拍号
 Project Collaboration	A newer conductor revision already exists	已有更新的指挥轨版本
+Shared Audio Tracks	Shared Audio Tracks	共享音频轨道
+Shared Audio Tracks	Refresh Shared Tracks	刷新共享轨道
+Shared Audio Tracks	Share Selected Audio Track	共享所选音频轨道
+Shared Audio Tracks	{} · owner {}	{} · 所有者 {}
+Shared Audio Tracks	Publish Shared Track Revision	发布共享轨道版本
+Shared Audio Tracks	Request Shared Track Ownership	请求共享轨道所有权
+Shared Audio Tracks	Transfer track to {}	将轨道转交给 {}
+Shared Audio Tracks	Review revision {} by {}	查看版本 {}（由 {} 提交）
+Shared Audio Tracks	Applied the chosen track revision	已应用所选轨道版本
+Shared Audio Tracks	Review shared track revision {}	查看共享轨道版本 {}
+Shared Audio Tracks	Local Track Version	本地轨道版本
+Shared Audio Tracks	Incoming Track Version	传入轨道版本
+Shared Audio Tracks	Both versions have edits. The unchosen version will be kept as an inactive comparison track.	两个版本均有编辑。未选中的版本将保留为停用的对照轨道。
+Shared Audio Tracks	Keep Local Version	保留本地版本
+Shared Audio Tracks	Use Incoming Version	使用传入版本
+Shared Audio Tracks	Apply Shared Track Revision	应用共享轨道版本
+Shared Audio Tracks	{} · starts at sample {} · {} samples	{} · 从采样点 {} 开始 · {} 个采样

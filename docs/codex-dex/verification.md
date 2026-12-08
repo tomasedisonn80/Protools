@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **965** of the [1,000 inventoried workflows](parity.md).
-**35** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **970** of the [1,000 inventoried workflows](parity.md).
+**30** inventory entries remain open.
+
+DX-180 through DX-184 now have Linux evidence for [per-track collaboration](project-collaboration.md#share-and-review-audio-tracks). Two authorized clients synchronize selected audio playlists through the native loopback service. After a host restart, the recipient receives just the selected excerpt's PCM, without the private track or the private parts of their shared source file. Two placement-only updates transfer no audio chunks. Applying one revision updates its bound track while the other track stays at its prior placement. A transfer request and approval let the new owner publish and reject the former owner's write. Divergent placements are visible side by side in the desktop review. Choosing either version preserves the unchosen edits in an inactive comparison track. This evidence is for an active sample-based audio playlist, not a complete mixer or session transfer.
 
 DX-175 through DX-179, DX-185, and DX-956 now have Linux evidence for [account-based project collaboration](project-collaboration.md). Separate authenticated clients use a real native loopback host with a private persistent store. An invitation can be used once by its named recipient and exposes only the intended project. Revoking a pending invitation leaves existing members untouched. Removing a participant rejects both synchronization and publication without blocking another authorized participant. A desktop project-list test leaves only the chosen membership and preserves the owner's and another collaborator's access. Project messages remain isolated and survive a host restart. Two contributors publish generated tempo and meter changes and review ordered history that identifies the authors and a rejected stale submission. Applying the reviewed revision changes musical positioning without sending or modifying private audio clips. These tests do not claim remote-host deployment, track revision exchange, or private audio synchronization.
 
@@ -260,6 +262,11 @@ that made Windows checkouts of every build fail.
 | DX-177 | Remove a participant from an existing shared project | `collaboration_revocation_removal_and_leaving_preserve_other_members_access` |
 | DX-178 | Inspect the transaction history of a shared project | `collaboration_conductor_history_orders_two_authors_and_keeps_failed_attempts` |
 | DX-179 | Send a project-scoped message | `collaboration_messages_survive_reconnect_and_stay_inside_their_project` |
+| DX-180 | Share a single track without sharing every track | `collaboration_shares_only_the_selected_track_and_its_referenced_audio_frames` |
+| DX-181 | Publish revisions to an already-shared track | `collaboration_publishes_and_selectively_applies_track_updates_without_resending_audio` |
+| DX-182 | Review and apply incoming track revisions selectively | `collaboration_publishes_and_selectively_applies_track_updates_without_resending_audio` |
+| DX-183 | Request and transfer edit ownership of a shared track | `collaboration_transfers_track_ownership_and_preserves_both_conflict_choices` |
+| DX-184 | Resolve divergent edits instead of silently replacing a shared track | `collaboration_transfers_track_ownership_and_preserves_both_conflict_choices` · `collaboration_track_panel_reviews_conflicting_positions_and_keeps_the_local_comparison` |
 | DX-185 | Publish conductor-ruler changes independently of audio tracks | `collaboration_conductor_history_orders_two_authors_and_keeps_failed_attempts` |
 | DX-186 | Create and reopen a standalone scene-based sketch | `a_sketch_is_created_clipped_saved_and_reopened_from_its_own_file` |
 | DX-187 | Launch one clip cell at a musical boundary | `launching_a_cell_from_the_sketch_window_quantizes_and_keeps_the_edit_timeline_untouched` |
@@ -1065,11 +1072,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-123` — Video is drawn in the desktop viewport; no selectable video output device exists.
 - `DX-162` — External hardware insert loopback routing is absent from the insert signal path.
 - `DX-163` — Per-path hardware insert latency needs a loopback with a known delay; no hardware insert path exists.
-- `DX-180` — The project service does not yet synchronize selected tracks or their media.
-- `DX-181` — Track revisions still need per-track publication and content-addressed media.
-- `DX-182` — Selective incoming track revisions still need the track exchange path.
-- `DX-183` — Project roles exist, but no per-track ownership state or transfer exists.
-- `DX-184` — Conductor conflicts are reported. Track revision conflicts still need track exchange and retained versions.
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.

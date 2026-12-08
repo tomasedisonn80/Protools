@@ -1,5 +1,6 @@
 //! Local, project-scoped collaboration service. Only its host process accesses the private store.
 mod store;
+mod tracks;
 mod wire;
 
 use crate::cmd::{CommandSpec, always, bad};
@@ -41,15 +42,45 @@ struct Request {
 enum Command {
     Ping,
     Projects,
-    Create { name: String },
-    Sync { project: u64 },
-    Invite { project: u64, recipient: String },
-    Accept { project: u64, invitation: u64 },
-    Revoke { project: u64, invitation: u64 },
-    Remove { project: u64, member: String },
-    Leave { project: u64 },
-    Message { project: u64, body: String },
-    Publish { project: u64, base: u64, map: soundcraft_time::TempoMap },
+    Create {
+        name: String,
+    },
+    Sync {
+        project: u64,
+    },
+    Invite {
+        project: u64,
+        recipient: String,
+    },
+    Accept {
+        project: u64,
+        invitation: u64,
+    },
+    Revoke {
+        project: u64,
+        invitation: u64,
+    },
+    Remove {
+        project: u64,
+        member: String,
+    },
+    Leave {
+        project: u64,
+    },
+    Message {
+        project: u64,
+        body: String,
+    },
+    Publish {
+        project: u64,
+        base: u64,
+        map: soundcraft_time::TempoMap,
+    },
+    Track {
+        project: u64,
+        #[serde(flatten)]
+        change: tracks::Action,
+    },
 }
 
 impl Command {
@@ -62,7 +93,8 @@ impl Command {
             | Self::Remove { project, .. }
             | Self::Leave { project }
             | Self::Message { project, .. }
-            | Self::Publish { project, .. } => Some(*project),
+            | Self::Publish { project, .. }
+            | Self::Track { project, .. } => Some(*project),
             Self::Ping | Self::Projects | Self::Create { .. } => None,
         }
     }
@@ -84,6 +116,9 @@ enum Error {
     InvalidInput,
     Limit,
     StoreUnavailable,
+    TrackUnavailable,
+    TrackOwner,
+    TrackConflict,
 }
 
 impl Error {
@@ -98,6 +133,9 @@ impl Error {
             Self::InvalidInput => "Invalid collaboration request",
             Self::Limit => "The collaboration service limit was reached",
             Self::StoreUnavailable => "The collaboration store is unavailable",
+            Self::TrackUnavailable => "The shared track revision or media is unavailable",
+            Self::TrackOwner => "This account does not own the shared track",
+            Self::TrackConflict => "The shared track has a newer revision",
         }
     }
 }
@@ -131,7 +169,7 @@ fn is_text(text: &str, limit: usize) -> bool {
 pub(super) fn specs() -> Vec<CommandSpec> {
     // Network commands are deliberately not journaled. In particular sign-in parameters must
     // never be recorded in a macro, the document, or the routine engine journal.
-    vec![
+    let mut commands = vec![
         cmd!(query "collab.host_start", "Start Collaboration Host", [], None, "{root: private absolute host folder, port?: 0..65535}", always, host_start),
         cmd!(query "collab.host_stop", "Stop Collaboration Host", [], None, "{}", always, |e, _| {
             e.collaboration.host = None;
@@ -167,7 +205,9 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             always,
             apply
         ),
-    ]
+    ];
+    commands.extend(tracks::specs());
+    commands
 }
 
 fn number(id: &str, p: &Value, key: &str) -> Result<u64> {

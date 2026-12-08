@@ -3,6 +3,8 @@ use crate::localization::text;
 use egui::{TextEdit, Ui};
 use serde_json::{Value, json};
 
+mod track_panel;
+
 type Action = (&'static str, Value);
 
 #[derive(Clone)]
@@ -20,6 +22,7 @@ pub(super) struct Panel {
     projects: Value,
     snapshot: Value,
     feedback: Option<String>,
+    tracks: track_panel::TrackPanel,
 }
 
 impl std::fmt::Debug for Panel {
@@ -45,6 +48,7 @@ impl Default for Panel {
             projects: Value::Null,
             snapshot: Value::Null,
             feedback: None,
+            tracks: Default::default(),
         }
     }
 }
@@ -167,7 +171,8 @@ impl Panel {
         let members = owner.then(|| self.members(ui, id, account)).flatten();
         let chat = self.chat(ui, id);
         let history = self.history(ui, id);
-        action.or(members).or(chat).or(history)
+        let tracks = self.tracks.show(ui, id, account, owner);
+        action.or(members).or(chat).or(history).or(tracks)
     }
 
     fn members(&mut self, ui: &mut Ui, id: u64, account: &str) -> Option<Action> {
@@ -236,6 +241,10 @@ impl Panel {
 
     fn run(&mut self, app: &mut SoundApp, command: &str, params: Value) {
         self.feedback = None;
+        if command.starts_with("collab.track") {
+            self.tracks.run(app, command, params);
+            return;
+        }
         let value = match app.run(command, params) {
             Ok(value) => value,
             Err(e) => {
@@ -302,7 +311,11 @@ impl Panel {
     }
 
     fn set_snapshot(&mut self, value: Value) {
-        self.selected = value["project"]["id"].as_u64();
+        let id = value["project"]["id"].as_u64();
+        if id != self.selected {
+            self.tracks = Default::default();
+        }
+        self.selected = id;
         self.snapshot = value;
     }
 
