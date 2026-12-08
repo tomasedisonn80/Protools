@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **948** of the [1,000 inventoried workflows](parity.md).
-**52** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **950** of the [1,000 inventoried workflows](parity.md).
+**50** inventory entries remain open.
+
+DX-673 and DX-976 now have Linux evidence for [inherited tracking DSP and insert-capacity reporting](tracking-dsp.md). In the real playback callback, an armed source enables its routed auxiliary insert without changing an independent track. Lowering the instrumented adapter's budget bypasses the affected insert and restoring the budget resumes its processing. Disarming the source releases inherited allocation and restores the original host gain and routing. A mixer test distinguishes direct, inherited, and capacity-bypassed inserts, including the accessible state after recovery. A graph test covers cycles, inactive assignments, and host pins. No sends, outputs, or hardware DSP capacities are claimed by this test.
 
 DX-164, DX-165, and DX-672 now have Linux evidence for [tracking DSP with an instrumented backend](tracking-dsp.md). The playback callback runs an authored pulse first on the host and then through the prepared adapter after record-arm. The host-only inverter is bypassed only during DSP mode. The separately monitored host reverb return remains audible while the adapter processes the tracking path. Disarming restores the original dry PCM and leaves authored bypass flags unchanged. Disconnecting the fixture leaves the host signal intact and reports DSP unavailable. A desktop test checks the unavailable message and the saved host pin. No hardware DSP device is claimed.
 
@@ -713,6 +715,7 @@ that made Windows checkouts of every build fail.
 | DX-670 | Link a chosen subset of channels inside a multi-mono insert | `linked_quad_channels_share_edits_and_undo_without_affecting_other_outputs` |
 | DX-671 | Drop an edited timeline clip onto a compatible third-party sample input | `dropping_a_trimmed_gain_adjusted_clip_feeds_an_actual_clap_sample_input` |
 | DX-672 | Restore host-only inserts when leaving a low-latency DSP mode | `tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_return` · `tracking_dsp_controls_report_an_unavailable_backend_and_save_the_host_pin` |
+| DX-673 | Apply low-latency DSP mode to dependent paths automatically | `tracking_dsp_propagates_to_related_returns_and_recovers_from_insert_capacity` · `tracking_dsp_plan_follows_bus_edges_once_and_ignores_disconnected_or_pinned_returns` |
 | DX-676 | Open an AAF sequence directly from Workspace | `workspace_opens_a_generated_aaf_in_session_data_and_cancel_keeps_the_project` |
 | DX-677 | Create a folder in the current Workspace location | `workspace_creates_and_opens_a_named_folder_and_preserves_a_conflicting_folder` |
 | DX-678 | Browse two independent folders in separate Workspace windows | `two_workspace_windows_navigate_independently_and_preserve_the_first_selection` |
@@ -1001,6 +1004,7 @@ that made Windows checkouts of every build fail.
 | DX-972 | Place the coloration stage before or after a track's regular inserts | `moving_console_around_a_gain_insert_changes_only_the_selected_track` · `console_placement_saves_and_reopens_as_a_per_track_setting` · `console_placement_button_changes_only_its_audio_track` |
 | DX-973 | Compare the mix with shared coloration bypassed while retaining track bypass choices | `console_global_bypass_restores_only_tracks_without_local_bypass` · `console_track_bypass_survives_global_bypass_and_edit_settings_reset` · `console_bypass_controls_show_global_and_track_states_independently` |
 | DX-974 | See how strongly shared coloration is acting on tracks and across the mix | `saturation_activity_reflects_signal_strength_and_excludes_bypassed_tracks` · `meter_snapshot_tracks_saturation_for_the_latest_block` · `saturation_meters_expose_track_values_and_inactive_bypass_to_accessibility` |
+| DX-976 | See why a DSP insert is active or unavailable in the mixer | `tracking_dsp_propagates_to_related_returns_and_recovers_from_insert_capacity` · `tracking_dsp_mixer_insert_exposes_direct_inherited_and_capacity_reasons` |
 | DX-978 | Choose the automation mode that follows a completed Write pass | `automation_write_pass_switches_only_tracks_that_wrote` |
 | DX-979 | Set how quickly a released fader returns to its underlying automation | `automation_touch_release_matches_the_old_curve_over_the_configured_time` |
 | DX-980 | Exclude send levels from relative Trim recording while still trimming the main volume | `send_trim_preference_gates_only_the_send_ride` |
@@ -1064,9 +1068,8 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
-- `DX-673` — The tracking DSP adapter handles armed or monitored audio paths, but the bus graph does not propagate mode to dependent paths.
 - `DX-674` — The insert chooser does not yet ask the selected backend which variants it supports.
-- `DX-675` — Reporting exhausted DSP resources needs backend allocation state (DX-164).
+- `DX-675` — Insert capacity is reported, but sends and outputs do not yet consume a backend route budget.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
 - `DX-752` — Project-free stem separation needs a separation model (DX-048).
 - `DX-753` — Synchronized stem audition depends on separated results (DX-049).
@@ -1079,5 +1082,4 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-943` — Two live clock destinations need an ALSA sequencer or virtual MIDI ports; this runner has none.
 - `DX-956` — Leaving a shared project needs a collaboration membership service.
 - `DX-975` — The chooser does not yet present eligibility from the selected backend.
-- `DX-976` — Reporting DSP allocation reasons needs a backend allocator (DX-673).
-- `DX-977` — Reporting DSP-deactivated sends and outputs needs a backend allocator (DX-673).
+- `DX-977` — DSP sends and outputs do not yet have separate allocation states or routing indicators.

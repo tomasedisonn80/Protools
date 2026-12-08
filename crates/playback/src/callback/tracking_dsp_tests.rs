@@ -12,11 +12,16 @@ use std::sync::atomic::AtomicUsize;
 struct FixtureAdapter {
     processed: Arc<AtomicUsize>,
     connected: bool,
+    capacity: Option<Arc<AtomicUsize>>,
 }
 
 impl Backend for FixtureAdapter {
     fn available(&self) -> bool {
         self.connected
+    }
+
+    fn insert_capacity(&self) -> Option<usize> {
+        self.capacity.as_ref().map(|slots| slots.load(Ordering::Relaxed))
     }
 
     fn supports(&self, spec: &InstanceSpec) -> bool {
@@ -111,7 +116,10 @@ fn tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_ret
         callback(&mut samples);
         samples
     };
-    player.set_tracking_dsp_backend(Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: true })), engine.session_arc());
+    player.set_tracking_dsp_backend(
+        Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: true, capacity: None })),
+        engine.session_arc(),
+    );
     let host = run(&player);
     assert!(host[PULSE * 2] < -0.01, "the host-only phase inverter processes the original audio");
     assert_eq!(processed.load(Ordering::Relaxed), 0);
@@ -149,10 +157,98 @@ fn tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_ret
     assert!(!saved[0].as_ref().unwrap().bypass && !saved[1].as_ref().unwrap().bypass && saved[2].as_ref().unwrap().bypass);
 
     engine.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
-    player.set_tracking_dsp_backend(Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: false })), engine.session_arc());
+    player.set_tracking_dsp_backend(
+        Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: false, capacity: None })),
+        engine.session_arc(),
+    );
     let offline = run(&player);
     assert!(!player.tracking_dsp_available());
     assert_eq!(player.meters().tracks[&track].tracking_dsp, Status::Unavailable);
     assert_eq!(offline[PULSE * 2], restored[PULSE * 2]);
     assert_eq!(processed.load(Ordering::Relaxed), used);
+}
+
+#[test]
+fn tracking_dsp_propagates_to_related_returns_and_recovers_from_insert_capacity() {
+    use soundcraft_mix::tracking_dsp::InsertStatus;
+    let mut engine = Engine::default();
+    let root = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Armed"));
+    let dependent = engine.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Routed Return"));
+    let unrelated = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Unrelated"));
+    let bus = engine.session_mut().add_bus("Tracking Return Input", ChannelFormat::Stereo);
+    let session = engine.session_mut();
+    session.edit.click = false;
+    // Leave several time constants for the real gain insert to settle before the pulse.
+    const PULSE: usize = 6144;
+    for (track, pulse_index) in [(root, PULSE), (unrelated, PULSE + 16)] {
+        let mut pcm = vec![0.0; 8192];
+        pcm[pulse_index] = 0.125;
+        let source = soundcraft_engine::io::add_source(
+            session,
+            "Original pulse",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm.clone(), pcm] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Original pulse", source, 0, 0, 8192);
+        let track = session.track_mut(track).unwrap();
+        track.playlist_mut().unwrap().clips.push(clip);
+        track.mixer.inserts[0] = Some(Insert::new("gain"));
+    }
+    session.track_mut(root).unwrap().mixer.output = Route::Bus(bus);
+    let aux = session.track_mut(dependent).unwrap();
+    aux.mixer.input = Route::Bus(bus);
+    let mut trim = Insert::new("gain");
+    trim.params.insert("gain".into(), -12.0412);
+    aux.mixer.inserts[0] = Some(trim);
+    engine.execute("setup.tracking_dsp", &json!({"enabled":true})).unwrap();
+    engine.execute("mix.record_arm", &json!({"track":root,"value":true})).unwrap();
+    let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+    let capacity = Arc::new(AtomicUsize::new(2));
+    let processed = Arc::new(AtomicUsize::new(0));
+    player.set_tracking_dsp_backend(
+        Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: true, capacity: Some(Arc::clone(&capacity)) })),
+        engine.session_arc(),
+    );
+    let mut run = |player: &Player| {
+        player.play(0, None, None);
+        let mut samples = vec![0.0f32; 8192 * 2];
+        callback(&mut samples);
+        samples
+    };
+    let initial = run(&player);
+    let meters = player.meters();
+    assert_eq!(meters.tracks[&root].tracking_dsp_inserts[0], InsertStatus::Direct);
+    assert_eq!(meters.tracks[&dependent].tracking_dsp_inserts[0], InsertStatus::Inherited);
+    assert_eq!(meters.tracks[&dependent].tracking_dsp, Status::Inherited);
+    assert_eq!(meters.tracks[&unrelated].tracking_dsp_inserts[0], InsertStatus::Host);
+    assert!((initial[PULSE * 2] - 0.125).abs() < 0.004, "inherited DSP pulse: {}", initial[PULSE * 2]);
+    assert_eq!(initial[(PULSE + 16) * 2], 0.125);
+
+    capacity.store(1, Ordering::Relaxed);
+    player.update_session(engine.session_arc());
+    let limited = run(&player);
+    let meters = player.meters();
+    assert_eq!(meters.tracks[&root].tracking_dsp_inserts[0], InsertStatus::Direct);
+    assert_eq!(meters.tracks[&dependent].tracking_dsp_inserts[0], InsertStatus::Capacity);
+    assert_eq!(meters.tracks[&dependent].tracking_dsp, Status::CapacityUnavailable);
+    assert_eq!(limited[PULSE * 2], 0.25, "the unavailable insert is bypassed, not substituted with host gain");
+    assert_eq!(limited[(PULSE + 16) * 2], initial[(PULSE + 16) * 2]);
+
+    capacity.store(2, Ordering::Relaxed);
+    player.update_session(engine.session_arc());
+    let recovered = run(&player);
+    assert!((recovered[PULSE * 2] - initial[PULSE * 2]).abs() < 0.004, "recovered DSP pulse: {}", recovered[PULSE * 2]);
+    assert_eq!(player.meters().tracks[&dependent].tracking_dsp_inserts[0], InsertStatus::Inherited);
+    let used = processed.load(Ordering::Relaxed);
+
+    engine.execute("mix.record_arm", &json!({"track":root,"value":false})).unwrap();
+    player.update_session(engine.session_arc());
+    let host = run(&player);
+    assert!((host[PULSE * 2] - 0.03125).abs() < 0.004, "restored host pulse: {}", host[PULSE * 2]);
+    assert_eq!(player.meters().tracks[&dependent].tracking_dsp_inserts[0], InsertStatus::Host);
+    assert_eq!(processed.load(Ordering::Relaxed), used);
+    let aux = engine.session().track(dependent).unwrap();
+    assert_eq!(aux.mixer.input, Route::Bus(bus));
+    assert!(!aux.mixer.inserts[0].as_ref().unwrap().bypass);
 }

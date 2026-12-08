@@ -166,10 +166,15 @@ pub type EditorEdit = (TrackId, usize, String, f32);
 
 enum Cmd {
     /// A new snapshot plus the third-party instances it needs (created on the UI thread).
-    Session(Arc<Session>, Vec<PreparedInstance>, program_output::Timeline, Option<external_monitor::Route>),
+    Session(
+        Arc<Session>,
+        Vec<PreparedInstance>,
+        program_output::Timeline,
+        Option<external_monitor::Route>,
+        Option<soundcraft_mix::tracking_dsp::Prepared>,
+    ),
     /// Where the callback sends the snapshots it replaces (freeing one takes thousands of frees).
     OldSessions(SyncSender<Arc<Session>>),
-    TrackingDsp(soundcraft_mix::tracking_dsp::Prepared),
     ScrubOutput(Arc<scrub::ScrubOutput>),
     Input(Arc<record::InputRing>),
     RoutedCapture(Option<record::RoutedCapture>),
@@ -197,7 +202,7 @@ enum Cmd {
 #[cfg(test)]
 impl Cmd {
     fn fixture_session(session: Arc<Session>, instances: Vec<PreparedInstance>) -> Self {
-        Self::Session(session, instances, program_output::Timeline::default(), None)
+        Self::Session(session, instances, program_output::Timeline::default(), None, None)
     }
 }
 
@@ -601,10 +606,7 @@ impl Player {
             let tracking_dsp = side.prepare_tracking_dsp(&s);
             (side.prepare(&s), side.gone_tracks(&s), programs, monitor, tracking_dsp)
         };
-        let _ = self.tx.send(Cmd::Session(s, instances, programs, monitor));
-        if let Some(prepared) = tracking_dsp {
-            let _ = self.tx.send(Cmd::TrackingDsp(prepared));
-        }
+        let _ = self.tx.send(Cmd::Session(s, instances, programs, monitor, tracking_dsp));
         if !gone.is_empty() {
             let _ = self.tx.send(Cmd::Forget(gone));
         }

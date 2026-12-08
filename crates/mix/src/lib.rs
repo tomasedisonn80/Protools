@@ -486,24 +486,37 @@ impl MixEngine {
             let ch = widths.through(usize::MAX);
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
             use soundcraft_model::tracking_dsp as policy;
-            use tracking_dsp::Status;
-            strip.dsp_status = if self.offline {
+            use tracking_dsp::{InsertStatus, Status};
+            let allocation = self.dsp.paths.get(&t.id);
+            let direct = policy::requested(s, t);
+            let inherited = allocation.is_some_and(|plan| plan.inherited);
+            strip.dsp_insert_status.fill(InsertStatus::Host);
+            strip.dsp_status = if self.offline || !s.edit.flag(policy::ENABLED) || t.inactive || t.frozen {
                 Status::Host
             } else if policy::pinned(s, t.id) {
                 Status::HostPinned
-            } else if !policy::requested(s, t) {
+            } else if !direct && !inherited {
                 Status::Host
             } else if !self.dsp.online {
                 Status::Unavailable
-            } else if t.mixer.inserts.iter().zip(&strip.dsp_plugins).enumerate().any(|(index, (insert, slot))| {
-                insert
-                    .as_ref()
-                    .zip(slot.as_ref())
-                    .is_some_and(|(insert, slot)| insert.active && !insert.bypass && insert.plugin == slot.id && slot.ch == widths.through(index))
-            }) {
-                Status::Active
             } else {
-                Status::NoCompatibleInsert
+                if let Some(plan) = allocation.filter(|plan| plan.inherited != direct) {
+                    for (index, (&state, insert)) in plan.inserts.iter().zip(&t.mixer.inserts).enumerate() {
+                        let Some(insert) = insert.as_ref().filter(|insert| insert.active && !insert.bypass) else { continue };
+                        if state == InsertStatus::Capacity
+                            || strip.dsp_plugins[index].as_ref().is_some_and(|slot| slot.id == insert.plugin && slot.ch == widths.through(index))
+                        {
+                            strip.dsp_insert_status[index] = state;
+                        }
+                    }
+                }
+                if strip.dsp_insert_status.iter().any(|state| matches!(state, InsertStatus::Direct | InsertStatus::Inherited)) {
+                    if inherited { Status::Inherited } else { Status::Active }
+                } else if strip.dsp_insert_status.contains(&InsertStatus::Capacity) {
+                    Status::CapacityUnavailable
+                } else {
+                    Status::NoCompatibleInsert
+                }
             };
             strip.key_inputs = self.route_settings.keys(t.id);
             strip.input_inactive = self.route_settings.input(t.id);
@@ -1261,6 +1274,7 @@ impl MixEngine {
         }
         m.plugin_failures = strip.failures;
         m.tracking_dsp = strip.dsp_status;
+        m.tracking_dsp_inserts = strip.dsp_insert_status;
         m.delay =
             Some(StripDelay { reported: strip.reported_latency, compensation: strip.key_program_delay + strip.align.len + strip.out_extra.len });
         if !strip.muted {

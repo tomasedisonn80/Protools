@@ -444,7 +444,7 @@ fn acyclic_aux_depths(s: &Session, auxes: &[usize], inactive: &RouteSettings) ->
     (processed == auxes.len()).then_some(depths)
 }
 
-fn aux_output_busses<'a>(t: &'a Track, inactive: &'a RouteSettings) -> impl Iterator<Item = BusId> + 'a {
+pub(crate) fn program_output_busses<'a>(t: &'a Track, inactive: &'a RouteSettings) -> impl Iterator<Item = BusId> + 'a {
     let mask = inactive.sends(t.id);
     inactive
         .direct_outputs(t)
@@ -457,7 +457,10 @@ fn aux_output_busses<'a>(t: &'a Track, inactive: &'a RouteSettings) -> impl Iter
                 .filter_map(move |(slot, send)| send.as_ref().filter(|_| !mask.get(slot).copied().unwrap_or_default()).map(|send| &send.target)),
         )
         .filter_map(|route| if let Route::Bus(bus) = route { Some(*bus) } else { None })
-        .chain(inactive.plugin_aux.get(&t.id).into_iter().flatten().copied())
+}
+
+fn aux_output_busses<'a>(t: &'a Track, inactive: &'a RouteSettings) -> impl Iterator<Item = BusId> + 'a {
+    program_output_busses(t, inactive).chain(inactive.plugin_aux.get(&t.id).into_iter().flatten().copied())
 }
 
 /// Hop cap for the bounded depth used when the aux graph has a cycle.

@@ -79,6 +79,7 @@ pub(crate) struct Strip {
     pub(crate) plugins: Vec<Option<PluginSlot>>,
     pub(crate) dsp_plugins: [Option<PluginSlot>; soundcraft_model::INSERT_SLOTS],
     pub(crate) dsp_status: super::tracking_dsp::Status,
+    pub(crate) dsp_insert_status: [super::tracking_dsp::InsertStatus; soundcraft_model::INSERT_SLOTS],
     pub(crate) instrument: Option<PluginSlot>,
     /// Cached input and processed insert prefix, synchronized with the session outside the block loop.
     pub(crate) frozen_audio: Option<Arc<SourceAudio>>,
@@ -282,6 +283,7 @@ impl Strip {
             plugins: Vec::new(),
             dsp_plugins: std::array::from_fn(|_| None),
             dsp_status: Default::default(),
+            dsp_insert_status: Default::default(),
             instrument: None,
             frozen_audio: None,
             frozen_input_delay: 0,
@@ -766,7 +768,10 @@ fn run_inserts(
         }
         let signal = &mut strip.buf[..channels];
         let Some(ins) = ins else { continue };
-        let slot = if strip.dsp_status == super::tracking_dsp::Status::Active {
+        if strip.dsp_insert_status.get(i) == Some(&super::tracking_dsp::InsertStatus::Capacity) {
+            continue;
+        }
+        let slot = if strip.dsp_status.active() {
             strip.dsp_plugins.get_mut(i).and_then(Option::as_mut).filter(|slot| slot.id == ins.plugin && slot.ch == channels)
         } else {
             strip.plugins.get_mut(i).and_then(Option::as_mut)
@@ -1021,7 +1026,10 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block, edit
     let mut latency = 0usize;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         let Some(ins) = ins else { continue };
-        let slot = if strip.dsp_status == super::tracking_dsp::Status::Active {
+        if strip.dsp_insert_status.get(i) == Some(&super::tracking_dsp::InsertStatus::Capacity) {
+            continue;
+        }
+        let slot = if strip.dsp_status.active() {
             strip.dsp_plugins.get_mut(i).and_then(Option::as_mut).filter(|slot| slot.id == ins.plugin)
         } else {
             strip.plugins.get_mut(i).and_then(Option::as_mut)

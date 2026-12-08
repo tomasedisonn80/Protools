@@ -1,6 +1,11 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Tracking DSP inherited from upstream" => "DSP herdado do roteamento anterior",
+        "Tracking DSP capacity unavailable" => "Capacidade de DSP de monitoramento indisponível",
+        "DSP active from track mode" => "DSP ativo pelo modo da faixa",
+        "DSP active from upstream routing" => "DSP ativo pelo roteamento anterior",
+        "DSP capacity unavailable. Insert bypassed." => "Capacidade de DSP indisponível. Inserção em bypass.",
         "Tracking DSP" => "DSP de monitoramento",
         "Keep Track on Host DSP" => "Manter faixa no processamento do host",
         "Request DSP for Armed or Monitored Tracks" => "Solicitar DSP para faixas armadas ou monitoradas",

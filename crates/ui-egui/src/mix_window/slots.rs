@@ -132,6 +132,15 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     let t = Tokens::current();
     let id = track.id;
     let ins = track.mixer.inserts.get(slot).cloned().flatten();
+    use soundcraft_mix::tracking_dsp::InsertStatus;
+    let state = app.meter_snapshot.tracks.get(&id).and_then(|meter| meter.tracking_dsp_inserts.get(slot)).copied().unwrap_or_default();
+    let (badge, status, mark) = match state {
+        InsertStatus::Host => ("", "", Mark::Dot),
+        InsertStatus::Direct => ("DSP", "DSP active from track mode", Mark::Letter('D')),
+        InsertStatus::Inherited => ("DSP+", "DSP active from upstream routing", Mark::Letter('A')),
+        InsertStatus::Capacity => ("DSP!", "DSP capacity unavailable. Insert bypassed.", Mark::Letter('!')),
+    };
+    let status = crate::localization::text(status);
     let gr = app.meter_snapshot.tracks.get(&id).and_then(|meter| meter.insert_gain_reduction_db.get(slot)).copied().unwrap_or(0.0).max(0.0);
     let session = app.engine.session();
     let cached_slot = soundcraft_model::freeze::cache(session, track).is_some_and(|cache| cache.covers(slot) && session.pool.contains(cache.source));
@@ -142,6 +151,12 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
         let mut value = ins.as_ref().filter(|insert| !insert.preset.is_empty()).map(|insert| insert.preset.clone()).unwrap_or_default();
         if gr > 0.1 {
             value = if value.is_empty() { format!("-{gr:.0} dB gain reduction") } else { format!("{value} · -{gr:.0} dB gain reduction") };
+        }
+        if !status.is_empty() {
+            if !value.is_empty() {
+                value.push_str(" · ");
+            }
+            value.push_str(status);
         }
         info.current_text_value = (!value.is_empty()).then_some(value);
         info
@@ -160,9 +175,10 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     match &ins {
         None => empty_slot(ui.painter(), r, resp.hovered(), Mark::Dot),
         Some(i) => {
-            let faces = if i.bypass || !i.active || cached_slot { t.slot_bypassed } else { t.slot_face };
+            let faces = if i.bypass || !i.active || cached_slot || state == InsertStatus::Capacity { t.slot_bypassed } else { t.slot_face };
             let color = if info.is_some() { t.text } else { t.text_dim };
-            used_slot(ui.painter(), r, faces, Mark::Dot, name, color, None);
+            let visible = if badge.is_empty() { std::borrow::Cow::Borrowed(name) } else { std::borrow::Cow::Owned(format!("{badge} {name}")) };
+            used_slot(ui.painter(), r, faces, mark, &visible, color, None);
         }
     }
     if resp.clicked() && ins.is_some() && !cached_slot {
@@ -178,8 +194,65 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     } else {
         format!("{name}: click to open · {cmd}click to bypass · right-click to change")
     };
+    let tip = if status.is_empty() { tip } else { format!("{status}\n{tip}") };
     let menu_resp = if ins.is_none() { resp.clone() } else { resp.clone().on_hover_text(tip) };
     let popup = if ins.is_none() { egui::Popup::menu(&menu_resp) } else { egui::Popup::context_menu(&menu_resp) };
     let popup = popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     popup.show(|ui| plugin_menu(app, ui, id, slot, ins.is_some()));
+}
+
+#[cfg(test)]
+mod tracking_dsp_tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_engine::Engine;
+    use soundcraft_mix::{StripMeter, tracking_dsp::InsertStatus};
+    use soundcraft_model::{ChannelFormat, Insert, TrackKind};
+
+    #[test]
+    fn tracking_dsp_mixer_insert_exposes_direct_inherited_and_capacity_reasons() {
+        let mut engine = Engine::default();
+        let mut app_meters = Vec::new();
+        for (name, state) in [("Armed", InsertStatus::Direct), ("Return", InsertStatus::Inherited), ("Waiting", InsertStatus::Capacity)] {
+            let id = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some(name));
+            engine.session_mut().track_mut(id).unwrap().mixer.inserts[0] = Some(Insert::new("gain"));
+            let mut meter = StripMeter::default();
+            meter.tracking_dsp_inserts[0] = state;
+            app_meters.push((id, meter));
+        }
+        let ids: Vec<_> = app_meters.iter().map(|(id, _)| *id).collect();
+        let waiting = ids[2];
+        let mut app = SoundApp::new(engine, None, Services::default());
+        app.meter_snapshot.tracks.extend(app_meters);
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(vec2(480.0, 200.0))
+            .build_ui_state(
+                move |ui, app: &mut SoundApp| {
+                    let session = app.engine.session_arc();
+                    for &id in &ids {
+                        let (rect, _) = ui.allocate_exact_size(vec2(130.0, 20.0), Sense::hover());
+                        super::insert_slot(app, ui, session.track(id).unwrap(), 0, rect);
+                    }
+                },
+                app,
+            );
+        h.run_steps(3);
+        for (label, differs_by) in [
+            ("Insert A for Armed", "DSP active from track mode"),
+            ("Insert A for Return", "DSP active from upstream routing"),
+            ("Insert A for Waiting", "DSP capacity unavailable. Insert bypassed."),
+        ] {
+            let value = h.get_by_label(label).value();
+            assert!(value.as_deref().is_some_and(|value| value.ends_with(differs_by)), "{label}: {value:?}");
+        }
+        h.state_mut().meter_snapshot.tracks.get_mut(&waiting).unwrap().tracking_dsp_inserts[0] = InsertStatus::Inherited;
+        h.run_steps(2);
+        let value = h.get_by_label("Insert A for Waiting").value();
+        assert!(value.as_deref().is_some_and(|value| value.ends_with("DSP active from upstream routing")), "{value:?}");
+    }
 }

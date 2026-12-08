@@ -1811,10 +1811,10 @@ fn tracking_dsp_controls(app: &mut SoundApp, ui: &mut Ui) {
             }
             let state = if host {
                 Status::HostPinned
-            } else if !enabled || !policy::requested(&session, track) {
+            } else if !enabled {
                 Status::Host
             } else if !available {
-                Status::Unavailable
+                if policy::requested(&session, track) { Status::Unavailable } else { Status::Host }
             } else {
                 app.meter_snapshot.tracks.get(id).map_or(Status::Host, |meter| meter.tracking_dsp)
             };
@@ -1824,6 +1824,8 @@ fn tracking_dsp_controls(app: &mut SoundApp, ui: &mut Ui) {
                 Status::Unavailable => "Host processing (DSP unavailable)",
                 Status::NoCompatibleInsert => "Host processing (no prepared DSP insert)",
                 Status::Active => "Tracking DSP active",
+                Status::Inherited => "Tracking DSP inherited from upstream",
+                Status::CapacityUnavailable => "Tracking DSP capacity unavailable",
             });
             ui.label(crate::localized_format!("{track} · {state}", track = &track.name, state = state));
         }
