@@ -22,6 +22,8 @@ pub(crate) use downmix::ProgramDownmix;
 mod export;
 pub(crate) use export::write as export_master;
 pub(crate) use export::write_group as render_group;
+mod program;
+pub(crate) use program::Source as ProgramMetadataSource;
 mod wave;
 
 #[derive(Debug, thiserror::Error)]
@@ -76,6 +78,7 @@ pub(crate) struct Master {
     frames: u64,
     time_reference: Option<u64>,
     timecode_rate: Option<String>,
+    program: Option<ReadResult<program::Metadata>>,
     audio: Option<AudioBuffer>,
 }
 
@@ -127,7 +130,8 @@ pub(crate) fn read(mut file: impl Read + Seek + Send + 'static, decode_audio: bo
     } else {
         None
     };
-    Ok(Master { parts, rate, frames, time_reference, timecode_rate, audio })
+    let program = metadata.program.map(|bytes| bytes.and_then(|bytes| program::Metadata::parse(&bytes)));
+    Ok(Master { parts, rate, frames, time_reference, timecode_rate, program, audio })
 }
 
 pub(crate) fn preview(path: &Path) -> Result<Value> {
@@ -145,8 +149,14 @@ pub(crate) fn preview(path: &Path) -> Result<Value> {
         .collect();
     let objects = master.parts.iter().filter(|part| part.motion.is_some()).map(|part| &part.id).collect::<HashSet<_>>().len();
     let beds = master.parts.iter().filter(|part| part.motion.is_none()).count();
-    Ok(json!({"sample_rate":master.rate,"frames":master.frames,"time_reference":master.time_reference,
-        "timecode_rate":master.timecode_rate,"beds":beds,"objects":objects,"tracks":parts}))
+    let mut preview = json!({"sample_rate":master.rate,"frames":master.frames,"time_reference":master.time_reference,
+        "timecode_rate":master.timecode_rate,"beds":beds,"objects":objects,"tracks":parts});
+    match master.program {
+        Some(Ok(metadata)) => preview["program_metadata"] = json!(metadata),
+        Some(Err(error)) => preview["program_metadata_error"] = json!(error.to_string()),
+        None => {}
+    }
+    Ok(preview)
 }
 
 pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp: bool, link_media: bool) -> Result<(Session, Value)> {

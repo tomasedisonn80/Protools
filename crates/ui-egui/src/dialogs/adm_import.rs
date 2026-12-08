@@ -24,10 +24,15 @@ impl AdmImport {
             }
             if let Some(picker) = &app.services.pick_open
                 && ui.button(text("Browse…")).clicked()
-                && let Some(path) = picker("Import ADM Master", &["wav", "bw64", "rf64"])
+                && let Some(path) = picker("file.import_adm", &["wav", "bw64", "rf64"])
             {
-                self.path = path.to_string_lossy().into_owned();
-                self.inspect(app);
+                match super::unicode(&path) {
+                    Ok(path) => {
+                        self.path = path.to_owned();
+                        self.inspect(app);
+                    }
+                    Err(error) => self.error = crate::localization::error_text(&error.to_string()),
+                }
             }
         });
         let ready = self.preview.is_some();
@@ -46,6 +51,25 @@ impl AdmImport {
             let frames = data["frames"].as_u64().unwrap_or_default();
             ui.label(localized_format!("Beds {beds} · Objects {objects}", beds = beds, objects = objects));
             ui.label(localized_format!("{rate} Hz · {frames} samples", rate = rate, frames = frames));
+            if let Ok(profile) = serde_json::from_value::<soundcraft_model::renderer_monitor::Profile>(data["program_metadata"]["renderer"].clone()) {
+                use soundcraft_model::renderer_monitor::Downmix;
+                let mode = match profile.downmix {
+                    Downmix::Itu => text("ITU stereo"),
+                    Downmix::FrontPair => text("Front pair"),
+                    Downmix::Binaural => text("Binaural"),
+                };
+                let [output, center, surround, height] = profile.trim_db;
+                ui.label(localized_format!("Program downmix: {mode}", mode = mode));
+                ui.label(localized_format!(
+                    "Program trims (dB) · output {output} · center {center} · surround {surround} · height {height}",
+                    output = output,
+                    center = center,
+                    surround = surround,
+                    height = height
+                ));
+            } else if data["program_metadata_error"].is_string() {
+                ui.label(text("Unsupported program metadata. Audio, beds and objects can still be imported."));
+            }
             if let Some(sample) = data["time_reference"].as_u64() {
                 ui.label(localized_format!("Broadcast start {} samples", sample));
                 ui.checkbox(&mut self.use_timestamp, text("Use Broadcast Wave Timestamp"));

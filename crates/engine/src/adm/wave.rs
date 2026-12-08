@@ -14,6 +14,7 @@ pub(super) struct Metadata {
     pub axml: Vec<u8>,
     pub chna: Vec<u8>,
     pub ixml: Option<Vec<u8>>,
+    pub program: Option<ReadResult<Vec<u8>>>,
 }
 
 struct Sizes {
@@ -77,7 +78,7 @@ pub(super) fn read(file: &mut (impl Read + Seek)) -> ReadResult<Metadata> {
         b"RIFF" if u64::from(u32_at(&header, 4)) + 8 == total => Sizes { end: total, data: None, entries: HashMap::new() },
         _ => return Err(Error::invalid("invalid RIFF, RF64 or BW64 header")),
     };
-    let (mut axml, mut chna, mut ixml) = (None, None, None);
+    let (mut axml, mut chna, mut ixml, mut program) = (None, None, None, None);
     let (mut format, mut audio) = (false, false);
     for _ in 0..MAX_CHUNKS {
         let at = file.stream_position()?;
@@ -90,6 +91,7 @@ pub(super) fn read(file: &mut (impl Read + Seek)) -> ReadResult<Metadata> {
                 axml: axml.ok_or_else(|| Error::invalid("ADM master is missing the axml chunk"))?,
                 chna: chna.ok_or_else(|| Error::invalid("ADM master is missing the chna chunk"))?,
                 ixml,
+                program,
             });
         }
         let mut chunk = [0; 8];
@@ -102,6 +104,15 @@ pub(super) fn read(file: &mut (impl Read + Seek)) -> ReadResult<Metadata> {
             .filter(|end| *end <= sizes.end)
             .ok_or_else(|| Error::invalid("truncated ADM Wave chunk"))?;
         match &id {
+            tag if *tag == super::program::TAG => {
+                program = Some(if program.is_some() || size == 0 || size > super::program::MAX_BYTES {
+                    Err(Error::invalid("duplicate, empty or oversized SoundCraft program metadata"))
+                } else {
+                    let mut data = vec![0; size as usize];
+                    file.read_exact(&mut data)?;
+                    Ok(data)
+                });
+            }
             b"axml" => read_once(file, &mut axml, size, MAX_XML)?,
             b"chna" => read_once(file, &mut chna, size, MAX_CHNA)?,
             b"iXML" => read_once(file, &mut ixml, size, 256 * 1024)?,

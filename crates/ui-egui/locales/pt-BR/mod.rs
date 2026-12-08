@@ -1,6 +1,22 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Program metadata source" => "Fonte dos metadados do programa",
+        "Standard program defaults" => "Padrões do programa",
+        "Current renderer settings" => "Configurações atuais do renderizador",
+        "Previous ADM master" => "Master ADM anterior",
+        "Previous ADM master path" => "Caminho do master ADM anterior",
+        "Choose previous master…" => "Escolher master anterior…",
+        "ITU stereo" => "Estéreo ITU",
+        "Front pair" => "Par frontal",
+        "Binaural" => "Binaural",
+        "Program downmix: {mode}" => "Redução do programa: {mode}",
+        "Program trims (dB) · output {output} · center {center} · surround {surround} · height {height}" => {
+            "Ajustes do programa (dB) · saída {output} · central {center} · surround {surround} · altura {height}"
+        }
+        "Unsupported program metadata. Audio, beds and objects can still be imported." => {
+            "Metadados de programa incompatíveis. Ainda é possível importar o áudio, os leitos e os objetos."
+        }
         "Real-time bounce" => "Renderização em tempo real",
         "Processes the mix at playback speed. Real-time bounce does not use two-pass normalization or packed stems." => {
             "Processa a mixagem na velocidade de reprodução. A renderização em tempo real não usa normalização em duas passagens nem agrupa stems."

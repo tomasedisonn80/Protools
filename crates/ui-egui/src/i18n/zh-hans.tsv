@@ -3231,3 +3231,15 @@ Score printing	Printed score to PDF ({count} pages).	乐谱已打印为 PDF（{c
 Score printing	The score print job stopped before producing a PDF.	乐谱打印任务在生成 PDF 前停止。
 Real-time bounce	Real-time bounce	实时混缩
 Real-time bounce	Processes the mix at playback speed. Real-time bounce does not use two-pass normalization or packed stems.	以播放速度处理混音。实时混缩不使用两遍归一化，也不打包分轨。
+ADM program metadata	Program metadata source	节目元数据来源
+ADM program metadata	Standard program defaults	节目默认设置
+ADM program metadata	Current renderer settings	当前渲染器设置
+ADM program metadata	Previous ADM master	以往的 ADM 母版
+ADM program metadata	Previous ADM master path	以往 ADM 母版的路径
+ADM program metadata	Choose previous master…	选择以往的母版…
+ADM program metadata	ITU stereo	ITU 立体声
+ADM program metadata	Front pair	前置扬声器对
+ADM program metadata	Binaural	双耳
+ADM program metadata	Program downmix: {mode}	节目缩混：{mode}
+ADM program metadata	Program trims (dB) · output {output} · center {center} · surround {surround} · height {height}	节目增益微调 (dB) · 输出 {output} · 中置 {center} · 环绕 {surround} · 高度 {height}
+ADM program metadata	Unsupported program metadata. Audio, beds and objects can still be imported.	不支持这些节目元数据。仍可导入音频、声床和对象。

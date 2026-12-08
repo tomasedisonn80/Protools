@@ -33,7 +33,14 @@ struct Channel {
     track_format: String,
 }
 
-pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Range, renders: &[ChannelFormat]) -> Result<Value> {
+pub(crate) fn write(
+    session: &Session,
+    path: &Path,
+    ids: &[TrackId],
+    range: Range,
+    renders: &[ChannelFormat],
+    program: Option<super::program::Metadata>,
+) -> Result<Value> {
     if range.is_empty() || range.start < 0 {
         return Err(EngineError::Io("Choose a nonempty range at or after the session start".into()));
     }
@@ -56,14 +63,22 @@ pub(crate) fn write(session: &Session, path: &Path, ids: &[TrackId], range: Rang
     append_chunk(&mut wave, b"axml", xml.as_bytes());
     append_chunk(&mut wave, b"chna", &chna);
     append_chunk(&mut wave, b"iXML", ixml.as_bytes());
+    if let Some(metadata) = &program {
+        let data = serde_json::to_vec(metadata).map_err(|error| EngineError::Io(error.to_string()))?;
+        append_chunk(&mut wave, &super::program::TAG, &data);
+    }
     wave[..4].copy_from_slice(b"BW64");
     let riff_size = (wave.len() - 8) as u64;
     wave[20..28].copy_from_slice(&riff_size.to_le_bytes());
     let rendered = render_versions(session, &components, &audio, range, stamp, path, renders)?;
     let versions: Vec<_> = rendered.iter().map(|(path, _, channels)| json!({"path":path,"channels":channels,"frames":audio.frames()})).collect();
     io::write_adm_delivery(path, &wave, rendered)?;
-    Ok(json!({"path":path,"channels":physical,"frames":audio.frames(),"sample_rate":rate,"time_reference":stamp,"renders":versions,
-        "objects":components.iter().filter(|part|part.object).count(),"beds":components.iter().filter(|part|!part.object).count()}))
+    let mut report = json!({"path":path,"channels":physical,"frames":audio.frames(),"sample_rate":rate,"time_reference":stamp,"renders":versions,
+        "objects":components.iter().filter(|part|part.object).count(),"beds":components.iter().filter(|part|!part.object).count()});
+    if let Some(metadata) = program {
+        report["program_metadata"] = json!(metadata);
+    }
+    Ok(report)
 }
 
 fn components<'a>(session: &'a Session, ids: &[TrackId]) -> Result<(Vec<Component<'a>>, usize)> {
@@ -165,22 +180,26 @@ fn render_versions(
     if formats.is_empty() {
         return Ok(Vec::new());
     }
-    let stem = master
-        .file_stem()
-        .and_then(std::ffi::OsStr::to_str)
-        .filter(|stem| !stem.is_empty())
-        .ok_or_else(|| EngineError::Io("The ADM master needs a file name".into()))?;
     let surround = ChannelFormat::Surround51;
     let speaker_audio = render_scene(session, components, audio, original, surround)?;
     let mut files = Vec::new();
     for &format in formats {
         let channels = if format == ChannelFormat::Stereo { super::downmix::stereo(&session.edit, &speaker_audio)? } else { speaker_audio.clone() };
         let rendered = AudioBuffer { sample_rate: audio.sample_rate, channels };
-        let path = master.with_file_name(format!("{stem} {}.wav", format.label()));
+        let path = render_path(master, format)?;
         let encoded = encode_speakers(&rendered, &session.name, stamp, &path)?;
         files.push((path, encoded, format.channels()));
     }
     Ok(files)
+}
+
+pub(super) fn render_path(master: &Path, format: ChannelFormat) -> Result<std::path::PathBuf> {
+    let stem = master
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|stem| !stem.is_empty())
+        .ok_or_else(|| EngineError::Io("The ADM master needs a file name".into()))?;
+    Ok(master.with_file_name(format!("{stem} {}.wav", format.label())))
 }
 
 fn encode_speakers(audio: &AudioBuffer, name: &str, stamp: u64, path: &Path) -> Result<Vec<u8>> {

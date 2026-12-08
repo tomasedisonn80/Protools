@@ -33,6 +33,7 @@ mod field_recorder;
 mod field_recorder_expand;
 mod field_recorder_takes;
 pub use fades::FadePreset;
+mod adm_export;
 mod adm_import;
 mod files;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -188,6 +189,11 @@ pub enum Dialog {
     DiskAllocation(disk_allocation::DiskAllocation),
     RecoverRecording(recording_recovery::RecordingRecovery),
     AdmImport(adm_import::AdmImport),
+    AdmExport {
+        cmd: String,
+        path: String,
+        options: adm_export::AdmExport,
+    },
     ImportSessionData {
         path: String,
         mode: SessionImportMode,
@@ -685,6 +691,7 @@ impl Dialogs {
             Dialog::DiskAllocation(_) => "disk_allocation",
             Dialog::RecoverRecording(_) => "recover_recording",
             Dialog::AdmImport(_) => "adm_import",
+            Dialog::AdmExport { .. } => "adm_export",
             Dialog::ImportSessionData { .. } => "import_session_data",
             Dialog::Bounce { .. } => "bounce",
             Dialog::BounceResults(_) => "bounce_results",
@@ -1084,8 +1091,7 @@ impl Dialogs {
             "file.export_adm" | "file.export_adm_bundle" => {
                 let name = soundcraft_engine::io::sanitize_name(&e.session().name);
                 let path = std::path::Path::new(&bounce_dialog_path(e, "wav")).with_file_name(format!("{name} ADM.wav"));
-                let title = if id == "file.export_adm_bundle" { "Export ADM Master and Re-renders" } else { "Export ADM Master" };
-                Dialog::PathPrompt { cmd: id.into(), title: title.into(), path: path.to_string_lossy().into_owned(), key: "path".into() }
+                Dialog::AdmExport { cmd: id.into(), path: path.to_string_lossy().into_owned(), options: adm_export::AdmExport::default() }
             }
             "file.import_session_data" => Dialog::ImportSessionData {
                 path: home,
@@ -2009,6 +2015,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
             title.as_str()
         }
         Dialog::AdmImport(_) => "Import ADM Master",
+        Dialog::AdmExport { cmd, .. } if cmd == "file.export_adm_bundle" => "Export ADM Master and Re-renders",
+        Dialog::AdmExport { .. } => "Export ADM Master",
         Dialog::ImportCdTrack { .. } => "Import Audio CD Track",
         Dialog::ImportMidi { .. } => "Import MIDI",
         Dialog::ImportVideo(_) => "Import Video",
@@ -2234,6 +2242,9 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                         params["include_mix_controls"] = json!(include_mix_controls);
                         params
                     });
+                }
+                Dialog::AdmExport { cmd, path, options } => {
+                    action = options.form(app, ui, cmd, path, enter);
                 }
                 Dialog::PathPrompt { cmd, path, key, .. } => {
                     action = native_import_path_form(app, ui, cmd, path, key, enter);
@@ -3143,6 +3154,7 @@ fn run_dialog_action(app: &mut SoundApp, dialog: &Dialog, cmd: &str, params: Val
                             | Dialog::SaveSessionCopy { .. }
                             | Dialog::ImportVideo(_)
                             | Dialog::AdmImport(_)
+                            | Dialog::AdmExport { .. }
                             | Dialog::SessionText(_)
                             | Dialog::CreateSendReturn { .. }
                             | Dialog::MissingPlugins { .. }

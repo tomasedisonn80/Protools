@@ -12,7 +12,7 @@ const BUNDLE: &str = "file.export_adm_bundle";
 pub(super) fn specs() -> [CommandSpec; 8] {
     [
         cmd!(query "file.preview_adm", "Inspect ADM Master", [], None,
-        "{path} — list ADM timing, beds, objects and physical channel assignments", always, |_, params| {
+        "{path} — list ADM timing, beds, objects, physical channel assignments and optional program metadata", always, |_, params| {
             let path = str_param(params, "path").ok_or_else(|| bad(PREVIEW, "`path` required"))?;
             crate::adm::preview(Path::new(path))
         }),
@@ -50,9 +50,9 @@ pub(super) fn specs() -> [CommandSpec; 8] {
         cmd!(noundo "file.render_adm_group", "Render Delivery Group", [], None,
             "{group: id, path, format?: stereo|5.1|7.1.4, start?, end?} — aligned speaker delivery for the selected group", always, render_group),
         cmd!(noundo "file.export_adm", "Selected Tracks as ADM Master…", ["File", "Export"], None,
-            "{path, tracks?, start?, end?} — BW64 PCM and editable position metadata", has_selection, export),
+            "{path, tracks?, start?, end?, program_metadata?: {source: defaults|current_renderer|previous_master, path?}} — BW64 PCM and editable position metadata", has_selection, export),
         cmd!(noundo "file.export_adm_bundle", "ADM Master and Re-renders…", ["File", "Export"], None,
-            "{path, tracks?, start?, end?, renders?: [stereo, 5.1]} — write the shared master and speaker versions", has_selection,
+            "{path, tracks?, start?, end?, renders?: [stereo, 5.1], program_metadata?: {source: defaults|current_renderer|previous_master, path?}} — write the shared master and speaker versions", has_selection,
             |engine, params| export_with_renders(engine, params, BUNDLE)),
     ]
 }
@@ -150,7 +150,14 @@ fn export_with_renders(engine: &Engine, params: &Value, command: &str) -> Result
     } else {
         Vec::new()
     };
-    crate::adm::export_master(engine.session(), &file, &tracks, range, &formats)
+    let program = params
+        .get("program_metadata")
+        .map(|value| {
+            let source: crate::adm::ProgramMetadataSource = serde_json::from_value(value.clone()).map_err(|error| bad(command, error.to_string()))?;
+            source.resolve(engine.session(), &file, &formats)
+        })
+        .transpose()?;
+    crate::adm::export_master(engine.session(), &file, &tracks, range, &formats, program)
 }
 
 fn render_group(engine: &mut Engine, params: &Value) -> Result<Value> {

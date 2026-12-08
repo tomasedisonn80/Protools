@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **937** of the [1,000 inventoried workflows](parity.md).
-**63** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **938** of the [1,000 inventoried workflows](parity.md).
+**62** inventory entries remain open.
+
+DX-842 now has Linux evidence for [choosing ADM program metadata](adm-program-metadata.md). The desktop test selects defaults, the current renderer, and a different saved master. It inspects each private BW64 record, compares PCM, ADM XML and channel assignments byte-for-byte to the legacy export, and verifies the session and donor master remain unchanged. Unreadable program records and destination collisions are refused without writing a file. An independent probe reads seven 24-bit PCM channels, and an XML parse confirms the authored bed, object and changing position.
 
 DX-199 now has Linux evidence for [real-time Bounce Mix](realtime-bounce.md). The desktop selects real-time mode and captures all 9,871 frames at 48 kHz in 0.213 seconds. An actual CLAP fixture doubles signal only in playback mode. Both channels are checked sample by sample against the offline control, including the last partial block. A separate test checks exact frame padding, rules out incompatible options and verifies that canceling preserves an older completed file. The tests use a software clock, not a sound-card loopback.
 
@@ -845,6 +847,7 @@ that made Windows checkouts of every build fail.
 | DX-838 | Link imported ADM tracks to the original multichannel master | `linked_adm_master_reopens_logical_channels_and_reports_a_missing_original` |
 | DX-839 | Apply only panning metadata from an ADM master to existing media | `adm_motion_only_rebases_automation_without_replacing_trimmed_dialogue` |
 | DX-841 | Deliver an ADM master and several renderer output versions in one job | `adm_delivery_bundle_writes_sample_aligned_stereo_and_surround_and_rolls_back_collisions` |
+| DX-842 | Choose the source of program-level metadata for immersive delivery | `adm_export_dialog_switches_program_settings_without_replacing_session_scene` · independent FFmpeg and XML checks |
 | DX-844 | Inspect numbered Ambisonics components in I/O setup | `io_setup_lists_numbered_ambisonic_components_in_the_rendered_channel_order` |
 | DX-845 | Keep track timebase, input and solo-safe state after Commit | `commit_retains_track_timebase_input_and_solo_safe_without_running_rendered_inserts_twice` · `commit_menu_retains_tick_timebase_input_and_solo_safe` |
 | DX-846 | Extend or merge committed clips based on actual insert tails | `commit_merges_bridging_tails_and_captures_the_full_reported_insert_chain` |
@@ -1058,7 +1061,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
 - `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.
 - `DX-840` — Bus inputs cannot subscribe to renderer output profiles; renderer feed routing is not implemented.
-- `DX-842` — Bounce has no program-metadata source selector or immersive metadata writer.
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.
 - `DX-943` — Two live clock destinations need an ALSA sequencer or virtual MIDI ports; this runner has none.
 - `DX-956` — Leaving a shared project needs a collaboration membership service.
