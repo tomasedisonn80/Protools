@@ -22,7 +22,6 @@ const DEFAULT_INPUT_FORMAT: &str = "io.default_input_format";
 /// The mixer bus new audio paths route to when they are created.
 const NEW_TRACK_BUS: &str = "io.new_track_bus";
 /// The session's designated monitor output path.
-const MONITOR: &str = "io.monitor_output";
 /// The monitor path a remap replaced, so it can be put back.
 const MONITOR_REPLACED: &str = "io.monitor_remapped_from";
 /// Prefix for a playback engine's saved hardware assignments.
@@ -788,7 +787,7 @@ fn monitor_remap(e: &mut Engine, p: &Value) -> Result<Value> {
             track.mixer.output = route.clone();
         }
         s.edit.set_flag(&soundcraft_model::inactive_output_flag(master), false);
-        set_text(&mut s.edit, MONITOR, previous.strip_prefix("hardware:"));
+        soundcraft_model::io_paths::set_monitor_output(&mut s.edit, previous.strip_prefix("hardware:"));
         set_text(&mut s.edit, MONITOR_REPLACED, None);
         return Ok(json!({"monitor":route_text(&route),"restored":true}));
     }
@@ -800,6 +799,7 @@ fn monitor_remap(e: &mut Engine, p: &Value) -> Result<Value> {
     let conversion = (master_format != target_format).then(|| json!({"from":master_format.label(),"to":target_format.label()}));
     let previous = s.track(master).map(|track| route_text(&track.mixer.output)).unwrap_or_else(|| "main".into());
     if s.track(master).is_some_and(|track| track.mixer.output == Route::Hardware(local.clone())) {
+        soundcraft_model::io_paths::set_monitor_output(&mut s.edit, Some(&local));
         return Ok(json!({"monitor":local,"previous":previous,"restored":false,"conversion":conversion}));
     }
     set_text(&mut s.edit, MONITOR_REPLACED, Some(&previous));
@@ -807,7 +807,7 @@ fn monitor_remap(e: &mut Engine, p: &Value) -> Result<Value> {
         track.mixer.output = Route::Hardware(local.clone());
     }
     s.edit.set_flag(&soundcraft_model::inactive_output_flag(master), false);
-    set_text(&mut s.edit, MONITOR, Some(local.as_str()));
+    soundcraft_model::io_paths::set_monitor_output(&mut s.edit, Some(&local));
     Ok(json!({"monitor":local,"previous":previous,"restored":false,"conversion":conversion}))
 }
 

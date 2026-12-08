@@ -11,6 +11,7 @@ const INACTIVE_OUTPUT_PREFIX: &str = "io.output_inactive.";
 const FANOUT_PREFIX: &str = "io.output_fanout.";
 const SUBPATH_PREFIX: &str = "io.output_subpath.";
 const AUDITION_PREFIX: &str = "io.audition_output.";
+const MONITOR_PREFIX: &str = "io.monitor_output=";
 
 /// A named hardware input path. A parent path and its generated mono subpaths share a name prefix;
 /// `parent` is set on each subpath.
@@ -225,10 +226,25 @@ pub fn set_audition_output(edit: &mut EditState, name: Option<&str>) {
     }
 }
 
+/// The local destination of the main monitor feed, independent of delivery paths.
+pub fn monitor_output_name(edit: &EditState) -> Option<&str> {
+    edit.flags.iter().find_map(|key| key.strip_prefix(MONITOR_PREFIX)).filter(|name| !name.is_empty())
+}
+
+pub fn set_monitor_output(edit: &mut EditState, name: Option<&str>) {
+    edit.flags.retain(|key| !key.starts_with(MONITOR_PREFIX));
+    if let Some(name) = name.filter(|name| !name.is_empty()) {
+        edit.flags.insert(format!("{MONITOR_PREFIX}{name}"));
+    }
+}
+
 /// Keep fanout and subpath names attached to their paths when a path is renamed.
 pub fn rename_output_links(edit: &mut EditState, old: &str, new: &str) {
     if audition_output_name(edit).is_some_and(|name| name.eq_ignore_ascii_case(old)) {
         set_audition_output(edit, Some(new));
+    }
+    if monitor_output_name(edit).is_some_and(|name| name.eq_ignore_ascii_case(old)) {
+        set_monitor_output(edit, Some(new));
     }
     let fanouts = output_fanouts(edit);
     let subpaths = output_subpaths(edit);
@@ -260,6 +276,9 @@ pub fn rename_output_links(edit: &mut EditState, old: &str, new: &str) {
 pub fn remove_output_links(edit: &mut EditState, name: &str) {
     if audition_output_name(edit).is_some_and(|audition| audition.eq_ignore_ascii_case(name)) {
         set_audition_output(edit, None);
+    }
+    if monitor_output_name(edit).is_some_and(|monitor| monitor.eq_ignore_ascii_case(name)) {
+        set_monitor_output(edit, None);
     }
     let keys: Vec<_> = edit
         .flags

@@ -2895,3 +2895,61 @@ fn a_dedicated_audition_output_plays_on_its_pair_while_the_main_mix_keeps_playin
     let bounce = soundcraft_mix::render_range(&session, Range::new(0, 256), 256);
     assert!(bounce[0].iter().all(|sample| (sample - 0.2).abs() < 1e-5), "the bounce contains the project, not the preview");
 }
+
+#[test]
+fn a_reopened_surround_session_monitors_on_the_remapped_pair_without_changing_delivery() {
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat, OutputPath, Route, TrackKind, io_paths};
+    use soundcraft_time::Range;
+
+    let mut engine = soundcraft_engine::Engine::default();
+    engine.execute("setup.main_format", &serde_json::json!({"format":"5.1"})).unwrap();
+    let session = engine.session_mut();
+    session.outputs = vec![
+        OutputPath { name: "Studio 5.1".into(), first_channel: 0, format: ChannelFormat::Surround51 },
+        OutputPath { name: "Laptop stereo".into(), first_channel: 0, format: ChannelFormat::Stereo },
+    ];
+    let master = session.add_track(TrackKind::Master, ChannelFormat::Surround51, Some("Monitor"));
+    let delivery = session.add_track(TrackKind::Audio, ChannelFormat::Surround51, Some("Delivery"));
+    for id in [master, delivery] {
+        session.track_mut(id).unwrap().mixer.output = Route::Hardware("Studio 5.1".into());
+    }
+    let program = session.add_track(TrackKind::Audio, ChannelFormat::Surround51, Some("Program"));
+    let source = soundcraft_engine::io::add_source(
+        session,
+        "Surround channels",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: [0.1, 0.2, 0.4, 0.0, 0.0, 0.0].map(|gain| vec![gain; 512]).into() },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Surround channels", source, 0, 0, 512);
+    session.track_mut(program).unwrap().playlist_mut().unwrap().clips.push(clip);
+    let bounce_before = soundcraft_mix::render_range(session, Range::new(0, 256), 256);
+    let (bundle, _) = soundcraft_engine::io::session_bundle(session).unwrap();
+
+    let mut reopened = soundcraft_engine::Engine::default();
+    assert!(soundcraft_engine::io::open_session_bytes(&mut reopened, "Studio session", &bundle).unwrap().is_empty());
+    reopened.execute("setup.io_monitor_remap", &serde_json::json!({"output":"Laptop stereo"})).unwrap();
+    let session = Arc::new(reopened.session().clone());
+    assert_eq!(session.track(delivery).unwrap().mixer.output, Route::Hardware("Studio 5.1".into()));
+    let bounce_after = soundcraft_mix::render_range(&session, Range::new(0, 256), 256);
+    assert_eq!(bounce_before, bounce_after);
+    let expected = soundcraft_mix::fold_down_stereo(ChannelFormat::Surround51, &bounce_after);
+    let (player, mut playback) = Player::callback_fixture_with_channels(Arc::clone(&session), 2);
+    player.play(0, None, None);
+    let mut stereo_pcm = [0.0; 512];
+    playback(&mut stereo_pcm);
+    for (i, expected) in expected.iter().enumerate() {
+        assert!(expected[200] > 0.1 && (stereo_pcm[400 + i] - expected[200]).abs() < 1e-5);
+    }
+
+    // A non-default pair, with physical order reversed, must receive the same logical stereo feed.
+    let mut session = (*session).clone();
+    session.outputs[1].first_channel = 2;
+    io_paths::set_output_order(&mut session.edit, "Laptop stereo", &[1, 0]);
+    let (player, mut playback) = Player::callback_fixture_with_channels(Arc::new(session), 4);
+    player.play(0, None, None);
+    let mut pcm = [0.0; 1024];
+    playback(&mut pcm);
+    assert_eq!(&pcm[800..802], &[0.0, 0.0], "the default pair does not leak the monitor signal");
+    assert!((pcm[802] - expected[1][200]).abs() < 1e-5 && (pcm[803] - expected[0][200]).abs() < 1e-5);
+}

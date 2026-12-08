@@ -1452,7 +1452,8 @@ fn write_frame(
     sample: impl Fn(usize) -> f32,
     hardware: impl Fn(usize) -> f32,
 ) {
-    let channels = frame.len();
+    let destination = monitor.output.as_ref().filter(|path| path.first + path.width <= frame.len());
+    let channels = destination.map_or(frame.len(), |path| path.width);
     const BURST_THRESHOLD: f32 = 10.0; // +20 dBFS in floating-point audio.
     if !sounding || (protect && (0..nch).any(|channel| sample(channel).abs() > BURST_THRESHOLD)) {
         frame.fill(0.0);
@@ -1471,12 +1472,19 @@ fn write_frame(
         None
     };
     for (c, out) in frame.iter_mut().enumerate() {
-        let main = match fold {
+        let logical = if let Some(path) = destination {
+            c.checked_sub(path.first).filter(|&index| index < path.width).map(|index| path.logical[index])
+        } else if monitor.output.is_none() {
+            Some(c)
+        } else {
+            None // Do not send a designated monitor feed to an unrelated physical pair.
+        };
+        let main = logical.map_or(0.0, |c| match fold {
             Some([l, r]) if channels == 1 => 0.5 * l + 0.5 * r,
             Some(folded) => folded.get(c).copied().unwrap_or_default(),
             None if c < nch.max(1) => sample(c),
             None => 0.0,
-        };
+        });
         let send = hardware(c);
         let combined = main + if send.is_finite() { send } else { 0.0 };
         *out = if protect && send != 0.0 && (send.abs() > BURST_THRESHOLD || combined.abs() > BURST_THRESHOLD) { 0.0 } else { out_sample(combined) };
@@ -1670,7 +1678,31 @@ impl Side {
     }
 }
 
+#[derive(Clone, Copy)]
+struct MonitorOutput {
+    first: usize,
+    width: usize,
+    logical: [usize; MAX_CHANNELS],
+}
+
+impl MonitorOutput {
+    fn from_session(session: &Session) -> Option<Self> {
+        use soundcraft_model::io_paths::{monitor_output_name, output_order};
+        let name = monitor_output_name(&session.edit)?;
+        let path = session.outputs.iter().find(|path| path.name.eq_ignore_ascii_case(name))?;
+        let width = path.format.channels().clamp(1, MAX_CHANNELS);
+        let mut logical = std::array::from_fn(|index| index);
+        if let Some(order) = output_order(&session.edit, &path.name, width) {
+            for (channel, physical) in order.into_iter().enumerate() {
+                logical[physical] = channel;
+            }
+        }
+        Some(Self { first: usize::from(path.first_channel), width, logical })
+    }
+}
+
 struct MonitorGains {
+    output: Option<MonitorOutput>,
     format: soundcraft_model::ChannelFormat,
     downmix: Downmix,
     bus: Option<soundcraft_model::BusId>,
@@ -1699,6 +1731,7 @@ impl MonitorGains {
         let bus = soundcraft_model::renderer_monitor::bus(session);
         let format = bus.map_or_else(|| session.main_format(), |bus| bus.format);
         let mut gains = Self {
+            output: MonitorOutput::from_session(session),
             format,
             downmix: profile.downmix,
             bus: bus.map(|bus| bus.id),
