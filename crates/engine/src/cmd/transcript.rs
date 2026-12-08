@@ -1,4 +1,4 @@
-use super::{CommandSpec, always, bad, clip_id, position_param, str_param, track_param};
+use super::{CommandSpec, always, bad, clip_id, position_param, range_param, str_param, track_param, tracks_required};
 use crate::{Engine, Result, cmd, transcript};
 use serde_json::{Value, json};
 
@@ -22,6 +22,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "{clip, word: first word index, count: 1..32, expected: phrase text, track, at: timeline position}",
             always,
             spot
+        ),
+        cmd!(
+            "transcript.separate",
+            "Separate at Transcript Boundaries",
+            [],
+            None,
+            "{mode: sentence|speaker, tracks?, start?, end?} — uses the Edit selection by default",
+            always,
+            separate
         ),
         cmd!(query "transcript.search", "Search Transcript", [], None, "{query}", always, search),
         cmd!(noundo "transcript.locate", "Locate Transcript Result", [], None, "{clip, word}", always, locate),
@@ -58,6 +67,21 @@ fn spot(e: &mut Engine, p: &Value) -> Result<Value> {
     let at = position_param(e, cmd, p, "at")?.ok_or_else(|| bad(cmd, "at is required"))?;
     let placed = transcript::spot_phrase(e.session_mut(), clip, word, count, expected, track, at).map_err(|error| bad(cmd, error))?;
     Ok(json!({"clip":placed,"track":track,"at":at}))
+}
+
+fn separate(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "transcript.separate";
+    let mode = match str_param(p, "mode") {
+        Some("sentence") => transcript::Boundary::Sentence,
+        Some("speaker") => transcript::Boundary::Speaker,
+        _ => return Err(bad(cmd, "mode must be sentence or speaker")),
+    };
+    let selection = range_param(e, cmd, p)?;
+    if selection.is_empty() {
+        return Err(bad(cmd, "select a nonempty edit range"));
+    }
+    let tracks = tracks_required(e, cmd, p)?;
+    Ok(json!({"splits":transcript::separate(e.session_mut(), &tracks, selection, mode)}))
 }
 
 fn search(e: &mut Engine, p: &Value) -> Result<Value> {

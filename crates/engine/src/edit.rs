@@ -308,27 +308,47 @@ pub fn separate_at_points(s: &mut Session, track: TrackId, points: &[Samples]) -
     let mut pts = points.to_vec();
     pts.sort_unstable();
     pts.dedup();
+    separate_clip_points(s, track, |_| &pts, false)
+}
+
+/// Apply boundaries only to the clips whose transcripts supplied them. All point lists are sorted
+/// and deduplicated by the caller.
+pub(crate) fn separate_transcript_points(s: &mut Session, track: TrackId, points: &HashMap<ClipId, Vec<Samples>>) -> usize {
+    separate_clip_points(s, track, |id| points.get(&id).map_or(&[], Vec::as_slice), true)
+}
+
+fn separate_clip_points<'a>(s: &mut Session, track: TrackId, points: impl Fn(ClipId) -> &'a [Samples], preserve_fades: bool) -> usize {
     let tc_tempo = s.tempo.clone();
     let t = TimeCtx { tempo: &tc_tempo, sr: s.sample_rate };
-    // The points strictly inside a clip.
-    let within = |c: &Clip| {
+    let split_range = |c: &Clip| {
+        let pts = points(c.id);
         let (lo, hi) = (pts.partition_point(|p| *p <= c.start), pts.partition_point(|p| *p < c.end()));
-        lo..hi.max(lo)
+        &pts[lo..hi.max(lo)]
     };
-    let n_split: usize = s.track(track).map_or(0, |tr| tr.clips().iter().map(|c| within(c).len()).sum());
+    let eligible = |c: &Clip| !preserve_fades || !locked(c);
+    let n_split: usize = s.track(track).map_or(0, |tr| tr.clips().iter().filter(|c| eligible(c)).map(|c| split_range(c).len()).sum());
+    if n_split == 0 {
+        return 0;
+    }
     let mut ids: Vec<ClipId> = (0..n_split).map(|_| s.new_clip_id()).collect();
     let Some(pl) = s.tracks.iter_mut().find(|t| t.id == track).and_then(|t| t.playlist_mut()) else { return 0 };
     let mut out = Vec::with_capacity(pl.clips.len() + n_split);
+    let mut count = 0;
     for c in pl.clips.drain(..) {
         let original = c.id;
+        let boundaries = if eligible(&c) { split_range(&c) } else { &[] };
         let mut rest = c;
-        for p in &pts[within(&rest)] {
+        for p in boundaries {
             let Some(id) = ids.pop() else { break };
             match split_clip(&rest, *p, id, t) {
-                Some((l, r)) => {
+                Some((mut l, mut r)) => {
+                    if preserve_fades {
+                        split_fades::preserve(&rest, &mut l, &mut r);
+                    }
                     clip_gain::copy_bypass(&mut s.edit, original, r.id);
                     out.push(l);
                     rest = r;
+                    count += 1;
                 }
                 None => break,
             }
@@ -337,7 +357,7 @@ pub fn separate_at_points(s: &mut Session, track: TrackId, points: &[Samples]) -
     }
     pl.clips = out;
     pl.sort();
-    n_split
+    count
 }
 
 /// Gives `c` the next name of its Auto Rename scheme, when it has one, and counts the scheme up.

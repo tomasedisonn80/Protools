@@ -24,6 +24,7 @@ pub(crate) struct TranscriptWindow {
     correction: String,
     correction_original: Option<String>,
     spot: Option<PhraseSpot>,
+    split_count: Option<u64>,
     error: Option<String>,
 }
 
@@ -52,6 +53,7 @@ impl TranscriptWindow {
         if self.importing {
             self.import(ui, app);
         }
+        self.separation_controls(ui, app);
         if let Some(error) = &self.error {
             ui.label(crate::localization::error_text(error));
         }
@@ -131,6 +133,32 @@ impl TranscriptWindow {
         }
     }
 
+    fn separation_controls(&mut self, ui: &mut Ui, app: &mut SoundApp) {
+        let text = crate::localization::text;
+        let edit = &app.engine.session().edit;
+        let enabled = !edit.selection.is_empty() && !edit.selected_tracks.is_empty();
+        ui.horizontal_wrapped(|ui| {
+            for (mode, label) in [("sentence", "Split at Sentence Boundaries"), ("speaker", "Split at Speaker Changes")] {
+                if ui.add_enabled(enabled, egui::Button::new(text(label))).clicked() {
+                    match app.run("transcript.separate", json!({"mode":mode})) {
+                        Ok(result) => {
+                            self.split_count = result["splits"].as_u64();
+                            self.error = None;
+                        }
+                        Err(error) => {
+                            self.split_count = None;
+                            self.error = Some(error);
+                        }
+                    }
+                }
+            }
+        });
+        if let Some(count) = self.split_count {
+            let label = crate::localized_format!("Transcript splits: {}", count);
+            ui.label(&label).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &label));
+        }
+    }
+
     fn import(&mut self, ui: &mut Ui, app: &mut SoundApp) {
         let text = crate::localization::text;
         let selected = transcript::import_target(app.engine.session());
@@ -139,7 +167,7 @@ impl TranscriptWindow {
         } else {
             ui.label(text("Select one audio clip to attach timed text."));
         }
-        ui.label(text("Paste start and end times in milliseconds relative to the clip, then the word. Separate columns with tabs."));
+        ui.label(text("Paste start and end times in milliseconds relative to the clip, then the word and an optional speaker label. Separate columns with tabs."));
         let content =
             TextEdit::multiline(&mut self.draft).desired_rows(4).desired_width(f32::INFINITY).char_limit(MAX_TRANSCRIPT_INPUT).lock_focus(true);
         crate::widgets::named_text_field(ui.add(content), text("Timed transcript"));
@@ -402,5 +430,66 @@ mod tests {
         );
         h.state_mut().run("edit.undo", json!({})).unwrap();
         assert!(h.state().engine.session().track(destination).unwrap().clips().is_empty());
+    }
+
+    #[test]
+    fn transcript_separation_buttons_split_only_eligible_clips_in_the_edit_range_and_undo_together() {
+        let mut s = Session::default();
+        let first = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("First reader"));
+        let second = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Second reader"));
+        let audio = || craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.1; 48_000]] };
+        let source = soundcraft_engine::io::add_source(&mut s, "Dialogue", audio(), None, FileFormat::Wav);
+        let other = soundcraft_engine::io::add_source(&mut s, "Untranscribed", audio(), None, FileFormat::Wav);
+        let a = Clip::audio(s.new_clip_id(), "First", source, 0, 0, 10_000);
+        let b = Clip::audio(s.new_clip_id(), "Second", source, 0, 12_000, 10_000);
+        let untranscribed = Clip::audio(s.new_clip_id(), "Room tone", other, 0, 800, 9000);
+        let mut locked = Clip::audio(s.new_clip_id(), "Locked", source, 0, 11_000, 10_000);
+        locked.edit_locked = true;
+        s.track_mut(first).unwrap().playlist_mut().unwrap().clips = vec![a.clone(), untranscribed.clone()];
+        s.track_mut(second).unwrap().playlist_mut().unwrap().clips = vec![locked.clone(), b.clone()];
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, crate::Services::default());
+        app.run(
+            "transcript.attach",
+            json!({
+                "clip":a.id.0,"tsv":"10\t18\tOne.\tA\n30\t45\tTwo\tA\n60\t68\tthree!\tB\n90\t100\tFour\tB\n130\t145\tfive\tA"
+            }),
+        )
+        .unwrap();
+        // The first sentence onset is outside the selection for A but inside for B, while
+        // the last speaker transition is outside the selection for B but inside for A.
+        app.run("edit.select", json!({"tracks":[first.0,second.0],"start":2000,"end":16600,"exact":true})).unwrap();
+        let before = app.engine.session().tracks.clone();
+        app.transcript_window.open = true;
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        for (button, expected_a, expected_b) in [
+            ("Split at Sentence Boundaries", vec![0, 4320], vec![12000, 13440, 16320]),
+            ("Split at Speaker Changes", vec![0, 2880, 6240], vec![12000, 14880]),
+        ] {
+            h.get_by_label(button).click_accesskit();
+            h.run_steps(3);
+            h.get_by_label("Transcript splits: 3");
+            let s = h.state().engine.session();
+            let starts = |track| {
+                s.track(track)
+                    .unwrap()
+                    .clips()
+                    .iter()
+                    .filter(|clip| clip.source() == Some(source) && !clip.edit_locked)
+                    .map(|clip| clip.start)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(starts(first), expected_a);
+            assert_eq!(starts(second), expected_b);
+            assert_eq!(s.find_clip(untranscribed.id).unwrap().1, &untranscribed);
+            assert_eq!(s.find_clip(locked.id).unwrap().1, &locked);
+            assert_eq!(s.sources.len(), 2);
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            assert_eq!(h.state().engine.session().tracks, before);
+            h.run_steps(3);
+        }
     }
 }

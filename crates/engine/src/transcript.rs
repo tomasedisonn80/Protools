@@ -16,6 +16,8 @@ struct Word {
     start: f64,
     end: f64,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    speaker: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -84,10 +86,14 @@ fn words(s: &Session, source: SourceId) -> Vec<Word> {
 }
 
 fn parse_line(line: &str, projection: Projection, sr: f64) -> Option<Word> {
-    let mut fields = line.splitn(3, '\t');
+    let mut fields = line.splitn(4, '\t');
     let start = fields.next()?.trim().parse::<u64>().ok()?;
     let end = fields.next()?.trim().parse::<u64>().ok()?;
     let text = fields.next()?.trim();
+    let speaker = fields.next().map(str::trim).filter(|name| !name.is_empty());
+    if speaker.is_some_and(|name| name.len() > 80 || name.chars().any(char::is_control)) {
+        return None;
+    }
     if start >= end || text.is_empty() || text.len() > 256 || text.chars().any(char::is_control) {
         return None;
     }
@@ -98,7 +104,12 @@ fn parse_line(line: &str, projection: Projection, sr: f64) -> Option<Word> {
         return None;
     }
     let start = source_at(start);
-    (start >= 0.0 && start < projection.last).then(|| Word { start, end: end.min(projection.last), text: text.to_owned() })
+    (start >= 0.0 && start < projection.last).then(|| Word {
+        start,
+        end: end.min(projection.last),
+        text: text.to_owned(),
+        speaker: speaker.map(str::to_owned),
+    })
 }
 
 pub(crate) fn attach(s: &mut Session, id: ClipId, input: &str) -> std::result::Result<usize, String> {
@@ -219,6 +230,55 @@ pub(crate) fn spot_phrase(
     let id = placed.id;
     crate::edit::place_clip(s, track, placed);
     Ok(id)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Boundary {
+    Sentence,
+    Speaker,
+}
+
+/// Use the next word's onset. A sentence ends in punctuation and a speaker transition requires
+/// both adjacent labels to be known. Neither rule infers missing annotations.
+pub(crate) fn separate(s: &mut Session, tracks: &[TrackId], range: soundcraft_time::Range, mode: Boundary) -> usize {
+    let mut sources = HashMap::new();
+    let mut count = 0;
+    for &track in tracks {
+        let Some(destination) = s.track(track) else { continue };
+        let mut points = HashMap::new();
+        for clip in destination.clips().iter().filter(|clip| !crate::edit::locked(clip) && clip.range().intersect(&range).is_some()) {
+            let Some(projection) = Projection::from_clip(s, clip) else { continue };
+            let words = sources.entry(projection.source).or_insert_with(|| words(s, projection.source));
+            let mut boundaries = Vec::new();
+            for pair in words.windows(2) {
+                let [previous, next] = pair else { continue };
+                let eligible = match mode {
+                    Boundary::Sentence => {
+                        previous.text.trim_end_matches(['"', '\'', '”', '’', ')', ']', '»']).ends_with(['.', '?', '!', '。', '？', '！', '…'])
+                    }
+                    Boundary::Speaker => matches!((&previous.speaker, &next.speaker), (Some(a), Some(b)) if a != b),
+                };
+                if eligible
+                    && let Some(at) = projection.at(clip, next)
+                    && at > range.start
+                    && at < range.end
+                    && at > clip.start
+                    && at < clip.end()
+                {
+                    boundaries.push(at);
+                }
+            }
+            if !boundaries.is_empty() {
+                boundaries.sort_unstable();
+                boundaries.dedup();
+                points.insert(clip.id, boundaries);
+            }
+        }
+        if !points.is_empty() {
+            count += crate::edit::separate_transcript_points(s, track, &points);
+        }
+    }
+    count
 }
 
 /// Case-insensitive search of active playlists, returning the first 500 timeline occurrences.
