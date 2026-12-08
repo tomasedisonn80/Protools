@@ -81,16 +81,60 @@ fn prefix(source: SourceId) -> String {
     format!("transcript.source.{}=", source.0)
 }
 
+pub fn auto_track(s: &Session, track: TrackId) -> bool {
+    s.edit.flag(&format!("transcript.auto_track.{}", track.0))
+}
+
+pub(crate) fn set_auto_track(s: &mut Session, track: TrackId, enabled: bool) {
+    s.edit.set_flag(&format!("transcript.auto_track.{}", track.0), enabled);
+}
+
+fn track_prefix(track: TrackId, source: SourceId) -> String {
+    format!("transcript.track.{}.source.{}=", track.0, source.0)
+}
+
 fn words(s: &Session, source: SourceId) -> Vec<Word> {
-    let prefix = prefix(source);
+    read_words(s, &prefix(source))
+}
+
+fn read_words(s: &Session, prefix: &str) -> Vec<Word> {
     s.edit
         .flags
-        .range(prefix.clone()..)
+        .range(prefix.to_owned()..)
         .next()
-        .and_then(|flag| flag.strip_prefix(&prefix))
+        .and_then(|flag| flag.strip_prefix(prefix))
         .filter(|data| data.len() <= MAX_SOURCE_TRANSCRIPT)
         .and_then(|data| serde_json::from_str(data).ok())
         .unwrap_or_default()
+}
+
+fn word_overlaps(projection: Projection, word: &Word) -> bool {
+    word.start < projection.last && word.end > projection.first
+}
+
+fn track_has_words(s: &Session, track: TrackId, projection: Projection) -> bool {
+    read_words(s, &track_prefix(track, projection.source)).iter().any(|word| word_overlaps(projection, word))
+}
+
+fn visible_key(s: &Session, track: TrackId, projection: Projection) -> String {
+    if track_has_words(s, track, projection) { track_prefix(track, projection.source) } else { prefix(projection.source) }
+}
+
+pub fn auto_eligible(s: &Session, track: TrackId, clip: &Clip) -> bool {
+    auto_track(s, track)
+        && Projection::from_clip(s, clip).is_some_and(|projection| {
+            !track_has_words(s, track, projection) && !words(s, projection.source).iter().any(|word| word_overlaps(projection, word))
+        })
+}
+
+pub(crate) fn attach_automatic(s: &mut Session, track: TrackId, id: ClipId, input: &str) -> Result<usize, String> {
+    let (owner, clip) = active_audio(s, id).ok_or("The automatic transcription clip is no longer active.")?;
+    if owner != track || !auto_eligible(s, track, clip) {
+        return Err("The track or its transcript changed during automatic transcription.".into());
+    }
+    let projection = attachment_projection(s, id)?;
+    let added = parse_attachment(s, projection, input)?;
+    replace_span(s, projection, &track_prefix(track, projection.source), added)
 }
 
 fn parse_line(line: &str, projection: Projection, sr: f64) -> Option<Word> {
@@ -122,19 +166,24 @@ fn parse_line(line: &str, projection: Projection, sr: f64) -> Option<Word> {
 }
 
 pub(crate) fn attach(s: &mut Session, id: ClipId, input: &str) -> Result<usize, String> {
+    let (track, projection) = attachment_target(s, id)?;
+    let added = parse_attachment(s, projection, input)?;
+    replace_span(s, projection, &visible_key(s, track, projection), added)
+}
+
+fn parse_attachment(s: &Session, projection: Projection, input: &str) -> Result<Vec<Word>, String> {
     if input.len() > MAX_TRANSCRIPT_INPUT {
         return Err("Paste at most 24 KiB of timed text at once.".into());
     }
-    let projection = attachment_projection(s, id)?;
     let added = parse_words(input, projection, s.sample_rate.as_f64(), None)?;
     if added.is_empty() {
         return Err("Paste at least one line of timed text.".into());
     }
-    replace_span(s, projection, added)
+    Ok(added)
 }
 
 pub(crate) fn attach_channels(s: &mut Session, id: ClipId, channels: &[&str]) -> Result<usize, String> {
-    let projection = attachment_projection(s, id)?;
+    let (track, projection) = attachment_target(s, id)?;
     let width = usize::from(s.source(projection.source).ok_or("The clip's source is missing.")?.channels);
     if width < 2 || channels.len() != width {
         return Err("Provide timed text for each channel in source order, including empty channels.".into());
@@ -150,12 +199,16 @@ pub(crate) fn attach_channels(s: &mut Session, id: ClipId, channels: &[&str]) ->
     if added.is_empty() {
         return Err("No speech was recognized in any channel.".into());
     }
-    replace_span(s, projection, added)
+    replace_span(s, projection, &visible_key(s, track, projection), added)
 }
 
 fn attachment_projection(s: &Session, id: ClipId) -> Result<Projection, String> {
-    let (_, clip) = active_audio(s, id).ok_or("Select an audio clip on the active playlist.")?;
-    Projection::from_clip(s, clip).ok_or_else(|| "The clip has no timed audio source.".to_owned())
+    attachment_target(s, id).map(|(_, projection)| projection)
+}
+
+fn attachment_target(s: &Session, id: ClipId) -> Result<(TrackId, Projection), String> {
+    let (track, clip) = active_audio(s, id).ok_or("Select an audio clip on the active playlist.")?;
+    Projection::from_clip(s, clip).map(|projection| (track, projection)).ok_or_else(|| "The clip has no timed audio source.".to_owned())
 }
 
 fn parse_words(input: &str, projection: Projection, sample_rate: f64, channel: Option<u16>) -> Result<Vec<Word>, String> {
@@ -172,26 +225,25 @@ fn parse_words(input: &str, projection: Projection, sample_rate: f64, channel: O
     Ok(added)
 }
 
-fn replace_span(s: &mut Session, projection: Projection, added: Vec<Word>) -> Result<usize, String> {
+fn replace_span(s: &mut Session, projection: Projection, key: &str, added: Vec<Word>) -> Result<usize, String> {
     let count = added.len();
-    let mut saved = words(s, projection.source);
+    let mut saved = read_words(s, key);
     // A corrected transcript replaces the text for this source span. Other portions of the same
     // source can be transcribed independently.
     saved.retain(|word| word.start < projection.first || word.start >= projection.last);
     saved.extend(added);
     saved.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)).then(a.channel.cmp(&b.channel)));
-    store_words(s, projection.source, &saved)?;
+    store_words(s, key, &saved)?;
     Ok(count)
 }
 
-fn store_words(s: &mut Session, source: SourceId, saved: &[Word]) -> Result<(), String> {
+fn store_words(s: &mut Session, key: &str, saved: &[Word]) -> Result<(), String> {
     let encoded = serde_json::to_string(saved).map_err(|error| error.to_string())?;
     if encoded.len() > MAX_SOURCE_TRANSCRIPT {
         return Err("This source has reached its timed transcript limit.".into());
     }
-    let prefix = prefix(source);
-    s.edit.flags.retain(|flag| !flag.starts_with(&prefix));
-    s.edit.flags.insert(prefix + &encoded);
+    s.edit.flags.retain(|flag| !flag.starts_with(key));
+    s.edit.flags.insert(key.to_owned() + &encoded);
     Ok(())
 }
 
@@ -201,16 +253,17 @@ pub(crate) fn correct(s: &mut Session, id: ClipId, index: usize, expected: &str,
     if replacement.is_empty() || replacement.len() > 256 || replacement.chars().any(char::is_control) {
         return Err("Enter nonempty replacement text of at most 256 bytes, without control characters.".into());
     }
-    let (_, clip) = active_audio(s, id).ok_or("Select an audio clip on the active playlist.")?;
+    let (track, clip) = active_audio(s, id).ok_or("Select an audio clip on the active playlist.")?;
     let projection = Projection::from_clip(s, clip).ok_or("The clip has no timed audio source.")?;
-    let mut saved = words(s, projection.source);
+    let key = visible_key(s, track, projection);
+    let mut saved = read_words(s, &key);
     let word = saved.get_mut(index).filter(|word| projection.at(clip, word).is_some()).ok_or("This occurrence is no longer in the active clip.")?;
     if word.text != expected {
         return Err("The transcript changed. Select the occurrence again before correcting it.".into());
     }
     if word.text != replacement {
         word.text = replacement.to_owned();
-        store_words(s, projection.source, &saved)?;
+        store_words(s, &key, &saved)?;
     }
     Ok(replacement.to_owned())
 }
@@ -221,9 +274,9 @@ fn phrase(s: &Session, id: ClipId, first: usize, count: usize) -> Option<(&Clip,
     if !(1..=MAX_PHRASE_WORDS).contains(&count) {
         return None;
     }
-    let (_, clip) = active_audio(s, id)?;
+    let (track, clip) = active_audio(s, id)?;
     let projection = Projection::from_clip(s, clip)?;
-    let words = words(s, projection.source);
+    let words = read_words(s, &visible_key(s, track, projection));
     let channel = words.get(first)?.channel;
     let selected: Vec<_> = words[first..].iter().filter(|word| word.channel == channel).take(count).collect();
     if selected.len() != count || !selected.iter().all(|word| projection.at(clip, word).is_some()) {
@@ -292,7 +345,8 @@ pub(crate) fn separate(s: &mut Session, tracks: &[TrackId], range: soundcraft_ti
         let mut points = HashMap::new();
         for clip in destination.clips().iter().filter(|clip| !crate::edit::locked(clip) && clip.range().intersect(&range).is_some()) {
             let Some(projection) = Projection::from_clip(s, clip) else { continue };
-            let words = sources.entry(projection.source).or_insert_with(|| words(s, projection.source));
+            let key = visible_key(s, track, projection);
+            let words = sources.entry(key.clone()).or_insert_with(|| read_words(s, &key));
             let mut boundaries = Vec::new();
             let mut previous_by_channel = HashMap::new();
             for next in words.iter() {
@@ -332,13 +386,14 @@ pub fn search(s: &Session, query: &str) -> Vec<Hit> {
     if query.is_empty() {
         return Vec::new();
     }
-    let mut sources = HashMap::<SourceId, Vec<(usize, Word)>>::new();
+    let mut sources = HashMap::<String, Vec<(usize, Word)>>::new();
     let mut hits = BTreeMap::new();
     for (track, clip) in s.tracks.iter().flat_map(|track| track.clips().iter().map(move |clip| (track.id, clip))) {
         let Some(projection) = Projection::from_clip(s, clip) else { continue };
-        let matches = sources.entry(projection.source).or_insert_with(|| {
-            words(s, projection.source).into_iter().enumerate().filter(|(_, word)| word.text.to_lowercase().contains(&query)).collect()
-        });
+        let key = visible_key(s, track, projection);
+        let matches = sources
+            .entry(key.clone())
+            .or_insert_with(|| read_words(s, &key).into_iter().enumerate().filter(|(_, word)| word.text.to_lowercase().contains(&query)).collect());
         for (index, word) in matches {
             let Some(at) = projection.at(clip, word) else { continue };
             let key = (at, clip.id.0, *index);
@@ -361,7 +416,7 @@ pub fn search(s: &Session, query: &str) -> Vec<Hit> {
 pub(crate) fn locate(s: &Session, id: ClipId, index: usize) -> Option<(TrackId, Samples)> {
     let (track, clip) = active_audio(s, id)?;
     let projection = Projection::from_clip(s, clip)?;
-    let words = words(s, projection.source);
+    let words = read_words(s, &visible_key(s, track, projection));
     Some((track, projection.at(clip, words.get(index)?)?))
 }
 
@@ -370,6 +425,42 @@ mod tests {
     use super::*;
     use serde_json::json;
     use soundcraft_model::{ChannelFormat, FileFormat, TrackKind};
+
+    #[test]
+    fn automatic_transcript_stays_on_the_enabled_track_even_when_audio_is_shared() {
+        let mut session = Session::new("Separate transcript scopes", soundcraft_time::SampleRate::new(16_000).unwrap());
+        let dialogue = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let guide = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Guide"));
+        let source = crate::io::add_source(
+            &mut session,
+            "Generated audio",
+            craft_audio::AudioBuffer { sample_rate: 16_000, channels: vec![vec![0.25; 16_000]] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = session.new_clip_id();
+        crate::edit::place_clip(&mut session, dialogue, Clip::audio(clip, "Dialogue", source, 0, 13_000, 16_000));
+        let copy = session.new_clip_id();
+        crate::edit::place_clip(&mut session, guide, Clip::audio(copy, "Guide", source, 0, 50_000, 16_000));
+        set_auto_track(&mut session, dialogue, true);
+        assert!(attach_automatic(&mut session, guide, copy, "100\t300\thello").is_err());
+        attach_automatic(&mut session, dialogue, clip, "100\t300\thello.\n400\t600\tagain").unwrap();
+        assert!(attach_automatic(&mut session, dialogue, clip, "100\t300\treplacement").is_err());
+        set_auto_track(&mut session, dialogue, false);
+        let hits = search(&session, "hello");
+        assert_eq!(hits.len(), 1);
+        assert_eq!((hits[0].track, hits[0].clip), (dialogue, clip));
+        assert_eq!(locate(&session, clip, 0), Some((dialogue, 14_600)));
+        assert_eq!(phrase_text(&session, clip, 0, 2).as_deref(), Some("hello. again"));
+        correct(&mut session, clip, 1, "again", "twice").unwrap();
+        let saved = session.to_json().unwrap();
+        let mut opened = Session::from_json(&saved).unwrap();
+        assert!(!auto_track(&opened, dialogue));
+        assert_eq!(search(&opened, "twice")[0].clip, clip);
+        assert_eq!(separate(&mut opened, &[dialogue, guide], soundcraft_time::Range::new(0, 80_000), Boundary::Sentence), 1);
+        assert_eq!(opened.track(guide).unwrap().clips().len(), 1);
+        assert_eq!(search(&opened, "twice").len(), 1);
+    }
 
     #[test]
     fn channel_transcripts_commit_atomically_and_keep_phrase_and_boundary_neighbors_on_the_same_channel() {

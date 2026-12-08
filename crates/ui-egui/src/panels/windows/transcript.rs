@@ -47,6 +47,33 @@ pub(super) fn show(app: &mut SoundApp, ctx: &egui::Context) {
     app.transcript_window = panel;
 }
 
+fn auto_controls(ui: &mut Ui, app: &mut SoundApp) {
+    if cfg!(target_arch = "wasm32") {
+        return;
+    }
+    let session = app.engine.session();
+    let mut selected = session.edit.selected_tracks.iter().copied().filter_map(|id| session.track(id));
+    let track = selected.next().filter(|track| track.kind == TrackKind::Audio && selected.next().is_none());
+    if let Some(track) = track {
+        let id = track.id;
+        let mut enabled = transcript::auto_track(session, id);
+        let label = crate::localized_format!("Keep {track} transcribed", track = &track.name);
+        if ui.add_enabled(app.services.recognize_speech.is_some() || enabled, egui::Checkbox::new(&mut enabled, label)).changed()
+            && let Err(error) = app.run("transcript.auto_track", json!({"track":id,"enabled":enabled}))
+        {
+            app.ui.status = crate::localization::error_text(&error);
+        }
+    } else {
+        ui.label(crate::localization::text("Select one audio track to keep it transcribed."));
+    }
+    if !app.auto_transcript.status.is_empty() {
+        let status = &app.auto_transcript.status;
+        let response = ui.label(status);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status));
+        ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
+    }
+}
+
 impl TranscriptWindow {
     fn draw(&mut self, ui: &mut Ui, app: &mut SoundApp) {
         let text = crate::localization::text;
@@ -61,6 +88,7 @@ impl TranscriptWindow {
         if self.importing {
             self.import(ui, app);
         }
+        auto_controls(ui, app);
         let before_speech = app.engine.revision;
         self.speech.controls(ui, app);
         if app.engine.revision != before_speech {

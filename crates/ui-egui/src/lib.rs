@@ -847,6 +847,7 @@ pub struct SoundApp {
     media_tasks: media_tasks::MediaTasks,
     waveform_worker: Option<std::sync::mpsc::Receiver<Option<soundcraft_engine::io::SessionWaveformResult>>>,
     pub(crate) transcript_window: panels::windows::TranscriptWindow,
+    auto_transcript: panels::windows::transcript_auto::AutoTranscript,
     pub preferences: preferences::PreferencesState,
     clip_list_selection: Option<panels::ClipListSelection>,
     playlist_visibility: edit_window::PlaylistVisibility,

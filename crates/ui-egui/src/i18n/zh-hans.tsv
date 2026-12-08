@@ -3272,3 +3272,11 @@ Workspace speech	No speech was recognized in this file.	未在此文件中识别
 Workspace speech	Timed words (milliseconds)	带时间的词语（毫秒）
 Workspace speech	{start}–{end} ms · {word}	{start}–{end} 毫秒 · {word}
 Workspace speech	The saved Workspace speech index is unreadable. Analyze the folder again.	无法读取已保存的工作区语音索引。请重新分析该文件夹。
+Automatic track transcription	Keep Track Transcribed	保持轨道转录
+Automatic track transcription	Attach Automatic Track Transcript	附加自动轨道转录
+Automatic track transcription	Keep {track} transcribed	保持 {track} 的转录
+Automatic track transcription	Automatically transcribing track audio…	正在自动转录轨道音频…
+Automatic track transcription	Select one audio track to keep it transcribed.	选择一条音频轨道以保持转录。
+Automatic track transcription	Choose an audio track for automatic transcription.	请选择要自动转录的音频轨道。
+Automatic track transcription	The automatic transcription clip is no longer active.	自动转录片段已不再启用。
+Automatic track transcription	The track or its transcript changed during automatic transcription.	自动转录期间轨道或其转录已更改。

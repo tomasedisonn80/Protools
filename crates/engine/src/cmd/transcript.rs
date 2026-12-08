@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("transcript.attach", "Attach Timed Transcript", [], None, "{clip, tsv: clip-relative start_ms TAB end_ms TAB text}", always, attach),
+        cmd!("transcript.auto_track", "Keep Track Transcribed", [], None, "{track, enabled}", always, auto_track),
+        cmd!("transcript.attach_automatic", "Attach Automatic Track Transcript", [], None, "{track, clip, tsv}", always, attach_automatic),
         cmd!(
             "transcript.attach_channels",
             "Attach Channel Transcripts",
@@ -52,6 +54,26 @@ fn attach(e: &mut Engine, p: &Value) -> Result<Value> {
     let input = str_param(p, "tsv").ok_or_else(|| bad(cmd, "tsv is required"))?;
     let count = transcript::attach(e.session_mut(), clip, input).map_err(|error| bad(cmd, error))?;
     Ok(json!({"words": count}))
+}
+
+fn auto_track(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "transcript.auto_track";
+    let track = track_param(e, cmd, p, "track")?.ok_or_else(|| bad(cmd, "track is required"))?;
+    if !e.session().track(track).is_some_and(|track| track.kind == soundcraft_model::TrackKind::Audio) {
+        return Err(bad(cmd, "Choose an audio track for automatic transcription."));
+    }
+    let enabled = p.get("enabled").and_then(Value::as_bool).ok_or_else(|| bad(cmd, "enabled must be true or false"))?;
+    transcript::set_auto_track(e.session_mut(), track, enabled);
+    Ok(json!({"track":track,"enabled":enabled}))
+}
+
+fn attach_automatic(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "transcript.attach_automatic";
+    let track = track_param(e, cmd, p, "track")?.ok_or_else(|| bad(cmd, "track is required"))?;
+    let clip = clip_id(p, cmd)?;
+    let tsv = str_param(p, "tsv").ok_or_else(|| bad(cmd, "tsv is required"))?;
+    let count = transcript::attach_automatic(e.session_mut(), track, clip, tsv).map_err(|error| bad(cmd, error))?;
+    Ok(json!({"words":count}))
 }
 
 fn attach_channels(e: &mut Engine, p: &Value) -> Result<Value> {

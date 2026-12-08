@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **942** of the [1,000 inventoried workflows](parity.md).
-**58** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **943** of the [1,000 inventoried workflows](parity.md).
+**57** inventory entries remain open.
+
+DX-475 now has Linux evidence for [keeping an opted-in audio track transcribed](local-transcription.md). The desktop test turns on the Dialogue track, imports different generated phrases on Dialogue and Guide, and uses the local PocketSphinx model to verify timed words on Dialogue only. After disabling Dialogue and importing another file, the saved words keep their original times and no additional recognition runs. A separate test discards an in-flight result after disabling the track. The engine also verifies that a track sharing the same source does not gain those words and that the saved words remain searchable after reopening.
 
 DX-480 and DX-481 now have Linux evidence for [transcribing and searching external audio in Workspace](local-transcription.md). With no project file open, the desktop test chooses a folder and indexes two independently generated recordings using the local PocketSphinx model. A fresh app without a recognizer reloads both transcripts. The phrase `QUICK, brown fox` displays only `R17.wav`, and the timed results include “quick” at 270–560 ms and “brown” at 560–910 ms. Both app instances keep their original empty session snapshots, and the source files remain byte-for-byte unchanged. The engine also checks canceled refreshes, authorized read and write paths, and invalidation when source media changes.
 
@@ -505,6 +507,7 @@ that made Windows checkouts of every build fail.
 | DX-471 | Preserve live gains on connected preamp channels when opening a project | `keep_preamp_on_open_adopts_the_live_channel_gain_without_touching_the_saved_project` |
 | DX-473 | Send mapped fader changes back to a MIDI control surface | `a_surface_gets_software_fader_feedback_but_its_echo_and_manual_move_do_not_loop` |
 | DX-474 | Change which tracks a limited surface bank controls | `banking_a_limited_surface_moves_its_eight_strips_to_the_next_tracks` · `a_master_track_does_not_create_a_blank_surface_page` · `banking_clamps_to_the_last_page_inside_the_strip_map` · `the_bank_buttons_move_a_limited_surface_to_the_next_tracks` |
+| DX-475 | Keep one selected track transcribed as new audio is added | `opted_in_track_transcribes_new_audio_while_disabled_track_stays_untouched` · `disabling_track_discards_in_flight_transcript_even_if_recognizer_returns_words` · `automatic_transcript_stays_on_the_enabled_track_even_when_audio_is_shared` |
 | DX-476 | Correct transcript text without changing its source timing | `selected_transcript_result_can_be_corrected_from_its_labelled_editor` · `transcript_word_correction_preserves_both_endpoints_and_original_audio_on_reopen` |
 | DX-477 | Analyze channels of a field recording independently for speech | `field_recording_transcribes_each_channel_with_distinct_timing_and_one_source` · `channel_transcripts_commit_atomically_and_keep_phrase_and_boundary_neighbors_on_the_same_channel` |
 | DX-478 | Spot a transcript phrase from its original audio source | `spotting_a_two_word_phrase_places_only_its_original_source_range_at_the_edit_position` |
@@ -1052,7 +1055,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-437` — Coordinating solo across systems needs linked peer sessions (DX-435).
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
-- `DX-475` — No per-track transcription analysis policy exists; only project settings and a lane flag are stored.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
 - `DX-672` — Leaving low-latency DSP mode needs mode-aware insert eligibility and saved bypass state (DX-164).
 - `DX-673` — Automatic DSP propagation needs a fixture backend and per-path allocation state (DX-164).

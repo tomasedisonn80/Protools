@@ -19,6 +19,7 @@ mod layout_transfer;
 mod loudness;
 mod machine_output;
 mod transcript;
+pub(crate) mod transcript_auto;
 mod workspace;
 pub(crate) use color_palette::ColorPaletteState;
 pub(crate) use layout_transfer::portable_configurations;

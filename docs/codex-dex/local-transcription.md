@@ -10,6 +10,12 @@ For a multichannel clip, enable **Analyze channels separately** before choosing 
 
 A silent channel does not produce any words. All channel transcripts are committed together and can be undone together. Running mixed or separate recognition again replaces only the transcript for the selected source span.
 
+## Keep one track transcribed
+
+Select one audio track, open **Window → Transcript**, and enable **Keep [track name] transcribed**. SoundCraft analyzes untranscribed clips on the track’s active playlist in the background, including audio imported or recorded later. You can close the Transcript window while it works. Automatic results belong to that track, even if another track uses the same source. Words you already attached are left alone.
+
+Turn the checkbox off to stop future analysis and discard any unfinished result. Completed words remain searchable after disabling the track and saving the session. Use clips no longer than three minutes. Automatic transcription uses the same optional local US English recognizer as selected-clip transcription.
+
 ## Transcribe external media without a project
 
 Open **Window → Workspace**, choose a folder, and open **Media Transcripts → Analyze Folder Speech**. The desktop app searches the selected folder and its subfolders for supported audio. The original files are read-only. Nothing is imported into a session and no tracks, sources, or clips are created. Canceling an analysis keeps the previous saved results.
@@ -65,4 +71,14 @@ SOUNDCRAFT_TEST_SECOND_SPEECH_WAV=/tmp/soundcraft-second-speech-fixture.wav \
   cargo test --locked -p soundcraft-ui-egui --lib \
   workspace_transcribes_external_speech -- --ignored
 cargo test --locked -p soundcraft-engine --lib workspace_speech_cache
+```
+
+
+The opt-in track regression imports the same two generated fixtures to two tracks, verifies word timing only on the opted-in track, disables that track, and imports the second phrase again. The old word timing remains and no further recognition runs.
+
+```sh
+SOUNDCRAFT_TEST_SPEECH_WAV=/tmp/soundcraft-speech-fixture.wav \
+SOUNDCRAFT_TEST_SECOND_SPEECH_WAV=/tmp/soundcraft-second-speech-fixture.wav \
+  cargo test --locked -p soundcraft-ui-egui --lib \
+  opted_in_track_transcribes -- --ignored
 ```

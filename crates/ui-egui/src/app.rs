@@ -127,6 +127,7 @@ impl SoundApp {
             media_tasks: crate::media_tasks::MediaTasks::default(),
             waveform_worker: None,
             transcript_window: panels::windows::TranscriptWindow::default(),
+            auto_transcript: Default::default(),
             preferences: preferences::PreferencesState::default(),
             clip_list_selection: None,
             playlist_visibility: edit_window::PlaylistVisibility::default(),
@@ -332,6 +333,7 @@ impl SoundApp {
             bounce::step(self, ctx);
             import::step(self, ctx);
             crate::catalog_audio::step(self, ctx);
+            crate::panels::windows::transcript_auto::step(self, ctx);
             crate::waveform::step(self, ctx);
             updates_ui::tick(self, ctx);
         }

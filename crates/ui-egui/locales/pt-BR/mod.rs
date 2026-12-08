@@ -1,6 +1,14 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Keep Track Transcribed" => "Manter faixa transcrita",
+        "Attach Automatic Track Transcript" => "Anexar transcrição automática da faixa",
+        "Keep {track} transcribed" => "Manter {track} transcrita",
+        "Automatically transcribing track audio…" => "Transcrevendo automaticamente o áudio da faixa…",
+        "Select one audio track to keep it transcribed." => "Selecione uma faixa de áudio para mantê-la transcrita.",
+        "Choose an audio track for automatic transcription." => "Escolha uma faixa de áudio para transcrição automática.",
+        "The automatic transcription clip is no longer active." => "O clipe da transcrição automática não está mais ativo.",
+        "The track or its transcript changed during automatic transcription." => "A faixa ou a transcrição mudou durante a transcrição automática.",
         "Media Transcripts" => "Transcrições de mídia",
         "Media transcripts require writable desktop profile storage." => "As transcrições de mídia exigem um perfil de desktop gravável.",
         "Analyze Folder Speech" => "Analisar fala da pasta",
