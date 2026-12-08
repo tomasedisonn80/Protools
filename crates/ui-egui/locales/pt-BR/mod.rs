@@ -1,6 +1,27 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Enter a .ptx path in a new folder for the session and linked audio." => {
+            "Informe um caminho .ptx em uma nova pasta para a sessão e o áudio vinculado."
+        }
+        "Choose export parent…" => "Escolher onde criar a pasta de exportação…",
+        "Export Pro Tools Session" => "Exportar sessão do Pro Tools",
+        "Session as Pro Tools (PTX)..." => "Sessão em formato Pro Tools (PTX)...",
+        "GPU picture processing on {device}" => "Processamento de imagem por GPU em {device}",
+        "Using software picture processing ({reason})" => "Usando processamento de imagem por software ({reason})",
+        "Audition Integrated Edit" => "Ouvir edição integrada",
+        "No ARA-capable CLAP editors are installed" => "Nenhum editor CLAP compatível com ARA está instalado",
+        "Sliced REX Loop…" => "Loop REX fatiado…",
+        "Import Sliced REX Loop" => "Importar loop REX fatiado",
+        "Open a REX loop with native slices" => "Abrir um loop REX com fatias nativas",
+        "Sliced WAVE Loop…" => "Loop WAVE fatiado…",
+        "Import Sliced WAVE Loop" => "Importar loop WAVE fatiado",
+        "Open a WAVE loop with slice cue points" => "Abrir um loop WAVE com marcadores de fatia",
+        "Set source tempo" => "Definir o andamento da fonte",
+        "Source tempo" => "Andamento da fonte",
+        "Use the file tempo when present, or preserve the original timing" => {
+            "Usar o andamento do arquivo, se disponível, ou preservar o tempo original"
+        }
         "Peer tempo: {:.2} BPM" => "Tempo do par: {:.2} BPM",
         "Tempo Sync is off" => "A sincronização de tempo está desativada",
         "Tempo peer disconnected" => "Par de tempo desconectado",

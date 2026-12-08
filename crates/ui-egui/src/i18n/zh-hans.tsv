@@ -3546,3 +3546,20 @@ MIDI Clock	Available MIDI Outputs for Clock {}	时钟 {} 的可用 MIDI 输出
 	Tempo peer disconnected	速度对等应用已断开
 	Tempo Sync is off	速度同步已关闭
 	Peer tempo: {:.2} BPM	对等应用速度：{:.2} BPM
+	Enter a .ptx path in a new folder for the session and linked audio.	请输入新文件夹中的 .ptx 路径，用于保存会话和链接的音频。
+	Choose export parent…	选择导出文件夹的上级位置…
+	Export Pro Tools Session	导出 Pro Tools 会话
+	Session as Pro Tools (PTX)...	将会话导出为 Pro Tools (PTX)...
+	GPU picture processing on {device}	正在使用 {device} 进行 GPU 图像处理
+	Using software picture processing ({reason})	正在使用软件图像处理（{reason}）
+	Audition Integrated Edit	试听集成编辑结果
+	No ARA-capable CLAP editors are installed	未安装支持 ARA 的 CLAP 编辑器
+	Sliced REX Loop…	分片 REX 循环…
+	Import Sliced REX Loop	导入分片 REX 循环
+	Open a REX loop with native slices	打开包含原生切片的 REX 循环
+	Sliced WAVE Loop…	分片 WAVE 循环…
+	Import Sliced WAVE Loop	导入分片 WAVE 循环
+	Open a WAVE loop with slice cue points	打开包含切片定位点的 WAVE 循环
+	Set source tempo	设置源速度
+	Source tempo	源速度
+	Use the file tempo when present, or preserve the original timing	存在文件速度时使用该速度，否则保留原始时序
