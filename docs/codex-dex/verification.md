@@ -1103,13 +1103,15 @@ that made Windows checkouts of every build fail.
 
 Each row stays open for a stated prerequisite; none is counted as verified above.
 
+See [remaining native acceptance checks](native-acceptance.md) for the inputs needed to resume these checks and the result of the most recent Linux GPU probe.
+
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
 - `DX-333` — [Cue-marked WAVE import](sliced-wave-loops.md) now places editable, tempo-conformed slices as an interchange path. Native REX verification still requires a permitted reader and a native fixture.
 - `DX-424` — [ADM language-programme export](adm-language-programmes.md) has independent Linux EBU ADM renderer evidence. MPEG-H production-profile export and validation remain open.
 - `DX-425` — [ADM language programmes](adm-language-programmes.md) can be inspected and selectively imported with editable beds and objects. This is not evidence for MPEG-H masters.
-- `DX-426` — No Audio Vivid production renderer or delivery interface exists.
+- `DX-426` — No supported Audio Vivid production renderer or delivery interface is available in this Linux workspace.
 - `DX-711` — [Sliced WAVE import](sliced-wave-loops.md) applies configurable internal fades without moving slice starts. Native REX fade verification still depends on DX-333.
 - `DX-790` — The [native GPU picture processor](picture-processing.md) selects a compute backend for planar preview conversion. Local software-fallback and Vulkan shader evidence do not replace the outstanding Linux hardware run.
 - `DX-843` — [ADM authoring and rendering](adm-language-programmes.md) now preserve one shared bed and independently select two dialogue languages. The MPEG-H delivery backend and profile are still unverified.
