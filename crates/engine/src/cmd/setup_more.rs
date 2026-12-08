@@ -916,6 +916,8 @@ pub struct MidiSurfaceBinding {
     pub mapping: String,
     #[serde(default)]
     pub bank_fill: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_port: Option<String>,
 }
 
 fn default_surface_strips() -> u8 {
@@ -927,7 +929,7 @@ fn default_surface_mapping() -> String {
 
 impl MidiSurfaceBinding {
     fn legacy(source: &str, channel: u8) -> Self {
-        Self { source: source.into(), channel, first_strip: 0, strips: 8, mapping: default_surface_mapping(), bank_fill: false }
+        Self { source: source.into(), channel, first_strip: 0, strips: 8, mapping: default_surface_mapping(), bank_fill: false, feedback_port: None }
     }
 
     fn validate(&self, command: &str) -> Result<()> {
@@ -936,6 +938,9 @@ impl MidiSurfaceBinding {
         }
         if self.strips == 0 || self.strips > 8 || self.first_strip.saturating_add(self.strips) > 128 {
             return Err(bad(command, "each surface needs 1 to 8 strips inside the 128-strip map"));
+        }
+        if self.feedback_port.as_ref().is_some_and(|name| name.trim().is_empty() || name.trim() != name || name.len() > 256) {
+            return Err(bad(command, "feedback_port must name an output port or be null"));
         }
         if !MIDI_SURFACE_MAPPINGS.contains(&self.mapping.as_str()) {
             return Err(bad(command, format!("unknown surface mapping `{}`; choose faders or pan", self.mapping)));
@@ -1018,6 +1023,13 @@ fn surface_bindings_param(p: &Value, command: &str) -> Result<Vec<MidiSurfaceBin
         binding.validate(command)?;
         if out.iter().any(|existing| existing.source.eq_ignore_ascii_case(&binding.source) && existing.channel == binding.channel) {
             return Err(bad(command, "two surfaces cannot share one MIDI port and channel"));
+        }
+        if let Some(port) = &binding.feedback_port
+            && out.iter().any(|existing| {
+                existing.channel == binding.channel && existing.feedback_port.as_ref().is_some_and(|name| name.eq_ignore_ascii_case(port))
+            })
+        {
+            return Err(bad(command, "two surfaces cannot share one feedback port and channel"));
         }
         if out.iter().any(|existing| {
             let (a0, a1) = (u16::from(existing.first_strip), u16::from(existing.first_strip) + u16::from(existing.strips));

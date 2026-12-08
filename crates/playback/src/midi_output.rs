@@ -325,6 +325,42 @@ impl MachineControlPacket {
     }
 }
 
+/// A queued MIDI control output. Called by the UI, so the audio callback never opens a port.
+pub struct SurfaceOutput {
+    output: std::sync::Arc<Output>,
+    _device: Device,
+}
+
+impl SurfaceOutput {
+    pub fn open(destination: &str) -> Result<Self, String> {
+        let output = std::sync::Arc::new(Output::default());
+        let mut device = Device::default();
+        device.set(&output, Some(destination), 0, None)?;
+        Ok(Self { output, _device: device })
+    }
+
+    pub fn send_cc(&mut self, channel: u8, cc: u8, value: u8) -> bool {
+        if !(1..=16).contains(&channel) || cc >= 128 || value >= 128 {
+            return false;
+        }
+        self.output.selected().is_some_and(|generation| {
+            self.output.send_batch(generation, &[Message::channel([0xB0 | (channel - 1), cc, value])], 0, self.output.now())
+        })
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn fixture() -> Self {
+        let output = std::sync::Arc::new(Output::default());
+        output.configure(true, 0);
+        Self { output, _device: Device::default() }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub fn take_fixture_messages(&self) -> Vec<Vec<u8>> {
+        std::iter::from_fn(|| self.output.next().map(|packet| packet.message.bytes().to_vec())).collect()
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Device {
     destination: Option<String>,

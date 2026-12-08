@@ -763,6 +763,7 @@ pub struct SoundApp {
     notation_companion: Option<std::path::PathBuf>,
     pub(crate) instrument_midi_learning: Option<(TrackId, &'static str, &'static str)>,
     midi_activity: app::MidiActivity,
+    surface_feedback: app::SurfaceFeedback,
     computer_keyboard: midi_keyboard::ComputerKeyboard,
     /// When the MIDI ports were last looked for (app uptime, seconds).
     midi_scan_at: f64,

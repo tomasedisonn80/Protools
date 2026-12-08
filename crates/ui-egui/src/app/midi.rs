@@ -9,6 +9,22 @@ use soundcraft_playback::midi::MidiInputs;
 const ACTIVITY_PULSE_SECONDS: f64 = 0.25;
 
 #[derive(Default)]
+pub(crate) struct SurfaceFeedback {
+    ports: std::collections::HashMap<String, Result<soundcraft_playback::SurfaceOutput, String>>,
+    last: std::collections::HashMap<(String, u8, u8), (soundcraft_model::TrackId, u8)>,
+}
+
+fn feedback_value(session: &soundcraft_model::Session, track: soundcraft_model::TrackId, mapping: &str) -> Option<u8> {
+    let track = session.track(track)?;
+    let position = if mapping == "pan" {
+        (track.mixer.pan.first().copied().unwrap_or(0.0).clamp(-1.0, 1.0) + 1.0) * 0.5
+    } else {
+        soundcraft_model::fader_db_to_pos(track.mixer.volume_db)
+    };
+    Some((position * 127.0).round() as u8)
+}
+
+#[derive(Default)]
 pub(crate) struct MidiActivity {
     input: ActivityPulse,
     playback: ActivityPulse,
@@ -238,7 +254,7 @@ impl SoundApp {
             .iter()
             .filter_map(|surface| {
                 let port = inputs.feed().ports().assign(&surface.source);
-                (port != u8::MAX).then_some((port, surface.channel - 1))
+                (port != u8::MAX && (1..=16).contains(&surface.channel)).then_some((port, surface.channel.saturating_sub(1)))
             })
             .collect();
         let mut events = Vec::new();
@@ -267,15 +283,61 @@ impl SoundApp {
                 }
                 SurfaceAction::Fader { strip, value } => {
                     if let Some(track) = soundcraft_engine::cmd::surface_fader_track(self.engine.session(), surface, strip) {
+                        let feedback = surface.feedback_port.as_ref().map(|port| (port.clone(), surface.channel, strip));
+                        if let Some(key) = &feedback
+                            && self.surface_feedback.last.get(key) == Some(&(track, value))
+                            && feedback_value(self.engine.session(), track, &surface.mapping) == Some(value)
+                        {
+                            continue; // A looped-back CC must not quantize a software fader.
+                        }
                         if surface.mapping == "pan" {
                             let _ = self.run("mix.pan", json!({"tracks": [track.0], "pan": f32::from(value) / 63.5 - 1.0}));
                         } else {
                             self.move_track_fader(track, soundcraft_model::fader_pos_to_db(f32::from(value) / 127.0), false);
                         }
+                        if let Some(key) = feedback
+                            && let Some(applied) = feedback_value(self.engine.session(), track, &surface.mapping)
+                        {
+                            self.surface_feedback.last.insert(key, (track, applied));
+                        }
                     }
                 }
             }
         }
+    }
+
+    pub(crate) fn send_midi_surface_feedback(&mut self) {
+        let session = self.engine.session();
+        let bindings = soundcraft_engine::cmd::midi_surfaces(session);
+        let configured =
+            |port: &str, channel: u8| bindings.iter().any(|binding| binding.feedback_port.as_deref() == Some(port) && binding.channel == channel);
+        self.surface_feedback.ports.retain(|port, _| bindings.iter().any(|binding| binding.feedback_port.as_deref() == Some(port)));
+        self.surface_feedback.last.retain(|(port, channel, strip), _| {
+            configured(port, *channel)
+                && bindings
+                    .iter()
+                    .any(|binding| binding.feedback_port.as_deref() == Some(port) && binding.channel == *channel && *strip < binding.strips)
+        });
+        for binding in &bindings {
+            let Some(port) = &binding.feedback_port else { continue };
+            let connection = self.surface_feedback.ports.entry(port.clone()).or_insert_with(|| soundcraft_playback::SurfaceOutput::open(port));
+            let Ok(connection) = connection else { continue };
+            for strip in 0..binding.strips.min(8) {
+                let key = (port.clone(), binding.channel, strip);
+                let Some(track) = soundcraft_engine::cmd::surface_fader_track(session, binding, strip) else {
+                    self.surface_feedback.last.remove(&key);
+                    continue;
+                };
+                let Some(value) = feedback_value(session, track, &binding.mapping) else { continue };
+                if self.surface_feedback.last.get(&key) != Some(&(track, value)) && connection.send_cc(binding.channel, 16 + strip, value) {
+                    self.surface_feedback.last.insert(key, (track, value));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn surface_feedback_error(&self, port: &str) -> Option<&str> {
+        self.surface_feedback.ports.get(port)?.as_ref().err().map(String::as_str)
     }
 
     pub(crate) fn begin_instrument_midi_learn(&mut self, track: soundcraft_model::TrackId, plugin: &'static str, param: &'static str) {
@@ -538,6 +600,50 @@ mod tests {
         assert!(midi_take_problem(0, 3, true).is_some());
         let both = midi_take_problem(2, 0, false).unwrap();
         assert!(both.contains("was dropped") && both.contains("did not answer"), "{both}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_surface_gets_software_fader_feedback_but_its_echo_and_manual_move_do_not_loop() {
+        use super::{MidiInputs, SoundApp, json};
+        let mut engine = soundcraft_engine::Engine::default();
+        let track = engine.session_mut().add_track(soundcraft_model::TrackKind::Audio, soundcraft_model::ChannelFormat::Mono, Some("Dialogue"));
+        let mut app = crate::SoundApp::new(engine, None, crate::Services::default());
+        app.run(
+            "setup.midi_surface",
+            json!({"surfaces":[
+                {"source":"Surface input","channel":3,"strips":1,"feedback_port":"Surface output"}
+            ]}),
+        )
+        .unwrap();
+        let inputs = MidiInputs::with_port_names(Vec::new(), vec!["Surface input".into()]);
+        let feed = inputs.feed().clone();
+        let port = feed.ports().assign("Surface input");
+        app.midi_inputs = Some(inputs);
+        app.surface_feedback.ports.insert("Surface output".into(), Ok(soundcraft_playback::SurfaceOutput::fixture()));
+        let received = |app: &SoundApp| app.surface_feedback.ports["Surface output"].as_ref().unwrap().take_fixture_messages();
+
+        app.send_midi_surface_feedback();
+        assert_eq!(received(&app).len(), 1, "the surface first learns the current strip position");
+        app.move_track_fader(track, -8.75, true);
+        app.send_midi_surface_feedback();
+        let packets = received(&app);
+        assert_eq!(packets, vec![vec![0xB2, 16, (soundcraft_model::fader_db_to_pos(-8.75) * 127.0).round() as u8]]);
+        app.send_midi_surface_feedback();
+        assert!(received(&app).is_empty(), "an unchanged fader is not resent every frame");
+
+        feed.receive(port, &packets[0]);
+        app.receive_midi_surface();
+        app.send_midi_surface_feedback();
+        assert_eq!(app.engine.session().track(track).unwrap().mixer.volume_db, -8.75, "echo must not quantize the software fader");
+        assert!(received(&app).is_empty());
+
+        feed.receive(port, &[0xB2, 16, 90]);
+        app.receive_midi_surface();
+        app.send_midi_surface_feedback();
+        let expected = soundcraft_model::fader_pos_to_db(90.0 / 127.0);
+        assert!((app.engine.session().track(track).unwrap().mixer.volume_db - expected).abs() < 1e-5);
+        assert!(received(&app).is_empty(), "the originating surface already knows its own move");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

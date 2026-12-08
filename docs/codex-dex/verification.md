@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **930** of the [1,000 inventoried workflows](parity.md).
-**70** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **931** of the [1,000 inventoried workflows](parity.md).
+**69** inventory entries remain open.
+DX-473 now has Linux evidence for [MIDI surface feedback](midi-surface-feedback.md). A simulated surface receives the software fader CC on its mapped channel and strip. Loopback leaves the precise software level unchanged, and a manually moved control updates the DAW without sending the originating control a reply. The runner has no ALSA sequencer, so this is simulated-device evidence, not a physical surface test.
+
 DX-479 now has Linux evidence for [splitting at transcript boundaries](transcript-editing.md). The Transcript buttons apply sentence or annotated speaker boundaries in the selected edit range across two clips, preserve locked and overlapping untranscribed clips, and undo the entire operation in one edit.
 
 DX-478 now has Linux evidence for spotting a transcript phrase. Choose the first result and a word count, then choose an audio track and position. A two-word test verifies the source offset and placed length, unchanged source media and clip, rejection of an occupied destination, and undo.
@@ -474,6 +476,7 @@ that made Windows checkouts of every build fail.
 | DX-468 | Route newly created audio paths to a chosen default bus | `defaults_drive_new_paths_and_new_track_routing` |
 | DX-469 | Bind supported microphone preamps to hardware input paths | `two_mock_preamps_follow_renamed_input_paths_through_reopen` · `the_input_rows_bind_and_release_a_mock_preamp` |
 | DX-470 | Adjust the linked hardware preamp's gain from its track | `linked_gain_reaches_the_mock_preamp_and_leaves_digital_trim_alone` · `the_linked_preamp_gain_widget_commands_the_mock_device_and_keeps_digital_trim` |
+| DX-473 | Send mapped fader changes back to a MIDI control surface | `a_surface_gets_software_fader_feedback_but_its_echo_and_manual_move_do_not_loop` |
 | DX-474 | Change which tracks a limited surface bank controls | `banking_a_limited_surface_moves_its_eight_strips_to_the_next_tracks` · `a_master_track_does_not_create_a_blank_surface_page` · `banking_clamps_to_the_last_page_inside_the_strip_map` · `the_bank_buttons_move_a_limited_surface_to_the_next_tracks` |
 | DX-476 | Correct transcript text without changing its source timing | `selected_transcript_result_can_be_corrected_from_its_labelled_editor` · `transcript_word_correction_preserves_both_endpoints_and_original_audio_on_reopen` |
 | DX-478 | Spot a transcript phrase from its original audio source | `spotting_a_two_word_phrase_places_only_its_original_source_range_at_the_edit_position` |
@@ -1023,7 +1026,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-444` — Score printing needs a desktop print dialog; the engine only exports SVG.
 - `DX-471` — Preserving connected preamp state on open needs device integration and a retention preference.
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
-- `DX-473` — No outbound surface-feedback path exists for software fader changes.
 - `DX-475` — No per-track transcription analysis policy exists; only project settings and a lane flag are stored.
 - `DX-477` — Transcription has no channel-selective analysis option.
 - `DX-480` — The workspace browser has no project-free transcription path.

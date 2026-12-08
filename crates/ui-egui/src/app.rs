@@ -14,7 +14,7 @@ mod files;
 pub(super) use files::CheckpointSchedule;
 mod input;
 mod midi;
-pub(crate) use midi::MidiActivity;
+pub(crate) use midi::{MidiActivity, SurfaceFeedback};
 mod playback;
 pub(crate) use playback::TrackPunch;
 mod plugins;
@@ -68,6 +68,7 @@ impl SoundApp {
             notation_companion: None,
             instrument_midi_learning: None,
             midi_activity: Default::default(),
+            surface_feedback: Default::default(),
             computer_keyboard: Default::default(),
             midi_scan_at: 0.0,
             ltc_source: None,
@@ -352,6 +353,7 @@ impl SoundApp {
         // Stop the old playback before sending a replacement session to the audio thread.
         self.receive_midi_machine_control();
         self.receive_midi_surface();
+        self.send_midi_surface_feedback();
         self.receive_instrument_midi();
         self.receive_midi_timecode();
         self.receive_linear_timecode();

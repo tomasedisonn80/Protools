@@ -35,7 +35,7 @@ pub mod linear_timecode_input;
 pub mod midi;
 mod midi_output;
 mod program_output;
-pub use midi_output::MachineControlPacket;
+pub use midi_output::{MachineControlPacket, SurfaceOutput};
 mod linear_timecode;
 pub mod record;
 pub mod timecode_output;

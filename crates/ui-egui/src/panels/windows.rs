@@ -1458,6 +1458,7 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
     let mut mapping = current.map_or_else(|| "faders".into(), |surface| surface.mapping.clone());
     let (mut first_strip, mut strips) = current.map_or((0, 8), |surface| (surface.first_strip, surface.strips));
     let mut selected = source.map(str::to_owned);
+    let mut feedback_port = current.and_then(|binding| binding.feedback_port.clone());
     let mut added = None;
     let mut bank = None;
     let mut changed = false;
@@ -1483,6 +1484,19 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
             })
             .response
             .labelled_by(mapping_label.id);
+        let feedback_label = crate::localization::text("Surface Feedback Output");
+        let feedback_caption = feedback_port.as_deref().unwrap_or_else(|| crate::localization::text("None")).to_owned();
+        let ports = midi_output_destinations(ui);
+        egui::ComboBox::from_label(feedback_label)
+            .selected_text(feedback_caption)
+            .show_ui(ui, |ui| {
+                changed |= ui.selectable_value(&mut feedback_port, None, crate::localization::text("None")).changed();
+                for port in ports.iter() {
+                    changed |= ui.selectable_value(&mut feedback_port, Some(port.clone()), port).changed();
+                }
+            })
+            .response
+            .accessible_name(feedback_label);
         let first_label = ui.label(crate::localization::text("First Strip"));
         changed |= ui.add(egui::DragValue::new(&mut first_strip).range(0..=120)).labelled_by(first_label.id).changed();
         let strips_label = ui.label(crate::localization::text("Strips"));
@@ -1535,6 +1549,12 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
         };
         ui.label(mapping);
     }
+    if let Some(port) = &feedback_port
+        && let Some(error) = app.surface_feedback_error(port)
+    {
+        let label = crate::localized_format!("Surface feedback unavailable: {}", error);
+        ui.label(&label).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, &label));
+    }
     if let Some(direction) = bank {
         let _ = app.run("setup.midi_surface_bank", json!({"source": current.map(|surface| surface.source.clone()), "direction": direction}));
     } else if let Some(source) = added {
@@ -1548,31 +1568,36 @@ fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
             strips: 8,
             mapping: "faders".into(),
             bank_fill: false,
+            feedback_port: None,
         });
         let _ = app.run("setup.midi_surface", json!({"surfaces": list}));
-    } else if changed && surfaces.len() > 1 {
+    } else if changed {
         // Edit the selected binding in place and send the whole list back, so every surface keeps
         // its own port pair, chart and strip range.
         let mut list = surfaces.clone();
         match selected {
             Some(source) => {
-                let binding = &mut list[surface];
-                binding.source = source;
-                binding.channel = channel;
-                binding.mapping = mapping;
-                binding.first_strip = first_strip;
-                binding.strips = strips;
+                let binding = soundcraft_engine::cmd::MidiSurfaceBinding {
+                    source,
+                    channel,
+                    first_strip,
+                    strips,
+                    mapping,
+                    bank_fill: current.is_some_and(|binding| binding.bank_fill),
+                    feedback_port,
+                };
+                if let Some(existing) = list.get_mut(surface) {
+                    *existing = binding;
+                } else {
+                    list.push(binding);
+                }
             }
-            None => {
+            None if current.is_some() => {
                 list.remove(surface);
             }
+            None => {}
         }
         let _ = app.run("setup.midi_surface", json!({"surfaces": list}));
-    } else if changed {
-        let _ = app.run(
-            "setup.midi_surface",
-            json!({"source": selected, "channel": channel, "mapping": mapping, "first_strip": first_strip, "strips": strips}),
-        );
     }
 }
 
