@@ -11,13 +11,15 @@ Estimates marked "≈" are judgements; issue numbers are `storytold/soundcraft` 
 
 When you close a gap, delete its entry (or shrink it) in the same PR, and bump the timestamp.
 
+The Codex-Dex PTX work was updated on 2026-12-08. See the [Linux PTX verification](codex-dex/ptx-interchange.md).
+
 ## Ranked gaps
 
 | # | Gap | Dimension | Doc | Est. (h) |
 |---|---|---|---|---:|
 | G-01 | **Alpha blocker.** No channel routing or duplex low-latency path (device, rate and buffer choice done; ASIO opt-in) | Hardware | [hardware-parity.md](hardware-parity.md) | 15–25 |
 | G-02 | **Alpha blocker.** MIDI devices: input works (checked on Linux only); no output, clock or loop/merge recording | Hardware / MIDI | [hardware-parity.md](hardware-parity.md) | 12–22 |
-| G-03 | **Alpha blocker.** Session exchange remains incomplete (strict external-WAV AAF import only; no AAF/OMF export, OMF import or `.ptx`) | File formats | [file-format-parity.md](file-format-parity.md) | 50–90 |
+| G-03 | **Alpha blocker.** Session exchange remains incomplete. The modern PTX subset requires an external converter, and PTX export still needs a reference-app open. | File formats | [file-format-parity.md](file-format-parity.md) | 50–90 |
 | G-04 | Open correctness bugs in features counted as done (~25 issues) | Stability | this file | 25–40 |
 | G-05 | (Entitlement part: alpha blocker for the mix row) Third-party VST3s blocked in the signed macOS build; AU editors missing | Ecosystem | [plugin-parity.md](plugin-parity.md) | 10–15 |
 | G-06 | Sources decoded whole into RAM (recording to disk is done: #84, #888) | Performance | [hardware-parity.md](hardware-parity.md) | 15–25 |
@@ -102,14 +104,15 @@ When you close a gap, delete its entry (or shrink it) in the same PR, and bump t
   mono/stereo PCM WAV media. It creates editable clips with source handles, relink and absolute or
   relative timecode mapping. The reader bounds cached property data to 128 MiB and rejects duplicate
   local references before expanding objects.
+- **Done on Codex-Dex (2026-12-08):** editable import and an export path for the supported modern PTX subset with the [separately installed converter](codex-dex/ptx-interchange.md). Linux verifies the export's data and linked audio with a separate inspector. Pro Tools reference-app acceptance is still missing.
 - **Missing:** gain, fades, transitions, embedded essence, split channels and mixed sample rates in
-  AAF; AAF export; OMF import and export; opening or saving `.ptx`/`.ptf`; Media
+  AAF; AAF export; OMF import and export; opening or saving legacy `.ptf`; Media
   Composer–compatible sessions (#40). Our session format is `.scraft` JSON.
-- **Impact:** a main-format requirement for beta. Only the strict AAF subset can come in; other AAFs
-  and handing a session back remain blocked for post-production interchange.
+- **Impact:** a main-format requirement for beta. Post-production handoff still depends on the
+  interchange format and supported subset.
 - **Estimate:** AAF/OMF import + export ≈ 50–90 h (FilmCraft already writes AAF/OMF; we can learn
-  from it but not share code). `.ptx` is proprietary and undocumented: owner decision on whether
-  black-box format study is in the clean-room rules; not included in the estimate.
+  from it but not share code). PTX converter compatibility and external acceptance are not included
+  in this estimate.
 
 ### G-04. Correctness bugs in "done" features
 

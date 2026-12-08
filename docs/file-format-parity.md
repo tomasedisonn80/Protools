@@ -17,7 +17,7 @@ Legend: ✅ supported and tested · 🟡 partial · ❌ missing · — not appli
 
 | Format | Pro Tools | Read | Write | Tests / notes |
 |---|---|---|---|---|
-| Pro Tools session `.ptx` (and `.ptf` from 7–9) | native | ❌ | ❌ | Proprietary, undocumented. Owner decision needed on black-box format study (G-03) |
+| Pro Tools session `.ptx` (and `.ptf` from 7–9) | native | 🟡 | 🟡 | Modern PTX subset through a separately installed [PTX converter](codex-dex/ptx-interchange.md). Export still needs acceptance in the Pro Tools reference app. Legacy PTF is not supported by this integration. |
 | Session templates `.ptxt` | read/write | ❌ | ❌ | We have no templates at all (G-16) |
 | AAF (Advanced Authoring Format) | import/export | 🟡 | ❌ | #40. Strict subset: CompositionMob SourceClip/Filler edits with external mono/stereo PCM WAV; editable clips, handles, relink and timecode mapping. Standard linear audio dissolves import as editable overlapping clips. Custom transition curves, non-audio transitions and nested sequences are outside the supported transition subset. |
 | OMF | import/export | ❌ | ❌ | Legacy, still delivered by some editors |

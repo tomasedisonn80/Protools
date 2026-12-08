@@ -265,6 +265,7 @@ const DIALOG_COMMANDS: &[&str] = &[
     "file.import_adm",
     "file.export_adm",
     "file.export_adm_bundle",
+    "file.export_ptx",
     "file.import_midi",
     "file.import_session_data",
     "session.open",
@@ -377,6 +378,8 @@ pub fn tree() -> Vec<MenuNode> {
         }
     }
     insert_path(&mut roots, "File > Import > Sliced WAVE Loop…");
+    #[cfg(not(target_arch = "wasm32"))]
+    insert_path(&mut roots, "File > Export > Session as Pro Tools (PTX)...");
     insert_path(&mut roots, "File > Bounce Movie...");
     insert_path(&mut roots, "Window > Reset Panel Layout");
     insert_path(&mut roots, "Window > Sketch");

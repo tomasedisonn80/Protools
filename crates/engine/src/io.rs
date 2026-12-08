@@ -38,6 +38,8 @@ pub(crate) mod mxf_export;
 mod mxf_import;
 pub(crate) mod native_source;
 mod pcm_depth;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod ptx;
 pub(crate) mod recovery_names;
 mod sd2_import;
 pub(crate) use pcm_depth::CommitPrecision;

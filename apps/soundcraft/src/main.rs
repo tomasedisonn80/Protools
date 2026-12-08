@@ -166,7 +166,8 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
         pick_open: Some(Box::new(|purpose: &str, _exts: &[&str]| {
             let d = rfd::FileDialog::new();
             let d = match purpose {
-                "session.open" | "file.import_session_data" | "shared_project.open" => d.add_filter("SoundCraft Session", &["scraft"]),
+                "session.open" | "session.open_safe_mode" => d.add_filter("SoundCraft or Pro Tools Session", &["scraft", "ptx"]),
+                "file.import_session_data" | "shared_project.open" => d.add_filter("SoundCraft Session", &["scraft"]),
                 "setup.midi_studio_import" => d.add_filter("SoundCraft MIDI Studio", &["json"]),
                 "setup.io_profile_import" => d.add_filter("SoundCraft I/O Profile", &["json"]),
                 "workspace.catalog_open" => d.add_filter("SoundCraft Media Catalog", &["json"]),

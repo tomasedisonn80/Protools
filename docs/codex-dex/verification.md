@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **990** of the [1,000 inventoried workflows](parity.md).
-**10** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **991** of the [1,000 inventoried workflows](parity.md).
+**9** inventory entries remain open.
+
+DX-200 now has Linux evidence for [editable native PTX import](ptx-interchange.md). A separately built PTX toolkit authors a session with a generated 48 kHz source, a clip at frame 7,200 with a 1,200-frame source offset and length of 9,600 frames, a −6 dB fader and −25% pan. SoundCraft opens the PTX, verifies those values and links the original PCM bytes. A track rename survives a native SoundCraft save and reopen. The PTX output also preserves the edit, media bytes, placement and mixer in the toolkit's separate Python inspection path. DX-201 stays open because no Pro Tools reference installation opened that export.
 
 DX-203 and DX-204 now have Linux evidence for the [integrated ARA audio editor](ara-editor.md). An original CLAP test editor opens a native X11 window and reads a selected stereo clip at nonzero source and timeline offsets. It reads both ends of the source out of order in 32-bit and 64-bit modes. A normal trim updates its source offset, timeline start and duration without changing the source identifier, PCM or WAV bytes. A keyboard edit in the native window halves the audition gain. The actual Linux playback callback produces the same exact edited stereo samples after saving, reopening in a fresh app and explicitly reconnecting the editor to the original source. This verifies ARA audition, not processing on the ordinary timeline or compatibility with proprietary editors.
 
@@ -307,6 +309,7 @@ that made Windows checkouts of every build fail.
 | DX-197 | Pad a selected bounce range to picture-frame boundaries | `bounce_frame_padding_preserves_an_exact_exclusive_end_at_fractional_rates` · `bounce_dialog_pads_to_picture_frames_without_changing_the_selection` |
 | DX-198 | Import a bounce back into the project after successful delivery | `a_successful_bounce_imports_the_delivery_at_its_original_start` · `a_failed_bounce_publication_does_not_import_a_clip` · `a_bounce_import_never_crosses_documents_while_queued_or_decoding` |
 | DX-199 | Bounce through a real-time execution mode | `desktop_realtime_bounce_is_paced_and_prints_the_playback_only_plugin_in_every_block` · `realtime_bounce_clocks_padded_audio_before_publication_and_validates_pass_options` |
+| DX-200 | Open a native Pro Tools session with editable tracks | `native_ptx_opens_with_editable_tracks_media_and_mixer_and_exports_a_linked_copy` |
 | DX-203 | Give an integrated audio editor random access to clip source and placement | `native_clip_editor_follows_trim_without_mutating_media_and_relinks_on_open` · `native_ara_document_reads_immutable_samples_and_relinks_its_archive` |
 | DX-204 | Retain integrated audio editor state across session reopen | `native_clip_editor_follows_trim_without_mutating_media_and_relinks_on_open` |
 | DX-205 | Save a named shared-project version and restore it later | `named_shared_versions_preserve_both_snapshots_and_restore_as_a_new_working_copy` |
@@ -1105,8 +1108,7 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 
 See [remaining native acceptance checks](native-acceptance.md) for the inputs needed to resume these checks and the result of the most recent Linux GPU probe.
 
-- `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
-- `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
+- `DX-201` — [Writing native PTX with linked audio](ptx-interchange.md) passes Linux inspection. An authorized Pro Tools reference installation still needs to open the export and check its tracks and linked audio.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
 - `DX-333` — [Cue-marked WAVE import](sliced-wave-loops.md) now places editable, tempo-conformed slices as an interchange path. Native REX verification still requires a permitted reader and a native fixture.
 - `DX-424` — [ADM language-programme export](adm-language-programmes.md) has independent Linux EBU ADM renderer evidence. MPEG-H production-profile export and validation remain open.

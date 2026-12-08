@@ -17,6 +17,18 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), io_profile?: SoundCraft profile file, location?: existing parent folder, create_click_track?: false, renderer_monitor_default?: profile}", always, new_session),
         cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, playback_root?: parent folder for a new playback copy, recover_to?: new folder for safe media copies and rename report, safe_mode?: false (disable every plug-in instance after opening), writer_protection?: false (claim a synchronized writer marker)}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::io::ptx::is_ptx(Path::new(&path)) {
+                if p.get("playback_root").is_some() || p.get("recover_to").is_some() || bool_or(p, "writer_protection", false) {
+                    return Err(bad("session.open", "Open a PTX session as a separate editable document before using SoundCraft project options."));
+                }
+                let report = crate::io::ptx::open(e, Path::new(&path))?;
+                let missing_plugins = crate::io::missing_plugins(e.session());
+                let safe_mode = bool_or(p, "safe_mode", false);
+                let plugins_disabled = if safe_mode { disable_plugin_instances(e.session_mut()) } else { 0 };
+                return Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": [], "missing_plugins": missing_plugins,
+                    "safe_mode": safe_mode, "plugins_disabled": plugins_disabled, "translation_report": report}));
+            }
             if let Some(root) = p.get("playback_root") {
                 if p.get("recover_to").is_some() {
                     return Err(bad("session.open", "Choose either playback transfer or name recovery."));
@@ -53,6 +65,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 response["plugins_disabled"] = json!(plugins_disabled);
             }
             Ok(response)
+        }),
+        #[cfg(not(target_arch = "wasm32"))]
+        cmd!(noundo "file.export_ptx", "Session as Pro Tools (PTX)...", ["File", "Export"], None,
+        "{path} — export a supported session to a .ptx file inside a new project folder", always, |e,p| {
+            let path = str_param(p, "path").ok_or_else(|| bad("file.export_ptx", "`path` required"))?;
+            crate::io::ptx::export(e, Path::new(path))
         }),
         cmd!(noundo "session.cloud_backup", "Cloud Backup", ["File"], None, "{root: backup folder, enabled?: bool (omit for status)} — copies the saved project folder and its media into a local test sync root; disabling removes only the backup copy", always, cloud_backup),
         cmd!(noundo "session.install_copy_presets", "Install Presets from Session Copy", [], None, "{copy: session copy path, destination: preset profile folder}", always, install_copy_presets),

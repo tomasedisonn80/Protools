@@ -313,7 +313,7 @@ fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>, protect: bool
 
 // Save As must not use the original project's support folders, but its already loaded media
 // remains playable and saved sources keep their resolved, rather than newly relative, paths.
-fn detach_writer_session(session: &mut Session, links: &Path) {
+pub(super) fn detach_writer_session(session: &mut Session, links: &Path) {
     use super::split_source;
     let split: Vec<_> = session
         .sources

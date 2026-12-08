@@ -1127,6 +1127,13 @@ impl Dialogs {
             #[cfg(not(target_arch = "wasm32"))]
             "file.print_score" => Dialog::ScorePrint(Box::new(score_print::ScorePrint::new(e))),
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
+            #[cfg(not(target_arch = "wasm32"))]
+            "file.export_ptx" => Dialog::PathPrompt {
+                cmd: id.into(),
+                title: "Export Pro Tools Session".into(),
+                path: std::path::Path::new(&home).join("Pro Tools Export").join("Session.ptx").to_string_lossy().into_owned(),
+                key: "path".into(),
+            },
             "session.open_safe_mode" => {
                 Dialog::PathPrompt { cmd: id.into(), title: "Open Session in Safe Mode".into(), path: home, key: "path".into() }
             }
@@ -1524,6 +1531,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
             | "file.export_midi"
             | "file.export_clip_groups"
             | "file.export_omf"
+            | "file.export_ptx"
             | "file.export_adm"
             | "file.export_adm_bundle"
             | "file.export_session_text"
@@ -1574,10 +1582,23 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
     }
     if let Some(pick) = &app.services.pick_save
         && saving
+        && cmd != "file.export_ptx"
         && ui.button(crate::localization::text("Browse…")).clicked()
         && let Some(p) = pick(cmd, std::path::Path::new(path.as_str()))
     {
         picked = Some(p);
+    }
+    if cmd == "file.export_ptx" {
+        ui.small(crate::localization::text("Enter a .ptx path in a new folder for the session and linked audio."));
+        let current = std::path::Path::new(path.as_str());
+        let parent = current.parent().and_then(std::path::Path::parent).unwrap_or(current);
+        if let Some(pick) = &app.services.pick_folder
+            && ui.button(crate::localization::text("Choose export parent…")).clicked()
+            && let Some(folder) = pick(parent)
+        {
+            let basename = current.file_name().unwrap_or(std::ffi::OsStr::new("Session.ptx"));
+            picked = Some(folder.join("Pro Tools Export").join(basename));
+        }
     }
     match picked.as_deref().map(unicode) {
         Some(Ok(text)) => *path = text.to_owned(),
@@ -1591,6 +1612,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         | "setup.io_profile_export"
         | "file.export_adm"
         | "file.export_adm_bundle" => std::path::PathBuf::from(path.as_str()),
+        "file.export_ptx" => std::path::PathBuf::from(path.as_str()),
         "track.bounce" => {
             let path = std::path::PathBuf::from(path.as_str());
             if path.extension().is_none() { path.with_extension("wav") } else { path }
