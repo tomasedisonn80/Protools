@@ -224,6 +224,7 @@ pub enum Dialog {
         pad_to_frame: bool,
         import_back: bool,
         normalize: bool,
+        realtime: bool,
         dither: bool,
         companion_mp3: bool,
     },
@@ -944,6 +945,7 @@ impl Dialogs {
             pad_to_frame: false,
             import_back: false,
             normalize: false,
+            realtime: false,
             dither: false,
             companion_mp3: false,
         });
@@ -3810,6 +3812,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         pad_to_frame,
         import_back,
         normalize,
+        realtime,
         dither,
         companion_mp3,
     } = dialog
@@ -3819,6 +3822,16 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     bounce_file_row(app, ui, path, format);
     if !cfg!(target_arch = "wasm32") && app.engine.path.is_some() {
         bounce_default_folder_form(app, ui, path, default_folder, *format);
+    }
+    if !cfg!(target_arch = "wasm32") {
+        let label = crate::localization::text("Real-time bounce");
+        crate::widgets::checkbox(ui, realtime, label).on_hover_text(crate::localization::text(
+            "Processes the mix at playback speed. Real-time bounce does not use two-pass normalization or packed stems.",
+        ));
+        if *realtime {
+            *interleave_stems = false;
+            *normalize = false;
+        }
     }
     let have_source = bounce_sources::source_controls(ui, app.engine.session(), source, named_sources, *interleave_stems);
     ui.horizontal(|ui| {
@@ -3831,7 +3844,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
             });
         });
     });
-    let offer_pack = *format == EncodeFormat::Wav && named_sources.len() >= 2;
+    let offer_pack = !*realtime && *format == EncodeFormat::Wav && named_sources.len() >= 2;
     let mut packed = offer_pack && *interleave_stems;
     if !named_sources.is_empty() {
         ui.add_enabled_ui(offer_pack, |ui| {
@@ -3852,7 +3865,9 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     });
     crate::widgets::checkbox(ui, pad_to_frame, crate::localization::text("Pad to picture frames"))
         .on_hover_text(crate::localization::text("Adds silence from the surrounding session timecode frame edges to the bounce range."));
-    crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
+    ui.add_enabled_ui(!*realtime, |ui| {
+        crate::widgets::checkbox(ui, normalize, crate::localization::text("Normalize to -0.1 dBFS"));
+    });
     if !cfg!(target_arch = "wasm32") {
         crate::widgets::checkbox(ui, import_back, crate::localization::text("Import bounce into session"))
             .on_hover_text(crate::localization::text("Places the delivered audio on a new track at the bounce start."));
@@ -3886,6 +3901,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
         pad_to_frame: *pad_to_frame,
         import_back: *import_back,
         normalize: *normalize,
+        realtime: *realtime,
         dither: *dither,
         companion_mp3: deliver_mp3,
     };
@@ -3902,6 +3918,7 @@ fn bounce_form(app: &mut SoundApp, ui: &mut egui::Ui, dialog: &mut Dialog, enter
     *pad_to_frame = draft.pad_to_frame;
     *import_back = draft.import_back;
     *normalize = draft.normalize;
+    *realtime = draft.realtime;
     *dither = draft.dither;
     *companion_mp3 = draft.companion_mp3;
     if buttons_enabled(ui, "Bounce", enter && !preset_enter, have_source && valid_rate) {

@@ -1112,6 +1112,7 @@ pub(crate) fn import_video_with_options(e: &mut Engine, path: &str, bytes: Vec<u
 /// progress. The file appears at its path only once complete; a bounce that fails, or is dropped
 /// unfinished, leaves any older file there alone.
 pub struct Bounce {
+    realtime: Option<RealtimeBounce>,
     session: Arc<Session>,
     span: BounceSpan,
     leading_silence: Samples,
@@ -1135,6 +1136,28 @@ pub struct Bounce {
     companion: Option<CompanionMp3>,
 }
 
+struct RealtimeBounce {
+    deadline: web_time::Instant,
+    trailing: Samples,
+    graph_done: bool,
+}
+
+impl RealtimeBounce {
+    fn wait(&self) -> std::time::Duration {
+        self.deadline.saturating_duration_since(web_time::Instant::now())
+    }
+
+    fn advance(&mut self, frames: usize, rate: SampleRate, started: web_time::Instant) {
+        let period = std::time::Duration::from_secs_f64(frames as f64 / rate.as_f64());
+        // A briefly late UI tick can keep the sample clock. After a long stall, reschedule
+        // instead of flooding the playback-mode graph with a burst of missed callbacks.
+        if started.saturating_duration_since(self.deadline) > period {
+            self.deadline = started;
+        }
+        self.deadline += period;
+    }
+}
+
 enum BounceRoute {
     Single { bus: Option<BusId>, fold: BounceFoldDown },
     Packed(PackedLayout),
@@ -1146,10 +1169,17 @@ enum BounceRender {
 }
 
 impl BounceRender {
-    fn new(session: &Session, bus: Option<BusId>, span: BounceSpan, packed: Option<&PackedLayout>) -> Self {
+    fn new(session: &Session, bus: Option<BusId>, span: BounceSpan, packed: Option<&PackedLayout>, realtime: bool) -> Self {
         match packed {
             Some(packed) => Self::Packed(packed.renderer(session, span)),
-            None => Self::Single(Box::new(soundcraft_mix::RangeRender::new(session, bus, span.audio, BOUNCE_BLOCK_FRAMES))),
+            None => {
+                let range = if realtime {
+                    soundcraft_mix::RangeRender::new_realtime(session, bus, span.audio, BOUNCE_BLOCK_FRAMES)
+                } else {
+                    soundcraft_mix::RangeRender::new(session, bus, span.audio, BOUNCE_BLOCK_FRAMES)
+                };
+                Self::Single(Box::new(range))
+            }
         }
     }
 }
@@ -1183,6 +1213,7 @@ pub(crate) struct BounceOutput<'a> {
     pub options: &'a EncodeOptions,
     pub sample_rate: SampleRate,
     pub companion_mp3: bool,
+    pub realtime: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1231,7 +1262,7 @@ impl Bounce {
     ) -> Result<Bounce> {
         let fold = if fold_stereo { BounceFoldDown::Stereo } else { BounceFoldDown::None };
         let span = BounceSpan::new(r, &s, false);
-        let output = BounceOutput { options: opts, sample_rate: s.sample_rate, companion_mp3: false };
+        let output = BounceOutput { options: opts, sample_rate: s.sample_rate, companion_mp3: false, realtime: false };
         Self::new_with_fold(s, path, span, output, bus, normalize, fold)
     }
 
@@ -1283,6 +1314,12 @@ impl Bounce {
             BounceRoute::Single { bus, fold } => (bus, if split_mono { BounceFoldDown::Stereo } else { fold }, None),
             BounceRoute::Packed(layout) => (None, BounceFoldDown::None, Some(layout)),
         };
+        if output.realtime && (cfg!(target_arch = "wasm32") || normalize || packed.is_some()) {
+            return Err(EngineError::BadParams(
+                "file.bounce_mix".into(),
+                "real-time bounce requires a desktop single-pass render without packed stems".into(),
+            ));
+        }
         if split_mono && (packed.is_some() || output.companion_mp3) {
             return Err(EngineError::BadParams("file.bounce_mix".into(), "split mono cannot be packed or carry a companion MP3".into()));
         }
@@ -1339,9 +1376,10 @@ impl Bounce {
                 right.require_open()?;
             }
         }
-        let render = BounceRender::new(&s, bus, span, packed.as_ref());
+        let render = BounceRender::new(&s, bus, span, packed.as_ref(), output.realtime);
         let resample = soundcraft_dsp::offline::StreamingResample::new(from, to, channels);
         Ok(Bounce {
+            realtime: output.realtime.then(|| RealtimeBounce { deadline: web_time::Instant::now(), trailing: span.trailing(), graph_done: false }),
             session: s,
             span,
             leading_silence: span.leading(),
@@ -1408,8 +1446,17 @@ impl Bounce {
         self.span
     }
 
+    /// Until the next playback-rate block may be processed, or zero for an offline render.
+    pub fn wait_for_block(&self) -> std::time::Duration {
+        self.realtime.as_ref().map_or(std::time::Duration::ZERO, RealtimeBounce::wait)
+    }
+
     /// How far along the bounce is, from 0 to 1.
     pub fn progress(&self) -> f32 {
+        if let Some(clock) = &self.realtime {
+            let delivered = self.done as i64 + self.span.leading() - self.leading_silence + self.span.trailing() - clock.trailing;
+            return (delivered as f64 / self.span.delivery.len().max(1) as f64).min(1.0) as f32;
+        }
         let pass = (self.done as f64 / self.span.audio.len().max(1) as f64).min(1.0) as f32;
         match (self.normalize, self.measuring) {
             (false, _) => pass,
@@ -1418,14 +1465,17 @@ impl Bounce {
         }
     }
 
-    /// Renders blocks until `more` returns false (at least one per call). Returns the finished
-    /// bounce once its file is complete.
+    /// Renders offline blocks until `more` returns false, or a single clocked block when due.
+    /// Returns the finished bounce once its file is complete.
     pub fn step(&mut self, more: impl FnMut() -> bool) -> Result<Option<Bounced>> {
         self.step_delivery(more).map(|delivery| delivery.master.result).transpose()
     }
 
     /// Render a bounded slice and return independently committed file results at completion.
     pub fn step_delivery(&mut self, mut more: impl FnMut() -> bool) -> Option<BounceDelivery> {
+        if self.realtime.is_some() {
+            return self.step_realtime();
+        }
         loop {
             if self.master.failed() && self.companion.as_ref().is_none_or(|companion| companion.sink.failed()) {
                 return Some(self.finish());
@@ -1451,7 +1501,7 @@ impl Bounce {
                     self.peak = 0.0;
                     self.done = 0;
                     self.measuring = false;
-                    self.render = BounceRender::new(&self.session, self.bus, self.span, self.packed.as_ref());
+                    self.render = BounceRender::new(&self.session, self.bus, self.span, self.packed.as_ref(), false);
                 }
                 Ok(None) => return Some(self.finish()),
                 Err(error) => {
@@ -1463,6 +1513,57 @@ impl Bounce {
                 return None;
             }
         }
+    }
+
+    fn step_realtime(&mut self) -> Option<BounceDelivery> {
+        if self.master.failed() && self.companion.as_ref().is_none_or(|companion| companion.sink.failed()) {
+            return Some(self.finish());
+        }
+        let clock = self.realtime.as_mut()?;
+        if !clock.wait().is_zero() {
+            return None;
+        }
+        let started = web_time::Instant::now();
+        let mut silence = 0;
+        let graph_before = match &self.render {
+            BounceRender::Single(graph) => graph.processed_frames(),
+            BounceRender::Packed(_) => return Some(self.finish()),
+        };
+        if self.leading_silence > 0 {
+            silence = self.leading_silence.min(BOUNCE_BLOCK_FRAMES as Samples);
+            self.leading_silence -= silence;
+        } else if clock.graph_done && clock.trailing > 0 {
+            silence = clock.trailing.min(BOUNCE_BLOCK_FRAMES as Samples);
+            clock.trailing -= silence;
+        } else if clock.graph_done {
+            return Some(self.finish());
+        }
+        let paced = if silence > 0 {
+            self.write_silence(silence);
+            silence as usize
+        } else {
+            match self.next_block() {
+                Ok(Some(n)) => {
+                    self.done += n;
+                    self.write_block(n);
+                    match &self.render {
+                        BounceRender::Single(graph) => graph.processed_frames().saturating_sub(graph_before),
+                        BounceRender::Packed(_) => 0,
+                    }
+                }
+                Ok(None) => {
+                    let clock = self.realtime.as_mut()?;
+                    clock.graph_done = true;
+                    return if clock.trailing == 0 { Some(self.finish()) } else { None };
+                }
+                Err(error) => {
+                    self.master.abort(error);
+                    return Some(self.finish());
+                }
+            }
+        };
+        self.realtime.as_mut()?.advance(paced, self.session.sample_rate, started);
+        None
     }
 
     fn next_block(&mut self) -> Result<Option<usize>> {
@@ -1524,6 +1625,7 @@ impl Bounce {
             if let Some(done) = self.step(|| true)? {
                 return Ok(done);
             }
+            self.wait_for_realtime_block();
         }
     }
 
@@ -1531,6 +1633,17 @@ impl Bounce {
         loop {
             if let Some(delivery) = self.step_delivery(|| true) {
                 return delivery;
+            }
+            self.wait_for_realtime_block();
+        }
+    }
+
+    pub(crate) fn wait_for_realtime_block(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let delay = self.wait_for_block();
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
             }
         }
     }
@@ -1547,7 +1660,9 @@ impl Bounce {
     }
 
     fn finish_pass(&mut self) {
-        self.write_silence(self.span.trailing());
+        if self.realtime.is_none() {
+            self.write_silence(self.span.trailing());
+        }
         if let Some(resample) = &mut self.resample {
             let output = resample.finish();
             self.write_converted(output);

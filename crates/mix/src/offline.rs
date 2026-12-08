@@ -60,9 +60,18 @@ pub struct RangeRender {
 impl RangeRender {
     /// Renders the main mix over `range`, or `bus` when one is named.
     pub fn new(s: &Session, bus: Option<BusId>, range: Range, block: usize) -> Self {
+        Self::with_mode(s, bus, range, block, true)
+    }
+
+    /// Fresh playback-mode graph for a clocked bounce, without using the audio-device callbacks.
+    pub fn new_realtime(s: &Session, bus: Option<BusId>, range: Range, block: usize) -> Self {
+        Self::with_mode(s, bus, range, block, false)
+    }
+
+    fn with_mode(s: &Session, bus: Option<BusId>, range: Range, block: usize, offline: bool) -> Self {
         let nch = source_channels(s, bus);
         let mut eng = MixEngine::new(s.sample_rate.as_f64() as f32, block);
-        eng.set_offline(true);
+        eng.set_offline(offline);
         let tmp = vec![vec![0.0f32; eng.max_block()]; nch];
         let len = if nch == 0 { 0 } else { usize::try_from(range.len().max(0)).unwrap_or(0) };
         RangeRender { eng, bus, strip: None, tmp, start: range.start, done: 0, total: len, latency: 0 }
@@ -75,6 +84,11 @@ impl RangeRender {
         render.strip = Some(track);
         render.tmp.resize_with(nch, || vec![0.0; render.eng.max_block()]);
         Some(render)
+    }
+
+    /// Graph frames consumed, including delay compensation not yet delivered to the file.
+    pub fn processed_frames(&self) -> usize {
+        self.done
     }
 
     /// The engine, for tests that hand it fake hosted plugins.

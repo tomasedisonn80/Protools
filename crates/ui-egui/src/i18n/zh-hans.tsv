@@ -3229,3 +3229,5 @@ Score printing	Page {page} of {count}, measures {first}–{last}	第 {page} 页�
 Score printing	Preparing score PDF…	正在准备乐谱 PDF…
 Score printing	Printed score to PDF ({count} pages).	乐谱已打印为 PDF（{count} 页）。
 Score printing	The score print job stopped before producing a PDF.	乐谱打印任务在生成 PDF 前停止。
+Real-time bounce	Real-time bounce	实时混缩
+Real-time bounce	Processes the mix at playback speed. Real-time bounce does not use two-pass normalization or packed stems.	以播放速度处理混音。实时混缩不使用两遍归一化，也不打包分轨。

@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **936** of the [1,000 inventoried workflows](parity.md).
-**64** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **937** of the [1,000 inventoried workflows](parity.md).
+**63** inventory entries remain open.
+
+DX-199 now has Linux evidence for [real-time Bounce Mix](realtime-bounce.md). The desktop selects real-time mode and captures all 9,871 frames at 48 kHz in 0.213 seconds. An actual CLAP fixture doubles signal only in playback mode. Both channels are checked sample by sample against the offline control, including the last partial block. A separate test checks exact frame padding, rules out incompatible options and verifies that canceling preserves an older completed file. The tests use a software clock, not a sound-card loopback.
 
 DX-444 now has Linux evidence for [printing a configured score](score-printing.md). The File menu opens the desktop print dialog, which exposes Flute and Cello and lets the test move through the ordered measure ranges and distinct previews. Printing produces a three-page A4 PDF. Independent Poppler probes confirm the physical dimensions and a 200 dpi grayscale engraving on each page. Canceling a second attempt does not open the destination picker, write another file, or change the accepted print. The tested destination is virtual.
 
@@ -235,6 +237,7 @@ that made Windows checkouts of every build fail.
 | DX-196 | Deliver split mono channel files from a multichannel mix | `split_mono_bounce_writes_isolated_left_and_right_files` |
 | DX-197 | Pad a selected bounce range to picture-frame boundaries | `bounce_frame_padding_preserves_an_exact_exclusive_end_at_fractional_rates` · `bounce_dialog_pads_to_picture_frames_without_changing_the_selection` |
 | DX-198 | Import a bounce back into the project after successful delivery | `a_successful_bounce_imports_the_delivery_at_its_original_start` · `a_failed_bounce_publication_does_not_import_a_clip` · `a_bounce_import_never_crosses_documents_while_queued_or_decoding` |
+| DX-199 | Bounce through a real-time execution mode | `desktop_realtime_bounce_is_paced_and_prints_the_playback_only_plugin_in_every_block` · `realtime_bounce_clocks_padded_audio_before_publication_and_validates_pass_options` |
 | DX-205 | Save a named shared-project version and restore it later | `named_shared_versions_preserve_both_snapshots_and_restore_as_a_new_working_copy` |
 | DX-206 | Import selected content from another project version without restoring that version | `shared_version_import_copies_only_checked_tracks_without_restoring_the_donor` |
 | DX-207 | Save a local session as a synchronized project and export it back to an independent local copy | `local_session_becomes_a_shared_project_and_exports_an_independent_offline_copy` |
@@ -1020,7 +1023,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-183` — Edit-ownership transfer needs a collaboration service.
 - `DX-184` — Divergent-edit reconciliation needs remote revisions from a collaboration service.
 - `DX-185` — Publishing conductor changes needs a shared timeline endpoint.
-- `DX-199` — A dedicated real-time bounce execution mode is not implemented; bounces are offline jobs.
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.

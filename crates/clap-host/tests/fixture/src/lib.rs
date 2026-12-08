@@ -20,6 +20,7 @@
 //! - `org.soundcraft.test.refuse-offline`: shares the gain controls and explicitly declines
 //!   offline rendering when the host sets render mode.
 //!
+//! - `org.soundcraft.test.realtime-effect`: doubles input in playback mode only.
 //! - `org.soundcraft.test.sample-input`: instrument playing edited PCM from its explicit sample input.
 //!
 //! The gain plugin also implements `clap.state` (gain and mode as two little-endian f64s) and a
@@ -92,6 +93,8 @@ static GAIN_DESC: clap_plugin_descriptor = clap_plugin_descriptor {
 
 static OFFLINE_DESC: clap_plugin_descriptor =
     clap_plugin_descriptor { id: c"org.soundcraft.test.offline-effect".as_ptr(), name: c"Fixture Offline Effect".as_ptr(), ..GAIN_DESC };
+static REALTIME_DESC: clap_plugin_descriptor =
+    clap_plugin_descriptor { id: c"org.soundcraft.test.realtime-effect".as_ptr(), name: c"Fixture Real-time Effect".as_ptr(), ..GAIN_DESC };
 static REFUSE_DESC: clap_plugin_descriptor =
     clap_plugin_descriptor { id: c"org.soundcraft.test.refuse-offline".as_ptr(), name: c"Fixture Refuses Offline".as_ptr(), ..GAIN_DESC };
 
@@ -182,7 +185,7 @@ unsafe extern "C" fn activate(p: *const clap_plugin, sr: f64, min: u32, max: u32
         return false;
     }
     f.active = true;
-    f.latency = latency_for(f.mode);
+    f.latency = if std::ptr::eq(f.plugin.desc, &REALTIME_DESC) { 0 } else { latency_for(f.mode) };
     f.delay.fill([0.0; 16]);
     f.delay_pos = 0;
     true
@@ -398,6 +401,8 @@ unsafe extern "C" fn process(p: *const clap_plugin, pr: *const clap_process) -> 
                             return CLAP_PROCESS_ERROR;
                         }
                         std::mem::replace(&mut f.delay[c][f.delay_pos], x * f.gain as f32)
+                    } else if std::ptr::eq(f.plugin.desc, &REALTIME_DESC) {
+                        if f.offline { x } else { x * 2.0 }
                     } else if spatial {
                         let right = ((f.position[0] + 100.0) / 200.0).clamp(0.0, 1.0);
                         let depth = 1.0 - (f.position[1] + 50.0) / 400.0;
@@ -760,7 +765,7 @@ unsafe extern "C" fn get_extension(p: *const clap_plugin, id: *const c_char) -> 
         &GUI as *const _ as *const c_void
     } else if id == CLAP_EXT_RENDER && {
         let f = unsafe { fx(p) };
-        f.wide.is_some() || f.delayed_effect || f.refuses_offline
+        f.wide.is_some() || f.delayed_effect || f.refuses_offline || std::ptr::eq(f.plugin.desc, &REALTIME_DESC)
     } {
         &RENDER as *const _ as *const c_void
     } else {
@@ -786,7 +791,7 @@ unsafe extern "C" fn on_main_thread(p: *const clap_plugin) {
 // ---- factory + entry ----
 
 unsafe extern "C" fn factory_count(_f: *const clap_plugin_factory) -> u32 {
-    11
+    12
 }
 
 unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *const clap_plugin_descriptor {
@@ -802,6 +807,7 @@ unsafe extern "C" fn factory_desc(_f: *const clap_plugin_factory, i: u32) -> *co
         8 => &SAMPLE_DESC,
         9 => &STEM_DESC,
         10 => &SPATIAL_DESC,
+        11 => &REALTIME_DESC,
         _ => std::ptr::null(),
     }
 }
@@ -830,6 +836,8 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         (&OFFLINE_DESC as *const _, false, None)
     } else if id == c"org.soundcraft.test.refuse-offline" {
         (&REFUSE_DESC as *const _, false, None)
+    } else if id == c"org.soundcraft.test.realtime-effect" {
+        (&REALTIME_DESC as *const _, false, None)
     } else {
         return std::ptr::null();
     };
@@ -857,7 +865,7 @@ unsafe extern "C" fn factory_create(_f: *const clap_plugin_factory, host: *const
         position: [0.0, 50.0, 0.0],
         mode: 0.0,
         level: 0.0,
-        latency: if id == c"org.soundcraft.test.sample-input" { 0 } else { 3 },
+        latency: if id == c"org.soundcraft.test.sample-input" || id == c"org.soundcraft.test.realtime-effect" { 0 } else { 3 },
         restart_wanted: false,
         second_callback_asked: false,
         active: false,

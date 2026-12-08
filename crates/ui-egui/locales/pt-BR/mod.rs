@@ -1,6 +1,10 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Real-time bounce" => "Renderização em tempo real",
+        "Processes the mix at playback speed. Real-time bounce does not use two-pass normalization or packed stems." => {
+            "Processa a mixagem na velocidade de reprodução. A renderização em tempo real não usa normalização em duas passagens nem agrupa stems."
+        }
         "Print Score" => "Imprimir partitura",
         "Print to PDF" => "Imprimir em PDF",
         "Print" => "Imprimir",

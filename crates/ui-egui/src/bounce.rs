@@ -136,8 +136,13 @@ pub fn step(app: &mut SoundApp, ctx: &egui::Context) {
     });
     match completion {
         Ok(None) => {
+            let wait = match &bounce.job {
+                Delivery::Single(job) => job.wait_for_block(),
+                Delivery::Batch(job) => job.wait_for_block(),
+                Delivery::Movie(_) => std::time::Duration::ZERO,
+            };
             app.bounce = Some(bounce);
-            ctx.request_repaint();
+            ctx.request_repaint_after(wait);
         }
         Ok(Some(Done::Audio(delivery))) => report_audio(app, bounce, delivery),
         Ok(Some(Done::Batch)) => {
@@ -277,6 +282,90 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         panic!("bounce import did not finish");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn desktop_realtime_bounce_is_paced_and_prints_the_playback_only_plugin_in_every_block() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+        use std::time::{Duration, Instant};
+
+        crate::clap_test_fixture::fixture_dir();
+        let dir = scratch();
+        let realtime = dir.join("Real-time.wav");
+        let offline = dir.join("Offline.wav");
+        let mut engine = Engine::default();
+        let session = engine.session_mut();
+        let track = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Generated bounce"));
+        let frames = 9_871;
+        let samples: Vec<f32> = (0..frames).map(|i| 0.05 + (i % 73) as f32 * 0.001).collect();
+        let source = soundcraft_engine::io::add_source(
+            session,
+            "Ramp blocks",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![samples.clone(), samples.iter().map(|s| -*s).collect()] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Generated bounce", source, 0, 0, frames as i64);
+        soundcraft_engine::edit::place_clip(session, track, clip);
+        engine.execute("mix.insert", &json!({"track":track,"slot":0,"plugin":"clap:org.soundcraft.test.realtime-effect"})).unwrap();
+        engine.execute("file.bounce_mix", &json!({"path":offline,"bit_depth":"32f","dither":false})).unwrap();
+        let pick_path = realtime.clone();
+        let services = Services {
+            pick_save: Some(Box::new(move |purpose, _| {
+                assert_eq!(purpose, "file.bounce_mix");
+                Some(pick_path.clone())
+            })),
+            ..Default::default()
+        };
+        let mut app = SoundApp::new(engine, None, services);
+        crate::menus::invoke_menu(&mut app, "ui.bounce_dialog", "File > Bounce Mix...");
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .with_size(egui::vec2(1100.0, 850.0))
+            .build_ui_state(
+                |ui, app| {
+                    step(app, ui.ctx());
+                    crate::dialogs::show(app, ui.ctx());
+                },
+                app,
+            );
+        h.run_steps(3);
+        h.get_by_label("Browse…").click_accesskit();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::CheckBox, "Real-time bounce").focus();
+        h.run_steps(1);
+        h.key_press(egui::Key::Space);
+        h.run_steps(2);
+        assert!(matches!(h.state().dialogs.open, Some(crate::dialogs::Dialog::Bounce { realtime: true, .. })));
+        let started = Instant::now();
+        h.get_by_role_and_label(egui::Role::Button, "Bounce").click_accesskit();
+        h.run_steps(2);
+        assert!(!realtime.exists(), "the file must not publish after the first block");
+        while h.state().bounce.is_some() && started.elapsed() < Duration::from_secs(8) {
+            std::thread::sleep(Duration::from_millis(2));
+            h.run_steps(1);
+        }
+        let elapsed = started.elapsed();
+        assert!(elapsed >= Duration::from_secs_f64(frames as f64 / 48_000.0), "render completed too quickly: {elapsed:?}");
+        assert!(realtime.is_file(), "{}", h.state().ui.status);
+        let decode = |p| craft_audio::decode(&std::fs::read(p).unwrap(), Some("wav")).unwrap().1;
+        let offline = decode(&offline);
+        let rt = decode(&realtime);
+        assert_eq!((rt.sample_rate, rt.frames(), rt.num_channels()), (48_000, frames, 2));
+        for (c, channel) in rt.channels.iter().enumerate() {
+            for (i, sample) in channel.iter().enumerate() {
+                let expected = samples[i] * if c == 0 { 1.0 } else { -1.0 };
+                assert!((offline.channels[c][i] - expected).abs() < 2e-6, "offline signal {c}/{i}");
+                assert!((sample - 2.0 * expected).abs() < 2e-6, "real-time signal {c}/{i}");
+            }
+        }
+        eprintln!("{} frames captured in {:.3} seconds", frames, elapsed.as_secs_f64());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

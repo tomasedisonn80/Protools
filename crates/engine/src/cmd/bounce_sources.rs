@@ -179,6 +179,10 @@ impl BounceBatch {
         (done as f32 + self.active.as_ref().map_or(0.0, |(_, bounce)| bounce.progress())) / self.total as f32
     }
 
+    pub fn wait_for_block(&self) -> std::time::Duration {
+        self.active.as_ref().map_or(std::time::Duration::ZERO, |(_, bounce)| bounce.wait_for_block())
+    }
+
     /// Advance up to one destination. A failed file is dropped before the next one starts.
     pub fn step(&mut self, more: impl FnMut() -> bool) -> bool {
         if self.active.is_none()
@@ -209,7 +213,11 @@ impl BounceBatch {
     }
 
     pub(super) fn run(mut self) -> Value {
-        while !self.step(|| true) {}
+        while !self.step(|| true) {
+            if let Some((_, bounce)) = &self.active {
+                bounce.wait_for_realtime_block();
+            }
+        }
         reports_json(self.completed, self.plan.pad_to_frame.then_some(self.plan.span))
     }
 }

@@ -100,6 +100,8 @@ pub struct BouncePreset {
     pub pad_to_frame: bool,
     pub import_back: bool,
     pub normalize: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub realtime: bool,
     pub dither: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub companion_mp3: bool,
@@ -120,6 +122,7 @@ impl Default for BouncePreset {
             pad_to_frame: false,
             import_back: false,
             normalize: false,
+            realtime: false,
             dither: false,
             companion_mp3: false,
         }
@@ -129,6 +132,9 @@ impl Default for BouncePreset {
 impl BouncePreset {
     pub fn params(&self) -> Value {
         let mut params = json!({"format": self.format, "bit_depth": self.bit_depth, "normalize": self.normalize, "dither": self.dither && self.bit_depth != "32f", "pad_to_frame": self.pad_to_frame, "import_back": self.import_back});
+        if self.realtime {
+            params["realtime"] = json!(true);
+        }
         if !self.aac_rate.is_default() {
             params["aac_rate"] = json!(self.aac_rate);
         }
@@ -169,7 +175,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Save Bounce Preset",
             [],
             None,
-            "{name, settings: {format?, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, mp3_rate?: same shape (CBR or quality preset), source?: bus ID, sources?: [{name, source: bus ID|null for main}], interleave_stems?: false, bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, dither?, companion_mp3?}, replace?: false}",
+            "{name, settings: {format?, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, mp3_rate?: same shape (CBR or quality preset), source?: bus ID, sources?: [{name, source: bus ID|null for main}], interleave_stems?: false, bit_depth?: 16|24|32f (string), sample_rate?, sum_mono?, pad_to_frame?, import_back?, normalize?, realtime?, dither?, companion_mp3?}, replace?: false}",
             always,
             save
         ),
@@ -230,6 +236,9 @@ fn save(engine: &mut Engine, params: &Value) -> Result<Value> {
         || settings.sources.iter().filter_map(|source| source.source).any(missing_bus)
     {
         return Err(bad(SAVE, "the bounce source is unavailable"));
+    }
+    if settings.realtime && (cfg!(target_arch = "wasm32") || settings.normalize || settings.interleave_stems) {
+        return Err(bad(SAVE, "real-time bounce requires a desktop single-pass render without packed stems"));
     }
     if settings.interleave_stems {
         if format != craft_audio::EncodeFormat::Wav || settings.sum_mono || settings.companion_mp3 {

@@ -892,6 +892,46 @@ fn saving_a_session_without_audio_creates_its_folder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn realtime_bounce_clocks_padded_audio_before_publication_and_validates_pass_options() {
+    use std::time::{Duration, Instant};
+    let dir = crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-realtime-bounce").unwrap();
+    let path = dir.join("Clocked.wav");
+    let (mut engine, _) = tone_engine();
+    engine.session_mut().frame_rate = soundcraft_time::FrameRate::Fps25;
+    engine.session_mut().timecode_start = 500;
+    let protected = b"previous complete output";
+    std::fs::write(&path, protected).unwrap();
+    for options in [
+        json!({"path":path,"realtime":"yes"}),
+        json!({"path":path,"realtime":true,"normalize":true}),
+        json!({"path":path,"realtime":true,"sources":[{"name":"Main","source":null}],"interleave_stems":true}),
+    ] {
+        assert!(engine.execute("file.bounce_mix", &options).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), protected);
+    }
+    let payload = json!({"path":path,"start":0,"end":900,"pad_to_frame":true,"realtime":true,"bit_depth":"32f"});
+    let mut cancelled = crate::cmd::bounce_job(&engine, &payload).unwrap();
+    assert!(cancelled.step(|| true).unwrap().is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), protected);
+    drop(cancelled);
+    assert_eq!(std::fs::read(&path).unwrap(), protected);
+
+    let start = Instant::now();
+    let report = engine.execute("file.bounce_mix", &payload).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(40));
+    assert_eq!(report["padding"], json!({"before_samples":500,"after_samples":520}));
+    assert_eq!(report["frames"], 1920);
+    let (_, pcm) = craft_audio::decode(&std::fs::read(path).unwrap(), Some("wav")).unwrap();
+    for samples in pcm.channels {
+        assert!(samples[..500].iter().all(|sample| *sample == 0.0));
+        assert!(samples[500..1400].iter().any(|sample| sample.abs() > 0.01));
+        assert!(samples[1400..1920].iter().all(|sample| *sample == 0.0));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn tone_engine() -> (Engine, u64) {
     let mut e = Engine::default();
     e.execute("track.new", &json!({"count": 1, "name": "Tone", "format": "mono"})).unwrap();

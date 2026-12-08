@@ -278,7 +278,7 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             super::bounce_destination::configure
         ),
-        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, mp3_rate?: same shape (CBR or quality preset), bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (replaces source), interleave_stems?: false (pack named mixes into one Broadcast Wave), split_mono?: false (write L and R as separate mono files), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
+        cmd!(noundo "file.bounce_mix", "Bounce Mix...", ["File"], Some("Cmd+Alt+B"), "{path? (uses the saved default project folder when omitted), preset?: name (defaults overridden by explicit settings), format?: wav|aiff|flac|mp3|m4a, aac_rate?: {mode: default|constant|quality, kbps? | percent?}, mp3_rate?: same shape (CBR or quality preset), bit_depth?: 16|24|32f, sample_rate?: integer Hz (default: session rate), start?, end?, source?: main|bus name|bus ID, sources?: [{name, source}] (replaces source), interleave_stems?: false (pack named mixes into one Broadcast Wave), split_mono?: false (write L and R as separate mono files), realtime?: false (clocked desktop playback-mode bounce), normalize?: false, dither?: true, fold_down?: stereo|mono, pad_to_frame?: false (silence to the containing session timecode frames), companion_mp3?: false (also encode the lossless mix as MP3)}", always, bounce),
         cmd!(noundo "file.bounce_movie", "Bounce Movie...", ["File"], None,
             "{path: .mov file, start?, end?, picture?: true, source_picture?: false, burn_timecode?: false, picture_codec?: mjpeg|h264, picture_bitrate?: kbit/s (H.264 target), color_space?: rec709_limited|rec709_full, sources?: [main|bus name|bus ID, ...] in stream order, source?: single mix, timecode?: true, audio?: pcm|aac (default pcm), replace?: false}", always, bounce_movie),
         cmd!(noundo "file.bounce_stems", "Bounce Stems...", [], None, "{dir, format?: wav|aiff|flac, bit_depth?: 16|24|32f, start?, end?, dither?: true, fold_down?: stereo}", has_tracks, |e, p| {
@@ -1353,7 +1353,7 @@ fn build_bounce_job(e: &Engine, p: &Value) -> Result<crate::io::Bounce> {
             return Err(bad("file.bounce_mix", "packed stems require WAV, original channel widths, and no companion MP3"));
         }
         let layout = crate::io::PackedLayout::new(e.session(), sources.into_iter().map(|source| (source.source, source.name)))?;
-        let output = BounceOutput { options: &plan.options, sample_rate: plan.rate, companion_mp3: false };
+        let output = BounceOutput { options: &plan.options, sample_rate: plan.rate, companion_mp3: false, realtime: plan.realtime };
         let start = || Bounce::new_packed(plan.session, &destination.path, plan.span, output, plan.normalize, layout);
         return match &destination.project {
             Some((root, folder)) => crate::io::with_project_bounce_folder(root, Path::new(folder), start),
@@ -1372,12 +1372,13 @@ pub(super) struct BouncePlan {
     pub companion_mp3: bool,
     split_mono: bool,
     normalize: bool,
+    realtime: bool,
     fold: BounceFoldDown,
 }
 
 impl BouncePlan {
     pub fn start(&self, path: &Path, project: Option<&(PathBuf, String)>, bus: Option<BusId>) -> Result<Bounce> {
-        let output = BounceOutput { options: &self.options, sample_rate: self.rate, companion_mp3: self.companion_mp3 };
+        let output = BounceOutput { options: &self.options, sample_rate: self.rate, companion_mp3: self.companion_mp3, realtime: self.realtime };
         let start = || {
             if self.split_mono {
                 Bounce::new_split_mono(Arc::clone(&self.session), path, self.span, output, bus, self.normalize)
@@ -1436,6 +1437,11 @@ pub(super) fn plan_bounce(e: &Engine, p: &Value) -> Result<(BouncePlan, super::b
         opts.rate_control = setting.mp3_options("file.bounce_mix", format, rate.hz())?.or(opts.rate_control);
     }
     let normalize = bool_or(p, "normalize", false);
+    let realtime =
+        p.get("realtime").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad("file.bounce_mix", "`realtime` must be a boolean")))?;
+    if realtime && (cfg!(target_arch = "wasm32") || normalize || super::bounce_sources::interleave_stems(p)?) {
+        return Err(bad("file.bounce_mix", "real-time bounce requires a desktop single-pass render without packed stems"));
+    }
     let fold = match fold_down_param(p, "file.bounce_mix")? {
         crate::io::BounceFoldDown::None if is_mp3 => crate::io::BounceFoldDown::Stereo,
         fold => fold,
@@ -1464,7 +1470,10 @@ pub(super) fn plan_bounce(e: &Engine, p: &Value) -> Result<(BouncePlan, super::b
             return Err(bad("file.bounce_mix", "choose a lossless file name distinct from the companion MP3"));
         }
     }
-    Ok((BouncePlan { session: e.session_arc(), span, pad_to_frame, options: opts, rate, companion_mp3, split_mono, normalize, fold }, destination))
+    Ok((
+        BouncePlan { session: e.session_arc(), span, pad_to_frame, options: opts, rate, companion_mp3, split_mono, normalize, realtime, fold },
+        destination,
+    ))
 }
 
 /// Write the score of the chosen MIDI tracks as MusicXML (or SVG when `svg`).
