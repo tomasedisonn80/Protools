@@ -64,6 +64,7 @@ mod clips;
 mod console;
 mod drum_pattern;
 mod drum_samples;
+mod hardware_insert;
 mod hardware_sends;
 mod instances;
 mod key_alignment;
@@ -445,6 +446,7 @@ impl MixEngine {
     /// call outside the realtime thread when the document changes, or let `render` do it.
     pub fn sync(&mut self, s: &Session) {
         let mb = self.max_block;
+        let hardware_inserts = hardware_insert::bindings(s, self.hardware_sends.device_channels());
         let main_ch = main_channels(s);
         self.main_fmt = s.main_format();
         if self.main.len() != main_ch {
@@ -523,6 +525,9 @@ impl MixEngine {
             {
                 self.route_settings.set_dsp_failures(t.id, &plan.routes);
             }
+            let external_insert = hardware_inserts.iter().find(|(track, _)| *track == t.id).map(|(_, binding)| *binding);
+            strip.hardware_insert.sync(external_insert, mb);
+            strip.offline_hardware = self.offline || !self.external;
             strip.key_inputs = self.route_settings.keys(t.id);
             strip.input_inactive = self.route_settings.input(t.id);
             strip.renderer_return = strip::RendererReturn::of(s, t);
@@ -688,6 +693,7 @@ impl MixEngine {
         }
         self.busses.retain(|id, _| s.bus(*id).is_some());
         self.hardware_sends.sync(s, mb);
+        self.hardware_sends.extend_physical(hardware_insert::output_width(&hardware_inserts), mb);
         self.bus_meters.retain(|id, _| self.busses.contains_key(id));
         self.bus_meter_delays.retain(|id, _| self.busses.contains_key(id));
     }
@@ -765,6 +771,9 @@ impl MixEngine {
     pub fn render(&mut self, s: &Session, pos: Samples, frames: usize, out: &mut [Vec<f32>]) {
         let frames = frames.min(self.max_block);
         self.begin_block(s, pos, frames);
+        for strip in self.strips.values_mut() {
+            strip.hardware_insert.begin(self.input.len());
+        }
         // A stopped transport would play the same part of a beat on every monitoring block.
         // Only playback enables the metronome. Offline renders never print it.
         let click_enabled = self.metronome && !self.monitor_only && s.edit.click && (!s.edit.flag("click.only_during_record") || self.recording);
@@ -837,6 +846,11 @@ impl MixEngine {
             click::render(s, pos, frames, &mut self.main);
         }
         self.hardware_sends.sum(frames);
+        for strip in self.strips.values() {
+            if let Some((first, signal)) = strip.hardware_insert.output() {
+                self.hardware_sends.add_physical(first, signal, frames);
+            }
+        }
         self.write_output(frames, out);
     }
 
@@ -1278,6 +1292,7 @@ impl MixEngine {
             *aggregate = Some(aggregate.map_or(activity, |peak| peak.max(activity)));
         }
         m.plugin_failures = strip.failures;
+        m.hardware_insert = strip.hardware_insert_state;
         m.tracking_dsp = strip.dsp_status;
         m.tracking_dsp_inserts = strip.dsp_insert_status;
         m.tracking_dsp_routes = self.route_settings.dsp_failures(t.id).cloned().unwrap_or_default();

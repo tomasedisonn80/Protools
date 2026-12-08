@@ -359,6 +359,15 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             plugin_aux::assign
         ),
+        cmd!(
+            "mix.hardware_insert",
+            "Assign Hardware Insert",
+            [],
+            None,
+            "{track?, slot, send: one-based first output, return: one-based first input, latency: samples}",
+            has_selection,
+            hardware_insert
+        ),
         cmd!("mix.insert_bypass", "Bypass Insert", [], None, "{track?, slot, value?: bool}", has_selection, insert_bypass),
         cmd!(
             noundo "mix.gr_meter_rule",
@@ -1589,6 +1598,59 @@ fn insert_active(e: &mut Engine, p: &Value) -> Result<Value> {
         insert.active = active;
     }
     Ok(json!({"track": track, "slot": slot, "active": active}))
+}
+
+fn hardware_insert(e: &mut Engine, p: &Value) -> Result<Value> {
+    use soundcraft_model::hardware_insert as hardware;
+    const ID: &str = "mix.hardware_insert";
+    let (track, slot) = track_slot(e, p, ID, INSERT_SLOTS)?;
+    let number = |key: &str| {
+        p.get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| bad(ID, format!("a whole number is required for {key}")))
+    };
+    let output = number("send")?;
+    let input = number("return")?;
+    let ports = hardware::Ports {
+        send: output.checked_sub(1).ok_or_else(|| bad(ID, "output numbering starts at one"))?,
+        input: input.checked_sub(1).ok_or_else(|| bad(ID, "input numbering starts at one"))?,
+        latency: number("latency")?,
+    };
+    let session = e.session();
+    let owner = session.track(track).ok_or_else(|| bad(ID, "choose an audio track"))?;
+    let width = hardware::width(owner).filter(|_| !owner.frozen).ok_or_else(|| bad(ID, "choose an unfrozen mono or stereo audio track"))?;
+    if !ports.in_bounds(width) {
+        return Err(bad(ID, "the hardware channel range or latency is out of range"));
+    }
+    if hardware::output_reserved(session, ports, width) {
+        return Err(bad(ID, "choose dedicated hardware outputs outside monitor, send, audition and timecode paths"));
+    }
+    let conflict = session.tracks.iter().filter_map(|other| hardware::width(other).map(|w| (other, w))).any(|(other, w)| {
+        other.mixer.inserts.iter().enumerate().any(|(index, insert)| {
+            let Some(assigned) = insert.as_ref().and_then(hardware::Ports::of) else { return false };
+            if other.id == track {
+                index != slot
+            } else {
+                hardware::overlaps((ports.send, width), (assigned.send, w)) || hardware::overlaps((ports.input, width), (assigned.input, w))
+            }
+        })
+    });
+    if conflict {
+        return Err(bad(ID, "use one hardware insert per track and separate send and return ranges for each insert"));
+    }
+    let session = e.session_mut();
+    let owner = session.track_mut(track).ok_or_else(|| bad(ID, "the track is no longer available"))?;
+    let target = owner.mixer.inserts.get_mut(slot).ok_or_else(|| bad(ID, "the insert slot is no longer available"))?;
+    let mut insert = target.take().filter(|insert| insert.plugin == hardware::ID).unwrap_or_else(|| Insert::new(hardware::ID));
+    ports.save(&mut insert);
+    *target = Some(insert);
+    sidechain::set_insert_key(&mut session.edit, track, slot, None);
+    soundcraft_model::multi_mono::set_settings(&mut session.edit, track, slot, Default::default());
+    soundcraft_model::plugin_aux::clear_slot(&mut session.edit, track, Some(slot));
+    let prefix = plugin_automation_arm_prefix(track, slot);
+    session.edit.flags.retain(|key| !key.starts_with(&prefix));
+    Ok(json!({"track":track,"slot":slot,"send":output,"return":input,"latency":ports.latency}))
 }
 
 fn insert_bypass(e: &mut Engine, p: &Value) -> Result<Value> {

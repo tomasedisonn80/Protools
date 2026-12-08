@@ -3435,3 +3435,14 @@ Shared Audio Tracks	Keep Local Version	保留本地版本
 Shared Audio Tracks	Use Incoming Version	使用传入版本
 Shared Audio Tracks	Apply Shared Track Revision	应用共享轨道版本
 Shared Audio Tracks	{} · starts at sample {} · {} samples	{} · 从采样点 {} 开始 · {} 个采样
+Hardware Insert	Hardware Insert	硬件插入
+Hardware Insert	Hardware Insert…	硬件插入…
+Hardware Insert	First Send Channel	首个发送通道
+Hardware Insert	First Return Channel	首个返回通道
+Hardware Insert	Round-trip Latency (Samples)	往返延迟（采样）
+Hardware Insert	Assign Hardware Insert	分配硬件插入
+Hardware Insert	Hardware Insert Bypassed	硬件插入已旁通
+Hardware Insert	Hardware Loop Active	硬件回路已激活
+Hardware Insert	Hardware Loop Unavailable	硬件回路不可用
+Hardware Insert	Send {} · Return {} · {} samples	发送 {} · 返回 {} · {} 个采样
+Hardware Insert	Right-click to configure the hardware loop	右键单击可配置硬件回路

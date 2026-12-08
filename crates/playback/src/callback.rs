@@ -1792,3 +1792,7 @@ impl MonitorGains {
 #[cfg(test)]
 #[path = "callback/renderer_return_tests.rs"]
 mod renderer_return_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "callback/hardware_insert_tests.rs"]
+mod hardware_insert_tests;

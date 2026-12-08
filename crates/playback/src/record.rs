@@ -327,6 +327,19 @@ fn pick_input_config(configs: &[cpal::SupportedStreamConfigRange], rate: u32) ->
         .map(|(_, _, config)| config)
 }
 
+#[cfg(not(target_os = "freebsd"))]
+fn pick_input_config_for_width(configs: &[cpal::SupportedStreamConfigRange], rate: u32, minimum: u16) -> Option<cpal::SupportedStreamConfig> {
+    configs
+        .iter()
+        .filter(|c| c.channels() >= minimum && c.contains_rate(rate))
+        .filter_map(|c| {
+            let rank = crate::devices::format_rank(c.sample_format())?;
+            c.try_with_sample_rate(rate).map(|config| (rank, c.channels(), config))
+        })
+        .min_by_key(|(rank, width, _)| (*rank, *width))
+        .map(|(_, _, config)| config)
+}
+
 impl Recorder {
     /// The first session sample actually captured by the output callback.
     pub fn routed_start(&self) -> Option<i64> {
@@ -371,6 +384,12 @@ impl Recorder {
     /// drivers usually are) are converted to f32.
     #[cfg(not(target_os = "freebsd"))]
     pub fn open_with(audio: &crate::AudioConfig) -> Result<Recorder, String> {
+        Self::open_with_channels(audio, 0)
+    }
+
+    /// Request enough input channels for assigned external insert returns when available.
+    #[cfg(not(target_os = "freebsd"))]
+    pub fn open_with_channels(audio: &crate::AudioConfig, minimum: u16) -> Result<Recorder, String> {
         use cpal::traits::{DeviceTrait, StreamTrait};
         let host = crate::devices::host(audio);
         let device = crate::devices::device(&host, audio.input.as_deref(), false).ok_or("no audio input device")?;
@@ -378,7 +397,9 @@ impl Recorder {
         // At the chosen rate when the device offers it, so input and output run together: the
         // best format first, then the most channels.
         let configs: Vec<cpal::SupportedStreamConfigRange> = device.supported_input_configs().map(|configs| configs.collect()).unwrap_or_default();
-        let at_rate = audio.sample_rate.and_then(|r| pick_input_config(&configs, r));
+        let rates = audio.sample_rate.into_iter().chain(device.default_input_config().ok().map(|c| c.sample_rate()));
+        let with_paths = if minimum > 0 { rates.filter_map(|rate| pick_input_config_for_width(&configs, rate, minimum)).next() } else { None };
+        let at_rate = with_paths.or_else(|| audio.sample_rate.and_then(|r| pick_input_config(&configs, r)));
         let cfg = match at_rate {
             Some(c) => c,
             None => {
@@ -436,6 +457,11 @@ impl Recorder {
     #[cfg(target_os = "freebsd")]
     pub fn open_with(_audio: &crate::AudioConfig) -> Result<Recorder, String> {
         Err("recording is not supported on this platform yet".into())
+    }
+
+    #[cfg(target_os = "freebsd")]
+    pub fn open_with_channels(audio: &crate::AudioConfig, _minimum: u16) -> Result<Recorder, String> {
+        Self::open_with(audio)
     }
 
     /// Create each take's file and start recording into them: a track's take records the given

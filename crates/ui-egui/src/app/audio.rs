@@ -41,7 +41,8 @@ impl SoundApp {
         if self.recorder.is_some() || self.recorder_failed || self.player.is_none() {
             return;
         }
-        match soundcraft_playback::record::Recorder::open_with(&self.ui.audio) {
+        let required = soundcraft_model::hardware_insert::device_widths(self.engine.session()).0;
+        match soundcraft_playback::record::Recorder::open_with_channels(&self.ui.audio, required) {
             Ok(r) => {
                 if let Some(p) = &self.player {
                     p.set_input(std::sync::Arc::clone(&r.monitor));
@@ -425,13 +426,14 @@ mod tests {
 /// record-enabled or input-monitored. A MIDI or instrument track listens to MIDI devices, so
 /// arming one does not open an audio device or complain that there is none.
 pub(super) fn wants_audio_input(s: &soundcraft_model::Session) -> bool {
-    s.tracks.iter().any(|t| {
-        !t.kind.is_midi()
-            && !matches!(t.mixer.input, soundcraft_model::Route::Bus(_))
-            && (!soundcraft_model::renderer_returns::is_return(&t.mixer.input) || soundcraft_model::renderer_returns::live(s, t).is_some())
-            && (t.mixer.input_monitor || (t.mixer.record_arm && !soundcraft_engine::record_safe(&s.edit, t.id)))
-            && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id)
-    })
+    soundcraft_model::hardware_insert::active(s)
+        || s.tracks.iter().any(|t| {
+            !t.kind.is_midi()
+                && !matches!(t.mixer.input, soundcraft_model::Route::Bus(_))
+                && (!soundcraft_model::renderer_returns::is_return(&t.mixer.input) || soundcraft_model::renderer_returns::live(s, t).is_some())
+                && (t.mixer.input_monitor || (t.mixer.record_arm && !soundcraft_engine::record_safe(&s.edit, t.id)))
+                && !soundcraft_model::inactive_inputs(&s.edit).any(|id| id == t.id)
+        })
 }
 
 #[cfg(test)]

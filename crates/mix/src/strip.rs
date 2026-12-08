@@ -121,6 +121,9 @@ pub(crate) struct Strip {
     pub(crate) latency: usize,
     pub(crate) reported_latency: usize,
     pub(crate) key_inputs: [Option<BusId>; soundcraft_model::INSERT_SLOTS],
+    pub(super) hardware_insert: super::hardware_insert::Slot,
+    pub(super) offline_hardware: bool,
+    pub(super) hardware_insert_state: Option<(usize, bool)>,
     /// The part of the ordinary aux alignment available to move ahead of keyed inserts.
     pub(crate) key_program_budget: Option<usize>,
     pub(crate) key_program_delay: usize,
@@ -311,6 +314,9 @@ impl Strip {
             latency: 0,
             reported_latency: 0,
             key_inputs: Default::default(),
+            hardware_insert: Default::default(),
+            offline_hardware: true,
+            hardware_insert_state: None,
             key_program_budget: None,
             key_program_delay: 0,
             console_tone: Default::default(),
@@ -734,22 +740,22 @@ fn render_standard_midi(s: &Session, t: &Track, strip: &mut Strip, live: &LiveIn
     }
 }
 
+struct InsertContext<'a> {
+    busses: &'a HashMap<BusId, BusBuf>,
+    edit: &'a soundcraft_model::EditState,
+    input: &'a [Vec<f32>],
+}
+
 /// Run the active inserts in order; records their latency and the first gain reduction.
-fn run_inserts(
-    t: &Track,
-    strip: &mut Strip,
-    blk: Block,
-    transport: &Transport,
-    input_age: SignalAge,
-    busses: &HashMap<BusId, BusBuf>,
-    edit: &soundcraft_model::EditState,
-) {
+fn run_inserts(t: &Track, strip: &mut Strip, blk: Block, transport: &Transport, input_age: SignalAge, context: InsertContext<'_>) {
+    let InsertContext { busses, edit, input } = context;
     let Block { pos, frames, .. } = blk;
     let mut gr = 0.0f32;
     if strip.insert_gr.len() != t.mixer.inserts.len() {
         strip.insert_gr.resize(t.mixer.inserts.len(), 0.0);
     }
     strip.insert_gr.fill(0.0);
+    strip.hardware_insert_state = None;
     let inst_latency = strip.instrument_latency();
     let mut latency = inst_latency;
     let mut send_age = input_age.delayed(inst_latency);
@@ -768,6 +774,22 @@ fn run_inserts(
         }
         let signal = &mut strip.buf[..channels];
         let Some(ins) = ins else { continue };
+        if ins.plugin == soundcraft_model::hardware_insert::ID {
+            if !ins.active || ins.bypass || strip.offline_hardware || strip.dsp_status.active() {
+                continue;
+            }
+            let connected = strip.hardware_insert.ready(i, channels);
+            strip.hardware_insert_state = Some((i, connected));
+            if connected {
+                strip.hardware_insert.exchange(signal, input, frames);
+                let round_trip = strip.hardware_insert.latency(i, channels);
+                latency = latency.saturating_add(round_trip);
+                send_age = send_age.delayed(round_trip);
+            } else {
+                zero_buf(signal, frames);
+            }
+            continue;
+        }
         if strip.dsp_insert_status.get(i) == Some(&super::tracking_dsp::InsertStatus::Capacity) {
             continue;
         }
@@ -948,7 +970,7 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
     if audio && !strip.console_post_insert && strip.frozen_audio.is_none() {
         strip.apply_console(blk, channels);
     }
-    run_inserts(t, strip, blk, &transport, input_age, busses, &s.edit);
+    run_inserts(t, strip, blk, &transport, input_age, InsertContext { busses, edit: &s.edit, input: live.input });
     if audio && strip.console_post_insert {
         strip.apply_console(blk, strip.buf.len());
     }
@@ -1026,6 +1048,12 @@ pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block, edit
     let mut latency = 0usize;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
         let Some(ins) = ins else { continue };
+        if ins.plugin == soundcraft_model::hardware_insert::ID {
+            if ins.active && !ins.bypass && !strip.offline_hardware && !strip.dsp_status.active() {
+                latency += strip.hardware_insert.latency(i, strip.input_channels());
+            }
+            continue;
+        }
         if strip.dsp_insert_status.get(i) == Some(&super::tracking_dsp::InsertStatus::Capacity) {
             continue;
         }

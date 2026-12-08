@@ -252,6 +252,10 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         t.mixer.output.hash(&mut h);
         for i in &t.mixer.inserts {
             i.as_ref().map(|x| (x.plugin.as_str(), x.active)).hash(&mut h);
+            if let Some(insert) = i.as_ref().filter(|insert| insert.plugin == soundcraft_model::hardware_insert::ID) {
+                insert.bypass.hash(&mut h);
+                soundcraft_model::hardware_insert::Ports::of(insert).hash(&mut h);
+            }
             i.as_ref().and_then(|insert| super::instances::insert_media(s, insert)).map(|audio| Arc::as_ptr(audio) as usize).hash(&mut h);
         }
         for snd in t.mixer.sends.iter().flatten() {
@@ -341,6 +345,7 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         key.hash(&mut h);
     }
     s.edit.flag(soundcraft_model::tracking_dsp::ENABLED).hash(&mut h);
+    soundcraft_model::linear_timecode::destination(s).hash(&mut h);
     hash_spatial_settings(s, &mut h);
     h.finish() as usize
 }
@@ -354,6 +359,10 @@ fn hash_spatial_settings(session: &Session, hash: &mut impl Hasher) {
     }
     for prefix in [
         "mix.spatial_cluster.",
+        "io.output_",
+        "io.monitor_output=",
+        "io.audition_output.",
+        "renderer.monitor.bus.",
         "object.",
         "renderer.local.input.",
         soundcraft_model::renderer_inputs::SWITCH_PREFIX,

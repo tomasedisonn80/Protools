@@ -145,6 +145,7 @@ impl AutomationWriteType {
     }
 }
 
+pub mod hardware_insert;
 pub mod io_paths;
 pub mod linear_timecode_input;
 pub mod meter_timing;

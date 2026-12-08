@@ -1,6 +1,17 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Hardware Insert" => "Inserção de hardware",
+        "Hardware Insert…" => "Inserção de hardware…",
+        "First Send Channel" => "Primeiro canal de envio",
+        "First Return Channel" => "Primeiro canal de retorno",
+        "Round-trip Latency (Samples)" => "Latência de ida e volta (amostras)",
+        "Assign Hardware Insert" => "Atribuir inserção de hardware",
+        "Hardware Insert Bypassed" => "Inserção de hardware em bypass",
+        "Hardware Loop Active" => "Loop de hardware ativo",
+        "Hardware Loop Unavailable" => "Loop de hardware indisponível",
+        "Send {} · Return {} · {} samples" => "Envio {} · Retorno {} · {} amostras",
+        "Right-click to configure the hardware loop" => "Clique com o botão direito para configurar o loop de hardware",
         "Shared Audio Tracks" => "Faixas de áudio compartilhadas",
         "Refresh Shared Tracks" => "Atualizar faixas compartilhadas",
         "Share Selected Audio Track" => "Compartilhar faixa de áudio selecionada",

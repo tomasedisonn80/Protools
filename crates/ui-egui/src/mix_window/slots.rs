@@ -140,7 +140,17 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
         InsertStatus::Inherited => ("DSP+", "DSP active from upstream routing", Mark::Letter('A')),
         InsertStatus::Capacity => ("DSP!", "DSP capacity unavailable. Insert bypassed.", Mark::Letter('!')),
     };
-    let status = crate::localization::text(status);
+    let external = ins.as_ref().and_then(soundcraft_model::hardware_insert::Ports::of);
+    let ready = app.meter_snapshot.tracks.get(&id).and_then(|meter| meter.hardware_insert).is_some_and(|(index, ready)| index == slot && ready);
+    let status = if external.is_some() {
+        match ins.as_ref() {
+            Some(insert) if insert.bypass || !insert.active => crate::localization::text("Hardware Insert Bypassed"),
+            _ if ready => crate::localization::text("Hardware Loop Active"),
+            _ => crate::localization::text("Hardware Loop Unavailable"),
+        }
+    } else {
+        crate::localization::text(status)
+    };
     let gr = app.meter_snapshot.tracks.get(&id).and_then(|meter| meter.insert_gain_reduction_db.get(slot)).copied().unwrap_or(0.0).max(0.0);
     let session = app.engine.session();
     let cached_slot = soundcraft_model::freeze::cache(session, track).is_some_and(|cache| cache.covers(slot) && session.pool.contains(cache.source));
@@ -149,6 +159,9 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
         let label = crate::localized_format!("Insert {} for {}", (b'A' + slot as u8) as char, track.name);
         let mut info = egui::WidgetInfo::labeled(egui::Role::Button, true, label);
         let mut value = ins.as_ref().filter(|insert| !insert.preset.is_empty()).map(|insert| insert.preset.clone()).unwrap_or_default();
+        if let Some(ports) = external {
+            value = crate::localized_format!("Send {} · Return {} · {} samples", ports.send + 1, ports.input + 1, ports.latency);
+        }
         if gr > 0.1 {
             value = if value.is_empty() { format!("-{gr:.0} dB gain reduction") } else { format!("{value} · -{gr:.0} dB gain reduction") };
         }
@@ -162,7 +175,11 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
         info
     });
     let info = ins.as_ref().and_then(|i| plugin_info(&i.plugin));
-    let name = ins.as_ref().map(|i| info.map_or(i.plugin.as_str(), |p| p.short_name)).unwrap_or_default();
+    let name = if external.is_some() {
+        crate::localization::text("Hardware Insert")
+    } else {
+        ins.as_ref().map(|i| info.map_or(i.plugin.as_str(), |p| p.short_name)).unwrap_or_default()
+    };
     if gr > 0.1 {
         // A thin bar at the foot of the slot, wide enough to read against the face.
         let width = (r.width() - 4.0) * (gr / 20.0).clamp(0.08, 1.0);
@@ -176,7 +193,7 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
         None => empty_slot(ui.painter(), r, resp.hovered(), Mark::Dot),
         Some(i) => {
             let faces = if i.bypass || !i.active || cached_slot || state == InsertStatus::Capacity { t.slot_bypassed } else { t.slot_face };
-            let color = if info.is_some() { t.text } else { t.text_dim };
+            let color = if info.is_some() || ready { t.text } else { t.text_dim };
             let visible = if badge.is_empty() { std::borrow::Cow::Borrowed(name) } else { std::borrow::Cow::Owned(format!("{badge} {name}")) };
             used_slot(ui.painter(), r, faces, mark, &visible, color, None);
         }
@@ -184,13 +201,15 @@ pub(crate) fn insert_slot(app: &mut SoundApp, ui: &mut Ui, track: &Track, slot: 
     if resp.clicked() && ins.is_some() && !cached_slot {
         if ui.input(|i| i.modifiers.command) {
             let _ = app.run("mix.insert_bypass", json!({"track": id.0, "slot": slot}));
-        } else if !app.ui.plugin_windows.contains(&(id, slot)) {
+        } else if external.is_none() && !app.ui.plugin_windows.contains(&(id, slot)) {
             app.ui.plugin_windows.push((id, slot));
         }
     }
     let cmd = if ui.ctx().os().is_mac() { "⌘" } else { "Ctrl+" };
     let tip = if cached_slot {
         crate::localization::text("Frozen Insert").to_owned()
+    } else if external.is_some() {
+        crate::localization::text("Right-click to configure the hardware loop").to_owned()
     } else {
         format!("{name}: click to open · {cmd}click to bypass · right-click to change")
     };
@@ -254,5 +273,43 @@ mod tracking_dsp_tests {
         h.run_steps(2);
         let value = h.get_by_label("Insert A for Waiting").value();
         assert!(value.as_deref().is_some_and(|value| value.ends_with("DSP active from upstream routing")), "{value:?}");
+    }
+}
+
+#[cfg(test)]
+mod hardware_insert_tests {
+    use super::*;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_model::{ChannelFormat, TrackKind};
+
+    #[test]
+    fn hardware_insert_slot_reports_saved_ports_latency_and_availability() {
+        let mut engine = crate::Engine::default();
+        let track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("External vocal"));
+        engine.execute("mix.hardware_insert", &json!({"track":track,"slot":0,"send":3,"return":1,"latency":137})).unwrap();
+        let mut app = SoundApp::new(engine, None, crate::Services::default());
+        app.meter_snapshot.tracks.entry(track).or_default().hardware_insert = Some((0, true));
+        let mut h = Harness::builder()
+            .with_size(vec2(380.0, 200.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, true);
+            })
+            .build_ui_state(
+                move |ui, app: &mut SoundApp| {
+                    let session = app.engine.session_arc();
+                    let (rect, _) = ui.allocate_exact_size(vec2(135.0, 20.0), Sense::hover());
+                    insert_slot(app, ui, session.track(track).unwrap(), 0, rect);
+                },
+                app,
+            );
+        h.run_steps(3);
+        assert_eq!(h.get_by_label("Insert A for External vocal").value().as_deref(), Some("Send 3 · Return 1 · 137 samples · Hardware Loop Active"));
+        h.state_mut().meter_snapshot.tracks.get_mut(&track).unwrap().hardware_insert = Some((0, false));
+        h.run_steps(2);
+        assert_eq!(
+            h.get_by_label("Insert A for External vocal").value().as_deref(),
+            Some("Send 3 · Return 1 · 137 samples · Hardware Loop Unavailable")
+        );
     }
 }

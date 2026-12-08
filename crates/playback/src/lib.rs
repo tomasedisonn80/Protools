@@ -307,7 +307,7 @@ pub struct Player {
 
 /// Physical stream width needed for the session's declared output paths.
 pub fn required_output_channels(session: &Session) -> u16 {
-    let main = u16::try_from(main_channels(session)).unwrap_or(2);
+    let main = u16::try_from(main_channels(session)).unwrap_or(2).max(soundcraft_model::hardware_insert::device_widths(session).1);
     session
         .outputs
         .iter()

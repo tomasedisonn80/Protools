@@ -70,6 +70,9 @@ pub fn plugin_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize, oc
         }
         return;
     }
+    if hardware_insert_menu(app, ui, id, slot) {
+        return;
+    }
     if can_freeze && ui.button(crate::localization::text("Freeze Through This Insert")).clicked() {
         run_pick(app, ui, "track.freeze", json!({"track": id.0, "through_slot": slot}));
         return;
@@ -268,6 +271,43 @@ fn pick_insert(app: &mut SoundApp, ui: &Ui, id: TrackId, slot: usize, plugin: &s
         Err(e) => app.ui.status = e,
     }
     ui.close();
+}
+
+fn hardware_insert_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId, slot: usize) -> bool {
+    use soundcraft_model::hardware_insert;
+    let Some(track) = app.engine.session().track(id).filter(|track| !track.frozen) else { return false };
+    if hardware_insert::width(track).is_none() {
+        return false;
+    }
+    let insert = track.mixer.inserts.get(slot).and_then(Option::as_ref);
+    let stored = insert.and_then(hardware_insert::Ports::of).map(|ports| [ports.send + 1, ports.input + 1, ports.latency]);
+    let defaults = stored.unwrap_or([3, 1, 0]);
+    let draft_key = egui::Id::unique(("hardware-insert", app.doc_epoch, id.0, slot, defaults));
+    let request = ui
+        .menu_button(crate::localization::text("Hardware Insert…"), |ui| {
+            let mut draft = ui.ctx().data_mut(|data| data.get_temp::<[usize; 3]>(draft_key)).unwrap_or(defaults);
+            let label = ui.label(crate::localization::text("First Send Channel"));
+            ui.add(egui::DragValue::new(&mut draft[0]).range(1..=hardware_insert::MAX_PORT)).labelled_by(label.id);
+            let label = ui.label(crate::localization::text("First Return Channel"));
+            ui.add(egui::DragValue::new(&mut draft[1]).range(1..=hardware_insert::MAX_PORT)).labelled_by(label.id);
+            let label = ui.label(crate::localization::text("Round-trip Latency (Samples)"));
+            ui.add(egui::DragValue::new(&mut draft[2]).range(0..=soundcraft_model::MAX_DELAY_COMPENSATION_SAMPLES as usize)).labelled_by(label.id);
+            ui.ctx().data_mut(|data| data.insert_temp(draft_key, draft));
+            ui.button(crate::localization::text("Assign Hardware Insert")).clicked().then_some(draft)
+        })
+        .inner
+        .flatten();
+    if let Some([send, input, latency]) = request {
+        let result = app.run("mix.hardware_insert", json!({"track":id,"slot":slot,"send":send,"return":input,"latency":latency}));
+        if let Err(error) = result {
+            app.ui.status = error;
+        } else {
+            ui.ctx().data_mut(|data| data.remove::<[usize; 3]>(draft_key));
+            ui.close();
+        }
+        return true;
+    }
+    false
 }
 
 /// Runs a menu's pick, shows its error in the status line and closes the menu.

@@ -104,6 +104,24 @@ impl HardwareSends {
         self.audio.resize_with(width, || vec![0.0; block]);
     }
 
+    pub(super) fn device_channels(&self) -> usize {
+        self.channels
+    }
+
+    pub(super) fn extend_physical(&mut self, width: usize, block: usize) {
+        if width > self.audio.len() {
+            self.audio.resize_with(width, || vec![0.0; block]);
+        }
+    }
+
+    pub(super) fn add_physical(&mut self, first: usize, signal: &[Vec<f32>], frames: usize) {
+        if let Some(outputs) = self.audio.get_mut(first..first.saturating_add(signal.len())) {
+            for (out, input) in outputs.iter_mut().zip(signal) {
+                add(out, input, frames);
+            }
+        }
+    }
+
     pub(super) fn clear(&mut self, frames: usize) {
         for path in &mut self.paths {
             for channel in &mut path.audio {

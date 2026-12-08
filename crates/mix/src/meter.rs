@@ -36,6 +36,8 @@ pub struct StripMeter {
     pub console_activity: Option<f32>,
     pub plugin_failures: PluginFailures,
     pub delay: Option<StripDelay>,
+    /// Inline hardware slot and whether its configured device range was available.
+    pub hardware_insert: Option<(usize, bool)>,
     pub tracking_dsp: crate::tracking_dsp::Status,
     pub tracking_dsp_routes: crate::tracking_dsp::RouteFailures,
     pub tracking_dsp_inserts: [crate::tracking_dsp::InsertStatus; soundcraft_model::INSERT_SLOTS],
@@ -53,6 +55,7 @@ impl StripMeter {
         self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
         self.delay = o.delay;
+        self.hardware_insert = o.hardware_insert;
         self.tracking_dsp = o.tracking_dsp;
         self.tracking_dsp_inserts = o.tracking_dsp_inserts;
         self.tracking_dsp_routes = o.tracking_dsp_routes.clone();
@@ -90,6 +93,7 @@ impl StripMeter {
         self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
         self.delay = o.delay;
+        self.hardware_insert = o.hardware_insert;
         self.tracking_dsp = o.tracking_dsp;
         self.tracking_dsp_inserts = o.tracking_dsp_inserts;
         self.tracking_dsp_routes = o.tracking_dsp_routes.clone();

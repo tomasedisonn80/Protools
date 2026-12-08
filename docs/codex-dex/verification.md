@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **970** of the [1,000 inventoried workflows](parity.md).
-**30** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **972** of the [1,000 inventoried workflows](parity.md).
+**28** inventory entries remain open.
+
+DX-162 and DX-163 now have Linux evidence for [inline hardware inserts and per-path delay compensation](hardware-inserts.md). The native playback callback emits a dry impulse on dedicated outputs and accepts an attenuated, delayed return through its capture ring. A later phase-invert insert processes that return, with no dry copy in the monitor mix. Saving and reopening preserves the routing and latency. An incomplete return is silent without falling back to another input. Two separate stereo paths have measured fixture delays of 64 and 141 samples. Without compensation their impulses are 77 samples apart. With compensation both reach the same frame and the mixer reports 77 samples of added delay on the faster path only. A desktop test checks the assignment and availability text. There was no physical interface attached to this Linux runner.
 
 DX-180 through DX-184 now have Linux evidence for [per-track collaboration](project-collaboration.md#share-and-review-audio-tracks). Two authorized clients synchronize selected audio playlists through the native loopback service. After a host restart, the recipient receives just the selected excerpt's PCM, without the private track or the private parts of their shared source file. Two placement-only updates transfer no audio chunks. Applying one revision updates its bound track while the other track stays at its prior placement. A transfer request and approval let the new owner publish and reject the former owner's write. Divergent placements are visible side by side in the desktop review. Choosing either version preserves the unchosen edits in an inactive comparison track. This evidence is for an active sample-based audio playlist, not a complete mixer or session transfer.
 
@@ -246,6 +248,8 @@ that made Windows checkouts of every build fail.
 | DX-159 | Record different tracks to explicitly allocated storage folders | `tracks_capture_to_allocated_folders_and_reopen_with_their_takes_and_settings` |
 | DX-160 | Recover a recording allocation whose volume is unavailable | `a_missing_prepared_folder_rolls_back_other_takes_without_recreating_it` · `an_unavailable_allocation_records_only_after_confirming_a_replacement` |
 | DX-161 | Estimate available recording time for each target volume | `recording_time_groups_allocated_tracks_by_volume_and_uses_capture_width` · `recording_time_probes_the_native_volume_without_creating_take_folders` · `disk_usage_shows_each_volume_duration_with_its_track_count` |
+| DX-162 | Route an in-line insert through external audio hardware | `hardware_insert_round_trip_reaches_the_next_insert_and_reopens_with_the_same_ports` · `hardware_insert_slot_reports_saved_ports_latency_and_availability` |
+| DX-163 | Set latency compensation per hardware insert path | `hardware_insert_round_trip_compensates_two_independent_physical_paths` |
 | DX-164 | Offload processing on an armed track to a supported low-latency DSP backend | `tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_return` · `tracking_dsp_controls_report_an_unavailable_backend_and_save_the_host_pin` |
 | DX-165 | Keep an auxiliary return on the host while another path uses dedicated DSP | `tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_return` · `tracking_dsp_controls_report_an_unavailable_backend_and_save_the_host_pin` |
 | DX-166 | Release an inactive insert's processing resources while preserving its configuration | `deactivated_insert_retires_live_and_waiting_processors_and_reuses_saved_settings_on_reactivation` · `the_insert_menu_deactivates_and_restores_the_same_configured_slot` |
@@ -1070,8 +1074,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-049` — Stem audition depends on source separation (DX-048).
 - `DX-050` — Placing separated stems depends on source separation (DX-048).
 - `DX-123` — Video is drawn in the desktop viewport; no selectable video output device exists.
-- `DX-162` — External hardware insert loopback routing is absent from the insert signal path.
-- `DX-163` — Per-path hardware insert latency needs a loopback with a known delay; no hardware insert path exists.
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
