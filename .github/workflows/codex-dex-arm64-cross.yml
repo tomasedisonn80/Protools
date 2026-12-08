@@ -1,11 +1,6 @@
 name: Codex-Dex Apple Silicon cross-build
 
 on:
-  push:
-    branches: [Codex-Dex]
-    paths:
-      - .github/workflows/codex-dex-arm64-cross.yml
-      - docs/codex-dex/verification.md
   workflow_dispatch:
 
 permissions:

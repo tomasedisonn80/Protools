@@ -31,7 +31,7 @@ jobs:
             arch: x86_64
             target: x86_64-apple-darwin
             machine: x86_64
-          - runner: macos-15
+          - runner: macos-15-intel
             arch: aarch64
             target: aarch64-apple-darwin
             machine: arm64
@@ -39,12 +39,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Rust for the native architecture
+      - name: Install Rust for the package target
         env:
           TARGET_TRIPLE: ${{ matrix.target }}
-          EXPECTED_MACHINE: ${{ matrix.machine }}
         run: |
-          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          test "$(uname -m)" = x86_64
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET_TRIPLE"
       - name: Build and verify the package
         env:
@@ -60,11 +59,47 @@ jobs:
             test "$(lipo -archs "$CARGO_TARGET_DIR/$TARGET_TRIPLE/release/$executable")" = "$EXPECTED_MACHINE"
           done
           cd "$DIST"
+          unzip -tq ./*.zip
           printf '%s\n' "$SOUNDCRAFT_BUILD_SHA" > SOURCE-COMMIT
           shasum -a 256 ./*.dmg ./*.zip SOURCE-COMMIT > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: soundcraft-codex-dex-macos-${{ matrix.arch }}
+          path: ${{ runner.temp }}/codex-dex-dist
+          if-no-files-found: error
+          retention-days: 90
+
+  linux:
+    if: github.ref == 'refs/heads/Codex-Dex'
+    name: Linux x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and audio build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Build and verify the portable archive
+        env:
+          DIST: ${{ runner.temp }}/codex-dex-dist
+          CARGO_TARGET_DIR: ${{ runner.temp }}/codex-dex-target
+        run: |
+          export SOUNDCRAFT_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"].split("-")[0])')-codex-dex.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          bash packaging/linux/package.sh --formats tar
+          stage="$(mktemp -d)"
+          tar -xzf "$DIST"/*.tar.gz -C "$stage"
+          "$stage"/*/bin/soundcraft-cli --version
+          test -x "$stage"/*/bin/soundcraft
+          cd "$DIST"
+          printf '%s\n' "$SOUNDCRAFT_BUILD_SHA" > SOURCE-COMMIT
+          sha256sum ./*.tar.gz SOURCE-COMMIT > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: soundcraft-codex-dex-linux-x86_64
           path: ${{ runner.temp }}/codex-dex-dist
           if-no-files-found: error
           retention-days: 90
