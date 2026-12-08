@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **935** of the [1,000 inventoried workflows](parity.md).
-**65** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **936** of the [1,000 inventoried workflows](parity.md).
+**64** inventory entries remain open.
+
+DX-444 now has Linux evidence for [printing a configured score](score-printing.md). The File menu opens the desktop print dialog, which exposes Flute and Cello and lets the test move through the ordered measure ranges and distinct previews. Printing produces a three-page A4 PDF. Independent Poppler probes confirm the physical dimensions and a 200 dpi grayscale engraving on each page. Canceling a second attempt does not open the destination picker, write another file, or change the accepted print. The tested destination is virtual.
 
 DX-994 now has Linux evidence for [cooperative writer protection](synchronized-session-writer.md). The desktop Open dialog test claims a marker and tells a second client to use Save As. The engine fixture rejects overwrites even with replacement enabled, verifies the second client's separate file and its audio, and checks that the first client can save and revert without losing its claim. After closing the first client, the second reopens the original and saves an edit. The fixture uses two clients on one filesystem, not offline replicas.
 
@@ -461,6 +463,7 @@ that made Windows checkouts of every build fail.
 | DX-441 | Fit a full score page by width or height | `score_page_fit_keeps_the_intended_dimension_inside_the_viewport` |
 | DX-442 | Display swung eighths as straight notation without altering playback | `straighten_swing_control_changes_display_only` · `straighten_swung_eighths_changes_only_display_positions` |
 | DX-443 | Set the written pitch boundary between grand-staff staves | `grand_staff_split_moves_the_rendered_head_between_staves_without_changing_playback` |
+| DX-444 | Print a configured score through a desktop print dialog | `desktop_score_print_previews_ordered_parts_and_pages_then_prints_pdf_or_cancels` · Poppler PDF page and image checks |
 | DX-445 | Open a generated score directly in a configured notation companion app | `notation_handoff_cancels_cleanly_and_launches_once_with_only_the_checked_parts` |
 | DX-446 | Name a MIDI device profile and bind its hardware ports | `a_reopened_midi_studio_alias_routes_only_its_port_and_channel` |
 | DX-447 | Export and restore a portable MIDI studio configuration | `midi_studio_exports_two_profiles_and_restores_their_ports_in_a_fresh_session` |
@@ -1034,7 +1037,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-436` — Sharing playback selections needs linked peer sessions (DX-435).
 - `DX-437` — Coordinating solo across systems needs linked peer sessions (DX-435).
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
-- `DX-444` — Score printing needs a desktop print dialog; the engine only exports SVG.
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-475` — No per-track transcription analysis policy exists; only project settings and a lane flag are stored.
 - `DX-477` — Transcription has no channel-selective analysis option.

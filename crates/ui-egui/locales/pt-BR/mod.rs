@@ -1,6 +1,17 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Print Score" => "Imprimir partitura",
+        "Print to PDF" => "Imprimir em PDF",
+        "Print" => "Imprimir",
+        "Destination" => "Destino",
+        "Printed parts" => "Partes a imprimir",
+        "Previous page" => "Página anterior",
+        "Next page" => "Próxima página",
+        "Page {page} of {count}, measures {first}–{last}" => "Página {page} de {count}, compassos {first}–{last}",
+        "Preparing score PDF…" => "Preparando o PDF da partitura…",
+        "Printed score to PDF ({count} pages)." => "Partitura impressa em PDF ({count} páginas).",
+        "The score print job stopped before producing a PDF." => "A impressão da partitura parou antes de criar um PDF.",
         "Another client is editing this session. Use Save As to keep your changes in a separate file." => {
             "Outro cliente está editando esta sessão. Use Salvar como para guardar suas alterações em outro arquivo."
         }

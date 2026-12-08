@@ -46,6 +46,8 @@ mod midi_studio;
 mod missing_audio;
 mod recording_recovery;
 mod score_handoff;
+#[cfg(not(target_arch = "wasm32"))]
+mod score_print;
 mod session_credits;
 mod session_import_matches;
 pub(crate) mod session_import_profiles;
@@ -450,6 +452,8 @@ pub enum Dialog {
         filled: (String, Samples),
         crossfade: Option<LoopFadeDialog>,
     },
+    #[cfg(not(target_arch = "wasm32"))]
+    ScorePrint(Box<score_print::ScorePrint>),
     ScoreSetup {
         title: String,
         composer: String,
@@ -736,6 +740,8 @@ impl Dialogs {
             Dialog::SharedGroupLinks(_) => "shared_group_links",
             Dialog::Session { .. } => "session",
             Dialog::Loop { .. } => "clip_looping",
+            #[cfg(not(target_arch = "wasm32"))]
+            Dialog::ScorePrint(_) => "score_print",
             Dialog::ScoreSetup { .. } => "score_setup",
             Dialog::SaveChanges { .. } => "save_changes",
         })
@@ -1102,6 +1108,8 @@ impl Dialogs {
                 let path = std::path::Path::new(&bounce_dialog_path(e, "wav")).with_file_name(format!("{name} Bounce.wav"));
                 Dialog::TrackBounce { track: *track, path: path.to_string_lossy().into_owned(), include_mix_controls: false }
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            "file.print_score" => Dialog::ScorePrint(Box::new(score_print::ScorePrint::new(e))),
             "session.open" => Dialog::PathPrompt { cmd: id.into(), title: "Open Session".into(), path: home, key: "path".into() },
             "session.open_safe_mode" => {
                 Dialog::PathPrompt { cmd: id.into(), title: "Open Session in Safe Mode".into(), path: home, key: "path".into() }
@@ -2040,6 +2048,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::SharedProjectTransfer(transfer) => transfer.title(),
         Dialog::SharedProjectVersions(_) => "Shared Project Versions",
         Dialog::Loop { .. } => "Clip Looping",
+        #[cfg(not(target_arch = "wasm32"))]
+        Dialog::ScorePrint(_) => "Print Score",
         Dialog::ScoreSetup { .. } => "Score Setup",
         Dialog::SaveChanges { then } if then.0 == "session.revert" => "Revert to Saved",
         Dialog::SaveChanges { .. } => "Unsaved Changes",
@@ -2069,6 +2079,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::MidiPatch(picker) => (keep, action) = picker.form(app, ui, enter),
                 Dialog::MidiProgram(program) => (keep, action) = program.form(app, ui, enter),
                 Dialog::ScoreHandoff(form) => keep = form.form(app, ui, enter),
+                #[cfg(not(target_arch = "wasm32"))]
+                Dialog::ScorePrint(form) => keep = form.form(app, ui),
                 Dialog::ExternalMidiMonitor(monitor) => (keep, action) = monitor.form(app, ui, enter),
                 Dialog::SharedProjects(projects) => (keep, action) = projects.form(app, ui),
                 Dialog::SharedProjectCheckpoints(checkpoints) => (keep, action) = checkpoints.form(app, ui),
@@ -5911,7 +5923,7 @@ mod tests {
     fn file_commands_get_path_prompts_with_sensible_names() {
         let e = soundcraft_engine::demo::demo_engine();
         let mut d = Dialogs::default();
-        for (id, ext) in [("file.export_sibelius", ".musicxml"), ("file.print_score", ".svg"), ("file.export_clip_groups", ".scgrp")] {
+        for (id, ext) in [("file.export_sibelius", ".musicxml"), ("file.export_clip_groups", ".scgrp")] {
             assert!(takes_path(id), "{id}");
             assert!(d.open_for_command(&e, id), "{id}");
             match d.open.take() {

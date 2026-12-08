@@ -3218,3 +3218,14 @@ Codex-Dex workflows	Keep Preamp Gains When Opening Sessions	打开会话时保�
 Codex-Dex workflows	Surface feedback unavailable: {}	无法发送控制台反馈：{}
 Codex-Dex workflows	Current gain: {} dB	当前增益：{} dB
 Codex-Dex workflows	Transcript splits: {}	转录分割数：{}
+Score printing	Print Score	打印乐谱
+Score printing	Print to PDF	打印为 PDF
+Score printing	Print	打印
+Score printing	Destination	目标
+Score printing	Printed parts	要打印的声部
+Score printing	Previous page	上一页
+Score printing	Next page	下一页
+Score printing	Page {page} of {count}, measures {first}–{last}	第 {page} 页，共 {count} 页，第 {first}–{last} 小节
+Score printing	Preparing score PDF…	正在准备乐谱 PDF…
+Score printing	Printed score to PDF ({count} pages).	乐谱已打印为 PDF（{count} 页）。
+Score printing	The score print job stopped before producing a PDF.	乐谱打印任务在生成 PDF 前停止。

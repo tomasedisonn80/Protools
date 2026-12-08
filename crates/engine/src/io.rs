@@ -2847,6 +2847,15 @@ pub(crate) fn write_preset_file(path: &str, bytes: &[u8], replace: bool) -> Resu
     publish_from_owned_temp(target, |file| file.write_all(bytes), || Ok(()), publish)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn write_score_print_pdf(path: &Path, bytes: &[u8]) -> Result<()> {
+    crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    if path.extension().and_then(OsStr::to_str).is_none_or(|ext| !ext.eq_ignore_ascii_case("pdf")) {
+        return Err(EngineError::Io("Choose a PDF filename.".into()));
+    }
+    replace_with_owned_temp(path, bytes)
+}
+
 /// Write one output file: to `path` natively; in the browser, delivered under its file name.
 /// Without this, every export on the web failed with «operation not supported on this platform».
 pub fn write_file(path: &str, bytes: &[u8]) -> Result<()> {

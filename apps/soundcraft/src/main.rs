@@ -203,6 +203,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "file.bounce_mix" | "track.bounce" => rfd::FileDialog::new().add_filter("Audio", craft_audio::ENCODE_EXTENSIONS),
                 "file.bounce_movie" => rfd::FileDialog::new().add_filter("QuickTime movie", &["mov"]),
                 "file.export_mxf_audio" => rfd::FileDialog::new().add_filter("PCM MXF Audio", &["mxf"]),
+                "file.print_score_pdf" => rfd::FileDialog::new().add_filter("PDF document", &["pdf"]),
                 "file.prepare_score_handoff" => rfd::FileDialog::new().add_filter("MusicXML score", &["musicxml", "xml"]),
                 "file.export_aaf" => rfd::FileDialog::new().add_filter("AAF audio interchange", &["aaf"]),
                 "file.export_omf" => rfd::FileDialog::new().add_filter("OMF audio interchange", &["omf"]),

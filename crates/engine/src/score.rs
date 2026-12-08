@@ -6,6 +6,10 @@
 //! overlapping notes by default. A part can instead truncate those overlaps in the notation.
 //! A chord keeps at most [`MAX_PITCHES_PER_CHORD`] pitches.
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "score_print.rs"]
+pub mod printing;
+
 pub use craft_score::{Item, Measure, Part};
 use soundcraft_model::{ClipContent, Session, TrackId, TrackKind};
 use soundcraft_time::{NoteValue, TICKS_PER_QUARTER, TempoMap};
