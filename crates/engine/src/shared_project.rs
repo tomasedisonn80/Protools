@@ -1,6 +1,8 @@
 //! Explicit SoundCraft shared-directory projects. A synchronized snapshot is separate from
 //! the local working document, so local edits and an offline open cannot change the shared file.
 pub(crate) mod checkpoints;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod collaboration;
 mod files;
 mod recovery;
 mod revisions;
@@ -91,6 +93,8 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
         }),
         cmd!(query "shared_project.status", "Shared Project Status...", ["File"], None, "{cache_root?, id?}", available, status),
     ];
+    #[cfg(not(target_arch = "wasm32"))]
+    commands.extend(collaboration::specs());
     commands.extend(checkpoints::specs());
     commands.extend(recovery::specs());
     commands.extend(transfer::specs());

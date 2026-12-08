@@ -35,6 +35,8 @@ mod field_recorder_takes;
 pub use fades::FadePreset;
 mod adm_export;
 mod adm_import;
+#[cfg(not(target_arch = "wasm32"))]
+mod collaboration_panel;
 mod files;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod group_key_tests;

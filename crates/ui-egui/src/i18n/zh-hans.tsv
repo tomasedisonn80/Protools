@@ -3381,3 +3381,40 @@ Linked Transport	Share Solo States	共享独奏状态
 Linked Transport	Solo follows the transport leader	独奏跟随传输主控
 Linked Transport	Linked solo could not match the tracks. Local solo stays active.	联动独奏无法匹配轨道。本地独奏保持有效。
 Linked Transport	Follow Picture Only	仅跟随画面
+Project Collaboration	Project Collaboration	项目协作
+Project Collaboration	Collaboration Host	协作主机
+Project Collaboration	Collaboration is listening on port {}	协作服务正在侦听端口 {}
+Project Collaboration	New Collaboration Account	新建协作账户
+Project Collaboration	Create Account	创建账户
+Project Collaboration	Copy New Account Token	复制新账户令牌
+Project Collaboration	Stop Collaboration Host	停止协作主机
+Project Collaboration	Private Host Folder	主机私有文件夹
+Project Collaboration	Start Collaboration Host	启动协作主机
+Project Collaboration	Signed in as {}	已登录为 {}
+Project Collaboration	Sign Out of Collaboration	退出协作登录
+Project Collaboration	Collaboration Port	协作端口
+Project Collaboration	Collaboration Account	协作账户
+Project Collaboration	Account Token	账户令牌
+Project Collaboration	Sign In to Collaboration	登录协作
+Project Collaboration	Collaboration Projects	协作项目
+Project Collaboration	Collaboration Project Name	协作项目名称
+Project Collaboration	Refresh Projects	刷新项目
+Project Collaboration	Create Collaboration Project	创建协作项目
+Project Collaboration	Accept invitation to {}	接受加入 {} 的邀请
+Project Collaboration	Synchronize Collaboration Project	同步协作项目
+Project Collaboration	Leave Collaboration Project	离开协作项目
+Project Collaboration	Project Members and Invitations	项目成员和邀请
+Project Collaboration	Invite Account	受邀账户
+Project Collaboration	Invite Project Collaborator	邀请项目协作者
+Project Collaboration	Remove collaborator {}	移除协作者 {}
+Project Collaboration	Revoke invitation for {}	撤销给 {} 的邀请
+Project Collaboration	Project Messages	项目消息
+Project Collaboration	Project Message	项目消息内容
+Project Collaboration	Post Project Message	发送项目消息
+Project Collaboration	Project Transaction History	项目事务历史
+Project Collaboration	Publish Project Tempo and Meter	发布项目速度和拍号
+Project Collaboration	Apply Project Tempo and Meter	应用项目速度和拍号
+Project Collaboration	Accepted	已接受
+Project Collaboration	Revision conflict	版本冲突
+Project Collaboration	Applied project tempo and meter	已应用项目速度和拍号
+Project Collaboration	A newer conductor revision already exists	已有更新的指挥轨版本

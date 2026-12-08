@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **958** of the [1,000 inventoried workflows](parity.md).
-**42** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **965** of the [1,000 inventoried workflows](parity.md).
+**35** inventory entries remain open.
+
+DX-175 through DX-179, DX-185, and DX-956 now have Linux evidence for [account-based project collaboration](project-collaboration.md). Separate authenticated clients use a real native loopback host with a private persistent store. An invitation can be used once by its named recipient and exposes only the intended project. Revoking a pending invitation leaves existing members untouched. Removing a participant rejects both synchronization and publication without blocking another authorized participant. A desktop project-list test leaves only the chosen membership and preserves the owner's and another collaborator's access. Project messages remain isolated and survive a host restart. Two contributors publish generated tempo and meter changes and review ordered history that identifies the authors and a rejected stale submission. Applying the reviewed revision changes musical positioning without sending or modifying private audio clips. These tests do not claim remote-host deployment, track revision exchange, or private audio synchronization.
 
 DX-437 and DX-438 now have Linux evidence for [linked solo and a dedicated picture follower](linked-transport.md). Two authorized sessions with different track IDs match soloed tracks by name and type. The follower's playback callback isolates the linked voice, keeps its own saved backing-track solo, falls back to the local mix on an ambiguous name, and plays the originally soloed backing track after unlink. A separate picture-only peer opens an original 24 fps H.264 movie and presents decoded frames 12 and 39 after the leader starts at sample 24,500 and locates to 78,500. The follower holds the stopped position and its real playback callback stays silent with an audible local fixture track. These tests use native loopback connections between independent sessions, not separate physical machines.
 
@@ -253,6 +255,12 @@ that made Windows checkouts of every build fail.
 | DX-172 | Save and load portable session-local plugin presets | `session_presets_travel_with_a_project_copy_and_stay_out_of_other_projects` |
 | DX-173 | Audition a sequence of plugin presets on a timer | `timed_preset_browser_previews_real_pcm_and_commits_only_the_chosen_preset` |
 | DX-174 | Open a shared project and keep an offline cache | `shared_project_dialog_reopens_the_synchronized_media_after_disconnection` |
+| DX-175 | Invite a collaborator with project-specific access | `collaboration_invitations_are_single_use_recipient_bound_and_project_scoped` |
+| DX-176 | Revoke an outstanding invitation | `collaboration_revocation_removal_and_leaving_preserve_other_members_access` |
+| DX-177 | Remove a participant from an existing shared project | `collaboration_revocation_removal_and_leaving_preserve_other_members_access` |
+| DX-178 | Inspect the transaction history of a shared project | `collaboration_conductor_history_orders_two_authors_and_keeps_failed_attempts` |
+| DX-179 | Send a project-scoped message | `collaboration_messages_survive_reconnect_and_stay_inside_their_project` |
+| DX-185 | Publish conductor-ruler changes independently of audio tracks | `collaboration_conductor_history_orders_two_authors_and_keeps_failed_attempts` |
 | DX-186 | Create and reopen a standalone scene-based sketch | `a_sketch_is_created_clipped_saved_and_reopened_from_its_own_file` |
 | DX-187 | Launch one clip cell at a musical boundary | `launching_a_cell_from_the_sketch_window_quantizes_and_keeps_the_edit_timeline_untouched` |
 | DX-188 | Launch a row of clip cells together as a scene | `launching_a_scene_starts_two_populated_cells_together_and_skips_the_empty_track` |
@@ -1000,6 +1008,7 @@ that made Windows checkouts of every build fail.
 | DX-953 | Keep version-specific checkpoints while aging out older autosaves | `automatic_retention_is_per_version_and_keeps_restorable_milestones_offline` |
 | DX-954 | Rename a saved project version while retaining its revision history | `renaming_a_closed_version_preserves_its_identity_and_another_open_version` |
 | DX-955 | Remove a single saved checkpoint from a version's history | `removing_the_middle_checkpoint_keeps_both_neighbors_restorable_offline` |
+| DX-956 | Leave a shared project as a collaborator | `collaboration_project_list_leaves_only_the_selected_membership` |
 | DX-957 | Magnify time directly from a timebase ruler | `zooming_from_a_timebase_ruler_anchors_the_click_and_fits_the_drag` |
 | DX-958 | Recall the last used horizontal scale when reentering Zoom Toggle | `last_scale_reuses_a_zoomed_view_at_a_different_range` |
 | DX-959 | Switch selected tracks to specified data views during Zoom Toggle | `zoom_toggle_distinguishes_notes_view_and_restores_the_midi_clip_thumbnail` · `zoom_toggle_restores_only_the_changed_track_views_after_reopening` |
@@ -1056,17 +1065,11 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-123` — Video is drawn in the desktop viewport; no selectable video output device exists.
 - `DX-162` — External hardware insert loopback routing is absent from the insert signal path.
 - `DX-163` — Per-path hardware insert latency needs a loopback with a known delay; no hardware insert path exists.
-- `DX-175` — Collaboration needs an account, membership and invitation service plus independent identities.
-- `DX-176` — Pending invitations and revocation need a collaboration service.
-- `DX-177` — Project membership removal needs a collaboration service.
-- `DX-178` — Shared-project transaction history needs a collaboration service.
-- `DX-179` — Project-scoped messaging needs a collaboration service.
-- `DX-180` — Per-track sharing needs a persistent collaboration service.
-- `DX-181` — Publishing track revisions needs a collaboration endpoint.
-- `DX-182` — Selective incoming track revisions need a collaboration service.
-- `DX-183` — Edit-ownership transfer needs a collaboration service.
-- `DX-184` — Divergent-edit reconciliation needs remote revisions from a collaboration service.
-- `DX-185` — Publishing conductor changes needs a shared timeline endpoint.
+- `DX-180` — The project service does not yet synchronize selected tracks or their media.
+- `DX-181` — Track revisions still need per-track publication and content-addressed media.
+- `DX-182` — Selective incoming track revisions still need the track exchange path.
+- `DX-183` — Project roles exist, but no per-track ownership state or transfer exists.
+- `DX-184` — Conductor conflicts are reported. Track revision conflicts still need track exchange and retained versions.
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
@@ -1090,4 +1093,3 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.
 - `DX-943` — Two live clock destinations need an ALSA sequencer or virtual MIDI ports; this runner has none.
-- `DX-956` — Leaving a shared project needs a collaboration membership service.

@@ -16,6 +16,8 @@ pub struct SharedProjects {
     cache_message: Option<String>,
     status: Option<CacheStatus>,
     initialize: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    collaboration: super::collaboration_panel::Panel,
 }
 
 impl SharedProjects {
@@ -29,7 +31,18 @@ impl SharedProjects {
             .unwrap_or_default();
         let entries = if root.is_empty() { Vec::new() } else { cache_entries(Path::new(&root)).unwrap_or_default() };
         let recoverable = if root.is_empty() { Vec::new() } else { recoverable_cache_entries(Path::new(&root)).unwrap_or_default() };
-        Self { root, source: String::new(), entries, recoverable, clear: None, cache_message: None, status, initialize: true }
+        Self {
+            root,
+            source: String::new(),
+            entries,
+            recoverable,
+            clear: None,
+            cache_message: None,
+            status,
+            initialize: true,
+            #[cfg(not(target_arch = "wasm32"))]
+            collaboration: Default::default(),
+        }
     }
 
     pub(super) fn form(&mut self, app: &mut SoundApp, ui: &mut Ui) -> (bool, Option<(String, Value)>) {
@@ -46,6 +59,8 @@ impl SharedProjects {
         if let Some(status) = &self.status {
             ui.label(status_text(&status.entry.name, status.mode, status.entry.synchronized_at));
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.collaboration.show(app, ui);
         self.cache_path(app, ui);
         self.source_path(app, ui);
         let ready = Path::new(self.root.trim()).is_absolute() && Path::new(self.source.trim()).is_absolute();

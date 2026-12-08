@@ -309,6 +309,8 @@ pub struct Engine {
     pub transport_requests: Vec<TransportRequest>,
     pub transport: TransportStatus,
     deck: deck::DeckControl,
+    #[cfg(not(target_arch = "wasm32"))]
+    collaboration: shared_project::collaboration::Collaboration,
     /// Command journal (id, params) for macro recording / agents. Ring buffer: capped at
     /// [`MAX_JOURNAL_ENTRIES`] entries of up to [`MAX_JOURNAL_ENTRY_BYTES`] params each.
     pub journal: std::collections::VecDeque<(String, Value)>,
@@ -382,6 +384,8 @@ impl Engine {
             transport_requests: Vec::new(),
             transport: TransportStatus::default(),
             deck: deck::DeckControl::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            collaboration: Default::default(),
             journal: std::collections::VecDeque::new(),
             path: None,
             shared_cache_lease: None,
