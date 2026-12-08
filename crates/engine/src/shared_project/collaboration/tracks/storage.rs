@@ -187,14 +187,7 @@ impl Media<'_> {
         if Self::present(Some(&folder), &hash)? {
             return Ok(json!({"stored":false}));
         }
-        let mut used = 0u64;
-        for entry in io::read_dir_checked(&folder).map_err(|_| Error::StoreUnavailable)? {
-            let entry = entry.map_err(|_| Error::StoreUnavailable)?;
-            let meta = entry.metadata().map_err(|_| Error::StoreUnavailable)?;
-            if meta.is_file() {
-                used = used.saturating_add(meta.len());
-            }
-        }
+        let used = io::regular_directory_bytes_checked(&folder).map_err(|_| Error::StoreUnavailable)?;
         if used.saturating_add(bytes.len() as u64) > MEDIA_QUOTA {
             return Err(Error::Limit);
         }

@@ -630,6 +630,14 @@ pub(crate) fn read_dir_checked(path: &Path) -> io::Result<std::fs::ReadDir> {
     std::fs::read_dir(path)
 }
 
+/// Sum the sizes of regular entries in one authorized directory without following symlinks.
+pub(crate) fn regular_directory_bytes_checked(path: &Path) -> io::Result<u64> {
+    read_dir_checked(path)?.try_fold(0u64, |total, entry| {
+        let metadata = entry?.metadata()?;
+        Ok(if metadata.is_file() { total.saturating_add(metadata.len()) } else { total })
+    })
+}
+
 /// Claim one directory exclusively within the permitted write scope.
 pub(crate) fn create_dir_checked(path: &Path) -> io::Result<()> {
     crate::file_access::check_write(path).map_err(io::Error::other)?;
