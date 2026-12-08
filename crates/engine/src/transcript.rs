@@ -161,6 +161,66 @@ pub(crate) fn correct(s: &mut Session, id: ClipId, index: usize, expected: &str,
     Ok(replacement.to_owned())
 }
 
+pub const MAX_PHRASE_WORDS: usize = 32;
+
+fn phrase(s: &Session, id: ClipId, first: usize, count: usize) -> Option<(&Clip, soundcraft_time::Range, String)> {
+    if !(1..=MAX_PHRASE_WORDS).contains(&count) {
+        return None;
+    }
+    let (_, clip) = active_audio(s, id)?;
+    let projection = Projection::from_clip(s, clip)?;
+    let words = words(s, projection.source);
+    let selected = words.get(first..first.checked_add(count)?)?;
+    if !selected.iter().all(|word| projection.at(clip, word).is_some()) {
+        return None;
+    }
+    let start = projection.at(clip, selected.first()?)?;
+    let end = selected.iter().map(|word| word.end).max_by(f64::total_cmp)?.min(projection.last);
+    let relative_end = soundcraft_time::to_samples((end - projection.first) * projection.rate).clamp(0, clip.length);
+    let range = soundcraft_time::Range::new(start, clip.start.saturating_add(relative_end));
+    (!range.is_empty()).then(|| (clip, range, selected.iter().map(|word| word.text.as_str()).collect::<Vec<_>>().join(" ")))
+}
+
+pub fn phrase_text(s: &Session, id: ClipId, first: usize, count: usize) -> Option<String> {
+    phrase(s, id, first, count).map(|(_, _, text)| text)
+}
+
+pub(crate) fn spot_phrase(
+    s: &mut Session,
+    id: ClipId,
+    first: usize,
+    count: usize,
+    expected: &str,
+    track: TrackId,
+    at: Samples,
+) -> Result<ClipId, String> {
+    let (original, range, text) = phrase(s, id, first, count).ok_or("Choose consecutive transcript words within the source clip.")?;
+    if text != expected {
+        return Err("The transcript changed. Select the phrase again before spotting it.".into());
+    }
+    let destination = s
+        .track(track)
+        .filter(|track| track.kind == soundcraft_model::TrackKind::Audio && track.playlist().is_some())
+        .ok_or("Choose an audio destination track.")?;
+    let end = at.checked_add(range.len()).filter(|&end| end <= soundcraft_time::MAX_POSITION);
+    let end = end.filter(|_| at >= 0).ok_or("The phrase does not fit at that timeline position.")?;
+    let target = soundcraft_time::Range::new(at, end);
+    if destination.clips().iter().any(|clip| clip.range().intersect(&target).is_some()) {
+        return Err("Choose an empty range on the destination track. The phrase will not overwrite clips.".into());
+    }
+    let mut placed =
+        crate::edit::clip_slice_with_fades(original, range, crate::edit::TimeCtx::of(s)).ok_or("The phrase has no usable source audio range.")?;
+    placed.id = s.new_clip_id();
+    placed.start = at;
+    placed.group = None;
+    placed.loop_id = None;
+    placed.edit_locked = false;
+    placed.time_locked = false;
+    let id = placed.id;
+    crate::edit::place_clip(s, track, placed);
+    Ok(id)
+}
+
 /// Case-insensitive search of active playlists, returning the first 500 timeline occurrences.
 pub fn search(s: &Session, query: &str) -> Vec<Hit> {
     let query = query.trim().to_lowercase();

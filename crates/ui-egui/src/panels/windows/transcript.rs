@@ -1,9 +1,16 @@
 use crate::SoundApp;
 use egui::{ScrollArea, TextEdit, Ui, vec2};
 use serde_json::json;
-use soundcraft_engine::transcript::{self, Hit, MAX_TRANSCRIPT_INPUT, MAX_TRANSCRIPT_RESULTS};
-use soundcraft_model::{ClipId, Session};
+use soundcraft_engine::transcript::{self, Hit, MAX_PHRASE_WORDS, MAX_TRANSCRIPT_INPUT, MAX_TRANSCRIPT_RESULTS};
+use soundcraft_model::{ClipId, Session, TrackId, TrackKind};
 use soundcraft_time::{TimeFormat, format_position, to_samples};
+
+struct PhraseSpot {
+    track: TrackId,
+    at: i64,
+    count: usize,
+    placed: bool,
+}
 
 #[derive(Default)]
 pub(crate) struct TranscriptWindow {
@@ -16,6 +23,7 @@ pub(crate) struct TranscriptWindow {
     selected: Option<(ClipId, usize)>,
     correction: String,
     correction_original: Option<String>,
+    spot: Option<PhraseSpot>,
     error: Option<String>,
 }
 
@@ -72,10 +80,20 @@ impl TranscriptWindow {
             }
         });
         if let Some((clip, word)) = pressed {
+            let session = app.engine.session();
+            let at = session.edit.selection.start.max(0);
+            let destination = session
+                .edit
+                .selected_tracks
+                .iter()
+                .copied()
+                .find(|id| session.track(*id).is_some_and(|track| track.kind == TrackKind::Audio))
+                .or_else(|| self.results.iter().find(|hit| (hit.clip, hit.word) == (clip, word)).map(|hit| hit.track));
             match app.run("transcript.locate", json!({"clip": clip.0, "word": word})) {
                 Ok(result) => {
                     self.selected = Some((clip, word));
                     self.correction.clear();
+                    self.spot = destination.map(|track| PhraseSpot { track, at, count: 2, placed: false });
                     self.correction_original = self.results.iter().find(|hit| (hit.clip, hit.word) == (clip, word)).map(|hit| hit.text.clone());
                     self.error = None;
                     reveal(app, &result);
@@ -102,6 +120,14 @@ impl TranscriptWindow {
                     }
                 }
             });
+        }
+        if let Some((clip, word)) = self.selected
+            && let Some(original) = self.correction_original.as_deref()
+            && self.results.iter().any(|hit| (hit.clip, hit.word) == (clip, word) && hit.text == original)
+            && let Some(spot) = &mut self.spot
+            && let Err(error) = draw_spot(spot, ui, app, clip, word)
+        {
+            self.error = Some(error);
         }
     }
 
@@ -134,6 +160,48 @@ impl TranscriptWindow {
     }
 }
 
+fn draw_spot(spot: &mut PhraseSpot, ui: &mut Ui, app: &mut SoundApp, clip: ClipId, word: usize) -> Result<(), String> {
+    let text = crate::localization::text;
+    let session = app.engine.session();
+    let mut altered = false;
+    ui.horizontal_wrapped(|ui| {
+        let count = ui.label(text("Phrase words"));
+        altered |= ui.add(egui::DragValue::new(&mut spot.count).range(1..=MAX_PHRASE_WORDS)).labelled_by(count.id).changed();
+        let at = ui.label(text("Spot position in samples"));
+        altered |= ui.add(egui::DragValue::new(&mut spot.at).range(0..=soundcraft_time::MAX_POSITION)).labelled_by(at.id).changed();
+        let label = text("Destination audio track");
+        let old = spot.track;
+        egui::ComboBox::from_label(label)
+            .selected_text(session.track(spot.track).map_or_else(|| text("Choose a track"), |track| track.name.as_str()))
+            .show_ui(ui, |ui| {
+                for track in session.tracks.iter().filter(|track| track.kind == TrackKind::Audio) {
+                    ui.selectable_value(&mut spot.track, track.id, &track.name);
+                }
+            })
+            .response
+            .accessible_name(label);
+        altered |= old != spot.track;
+    });
+    if altered {
+        spot.placed = false;
+    }
+    let phrase = transcript::phrase_text(session, clip, word, spot.count);
+    ui.label(phrase.as_deref().unwrap_or_else(|| text("The selected clip does not contain that many consecutive words.")));
+    let valid = session.track(spot.track).is_some_and(|track| track.kind == TrackKind::Audio);
+    if ui.add_enabled(valid && phrase.is_some(), egui::Button::new(text("Spot Phrase Audio"))).clicked()
+        && let Some(expected) = phrase
+    {
+        spot.placed = false;
+        app.run("transcript.spot", json!({"clip":clip.0,"word":word,"count":spot.count,"expected":expected,"track":spot.track,"at":spot.at}))?;
+        spot.placed = true;
+    }
+    if spot.placed {
+        let label = text("Phrase audio placed");
+        ui.label(label).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, label));
+    }
+    Ok(())
+}
+
 fn result_label(s: &Session, hit: &Hit) -> String {
     let time = format_position(hit.at, TimeFormat::MinSecs, s.sample_rate, &s.tempo, s.frame_rate, 0, 0);
     format!("{}  ·  {}  ·  {time}", hit.text, hit.clip_name)
@@ -157,7 +225,7 @@ fn reveal(app: &mut SoundApp, result: &serde_json::Value) {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
-    use soundcraft_model::{ChannelFormat, Clip, FileFormat, TrackKind};
+    use soundcraft_model::{ChannelFormat, Clip, FileFormat};
     use soundcraft_time::Range;
 
     #[test]
@@ -276,5 +344,63 @@ mod tests {
         let matches = transcript::search(s, "Corrected");
         assert_eq!(matches[0].at, original.at);
         assert_eq!(s.find_clip(clip.id).unwrap().1, &clip);
+    }
+
+    #[test]
+    fn spotting_a_two_word_phrase_places_only_its_original_source_range_at_the_edit_position() {
+        let mut s = Session::default();
+        let source_track = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Reader"));
+        let destination = s.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue edit"));
+        let source = soundcraft_engine::io::add_source(
+            &mut s,
+            "Original recording",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.25; 48_000]] },
+            None,
+            FileFormat::Wav,
+        );
+        let original = Clip::audio(s.new_clip_id(), "Take", source, 960, 12_000, 24_000);
+        soundcraft_engine::edit::place_clip(&mut s, source_track, original.clone());
+        let mut app = SoundApp::new(soundcraft_engine::Engine::new(s), None, crate::Services::default());
+        app.run("transcript.attach", json!({"clip":original.id.0,"tsv":"10\t20\tblue\n25\t40\tsky\n50\t80\tagain"})).unwrap();
+        app.run("edit.select", json!({"tracks":[destination.0],"start":72000,"exact":true})).unwrap();
+        app.transcript_window.open = true;
+        app.transcript_window.query = "blue".into();
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(1000.0, 700.0))
+            .build_ui_state(|ui, app| show(app, ui.ctx()), app);
+        h.run_steps(3);
+        let s = h.state().engine.session();
+        let label = result_label(s, &transcript::search(s, "blue")[0]);
+        h.get_by_label(&label).click_accesskit();
+        h.run_steps(3);
+        h.get_by_label("blue sky");
+        h.get_by_label("Spot Phrase Audio").click_accesskit();
+        h.run_steps(3);
+        h.get_by_label("Phrase audio placed");
+        {
+            let s = h.state().engine.session();
+            let destination = s.track(destination).unwrap();
+            assert_eq!(destination.clips().len(), 1);
+            let placed = &destination.clips()[0];
+            assert_ne!(placed.id, original.id);
+            assert_eq!(placed.source(), Some(source));
+            assert_eq!((placed.source_offset(), placed.start, placed.length), (1440, 72000, 1440));
+            assert_eq!(s.find_clip(original.id).unwrap().1, &original);
+            assert_eq!(s.sources.len(), 1);
+        }
+        // A repeated click cannot overwrite the clip just placed.
+        assert!(
+            h.state_mut()
+                .run(
+                    "transcript.spot",
+                    json!({
+                        "clip":original.id.0,"word":0,"count":2,"expected":"blue sky","track":destination.0,"at":72000
+                    })
+                )
+                .is_err()
+        );
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        assert!(h.state().engine.session().track(destination).unwrap().clips().is_empty());
     }
 }

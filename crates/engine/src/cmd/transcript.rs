@@ -1,4 +1,4 @@
-use super::{CommandSpec, always, bad, clip_id, str_param};
+use super::{CommandSpec, always, bad, clip_id, position_param, str_param, track_param};
 use crate::{Engine, Result, cmd, transcript};
 use serde_json::{Value, json};
 
@@ -13,6 +13,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "{clip, word, expected: previous text, text: corrected text}",
             always,
             correct
+        ),
+        cmd!(
+            "transcript.spot",
+            "Spot Transcript Phrase",
+            [],
+            None,
+            "{clip, word: first word index, count: 1..32, expected: phrase text, track, at: timeline position}",
+            always,
+            spot
         ),
         cmd!(query "transcript.search", "Search Transcript", [], None, "{query}", always, search),
         cmd!(noundo "transcript.locate", "Locate Transcript Result", [], None, "{clip, word}", always, locate),
@@ -35,6 +44,20 @@ fn correct(e: &mut Engine, p: &Value) -> Result<Value> {
     let replacement = str_param(p, "text").ok_or_else(|| bad(cmd, "replacement text is required"))?;
     let text = transcript::correct(e.session_mut(), clip, index, expected, replacement).map_err(|error| bad(cmd, error))?;
     Ok(json!({"text":text}))
+}
+
+fn spot(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "transcript.spot";
+    let clip = clip_id(p, cmd)?;
+    let integer =
+        |name| p.get(name).and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok()).ok_or_else(|| bad(cmd, format!("{name} is required")));
+    let word = integer("word")?;
+    let count = integer("count")?;
+    let expected = str_param(p, "expected").ok_or_else(|| bad(cmd, "expected phrase text is required"))?;
+    let track = track_param(e, cmd, p, "track")?.ok_or_else(|| bad(cmd, "track is required"))?;
+    let at = position_param(e, cmd, p, "at")?.ok_or_else(|| bad(cmd, "at is required"))?;
+    let placed = transcript::spot_phrase(e.session_mut(), clip, word, count, expected, track, at).map_err(|error| bad(cmd, error))?;
+    Ok(json!({"clip":placed,"track":track,"at":at}))
 }
 
 fn search(e: &mut Engine, p: &Value) -> Result<Value> {
