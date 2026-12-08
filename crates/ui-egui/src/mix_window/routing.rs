@@ -157,7 +157,15 @@ pub(crate) fn input_name(app: &SoundApp, track: &Track) -> String {
     } else if track.mixer.input == Route::None {
         crate::localization::text("no input").to_string()
     } else {
-        let name = route_name(app, &track.mixer.input);
+        let session = app.engine.session();
+        let name = if soundcraft_model::renderer_returns::is_return(&track.mixer.input) {
+            soundcraft_model::renderer_returns::selected(session, &track.mixer.input).map_or_else(
+                || crate::localization::text("Renderer Return Unavailable").to_owned(),
+                crate::panels::extra_windows::renderer_returns::label_for,
+            )
+        } else {
+            route_name(app, &track.mixer.input)
+        };
         if soundcraft_model::supports_input_deactivation(track) && app.engine.session().edit.flag(&soundcraft_model::inactive_input_flag(track.id)) {
             crate::localized_format!("{} (inactive)", name)
         } else {
@@ -233,6 +241,26 @@ fn direct_outputs_menu(app: &mut SoundApp, ui: &mut Ui, id: TrackId) {
     });
 }
 
+fn choose_renderer_return(app: &mut SoundApp, ui: &mut Ui, id: TrackId, search: &MenuSearch) -> bool {
+    use soundcraft_model::renderer_returns as returns;
+    let session = app.engine.session_arc();
+    let Some(track) = session.track(id).filter(|track| track.kind == soundcraft_model::TrackKind::Audio) else { return false };
+    let matching = returns::feeds(&session.edit).filter(|feed| feed.format == track.format && search.matches(feed.name)).collect::<Vec<_>>();
+    if !matching.is_empty() {
+        ui.strong(crate::localization::text("Renderer Return Feeds"));
+        for feed in matching {
+            let name = crate::panels::extra_windows::renderer_returns::label_for(feed);
+            if ui.selectable_label(returns::id(&track.mixer.input) == Some(feed.id), name).clicked() {
+                let _ = app.run("mix.renderer_return_input", json!({"track":id,"id":feed.id}));
+                ui.close();
+                return true;
+            }
+        }
+        ui.separator();
+    }
+    false
+}
+
 /// Input or output menu: no route and buses on both, plus the main output and every output path
 /// (outputs) or inputs 1-8 (inputs). Its search field takes typing at once and finds any of them,
 /// not just the buses. Output destinations follow the saved route-menu organization, so the same
@@ -276,6 +304,9 @@ fn route_menu(app: &mut SoundApp, ui: &mut Ui, selector: egui::Id, id: TrackId, 
         direct_outputs_menu(app, ui, id);
     }
     let search = MenuSearch::show(ui, selector.with(("route-search", id.0, input)), hint);
+    if input && choose_renderer_return(app, ui, id, &search) {
+        return;
+    }
     let menu = if input { None } else { app.run("setup.io_route_menu", json!({})).ok() };
     let order = menu.as_ref().and_then(|report| report["order"].as_str()).unwrap_or("type").to_string();
     let named_inputs: Vec<(String, u64)> = if input {

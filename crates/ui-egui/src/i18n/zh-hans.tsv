@@ -3298,3 +3298,33 @@ Renderer switches	Choose bed, object, remove, or clear.	请选择声床、对象
 Renderer switches	Assign a renderer object output and create a renderer bed first.	请先分配渲染器对象输出并创建渲染器声床。
 Renderer switches	This track has reached the bed/object switch limit.	此轨道已达到声床与对象切换点的上限。
 Renderer switches	Track automation is off. The assigned object output is active.	轨道自动化已关闭，当前使用指定的对象输出。
+Renderer return feeds	Renderer Return Feeds	渲染器返回馈送
+Renderer return feeds	Return Feed	返回馈送
+Renderer return feeds	New Return Feed	新建返回馈送
+Renderer return feeds	Return Name	返回名称
+Renderer return feeds	Return Channel Format	返回声道格式
+Renderer return feeds	First Device Input	设备起始输入
+Renderer return feeds	Save Return Feed	保存返回馈送
+Renderer return feeds	Return Feed Online	返回馈送在线
+Renderer return feeds	{name} · Device inputs {first}–{last} · {state}	{name} · 设备输入 {first}–{last} · {state}
+Renderer return feeds	Renderer Return Input for {track}	{track} 的渲染器返回输入
+Renderer return feeds	No Renderer Return	无渲染器返回
+Renderer return feeds	{name} (offline)	{name}（离线）
+Renderer return feeds	Renderer Return Unavailable	渲染器返回不可用
+Renderer return feeds	List Renderer Return Feeds	列出渲染器返回馈送
+Renderer return feeds	Set Renderer Return Feed	设置渲染器返回馈送
+Renderer return feeds	Enable Renderer Return Feed	启用渲染器返回馈送
+Renderer return feeds	Assign Renderer Return Input	分配渲染器返回输入
+Renderer return feeds	Choose a renderer return feed.	请选择渲染器返回馈送。
+Renderer return feeds	The renderer return feed is missing.	缺少渲染器返回馈送。
+Renderer return feeds	The renderer return feed limit has been reached.	已达到渲染器返回馈送上限。
+Renderer return feeds	Enter a unique renderer return name.	请输入唯一的渲染器返回名称。
+Renderer return feeds	Choose the renderer return channel format.	请选择渲染器返回声道格式。
+Renderer return feeds	Choose the first device input channel.	请选择设备起始输入声道。
+Renderer return feeds	The renderer return name, format, or channel range is invalid.	渲染器返回名称、格式或声道范围无效。
+Renderer return feeds	Reassign tracks before changing the return format.	请先重新分配轨道，再更改返回格式。
+Renderer return feeds	Specify whether the renderer return is online.	请指定渲染器返回是否在线。
+Renderer return feeds	The track and renderer return must have the same channel format.	轨道和渲染器返回须使用相同的声道格式。
+Renderer return feeds	The renderer return is offline or does not match the track format.	渲染器返回已离线或与轨道格式不匹配。
+Renderer return feeds	Stop recording before changing renderer return feeds.	请在更改渲染器返回馈送之前停止录音。
+Renderer return feeds	The active input device does not expose all channels for this return.	当前输入设备未提供此返回所需的全部声道。

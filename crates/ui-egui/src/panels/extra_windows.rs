@@ -13,6 +13,7 @@ use soundcraft_model::{
 
 mod delivery_groups;
 mod renderer_monitor;
+pub(crate) mod renderer_returns;
 mod renderer_scene;
 mod renderer_switch;
 
@@ -324,6 +325,7 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             renderer_monitor::source_controls(app, ui);
             renderer_monitor::controls(app, ui);
             renderer_input_controls(app, ui);
+            renderer_returns::show(app, ui);
             delivery_groups::show(app, ui);
             #[cfg(not(target_arch = "wasm32"))]
             renderer_link_controls(app, ui);

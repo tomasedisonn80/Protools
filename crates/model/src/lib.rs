@@ -162,6 +162,7 @@ pub mod preamp;
 pub mod recording;
 pub mod renderer_inputs;
 pub mod renderer_monitor;
+pub mod renderer_returns;
 pub mod route_color;
 pub mod side_contribution;
 pub mod sidechain;

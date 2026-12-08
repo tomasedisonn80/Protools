@@ -325,7 +325,13 @@ fn hash_spatial_settings(session: &Session, hash: &mut impl Hasher) {
             value.to_bits().hash(hash);
         }
     }
-    for prefix in ["mix.spatial_cluster.", "object.", "renderer.local.input.", soundcraft_model::renderer_inputs::SWITCH_PREFIX] {
+    for prefix in [
+        "mix.spatial_cluster.",
+        "object.",
+        "renderer.local.input.",
+        soundcraft_model::renderer_inputs::SWITCH_PREFIX,
+        soundcraft_model::renderer_returns::PREFIX,
+    ] {
         for key in session.edit.flags.range::<str, _>((Included(prefix), Unbounded)).take_while(|key| key.starts_with(prefix)) {
             key.hash(hash);
         }

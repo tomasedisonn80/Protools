@@ -3186,6 +3186,15 @@ fn volume_space(_path: &Path) -> std::io::Result<VolumeSpace> {
 }
 
 fn take_inputs(session: &soundcraft_model::Session, track: &soundcraft_model::Track, input_channels: usize) -> Result<Vec<usize>> {
+    if soundcraft_model::renderer_returns::is_return(&track.mixer.input) {
+        let feed = soundcraft_model::renderer_returns::live(session, track)
+            .ok_or_else(|| EngineError::Io("The renderer return is offline or does not match the track format.".into()))?;
+        let span = feed.span();
+        if span.end > input_channels {
+            return Err(EngineError::Io(format!("{}: renderer return needs device inputs {}–{}", feed.name, span.start + 1, span.end)));
+        }
+        return Ok(span.collect());
+    }
     if track.mixer.input == soundcraft_model::Route::None {
         return Ok(vec![crate::no_input::NO_INPUT_CHANNEL; track.channels()]);
     }

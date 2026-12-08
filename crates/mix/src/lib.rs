@@ -461,6 +461,7 @@ impl MixEngine {
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
             strip.key_inputs = self.route_settings.keys(t.id);
             strip.input_inactive = self.route_settings.input(t.id);
+            strip.renderer_return = strip::RendererReturn::of(s, t);
             strip.set_console_track(console_post_inserts.contains(&t.id), console_bypassed.contains(&t.id));
             strip.ignore_reported_delay = false;
             strip.manual_delay = 0;

@@ -1762,3 +1762,7 @@ impl MonitorGains {
         gains
     }
 }
+
+#[cfg(test)]
+#[path = "callback/renderer_return_tests.rs"]
+mod renderer_return_tests;

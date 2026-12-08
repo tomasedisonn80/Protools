@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **944** of the [1,000 inventoried workflows](parity.md).
-**56** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **945** of the [1,000 inventoried workflows](parity.md).
+**55** inventory entries remain open.
+
+DX-840 now has Linux evidence for [monitoring live renderer returns](renderer-returns.md). The desktop test assigns matching stereo and 5.1 tracks to different named returns and marks one feed offline without removing its subscription. The playback fixture feeds timed PCM through the native input ring and checks every sample and channel on both print buses. It verifies independent offline and online transitions and silence for an incomplete device mapping. The engine also checks exact recording channels and profile identity after reopening. The fixture simulates the renderer outputs, not an external renderer device.
 
 DX-418 now has Linux evidence for [automating a track between its bed and object outputs](renderer-bed-object.md). The Renderer controls author switches at samples 137 and 389, inside differently sized mixer blocks. The fixture taps both address buses at once and checks every sample against an unswitched reference, with no direct signal on the other bus. It also checks a fresh locate into the object span, track and global automation bypass, stored points after reopening, and removal of an individual point. This verifies the local input buses, not an external renderer device.
 
@@ -862,6 +864,7 @@ that made Windows checkouts of every build fail.
 | DX-837 | Inspect an ADM master's timing, beds and object count before import | `adm_master_inspection_shows_timing_bed_and_objects_before_cancel` |
 | DX-838 | Link imported ADM tracks to the original multichannel master | `linked_adm_master_reopens_logical_channels_and_reports_a_missing_original` |
 | DX-839 | Apply only panning metadata from an ADM master to existing media | `adm_motion_only_rebases_automation_without_replacing_trimmed_dialogue` |
+| DX-840 | Route a live spatial re-render back into a matching track input | `renderer_return_panel_assigns_matching_tracks_and_keeps_an_offline_subscription` · `renderer_returns_deliver_aligned_stereo_and_surround_through_the_live_callback` · `renderer_return_profiles_keep_identity_and_exact_format_on_reopen` |
 | DX-841 | Deliver an ADM master and several renderer output versions in one job | `adm_delivery_bundle_writes_sample_aligned_stereo_and_surround_and_rolls_back_collisions` |
 | DX-842 | Choose the source of program-level metadata for immersive delivery | `adm_export_dialog_switches_program_settings_without_replacing_session_scene` · independent FFmpeg and XML checks |
 | DX-844 | Inspect numbered Ambisonics components in I/O setup | `io_setup_lists_numbered_ambisonic_components_in_the_rendered_channel_order` |
@@ -1070,7 +1073,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-779` — An external video device color transform needs a selectable video output (DX-123).
 - `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
 - `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.
-- `DX-840` — Bus inputs cannot subscribe to renderer output profiles; renderer feed routing is not implemented.
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.
 - `DX-943` — Two live clock destinations need an ALSA sequencer or virtual MIDI ports; this runner has none.
 - `DX-956` — Leaving a shared project needs a collaboration membership service.

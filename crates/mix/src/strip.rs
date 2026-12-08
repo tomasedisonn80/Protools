@@ -102,6 +102,7 @@ pub(crate) struct Strip {
     pub(crate) clips_played: bool,
     pub(crate) muted: bool,
     pub(crate) input_inactive: bool,
+    pub(crate) renderer_return: RendererReturn,
     monitor_alignment_bypassed: bool,
     pub(crate) gr: f32,
     /// Dynamics reduction of every insert slot in the latest block, dB.
@@ -291,6 +292,7 @@ impl Strip {
             clips_played: false,
             muted: false,
             input_inactive: false,
+            renderer_return: RendererReturn::Unassigned,
             monitor_alignment_bypassed: false,
             gr: 0.0,
             insert_gr: Vec::new(),
@@ -429,6 +431,37 @@ pub(crate) struct Block {
 fn zero_buf(buf: &mut [Vec<f32>], frames: usize) {
     for c in buf.iter_mut() {
         c.iter_mut().take(frames).for_each(|x| *x = 0.0);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum RendererReturn {
+    Unassigned,
+    Silent,
+    Live { first: usize, channels: usize },
+}
+
+impl RendererReturn {
+    pub(crate) fn of(session: &Session, track: &Track) -> Self {
+        use soundcraft_model::renderer_returns as returns;
+        if !returns::is_return(&track.mixer.input) {
+            return Self::Unassigned;
+        }
+        returns::live(session, track).map_or(Self::Silent, |feed| Self::Live { first: usize::from(feed.first), channels: feed.format.channels() })
+    }
+
+    fn copy(self, input: &[Vec<f32>], output: &mut [Vec<f32>], frames: usize) {
+        if let Self::Live { first, channels } = self
+            && let Some(input) = input.get(first..first + channels)
+        {
+            // Missing channels never wrap to earlier inputs. A complete return keeps the
+            // device's sample clock and the declared speaker order.
+            for (dst, src) in output.iter_mut().zip(input) {
+                for (dst, src) in dst.iter_mut().zip(src).take(frames) {
+                    *dst = if src.is_finite() { *src } else { 0.0 };
+                }
+            }
+        }
     }
 }
 
@@ -864,6 +897,9 @@ pub(crate) fn process_strip(s: &Session, t: &Track, strip: &mut Strip, busses: &
         match t.kind {
             TrackKind::Audio if !strip.input_inactive && super::monitors_bus(t, live.bus_monitor) => {
                 input_age = read_aux_bus(t, strip, busses, frames)
+            }
+            TrackKind::Audio if !strip.input_inactive && software_monitor && !matches!(strip.renderer_return, RendererReturn::Unassigned) => {
+                strip.renderer_return.copy(live.input, &mut strip.buf[..channels], frames);
             }
             TrackKind::Audio if !strip.input_inactive && !matches!(t.mixer.input, Route::Bus(_)) && !live.input.is_empty() && software_monitor => {
                 monitor_input(t, strip, live, frames);

@@ -14,6 +14,7 @@ mod height_commit;
 mod object_presentation;
 mod renderer_inputs;
 mod renderer_motion;
+mod renderer_returns;
 mod spatial_cluster;
 mod trajectory;
 mod transfer;
@@ -70,6 +71,7 @@ pub fn specs() -> Vec<CommandSpec> {
     ];
     commands.extend(delivery_groups::specs());
     commands.extend(renderer_inputs::specs());
+    commands.extend(renderer_returns::specs());
     commands
 }
 
