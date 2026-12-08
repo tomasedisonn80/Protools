@@ -1740,29 +1740,70 @@ fn midi_timecode_output(app: &mut SoundApp, ui: &mut egui::Ui) {
     }
 }
 
+#[derive(Clone)]
+struct ClockDestinationsDraft {
+    saved_enabled: bool,
+    saved: Vec<soundcraft_playback::beat_clock::ClockDestination>,
+    enabled: bool,
+    rows: [(String, i64); 4],
+}
+
 fn midi_beat_clock(app: &mut SoundApp, ui: &mut egui::Ui) {
-    let (mut enabled, original, mut offset) = soundcraft_playback::beat_clock::settings(app.engine.session());
-    let mut selected = original.map(str::to_owned);
+    use soundcraft_playback::beat_clock::{configured_clock_destinations, settings};
+    let session = app.engine.session();
+    let (enabled, _, _) = settings(session);
+    let saved = configured_clock_destinations(session);
+    let id = egui::Id::unique(("midi-clock-rows", app.doc_epoch));
+    let mut draft = ui
+        .ctx()
+        .data(|data| data.get_temp::<ClockDestinationsDraft>(id))
+        .filter(|prior| prior.saved == saved && prior.saved_enabled == enabled)
+        .unwrap_or_else(|| ClockDestinationsDraft {
+            saved_enabled: enabled,
+            enabled,
+            rows: std::array::from_fn(|index| saved.get(index).map_or_else(Default::default, |row| (row.destination.clone(), row.offset))),
+            saved,
+        });
     let ports = midi_output_destinations(ui);
-    let mut changed = ui.checkbox(&mut enabled, crate::localization::text("Send MIDI Beat Clock")).changed();
-    ui.horizontal_wrapped(|ui| {
-        egui::ComboBox::from_label(crate::localization::text("Beat Clock Destination"))
-            .selected_text(original.unwrap_or(crate::localization::text("None")))
-            .show_ui(ui, |ui| {
-                changed |= ui.selectable_value(&mut selected, None, crate::localization::text("None")).changed();
-                for port in ports.iter() {
-                    changed |= ui.selectable_value(&mut selected, Some(port.clone()), port).changed();
-                }
-            });
-        let label = ui.label(crate::localization::text("Beat Clock Offset (samples)"));
-        changed |= ui.add(egui::DragValue::new(&mut offset).range(-10_000_000..=10_000_000)).labelled_by(label.id).changed();
+    let text = crate::localization::text;
+    ui.checkbox(&mut draft.enabled, text("Send MIDI Beat Clock"));
+    egui::Grid::new(id).striped(true).show(ui, |ui| {
+        for (index, (name, offset)) in draft.rows.iter_mut().enumerate() {
+            let label = ui.label(crate::localized_format!("Beat Clock Destination {}", index + 1));
+            ui.add(egui::TextEdit::singleline(name).desired_width(145.0).char_limit(256)).labelled_by(label.id);
+            let port_label = crate::localized_format!("Available MIDI Outputs for Clock {}", index + 1);
+            egui::ComboBox::from_id_salt(("clock-port", index))
+                .selected_text(text("Available MIDI Outputs"))
+                .show_ui(ui, |ui| {
+                    for port in ports.iter() {
+                        ui.selectable_value(name, port.clone(), port);
+                    }
+                })
+                .response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), &port_label));
+            let label = ui.label(crate::localized_format!("Beat Clock Offset {} (samples)", index + 1));
+            ui.add(egui::DragValue::new(offset).range(-10_000_000..=10_000_000)).labelled_by(label.id);
+            ui.end_row();
+        }
     });
+    ui.label(text("For a local virtual MIDI receiver, enter loop-midi:PORT."));
     if let Some(error) = app.player.as_ref().and_then(|player| player.midi_beat_clock_error()) {
         ui.colored_label(ui.visuals().warn_fg_color, crate::localized_format!("MIDI Beat Clock output: {error}", error = error));
     }
-    if changed {
-        let _ = app.run("setup.midi_beat_clock", json!({"enabled": enabled, "offset": offset, "destination": selected}));
+    let destinations = draft
+        .rows
+        .iter()
+        .filter_map(|(name, offset)| {
+            let name = name.trim();
+            (!name.is_empty()).then(|| soundcraft_playback::beat_clock::ClockDestination { destination: name.to_string(), offset: *offset })
+        })
+        .collect::<Vec<_>>();
+    let changed = draft.enabled != draft.saved_enabled || destinations != draft.saved;
+    if ui.add_enabled(changed, egui::Button::new(text("Apply Beat Clock Routes"))).clicked() {
+        let destinations = destinations.iter().map(|entry| json!({"destination":entry.destination,"offset":entry.offset})).collect::<Vec<_>>();
+        let _ = app.run("setup.midi_beat_clock", json!({"enabled":draft.enabled,"destinations":destinations}));
     }
+    ui.ctx().data_mut(|data| data.insert_temp(id, draft));
 }
 
 /// What the Playback Engine says when a change made elsewhere replaced its unapplied edits.
@@ -3727,5 +3768,40 @@ mod tracking_dsp_tests {
         let reopened = soundcraft_model::Session::from_json(&session.to_json().unwrap()).unwrap();
         assert!(reopened.edit.flag(policy::ENABLED));
         assert!(policy::pinned(&reopened, aux));
+    }
+}
+
+#[cfg(test)]
+mod midi_loopback_ui_tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn clock_panel_applies_two_named_loopback_destinations() {
+        let _palette = crate::theme::lock_test_palette();
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, Services::default());
+        app.run("setup.midi_beat_clock", json!({"enabled":true,"destinations":[{"destination":"Prepared port","offset":42}]})).unwrap();
+        let mut h = Harness::builder()
+            .with_size(vec2(1180.0, 450.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .build_ui_state(|ui, app: &mut SoundApp| midi_beat_clock(app, ui), app);
+        h.run_steps(2);
+        let second = h.get_by_role_and_label(egui::Role::TextInput, "Beat Clock Destination 2");
+        second.focus();
+        h.run_steps(1);
+        h.get_by_role_and_label(egui::Role::TextInput, "Beat Clock Destination 2").type_text("loop-midi:39177");
+        h.run_steps(2);
+        assert!(
+            soundcraft_playback::beat_clock::clock_destinations(h.state().engine.session()).len() == 1,
+            "editing does not rewire a live clock before Apply"
+        );
+        h.get_by_label("Apply Beat Clock Routes").click();
+        h.run_steps(2);
+        let routed = soundcraft_playback::beat_clock::clock_destinations(h.state().engine.session());
+        assert_eq!(routed.iter().map(|r| (r.destination.as_str(), r.offset)).collect::<Vec<_>>(), [("Prepared port", 42), ("loop-midi:39177", 0)]);
     }
 }

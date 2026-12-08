@@ -1,6 +1,11 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Available MIDI Outputs for Clock {}" => "Saídas MIDI disponíveis para o relógio {}",
+        "Beat Clock Destination {}" => "Destino {} do MIDI Beat Clock",
+        "Beat Clock Offset {} (samples)" => "Deslocamento {} do relógio de batida (amostras)",
+        "For a local virtual MIDI receiver, enter loop-midi:PORT." => "Para um receptor MIDI virtual local, digite loop-midi:PORT.",
+        "Apply Beat Clock Routes" => "Aplicar rotas do relógio de batida",
         "Hardware Insert" => "Inserção de hardware",
         "Hardware Insert…" => "Inserção de hardware…",
         "First Send Channel" => "Primeiro canal de envio",

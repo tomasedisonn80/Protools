@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **972** of the [1,000 inventoried workflows](parity.md).
-**28** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **974** of the [1,000 inventoried workflows](parity.md).
+**26** inventory entries remain open.
+
+DX-034 and DX-943 now have Linux evidence for [local virtual MIDI outputs](midi-loopback.md). The native MIDI worker delivers a clip's note-on and note-off to an actual loopback socket on the selected channel, with no events at the unselected receiver. Two live Beat Clock receivers observe the configured relative timing of a 2,400-sample offset. Removing the first port sends it Stop while the second continues receiving pulses without a transport restart. A desktop test drives the second destination field and applies it without replacing the first port or its saved offset. The loopback protocol provides actual local endpoints without an ALSA sequencer, which this runner does not have.
 
 DX-162 and DX-163 now have Linux evidence for [inline hardware inserts and per-path delay compensation](hardware-inserts.md). The native playback callback emits a dry impulse on dedicated outputs and accepts an attenuated, delayed return through its capture ring. A later phase-invert insert processes that return, with no dry copy in the monitor mix. Saving and reopening preserves the routing and latency. An incomplete return is silent without falling back to another input. Two separate stereo paths have measured fixture delays of 64 and 141 samples. Without compensation their impulses are 77 samples apart. With compensation both reach the same frame and the mixer reports 77 samples of added delay on the faster path only. A desktop test checks the assignment and availability text. There was no physical interface attached to this Linux runner.
 
@@ -125,6 +127,7 @@ that made Windows checkouts of every build fail.
 | DX-031 | Temporarily deactivate a shared I/O path while retaining track assignments | `an_output_path_deactivates_and_reactivates_with_its_track_assignments_intact` · `deactivating_a_shared_output_path_silences_it_and_reactivating_restores_both_sends` · `an_output_path_toggles_active_from_its_setup_row_without_moving_the_route` |
 | DX-032 | Suppress duplicate software monitoring during hardware-direct monitoring | `direct_monitoring_suppresses_automatic_software_monitoring_without_disarming_record` · `direct_monitoring_suppresses_only_the_monitor_copy_and_still_records_the_input` |
 | DX-033 | Compensate the timeline position of a recording for interface delay | `input_delay_compensation_puts_a_late_impulse_on_its_played_timeline_position` · `record_delay_preferences_drive_their_controls_and_apply_the_commands` |
+| DX-034 | Play a MIDI clip through an external device on a chosen channel | `loopback_midi_receiver_gets_a_clips_notes_and_releases_on_the_selected_channel_only` |
 | DX-035 | Send tempo-following MIDI Beat Clock to a chosen destination | `native_callback_sends_twenty_four_clocks_per_beat_only_to_the_named_receiver` |
 | DX-036 | Disable MIDI Thru while continuing to capture input | `disabling_midi_thru_silences_the_keyboard_without_interrupting_the_take_or_clip` |
 | DX-037 | Start a MIDI take on the first incoming note | `a_desktop_midi_take_waits_and_places_the_triggering_note_on_the_insertion` |
@@ -1007,6 +1010,7 @@ that made Windows checkouts of every build fail.
 | DX-940 | Color piano-roll notes by velocity | `velocity_coloring_tracks_live_velocity_edits_without_changing_track_color` |
 | DX-941 | Show a piano roll's timebase and conductor rulers independently | `local_rulers_align_conductor_events_to_notes_without_changing_edit_rulers` |
 | DX-942 | Adjust note quantization from the piano-roll toolbar | `toolbar_strength_scales_the_note_onset_correction` |
+| DX-943 | Send beat clock to simultaneous MIDI destinations with independent offsets | `loopback_clock_outputs_keep_their_offsets_and_remove_the_first_without_restarting_the_second` · `clock_panel_applies_two_named_loopback_destinations` |
 | DX-944 | Bind several MIDI control surfaces to independent port pairs and strip ranges | `multiple_surfaces_own_disjoint_strip_ranges_and_reject_duplicate_bindings` · `two_simulated_surfaces_move_only_the_tracks_in_their_own_strip_ranges` · `two_surface_routes_queue_their_own_actions_without_swallowing_each_other` · `the_surface_selector_edits_the_chosen_surface_and_leaves_the_others_alone` |
 | DX-945 | Select a supported control mapping for a MIDI surface | `two_surface_charts_apply_the_same_fader_input_to_the_chosen_control` · `the_surface_mapping_selector_applies_the_chosen_control_chart` |
 | DX-946 | Remove one entry from the recent session list | `removing_one_recent_survives_loading_saved_preferences` |
@@ -1069,7 +1073,6 @@ that made Windows checkouts of every build fail.
 
 Each row stays open for a stated prerequisite; none is counted as verified above.
 
-- `DX-034` — External MIDI playback needs a real ALSA sequencer receiver; this Linux runner has none.
 - `DX-048` — Source separation needs an openly licensed separation model; no separation workflow exists.
 - `DX-049` — Stem audition depends on source separation (DX-048).
 - `DX-050` — Placing separated stems depends on source separation (DX-048).
@@ -1096,4 +1099,3 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
 - `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.
-- `DX-943` — Two live clock destinations need an ALSA sequencer or virtual MIDI ports; this runner has none.

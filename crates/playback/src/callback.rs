@@ -897,7 +897,7 @@ impl AudioState {
     }
 
     /// Render the next block at the session rate into `pending`.
-    fn render_next(&mut self, quantum: usize, sync: [Option<Timing>; 2], delay: u64, micros_per_sample: f64) {
+    fn render_next(&mut self, quantum: usize, (clocks, timecode): ([Option<Timing>; 4], Option<Timing>), delay: u64, micros_per_sample: f64) {
         let mut n = quantum.clamp(1, BLOCK);
         if let Some(l) = self.looped
             && self.pos >= l.end
@@ -924,12 +924,8 @@ impl AudioState {
                 n = n.min(usize::try_from(e - self.pos).unwrap_or(BLOCK));
             }
         }
-        let [clock, timecode] = sync;
-        if let Some(clock) = clock {
-            let outputs =
-                [&self.shared.beat_clock, &self.shared.beat_clock_extra[0], &self.shared.beat_clock_extra[1], &self.shared.beat_clock_extra[2]];
-            let count = self.shared.beat_clock_count.load(Ordering::Acquire).min(outputs.len());
-            for (index, output) in outputs.into_iter().take(count).enumerate() {
+        for (index, (output, clock)) in self.shared.clock_outputs().into_iter().zip(clocks).enumerate() {
+            if let Some(clock) = clock {
                 if self.playing {
                     let segment = clock.segment(self.pos, n, micros_per_sample);
                     crate::beat_clock::schedule(output, &self.session, &mut self.clock_running[index], segment);
@@ -1143,19 +1139,16 @@ impl AudioState {
             let generation = output.selected()?;
             Some(Timing { generation, due: output.now().saturating_add(self.clock_playback_delay) })
         };
-        let clock = timestamp(&self.shared.beat_clock);
+        let clocks = self.shared.clock_outputs().map(|output| timestamp(output));
         let timecode = timestamp(&self.shared.timecode_output);
-        if let Some(clock) = clock {
-            if !self.playing {
-                let outputs =
-                    [&self.shared.beat_clock, &self.shared.beat_clock_extra[0], &self.shared.beat_clock_extra[1], &self.shared.beat_clock_extra[2]];
-                let count = self.shared.beat_clock_count.load(Ordering::Acquire).min(outputs.len());
-                for (index, output) in outputs.into_iter().take(count).enumerate() {
+        for (index, (output, clock)) in self.shared.clock_outputs().into_iter().zip(clocks).enumerate() {
+            if let Some(clock) = clock {
+                if !self.playing {
                     crate::beat_clock::stop(output, &mut self.clock_running[index], self.pos, clock.due);
                 }
+            } else {
+                self.clock_running[index] = None;
             }
-        } else {
-            self.clock_running = [None; 4];
         }
         if let Some(timecode) = timecode {
             if !self.playing {
@@ -1202,13 +1195,13 @@ impl AudioState {
                     break;
                 }
                 let delay = (index as f64 * 1_000_000.0 / self.device_rate) as u64;
-                let sync = [clock, timecode].map(|timing| {
+                let shifted = |timing: Option<Timing>| {
                     timing.map(|mut timing| {
                         timing.due = timing.due.saturating_add(delay);
                         timing
                     })
-                });
-                self.render_next(quantum, sync, delay, 1_000_000.0 / (self.device_rate * step));
+                };
+                self.render_next(quantum, (clocks.map(shifted), shifted(timecode)), delay, 1_000_000.0 / (self.device_rate * step));
                 if self.pending_len == 0 {
                     break;
                 }

@@ -43,6 +43,7 @@ impl MidiProgramForm {
                 .response
                 .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), label));
         });
+        ui.label(text("For a local virtual MIDI receiver, enter loop-midi:PORT."));
         let [msb, lsb] = &mut self.setting.bank;
         number(ui, "MIDI Output Channel", &mut self.setting.channel, 1..=16);
         number(ui, "Bank Select MSB", msb, 0..=127);

@@ -48,7 +48,7 @@ use soundcraft_model::audio_pull::AudioPull;
 use soundcraft_model::{BusId, Session, SourceId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -233,10 +233,15 @@ struct Shared {
     loudness_reset: std::sync::atomic::AtomicU64,
     beat_clock: Arc<midi_output::Output>,
     beat_clock_extra: [Arc<midi_output::Output>; 3],
-    beat_clock_count: AtomicUsize,
     timecode_output: Arc<midi_output::Output>,
     clip_midi_blocks: AtomicU32,
     file_preview: file_preview::FilePreview,
+}
+
+impl Shared {
+    fn clock_outputs(&self) -> [&Arc<midi_output::Output>; 4] {
+        [&self.beat_clock, &self.beat_clock_extra[0], &self.beat_clock_extra[1], &self.beat_clock_extra[2]]
+    }
 }
 
 impl Default for Shared {
@@ -258,7 +263,6 @@ impl Default for Shared {
             loudness_reset: std::sync::atomic::AtomicU64::new(0),
             beat_clock: Default::default(),
             beat_clock_extra: Default::default(),
-            beat_clock_count: AtomicUsize::new(1),
             timecode_output: Default::default(),
             clip_midi_blocks: AtomicU32::new(0),
             file_preview: file_preview::FilePreview::default(),
@@ -583,10 +587,10 @@ impl Player {
         let (instances, gone, programs, monitor, tracking_dsp) = {
             let mut side = self.side();
             let destinations = beat_clock::clock_destinations(&s);
-            let outputs =
-                [&self.shared.beat_clock, &self.shared.beat_clock_extra[0], &self.shared.beat_clock_extra[1], &self.shared.beat_clock_extra[2]];
-            for (index, output) in outputs.into_iter().enumerate() {
-                let target = destinations.get(index);
+            // An active output owns its queue, worker and transport generation. Reordering
+            // the UI list or removing the first destination must not restart another port.
+            let slots = beat_clock::output_slots(&side.beat_clock, &destinations);
+            for (index, (output, target)) in self.shared.clock_outputs().into_iter().zip(slots).enumerate() {
                 if let Err(error) = side.beat_clock[index].set(
                     output,
                     target.map(|target| target.destination.as_str()),
@@ -596,7 +600,6 @@ impl Player {
                     log::warn!("MIDI Beat Clock output {}: {error}", index + 1);
                 }
             }
-            self.shared.beat_clock_count.store(destinations.len().min(4), Ordering::Release);
             let output = timecode_output::destination(&s).filter(|_| timecode_output::supported(s.frame_rate));
             if let Err(error) = side.timecode_output.set(&self.shared.timecode_output, output, 0, None) {
                 log::warn!("MIDI Timecode output: {error}");
@@ -1112,3 +1115,6 @@ mod tests;
 #[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]
 #[path = "callback/tracking_dsp_tests.rs"]
 mod tracking_dsp_tests;
+
+#[cfg(all(test, target_os = "linux", feature = "test-support"))]
+mod midi_loopback_tests;

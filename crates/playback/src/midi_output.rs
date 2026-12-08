@@ -200,6 +200,7 @@ pub(crate) fn destination_index<T>(ports: &[(String, T)], destination: &str) -> 
 mod native {
     use super::{Message, Output, Packet, destination_index};
     use midir::{MidiOutput, MidiOutputPort};
+    use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread::{self, JoinHandle};
@@ -225,16 +226,48 @@ mod native {
         MidiOutput::new("SoundCraft MIDI Output").map_or_else(|_| Vec::new(), |out| ports(&out).into_iter().map(|(name, _)| name).collect())
     }
 
-    fn connect(destination: &str, purpose: &str) -> Result<midir::MidiOutputConnection, String> {
+    enum Sender {
+        Midi(midir::MidiOutputConnection),
+        Loopback { socket: UdpSocket, receiver: SocketAddrV4 },
+    }
+
+    impl Sender {
+        fn send(&mut self, message: &[u8]) -> Result<(), String> {
+            match self {
+                Self::Midi(connection) => connection.send(message).map_err(|error| error.to_string()),
+                Self::Loopback { socket, receiver } => {
+                    let mut packet = [0u8; 14];
+                    packet[..4].copy_from_slice(b"SCM1");
+                    let len = 4 + message.len();
+                    packet.get_mut(4..len).ok_or("MIDI message too long for loopback")?.copy_from_slice(message);
+                    // The receiver is optional and may restart. An unconnected, nonblocking
+                    // datagram socket never stalls the MIDI scheduler or turns absence into EOF.
+                    match socket.send_to(&packet[..len], *receiver) {
+                        Ok(_) => Ok(()),
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+                        Err(error) => Err(error.to_string()),
+                    }
+                }
+            }
+        }
+    }
+
+    fn connect(destination: &str, purpose: &str) -> Result<Sender, String> {
+        if let Some(port) = destination.strip_prefix("loop-midi:") {
+            let port = port.parse::<u16>().ok().filter(|port| *port != 0).ok_or("Loopback MIDI needs a port from 1 to 65535")?;
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|error| error.to_string())?;
+            socket.set_nonblocking(true).map_err(|error| error.to_string())?;
+            return Ok(Sender::Loopback { socket, receiver: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port) });
+        }
         let device = MidiOutput::new("SoundCraft MIDI Output").map_err(|error| error.to_string())?;
         let mut outputs = ports(&device);
         let index = destination_index(&outputs, destination).ok_or_else(|| destination.to_owned())?;
         let (_, port) = outputs.swap_remove(index);
-        device.connect(&port, purpose).map_err(|error| error.to_string())
+        device.connect(&port, purpose).map(Sender::Midi).map_err(|error| error.to_string())
     }
 
     pub(super) fn send_mmc(destination: &str, message: &[u8; 6]) -> Result<(), String> {
-        connect(destination, "machine control")?.send(message).map_err(|error| error.to_string())
+        connect(destination, "machine control")?.send(message)
     }
 
     pub(super) struct Connection {
@@ -371,6 +404,10 @@ pub(crate) struct Device {
 }
 
 impl Device {
+    pub(crate) fn destination(&self) -> Option<&str> {
+        self.destination.as_deref()
+    }
+
     pub(crate) fn set(
         &mut self,
         output: &std::sync::Arc<Output>,

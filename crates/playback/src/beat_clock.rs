@@ -60,9 +60,11 @@ pub struct ClockDestination {
 /// Every configured clock destination. A session saved before multiple destinations were
 /// supported keeps its single destination; a newer list overrides it.
 pub fn clock_destinations(session: &Session) -> Vec<ClockDestination> {
-    if !session.edit.flag("midi.beat_clock") {
-        return Vec::new();
-    }
+    if session.edit.flag("midi.beat_clock") { configured_clock_destinations(session) } else { Vec::new() }
+}
+
+/// The saved destinations, even when transmission is switched off.
+pub fn configured_clock_destinations(session: &Session) -> Vec<ClockDestination> {
     let mut list = Vec::new();
     for index in 0..4 {
         let prefix = format!("midi.beat_clock.destination.{index}=");
@@ -84,6 +86,21 @@ pub fn clock_destinations(session: &Session) -> Vec<ClockDestination> {
     }
     let (_, destination, offset) = settings(session);
     destination.map(|destination| ClockDestination { destination: destination.to_owned(), offset }).into_iter().collect()
+}
+
+pub(crate) fn output_slots<'a>(devices: &[crate::midi_output::Device; 4], destinations: &'a [ClockDestination]) -> [Option<&'a ClockDestination>; 4] {
+    let mut slots = std::array::from_fn(|index| {
+        let name = devices[index].destination()?;
+        destinations.iter().find(|target| target.destination == name)
+    });
+    for target in destinations {
+        if !slots.iter().flatten().any(|existing| existing.destination == target.destination)
+            && let Some(empty) = slots.iter_mut().find(|entry| entry.is_none())
+        {
+            *empty = Some(target);
+        }
+    }
+    slots
 }
 
 #[cfg(test)]

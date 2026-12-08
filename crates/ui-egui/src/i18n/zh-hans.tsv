@@ -3446,3 +3446,8 @@ Hardware Insert	Hardware Loop Active	硬件回路已激活
 Hardware Insert	Hardware Loop Unavailable	硬件回路不可用
 Hardware Insert	Send {} · Return {} · {} samples	发送 {} · 返回 {} · {} 个采样
 Hardware Insert	Right-click to configure the hardware loop	右键单击可配置硬件回路
+MIDI Clock	Beat Clock Destination {}	节拍时钟目标 {}
+MIDI Clock	Beat Clock Offset {} (samples)	节拍时钟偏移 {}（采样）
+MIDI Clock	For a local virtual MIDI receiver, enter loop-midi:PORT.	对于本地虚拟 MIDI 接收器，请输入 loop-midi:PORT。
+MIDI Clock	Apply Beat Clock Routes	应用节拍时钟路由
+MIDI Clock	Available MIDI Outputs for Clock {}	时钟 {} 的可用 MIDI 输出
