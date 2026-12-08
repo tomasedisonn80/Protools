@@ -233,7 +233,22 @@ impl SoundApp {
         out
     }
 
+    pub(crate) fn picture_link_playing(&self) -> Option<bool> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.transport_link.picture_playing()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
+
     pub(crate) fn picture_position(&self) -> Samples {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(at) = self.transport_link.picture_position(self.engine.session().sample_rate.as_f64()) {
+            return at;
+        }
         if let Some((position, _)) = self.picture_ltc {
             return position;
         }
@@ -382,7 +397,8 @@ impl SoundApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn apply_linked_transport(&mut self, remote: crate::transport_link::TransportState) {
-        let previous = self.transport_link.remote.replace(remote);
+        let (at, playing) = (remote.at, remote.playing);
+        let forced = self.transport_link.remote.as_ref().is_none_or(|prior| prior.jump != remote.jump || !prior.playing);
         if self.transport_link.share_selection
             && let Some(range) = remote.selection
             && soundcraft_engine::cmd::dynamic_playback_range(self.engine.session()) != range
@@ -395,27 +411,27 @@ impl SoundApp {
                 edit.selection = range;
             }
         }
-        if remote.playing && !self.is_playing() {
+        self.transport_link.remote = Some(remote);
+        if playing && !self.is_playing() {
             self.cancel_picture_start();
-            self.start_play(remote.at, None, None);
+            self.start_play(at, None, None);
             self.transport_link.drives_playback = true;
-        } else if !remote.playing && self.is_playing() {
+        } else if !playing && self.is_playing() {
             self.stop_play();
             self.transport_link.drives_playback = false;
         }
-        if remote.playing {
+        if playing {
             let session = self.engine.session();
             let frame = session.frame_rate.samples_at_frame(1, session.sample_rate).max(1);
-            let forced = previous.is_none_or(|prior| prior.jump != remote.jump || !prior.playing);
-            if forced || self.position().abs_diff(remote.at) > frame as u64 {
-                if self.position() != remote.at {
-                    self.engine.transport_requests.push(TransportRequest::Locate(remote.at));
+            if forced || self.position().abs_diff(at) > frame as u64 {
+                if self.position() != at {
+                    self.engine.transport_requests.push(TransportRequest::Locate(at));
                     self.apply_transport_requests();
                 }
                 self.transport_link.drives_playback = true;
             }
         } else {
-            self.engine.transport.position = remote.at;
+            self.engine.transport.position = at;
         }
     }
 
@@ -493,7 +509,7 @@ impl SoundApp {
             (s.edit.insertion_follows_playback, s.edit.scrolling == "after_playback")
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let follow_insertion = follow_insertion && self.transport_link.remote.is_none();
+        let follow_insertion = follow_insertion && (self.transport_link.remote.is_none() || self.transport_link.picture_link_active());
         if follow_insertion && !rehearsing && !selection_preview {
             let pos = self.engine.transport.position;
             self.engine.session_mut().edit.selection = Range::point(pos);
@@ -2057,6 +2073,35 @@ impl SoundApp {
         Ok(json!({"tracks": tracks.iter().take(2).map(|id| id.0).collect::<Vec<_>>(), "forward": forward, "speed": speed, "frames": frame_count}))
     }
 
+    pub(crate) fn follows_linked_solo(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.transport_link.linked_solo.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
+    }
+
+    pub(crate) fn solo_button_value(&self, track: &soundcraft_model::Track) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if track.kind != soundcraft_model::TrackKind::Video
+            && let Some(ids) = &self.transport_link.linked_solo
+        {
+            return ids.binary_search(&track.id).is_ok();
+        }
+        track.mixer.solo
+    }
+
+    pub(crate) fn solo_mutes_display(&self, track: &soundcraft_model::Track) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, session)) = &self.transport_link.solo_display {
+            return session.track(track.id).is_some_and(|track| soundcraft_mix::solo_mutes(session, track));
+        }
+        soundcraft_mix::solo_mutes(self.engine.session(), track)
+    }
+
     pub(crate) fn playback_session(&self) -> std::sync::Arc<soundcraft_model::Session> {
         let mut session = self.engine.scene_playback().or_else(|| self.engine.playlist_range_playback()).unwrap_or_else(|| self.engine.session_arc());
         let proposals = self
@@ -2103,6 +2148,10 @@ impl SoundApp {
                     track.automation.retain(|lane| lane.param != soundcraft_model::AutoParam::Mute);
                 }
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ids) = &self.transport_link.linked_solo {
+            crate::transport_link::overlay_solo(&mut session, ids);
         }
         self.overlay_recalled_presets(&mut session);
         self.extra.apply_renderer_monitor(&mut session);

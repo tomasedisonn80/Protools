@@ -232,8 +232,9 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
     let mut stretch = app.ui.video_stretch_picture;
     let modal_open = app.ui.show_preferences || app.dialogs.open_name().is_some();
     let order = if always_on_top && !modal_open { egui::Order::Foreground } else { egui::Order::Middle };
-    let reference = app.picture_reference_status();
-    let playing = reference.map_or_else(|| app.is_playing(), |(_, locked)| locked.is_some());
+    let linked = app.picture_link_playing();
+    let reference = if linked.is_some() { None } else { app.picture_reference_status() };
+    let playing = linked.unwrap_or_else(|| reference.map_or_else(|| app.is_playing(), |(_, locked)| locked.is_some()));
     let window = egui::Window::new(crate::localization::text("Video"))
         .id(egui::Id::unique("Video"))
         .open(&mut open)

@@ -913,7 +913,8 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     row.spacing_mut().item_spacing.x = 6.0;
     if track.kind != TrackKind::Master {
         let solo_label = crate::localized_format!("Solo for {}", track.name);
-        if text_toggle(&mut row, vec2(bw, 18.0), "S", track.mixer.solo, t.solo, &solo_label).clicked() {
+        let solo = solo_button(app, &mut row, track, vec2(bw, 18.0), &solo_label);
+        if solo.clicked() {
             let _ = app.run("mix.solo", json!({"track": id.0}));
         }
         let mute_label = crate::localized_format!("Mute for {}", track.name);
@@ -922,6 +923,18 @@ fn toggle_rows(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, mut y: f32) -
     }
     y += 26.0;
     y
+}
+
+fn solo_button(app: &SoundApp, ui: &mut Ui, track: &Track, size: egui::Vec2, label: &str) -> egui::Response {
+    let lit = app.solo_button_value(track);
+    let color = Tokens::current().solo;
+    if track.kind != TrackKind::Video && app.follows_linked_solo() {
+        ui.add_enabled_ui(false, |ui| text_toggle(ui, size, "S", lit, color, label))
+            .inner
+            .on_disabled_hover_text(crate::localization::text("Solo follows the transport leader"))
+    } else {
+        text_toggle(ui, size, "S", lit, color, label)
+    }
 }
 
 fn delay_readouts(app: &mut SoundApp, ui: &mut Ui, cx: &StripCtx<'_>, y: f32) -> f32 {

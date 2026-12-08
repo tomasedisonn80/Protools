@@ -3376,3 +3376,8 @@ Linked Transport	Transport Pairing Code	传输配对码
 Linked Transport	Lead Transport	主控传输
 Linked Transport	Follow Transport	跟随传输
 Linked Transport	Transport Link Status	传输联动状态
+Linked Transport	Following linked picture	正在跟随联动画面
+Linked Transport	Share Solo States	共享独奏状态
+Linked Transport	Solo follows the transport leader	独奏跟随传输主控
+Linked Transport	Linked solo could not match the tracks. Local solo stays active.	联动独奏无法匹配轨道。本地独奏保持有效。
+Linked Transport	Follow Picture Only	仅跟随画面

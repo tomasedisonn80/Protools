@@ -1,6 +1,11 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Following linked picture" => "Seguindo a imagem vinculada",
+        "Share Solo States" => "Compartilhar estados de solo",
+        "Solo follows the transport leader" => "O solo segue o líder do transporte",
+        "Linked solo could not match the tracks. Local solo stays active." => "Não foi possível associar as faixas para o solo vinculado. O solo local continua ativo.",
+        "Follow Picture Only" => "Seguir somente a imagem",
         "Transport link offline" => "Vínculo de transporte desconectado",
         "Waiting for an authorized transport peer" => "Aguardando um parceiro de transporte autorizado",
         "Connecting transport peer" => "Conectando ao parceiro de transporte",

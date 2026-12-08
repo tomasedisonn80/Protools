@@ -2,7 +2,7 @@
 use craft_automation::security::{ProofRole, generate_nonce, generate_token, handshake_proof, is_hex256, proof_matches};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use soundcraft_model::Session;
+use soundcraft_model::{Session, Track, TrackId, TrackKind};
 use soundcraft_time::{MAX_POSITION, Range, Samples};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 const VERSION: u8 = 1;
 const MAX_LINE: usize = 2048;
+const MAX_SOLO_TRACKS: usize = 16;
+const MAX_SOLO_NAME: usize = 96;
 const TIMEOUT: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(10);
 const PUBLISH: Duration = Duration::from_millis(40);
@@ -31,17 +33,96 @@ impl From<&Session> for Clock {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct TransportState {
     pub(crate) at: Samples,
     pub(crate) playing: bool,
     pub(crate) jump: u64,
     pub(crate) selection: Option<Range>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    solo: Option<SoloSnapshot>,
 }
 
-fn valid_state(state: TransportState) -> bool {
-    let position = |at| (0..=MAX_POSITION).contains(&at);
-    position(state.at) && state.selection.is_none_or(|range| position(range.start) && position(range.end) && range.start <= range.end)
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SoloTrack {
+    name: String,
+    kind: TrackKind,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SoloSnapshot {
+    Tracks(Vec<SoloTrack>),
+    Unavailable,
+}
+
+impl SoloTrack {
+    fn matches(&self, track: &Track) -> bool {
+        self.kind == track.kind && self.name == track.name
+    }
+
+    fn of(track: &Track) -> Self {
+        Self { name: track.name.clone(), kind: track.kind }
+    }
+
+    fn valid(&self) -> bool {
+        !self.name.is_empty() && self.name.len() <= MAX_SOLO_NAME && self.kind != TrackKind::Video
+    }
+}
+
+fn solo_snapshot(session: &Session) -> SoloSnapshot {
+    let mut tracks = Vec::new();
+    for track in session.tracks.iter().filter(|t| !t.inactive && t.mixer.solo && t.kind != TrackKind::Video) {
+        let key = SoloTrack::of(track);
+        if tracks.len() >= MAX_SOLO_TRACKS || !key.valid() || session.tracks.iter().filter(|t| key.matches(t)).count() != 1 {
+            return SoloSnapshot::Unavailable;
+        }
+        tracks.push(key);
+    }
+    SoloSnapshot::Tracks(tracks)
+}
+
+fn map_solo(session: &Session, snapshot: &SoloSnapshot) -> Option<Vec<TrackId>> {
+    let SoloSnapshot::Tracks(keys) = snapshot else { return None };
+    let mut ids = Vec::with_capacity(keys.len());
+    for key in keys {
+        let mut matches = session.tracks.iter().filter(|track| key.matches(track));
+        let track = matches.next()?;
+        if track.inactive || matches.next().is_some() || ids.contains(&track.id) {
+            return None;
+        }
+        ids.push(track.id);
+    }
+    ids.sort_unstable();
+    Some(ids)
+}
+
+pub(crate) fn overlay_solo(session: &mut std::sync::Arc<Session>, ids: &[TrackId]) {
+    let desired = |track: &Track| track.kind != TrackKind::Video && ids.binary_search(&track.id).is_ok();
+    if session.tracks.iter().any(|track| track.mixer.solo != desired(track) && track.kind != TrackKind::Video) {
+        for track in &mut std::sync::Arc::make_mut(session).tracks {
+            if track.kind != TrackKind::Video {
+                track.mixer.solo = desired(track);
+            }
+        }
+    }
+}
+
+fn valid_position(at: Samples) -> bool {
+    (0..=MAX_POSITION).contains(&at)
+}
+
+fn valid_range(range: Range) -> bool {
+    valid_position(range.start) && valid_position(range.end) && range.start <= range.end
+}
+
+fn valid_state(state: &TransportState) -> bool {
+    valid_position(state.at)
+        && state.selection.is_none_or(valid_range)
+        && match &state.solo {
+            Some(SoloSnapshot::Tracks(tracks)) => tracks.len() <= MAX_SOLO_TRACKS && tracks.iter().all(SoloTrack::valid),
+            _ => true,
+        }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,6 +238,7 @@ enum Status {
     Connecting,
     Leading,
     Following,
+    FollowingPicture,
     Rejected,
     ClockMismatch,
     Disconnected,
@@ -170,6 +252,7 @@ impl Status {
             Self::Connecting => "Connecting transport peer",
             Self::Leading => "Leading linked transport",
             Self::Following => "Following linked transport",
+            Self::FollowingPicture => "Following linked picture",
             Self::Rejected => "Transport pairing failed",
             Self::ClockMismatch => "Transport link timebases do not match",
             Self::Disconnected => "Transport peer disconnected",
@@ -185,6 +268,11 @@ pub(crate) struct Link {
     draft: String,
     key: String,
     pub(crate) share_selection: bool,
+    share_solo: bool,
+    picture_only: bool,
+    pub(crate) linked_solo: Option<Vec<TrackId>>,
+    pub(crate) solo_display: Option<(u64, std::sync::Arc<Session>)>,
+    picture_anchor: Option<Instant>,
     published: Option<(Instant, TransportState)>,
     pub(crate) jump: u64,
     pub(crate) remote: Option<TransportState>,
@@ -201,6 +289,11 @@ impl Default for Link {
             draft: String::new(),
             key: String::new(),
             share_selection: false,
+            share_solo: false,
+            picture_only: false,
+            linked_solo: None,
+            solo_display: None,
+            picture_anchor: None,
             published: None,
             jump: 0,
             remote: None,
@@ -243,6 +336,8 @@ impl Link {
         self.key.clear();
         self.draft.clear();
         self.remote = None;
+        self.picture_anchor = None;
+        self.picture_only = false;
         self.jump = 0;
         self.published = None;
         self.status = status;
@@ -253,7 +348,22 @@ impl Link {
     }
 
     pub(crate) fn has_remote_position(&self) -> bool {
-        self.remote.is_some() || (matches!(self.mode, Mode::Lead { .. }) && self.jump != 0)
+        (self.remote.is_some() && !self.picture_only) || (matches!(self.mode, Mode::Lead { .. }) && self.jump != 0)
+    }
+
+    pub(crate) fn picture_link_active(&self) -> bool {
+        self.picture_only && self.picture_anchor.is_some()
+    }
+
+    pub(crate) fn picture_playing(&self) -> Option<bool> {
+        self.picture_anchor.and(self.remote.as_ref()).map(|remote| remote.playing)
+    }
+
+    pub(crate) fn picture_position(&self, samples_per_second: f64) -> Option<Samples> {
+        let anchor = self.picture_anchor?;
+        let remote = self.remote.as_ref()?;
+        let advance = if remote.playing { (anchor.elapsed().as_secs_f64() * samples_per_second) as Samples } else { 0 };
+        Some(remote.at.saturating_add(advance).min(MAX_POSITION))
     }
 
     fn following(&self) -> bool {
@@ -336,9 +446,9 @@ impl Link {
                     // No further connection is accepted with this pairing code.
                     self.key.clear();
                 }
-                (Step::Streaming, Message::State { transport }) if follower && valid_state(transport) => {
+                (Step::Streaming, Message::State { transport }) if follower && valid_state(&transport) => {
                     received = Some(transport);
-                    self.status = Status::Following;
+                    self.status = if self.picture_only { Status::FollowingPicture } else { Status::Following };
                     self.key.clear();
                 }
                 (Step::Streaming, Message::ClockMismatch) if follower && self.status == Status::Connecting => return Err(Status::ClockMismatch),
@@ -346,14 +456,15 @@ impl Link {
             }
         }
         if self.status == Status::Leading && peer.wire.ready() {
-            let due = self.published.is_none_or(|(last, prior)| {
-                now.duration_since(last) >= PUBLISH
+            let due = self.published.as_ref().is_none_or(|(last, prior)| {
+                now.duration_since(*last) >= PUBLISH
                     || prior.playing != local.playing
                     || prior.jump != local.jump
                     || prior.selection != local.selection
+                    || prior.solo != local.solo
             });
             if due {
-                peer.wire.send(Message::State { transport: local }).map_err(|_| Status::Disconnected)?;
+                peer.wire.send(Message::State { transport: local.clone() }).map_err(|_| Status::Disconnected)?;
                 self.published = Some((now, local));
             }
         }
@@ -370,7 +481,34 @@ impl crate::SoundApp {
         if std::mem::take(&mut self.transport_link.drives_playback) && !self.engine.transport.recording && self.is_playing() {
             self.stop_play();
         }
+        if self.transport_link.picture_link_active() {
+            self.video.break_presentation_span();
+        }
         self.transport_link.reset(status);
+        self.update_linked_solo();
+    }
+
+    fn update_linked_solo(&mut self) {
+        let link = &self.transport_link;
+        let solo = if link.share_solo && !link.picture_only {
+            link.remote.as_ref().and_then(|remote| remote.solo.as_ref()).and_then(|snapshot| map_solo(self.engine.session(), snapshot))
+        } else {
+            None
+        };
+        let changed = self.transport_link.linked_solo != solo;
+        if changed {
+            self.transport_link.linked_solo = solo;
+            self.refresh_playback_monitor();
+        }
+        if let Some(ids) = &self.transport_link.linked_solo {
+            if changed || self.transport_link.solo_display.as_ref().is_none_or(|(revision, _)| *revision != self.engine.revision) {
+                let mut display = self.engine.session_arc();
+                overlay_solo(&mut display, ids);
+                self.transport_link.solo_display = Some((self.engine.revision, display));
+            }
+        } else {
+            self.transport_link.solo_display = None;
+        }
     }
 
     pub(crate) fn tick_transport_link(&mut self, ctx: &egui::Context) {
@@ -386,7 +524,7 @@ impl crate::SoundApp {
         let session = self.engine.session();
         let clock = Clock::from(session);
         let position = self.position().clamp(0, MAX_POSITION);
-        let local = TransportState {
+        let mut local = TransportState {
             at: position,
             playing: self.is_playing(),
             jump: self.transport_link.jump,
@@ -394,10 +532,29 @@ impl crate::SoundApp {
                 .transport_link
                 .share_selection
                 .then(|| soundcraft_engine::cmd::dynamic_playback_range(session))
-                .filter(|range| valid_state(TransportState { at: position, playing: false, jump: 0, selection: Some(*range) })),
+                .filter(|range| valid_range(*range)),
+            solo: (self.transport_link.share_solo && matches!(self.transport_link.mode, Mode::Lead { .. })).then(|| solo_snapshot(session)),
         };
-        match self.transport_link.poll(clock, local, Instant::now()) {
-            Ok(Some(remote)) => self.apply_linked_transport(remote),
+        // JSON escaping can make individually valid names exceed a frame's byte budget.
+        if local.solo.is_some() && serde_json::to_vec(&Message::State { transport: local.clone() }).is_ok_and(|bytes| bytes.len() >= MAX_LINE) {
+            local.solo = Some(SoloSnapshot::Unavailable);
+        }
+        let now = Instant::now();
+        match self.transport_link.poll(clock, local, now) {
+            Ok(Some(remote)) => {
+                if self.transport_link.picture_only {
+                    if self.transport_link.remote.as_ref().is_none_or(|prior| prior.jump != remote.jump || prior.playing != remote.playing) {
+                        self.video.break_presentation_span();
+                    }
+                    if self.transport_link.picture_anchor.is_none() {
+                        self.ui.show_video = true;
+                    }
+                    self.transport_link.picture_anchor = Some(now);
+                    self.transport_link.remote = Some(remote);
+                } else {
+                    self.apply_linked_transport(remote);
+                }
+            }
             Ok(None) => {}
             Err(status) => {
                 // A stranger cannot tear down a listening leader before pairing.
@@ -408,6 +565,7 @@ impl crate::SoundApp {
                 }
             }
         }
+        self.update_linked_solo();
     }
 }
 
@@ -423,7 +581,9 @@ pub(crate) fn command(app: &mut crate::SoundApp, id: &str, params: &Value) -> Op
         return Some(Ok(json!({"state":"offline"})));
     }
     if id == "ui.transport_link_status" {
-        return Some(Ok(json!({"state":status_label(link.status), "selection":link.share_selection})));
+        return Some(Ok(
+            json!({"state":status_label(link.status), "selection":link.share_selection, "solo":link.share_solo, "solo_active":link.linked_solo.is_some(), "picture":link.picture_only}),
+        ));
     }
     if link.active() {
         return Some(Err(crate::localization::text("Unlink transport before starting a new link").into()));
@@ -440,9 +600,10 @@ pub(crate) fn command(app: &mut crate::SoundApp, id: &str, params: &Value) -> Op
     };
     Some(
         result
-            .map(|value| {
+            .inspect(|_| {
                 link.share_selection = params["selection"].as_bool().unwrap_or(link.share_selection);
-                value
+                link.share_solo = params["solo"].as_bool().unwrap_or(link.share_solo);
+                link.picture_only = id == "ui.transport_follow" && params["picture"].as_bool().unwrap_or_default();
             })
             .map_err(|_| status_label(if id == "ui.transport_lead" { Status::Disconnected } else { Status::Rejected })),
     )
@@ -456,7 +617,13 @@ pub(crate) fn controls(app: &mut crate::SoundApp, ui: &mut egui::Ui) {
         let response = ui.label(status);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status));
         ui.ctx().accesskit_node_builder(response.id, |node| node.set_live(egui::accesskit::Live::Polite));
-        ui.checkbox(&mut link.share_selection, text("Share Playback Selection"));
+        ui.add_enabled(!link.picture_only, egui::Checkbox::new(&mut link.share_selection, text("Share Playback Selection")));
+        ui.add_enabled(!link.picture_only, egui::Checkbox::new(&mut link.share_solo, text("Share Solo States")));
+        if link.linked_solo.is_some() {
+            ui.label(text("Solo follows the transport leader"));
+        } else if link.share_solo && link.remote.as_ref().and_then(|remote| remote.solo.as_ref()).is_some() && !link.picture_only {
+            ui.label(text("Linked solo could not match the tracks. Local solo stays active."));
+        }
         let action = if link.active() {
             if link.status == Status::Listening {
                 ui.label(crate::localized_format!("Listening on port {}", link.port));
@@ -479,6 +646,11 @@ pub(crate) fn controls(app: &mut crate::SoundApp, ui: &mut egui::Ui) {
                     .clicked()
                 {
                     Some(("ui.transport_follow", json!({"port":port, "code":link.draft})))
+                } else if ui
+                    .add_enabled(port.is_some_and(|p| p != 0) && is_hex256(&link.draft), egui::Button::new(text("Follow Picture Only")))
+                    .clicked()
+                {
+                    Some(("ui.transport_follow", json!({"port":port, "code":link.draft, "picture":true})))
                 } else {
                     None
                 }
@@ -603,6 +775,155 @@ mod tests {
         leader.handle_transport(0.0);
         pump(&mut leader, &mut follower, |_, f| f.position() == 160_000);
         assert_eq!(follower.engine.session().edit.timeline_selection, local);
+    }
+
+    #[test]
+    fn linked_transport_solo_matches_names_without_overwriting_the_follower_mix() {
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat};
+
+        let mut leader = fixture();
+        let mut follower = fixture();
+        let lead_voice = leader.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Voice"));
+        leader.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Backing"));
+        // Reverse order so the peer cannot accidentally match the leader's TrackId.
+        let backing = follower.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Backing"));
+        let voice = follower.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Voice"));
+        assert_ne!(lead_voice, voice);
+        let session = follower.engine.session_mut();
+        for (id, sample) in [(voice, 0.25), (backing, 0.125)] {
+            let source = soundcraft_engine::io::add_source(
+                session,
+                "Generated linked-solo signal",
+                craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![sample; 8192]; 2] },
+                None,
+                FileFormat::Wav,
+            );
+            let clip = Clip::audio(session.new_clip_id(), "Local signal", source, 0, 0, 8192);
+            soundcraft_engine::edit::place_clip(session, id, clip);
+        }
+        follower.run("mix.solo", json!({"track":backing,"value":true})).unwrap();
+        let (player, mut callback) = crate::Player::callback_fixture(follower.engine.session_arc());
+        follower.player = Some(player);
+        leader.transport_link.share_solo = true;
+        follower.transport_link.share_solo = true;
+        pair(&mut leader, &mut follower, false);
+        assert_eq!(follower.transport_link.linked_solo.as_deref(), Some([].as_slice()));
+
+        leader.run("mix.solo", json!({"track":lead_voice,"value":true})).unwrap();
+        leader.run("transport.play", json!({"from":0})).unwrap();
+        leader.handle_transport(0.0);
+        pump(&mut leader, &mut follower, |_, f| f.is_playing() && f.transport_link.linked_solo.as_deref() == Some([voice].as_slice()));
+        let authored = follower.engine.session();
+        assert!(!authored.track(voice).unwrap().mixer.solo);
+        assert!(authored.track(backing).unwrap().mixer.solo);
+        assert!(follower.solo_button_value(authored.track(voice).unwrap()));
+        assert!(follower.solo_mutes_display(authored.track(backing).unwrap()));
+        let mut audio = [0.0; 512];
+        callback(&mut audio);
+        assert_eq!(&audio[128..130], &[0.25, 0.25]);
+
+        let duplicate = follower.engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Guide"));
+        // Ordinary creation uniquifies names; a foreign or manually renamed session can collide.
+        follower.engine.session_mut().track_mut(duplicate).unwrap().name = "Voice".into();
+        pump(&mut leader, &mut follower, |_, f| !f.follows_linked_solo());
+        assert!(follower.solo_button_value(follower.engine.session().track(backing).unwrap()));
+        assert!(!follower.solo_button_value(follower.engine.session().track(duplicate).unwrap()));
+        follower.engine.session_mut().track_mut(duplicate).unwrap().name = "Guide".into();
+        pump(&mut leader, &mut follower, |_, f| f.follows_linked_solo());
+
+        follower.run("ui.transport_unlink", json!({})).unwrap();
+        leader.run("mix.solo", json!({"track":lead_voice,"value":false})).unwrap();
+        pump(&mut leader, &mut follower, |l, _| l.transport_link.status == Status::Disconnected);
+        assert!(!follower.is_playing());
+        follower.run("transport.play", json!({"from":0})).unwrap();
+        follower.handle_transport(0.0);
+        callback(&mut audio);
+        assert_eq!(&audio[128..130], &[0.125, 0.125]);
+    }
+
+    #[test]
+    fn linked_transport_picture_only_decodes_remote_frames_without_rolling_audio() {
+        let _palette = crate::theme::lock_test_palette();
+        use egui_kittest::Harness;
+        use soundcraft_model::{ChannelFormat, Clip, FileFormat};
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir = Scratch(soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "sc-linked-picture").unwrap());
+        let path = dir.0.join("Original linked picture.mp4");
+        let movie = soundcraft_video::synth::h264_mp4(60, 1).unwrap();
+        std::fs::write(&path, &movie).unwrap();
+
+        let mut leader = fixture();
+        let mut follower = fixture();
+        follower.run("file.import_video", json!({"path":path,"import_audio":false})).unwrap();
+        let session = follower.engine.session_mut();
+        let tone = session.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Must remain stopped"));
+        let source = soundcraft_engine::io::add_source(
+            session,
+            "Generated picture sentinel",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.4; 120_000]; 2] },
+            None,
+            FileFormat::Wav,
+        );
+        let clip = Clip::audio(session.new_clip_id(), "Sentinel", source, 0, 0, 120_000);
+        soundcraft_engine::edit::place_clip(session, tone, clip);
+        let (player, mut callback) = crate::Player::callback_fixture(follower.engine.session_arc());
+        follower.player = Some(player);
+
+        let port = leader.run("ui.transport_lead", json!({"port":0})).unwrap()["port"].as_u64().unwrap();
+        let code = leader.transport_link.key.clone();
+        follower.run("ui.transport_follow", json!({"port":port,"code":code,"picture":true})).unwrap();
+        pump(&mut leader, &mut follower, |_, f| f.transport_link.status == Status::FollowingPicture);
+        assert!(follower.ui.show_video);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1000.0, 760.0))
+            .with_context_setup(|ctx| {
+                crate::framework::install_headless(ctx);
+                crate::fonts::install(ctx, false);
+            })
+            .build_ui_state(|ui, app: &mut SoundApp| crate::video_window::show(app, ui.ctx()), follower);
+        let ctx = egui::Context::default();
+        for (command, args, at, index) in
+            [("transport.play", json!({"from":24_500}), 24_500, 12), ("transport.locate", json!({"at":78_500}), 78_500, 39)]
+        {
+            leader.run(command, args).unwrap();
+            leader.handle_transport(0.0);
+            pump(&mut leader, h.state_mut(), |_, f| f.transport_link.remote.as_ref().is_some_and(|r| r.at == at));
+            let movie_key = crate::video_track::picture_at(h.state().engine.session(), at).unwrap().key;
+            let deadline = Instant::now() + TIMEOUT;
+            loop {
+                leader.tick_transport_link(&ctx);
+                h.state_mut().tick_transport_link(&ctx);
+                h.run_steps(1);
+                if h.state().video.current_frame(movie_key) == Some(index) {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "missing picture frame {index}, current {:?}, timeline {}",
+                    h.state().video.current_frame(movie_key),
+                    h.state().picture_position()
+                );
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(h.state().picture_link_playing(), Some(true));
+            assert!(!h.state().is_playing());
+            let mut audio = [1.0; 512];
+            callback(&mut audio);
+            assert_eq!(audio, [0.0; 512]);
+        }
+        leader.run("transport.stop", json!({})).unwrap();
+        leader.handle_transport(0.0);
+        pump(&mut leader, h.state_mut(), |_, f| f.picture_link_playing() == Some(false));
+        assert_eq!(h.state().picture_position(), 78_500);
+        h.state_mut().run("ui.transport_unlink", json!({})).unwrap();
+        assert_eq!(h.state().picture_link_playing(), None);
+        assert_eq!(std::fs::read(path).unwrap(), movie);
     }
 
     #[test]

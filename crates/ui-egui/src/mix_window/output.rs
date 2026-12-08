@@ -71,7 +71,7 @@ fn output_window_contents(app: &mut SoundApp, ctx: &egui::Context, id: TrackId, 
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         ui.add_space(((ui.available_width() - 48.0) / 2.0).max(0.0));
-                        if text_toggle(ui, vec2(22.0, 18.0), "S", track.mixer.solo, t.solo, &format!("{name} output solo")).clicked() {
+                        if super::solo_button(app, ui, &track, vec2(22.0, 18.0), &format!("{name} output solo")).clicked() {
                             let _ = app.run("mix.solo", json!({"track": id.0}));
                         }
                         let mute = text_toggle(ui, vec2(22.0, 18.0), "M", app.mute_button_value(&track), t.mute, &format!("{name} output mute"));

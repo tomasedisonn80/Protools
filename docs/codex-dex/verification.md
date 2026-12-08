@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **956** of the [1,000 inventoried workflows](parity.md).
-**44** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **958** of the [1,000 inventoried workflows](parity.md).
+**42** inventory entries remain open.
+
+DX-437 and DX-438 now have Linux evidence for [linked solo and a dedicated picture follower](linked-transport.md). Two authorized sessions with different track IDs match soloed tracks by name and type. The follower's playback callback isolates the linked voice, keeps its own saved backing-track solo, falls back to the local mix on an ambiguous name, and plays the originally soloed backing track after unlink. A separate picture-only peer opens an original 24 fps H.264 movie and presents decoded frames 12 and 39 after the leader starts at sample 24,500 and locates to 78,500. The follower holds the stopped position and its real playback callback stays silent with an audible local fixture track. These tests use native loopback connections between independent sessions, not separate physical machines.
 
 DX-435 and DX-436 now have Linux evidence for [linked transport and opt-in playback selection](linked-transport.md). Two independent desktop sessions use actual loopback TCP and mutual pairing. The follower starts from sample 120,000 at timecode 01:00:02:12, advances, and locates to 01:00:09:00. It follows Stop and no longer follows Play after explicit unlink. Playback bounds match when both sessions enable sharing, while the follower's separate edit selection stays intact. Turning sharing off on either endpoint keeps the follower's independent bounds. Wrong pairing codes and mismatched frame rates never start a follower. This evidence covers the native loopback link, not synchronization over a live cross-machine tunnel or an external clock.
 
@@ -491,6 +493,8 @@ that made Windows checkouts of every build fail.
 | DX-434 | Map remote record arming to a selected deck channel profile | `deck_channel_profile_arms_only_requested_mapped_channels_and_never_records` · `the_deck_arming_panel_selects_a_named_profile_by_keyboard` |
 | DX-435 | Link transport across authorized peer sessions | `linked_transport_tracks_nonzero_timecode_and_locates_then_unlinks` · `linked_transport_refuses_the_wrong_pairing_code_and_mismatched_clock` |
 | DX-436 | Share the active playback selection with linked peers | `linked_transport_shares_only_the_playback_bounds_with_both_peers_opted_in` |
+| DX-437 | Coordinate solo states across linked playback systems | `linked_transport_solo_matches_names_without_overwriting_the_follower_mix` |
+| DX-438 | Run picture on a separate machine linked to the audio project | `linked_transport_picture_only_decodes_remote_frames_without_rolling_audio` |
 | DX-439 | Append a chosen number of empty measures in the score view | `score_view_appends_empty_bars_without_moving_notes_or_tempo` |
 | DX-440 | Jump directly to a numbered score page | `score_pages_jump_to_numbered_measures_and_step_with_navigation` |
 | DX-441 | Fit a full score page by width or height | `score_page_fit_keeps_the_intended_dimension_inside_the_viewport` |
@@ -1074,8 +1078,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-425` — No MPEG-H program metadata reader exists for import.
 - `DX-426` — No Audio Vivid production renderer or delivery interface exists.
 - `DX-430` — External sample-clock selection and lock reporting need supported or instrumented hardware.
-- `DX-437` — Linked transport exists, but has no cross-session solo policy.
-- `DX-438` — Linked transport exists, but still needs a dedicated picture follower and frame alignment evidence.
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
