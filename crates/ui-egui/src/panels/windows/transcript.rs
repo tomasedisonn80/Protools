@@ -61,7 +61,13 @@ impl TranscriptWindow {
         if self.importing {
             self.import(ui, app);
         }
+        let before_speech = app.engine.revision;
         self.speech.controls(ui, app);
+        if app.engine.revision != before_speech {
+            self.selected = None;
+            self.correction_original = None;
+            self.spot = None;
+        }
         self.separation_controls(ui, app);
         if let Some(error) = &self.error {
             ui.label(crate::localization::error_text(error));
@@ -241,7 +247,11 @@ fn draw_spot(spot: &mut PhraseSpot, ui: &mut Ui, app: &mut SoundApp, clip: ClipI
 
 fn result_label(s: &Session, hit: &Hit) -> String {
     let time = format_position(hit.at, TimeFormat::MinSecs, s.sample_rate, &s.tempo, s.frame_rate, 0, 0);
-    format!("{}  ·  {}  ·  {time}", hit.text, hit.clip_name)
+    let result = format!("{}  ·  {}  ·  {time}", hit.text, hit.clip_name);
+    match hit.channel {
+        Some(channel) => crate::localized_format!("{result}  ·  Channel {channel}", result = result, channel = channel),
+        None => result,
+    }
 }
 
 fn reveal(app: &mut SoundApp, result: &serde_json::Value) {

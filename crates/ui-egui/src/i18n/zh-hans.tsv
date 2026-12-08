@@ -3250,3 +3250,5 @@ Local speech recognition	Transcribing locally…	正在本地转录…
 Local speech recognition	The local recognizer stopped without returning a result.	本地识别器已停止，未返回结果。
 Local speech recognition	The clip or transcript changed. Transcribe the current clip again.	片段或转录已更改。请重新转录当前片段。
 Local speech recognition	Transcribed words: {count}	已转录词数：{count}
+Local speech recognition	Analyze channels separately	分别分析各声道
+Local speech recognition	{result}  ·  Channel {channel}	{result}  ·  声道 {channel}

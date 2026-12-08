@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **939** of the [1,000 inventoried workflows](parity.md).
-**61** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **940** of the [1,000 inventoried workflows](parity.md).
+**60** inventory entries remain open.
+
+DX-477 now has Linux evidence for [independent channel transcription](local-transcription.md). The desktop test runs the local speech model on a single stereo source with different generated phrases, delaying the second channel by half a second. Search shows distinct channel labels and the expected timeline positions, while the source and its PCM remain unchanged. Engine evidence covers atomic attachment, channel attribution after reopening, and phrase and sentence operations that follow words on the same channel.
 
 DX-025 now has Linux evidence for [local selected-clip transcription](local-transcription.md). The desktop test sends a trimmed span of original generated speech to the installed PocketSphinx US English model. It finds all nine recognized words at their expected clip-relative positions, then undoes the transcript without changing the source audio or unrelated edits. An engine test also verifies stretch-aware timing and rejects obsolete results when the trim or transcript changes.
 
@@ -502,6 +504,7 @@ that made Windows checkouts of every build fail.
 | DX-473 | Send mapped fader changes back to a MIDI control surface | `a_surface_gets_software_fader_feedback_but_its_echo_and_manual_move_do_not_loop` |
 | DX-474 | Change which tracks a limited surface bank controls | `banking_a_limited_surface_moves_its_eight_strips_to_the_next_tracks` · `a_master_track_does_not_create_a_blank_surface_page` · `banking_clamps_to_the_last_page_inside_the_strip_map` · `the_bank_buttons_move_a_limited_surface_to_the_next_tracks` |
 | DX-476 | Correct transcript text without changing its source timing | `selected_transcript_result_can_be_corrected_from_its_labelled_editor` · `transcript_word_correction_preserves_both_endpoints_and_original_audio_on_reopen` |
+| DX-477 | Analyze channels of a field recording independently for speech | `field_recording_transcribes_each_channel_with_distinct_timing_and_one_source` · `channel_transcripts_commit_atomically_and_keep_phrase_and_boundary_neighbors_on_the_same_channel` |
 | DX-478 | Spot a transcript phrase from its original audio source | `spotting_a_two_word_phrase_places_only_its_original_source_range_at_the_edit_position` |
 | DX-479 | Split audio clips at timed sentence or speaker changes | `transcript_separation_buttons_split_only_eligible_clips_in_the_edit_range_and_undo_together` |
 | DX-482 | Correct a recorded channel name without changing the channel index | `workspace_renames_one_recorded_bwf_channel_without_changing_indices_metadata_or_pcm` |
@@ -1046,7 +1049,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-475` — No per-track transcription analysis policy exists; only project settings and a lane flag are stored.
-- `DX-477` — Transcription has no channel-selective analysis option.
 - `DX-480` — The workspace browser has no project-free transcription path.
 - `DX-481` — The workspace browser has no spoken-word text index.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.

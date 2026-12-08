@@ -36,7 +36,15 @@ pub struct SpeechClip {
     prior_text: Option<String>,
 }
 
+pub fn available_channels(session: &Session, clip: ClipId) -> usize {
+    active_audio(session, clip).and_then(|(_, clip)| session.pool.get(clip.source()?)).map_or(0, |audio| audio.buffer.channels.len())
+}
+
 impl SpeechClip {
+    pub fn channel_count(&self) -> usize {
+        self.audio.buffer.channels.len()
+    }
+
     pub fn prepare(session: &Session, id: ClipId) -> Result<Self, String> {
         let language = session
             .edit
@@ -96,16 +104,47 @@ impl SpeechClip {
     /// Analysis uses the unstretched source to retain pitch and enunciation. Model-relative
     /// timestamps are corrected for clip stretch when the timed text is created.
     pub fn pcm16k(&self) -> Vec<i16> {
+        self.pcm_from(None)
+    }
+
+    /// Extract just the named source channel, in one-based recording order.
+    pub fn pcm16k_channel(&self, channel: usize) -> Option<Vec<i16>> {
+        let samples = self.audio.buffer.channels.get(channel.checked_sub(1)?)?;
+        Some(self.pcm_from(Some(samples)))
+    }
+
+    fn pcm_from(&self, single: Option<&[f32]>) -> Vec<i16> {
+        use soundcraft_dsp::offline::{StreamingResample, resampled_len};
         let channels = &self.audio.buffer.channels;
         let count = channels.len() as f32;
-        let mono: Vec<f32> = (self.offset..self.limit)
-            .map(|i| channels.iter().filter_map(|channel| channel.get(i).copied().filter(|v| v.is_finite())).sum::<f32>() / count)
-            .collect();
-        let pcm = soundcraft_dsp::offline::resample(&[mono], self.sample_rate, ANALYSIS_RATE);
-        pcm.into_iter().next().unwrap_or_default().into_iter().map(|sample| (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16).collect()
+        let fixed_sample = |value: Option<&f32>| value.copied().filter(|v| v.is_finite()).unwrap_or(0.0);
+        let read = |i| match single {
+            Some(channel) => fixed_sample(channel.get(i)),
+            None => channels.iter().map(|channel| fixed_sample(channel.get(i))).sum::<f32>() / count,
+        };
+        let quantize = |sample: f32| (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+        let Some(mut resampler) = StreamingResample::new(self.sample_rate, ANALYSIS_RATE, 1) else {
+            return (self.offset..self.limit).map(read).map(quantize).collect();
+        };
+        const BLOCK: usize = 4096;
+        let mut pcm = Vec::with_capacity(resampled_len(self.limit - self.offset, self.sample_rate, ANALYSIS_RATE));
+        let mut mono = [Vec::with_capacity(BLOCK)];
+        for offset in (self.offset..self.limit).step_by(BLOCK) {
+            mono[0].clear();
+            mono[0].extend((offset..(offset + BLOCK).min(self.limit)).map(read));
+            let output = resampler.push(&mono, mono[0].len());
+            pcm.extend(output.into_iter().flatten().map(quantize));
+        }
+        pcm.extend(resampler.finish().into_iter().flatten().map(quantize));
+        pcm
     }
 
     pub fn timed_text(&self, words: &[ModelWord]) -> Result<(usize, String), String> {
+        let (count, tsv) = self.timed_channel_text(words)?;
+        if count == 0 { Err("No speech was recognized in the clip.".into()) } else { Ok((count, tsv)) }
+    }
+
+    pub fn timed_channel_text(&self, words: &[ModelWord]) -> Result<(usize, String), String> {
         use std::fmt::Write as _;
         let duration = (self.timeline_frames as f64 * 1000.0 / f64::from(self.sample_rate)).floor() as u64;
         let mut tsv = String::new();
@@ -124,9 +163,6 @@ impl SpeechClip {
                 }
                 count += 1;
             }
-        }
-        if count == 0 {
-            return Err("No speech was recognized in the clip.".into());
         }
         Ok((count, tsv))
     }

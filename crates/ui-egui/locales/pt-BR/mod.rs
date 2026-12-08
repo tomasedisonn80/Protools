@@ -1,6 +1,8 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Analyze channels separately" => "Analisar canais separadamente",
+        "{result}  ·  Channel {channel}" => "{result}  ·  Canal {channel}",
         "Transcribe selected clip" => "Transcrever o clipe selecionado",
         "Cancel transcription" => "Cancelar transcrição",
         "Transcription canceled." => "Transcrição cancelada.",

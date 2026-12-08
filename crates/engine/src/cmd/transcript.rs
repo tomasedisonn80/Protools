@@ -6,6 +6,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!("transcript.attach", "Attach Timed Transcript", [], None, "{clip, tsv: clip-relative start_ms TAB end_ms TAB text}", always, attach),
         cmd!(
+            "transcript.attach_channels",
+            "Attach Channel Transcripts",
+            [],
+            None,
+            "{clip, channels: [clip-relative timed transcript TSV per source channel, including empty channels]}",
+            always,
+            attach_channels
+        ),
+        cmd!(
             "transcript.correct",
             "Correct Transcript Word",
             [],
@@ -43,6 +52,17 @@ fn attach(e: &mut Engine, p: &Value) -> Result<Value> {
     let input = str_param(p, "tsv").ok_or_else(|| bad(cmd, "tsv is required"))?;
     let count = transcript::attach(e.session_mut(), clip, input).map_err(|error| bad(cmd, error))?;
     Ok(json!({"words": count}))
+}
+
+fn attach_channels(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "transcript.attach_channels";
+    let clip = clip_id(p, cmd)?;
+    let channels =
+        p.get("channels").and_then(Value::as_array).ok_or_else(|| bad(cmd, "channels must contain one timed-text string per source channel"))?;
+    let channels: Vec<_> =
+        channels.iter().map(|value| value.as_str().ok_or_else(|| bad(cmd, "each channel must be a timed-text string"))).collect::<Result<_>>()?;
+    let count = transcript::attach_channels(e.session_mut(), clip, &channels).map_err(|error| bad(cmd, error))?;
+    Ok(json!({"words": count, "channels":channels.len()}))
 }
 
 fn correct(e: &mut Engine, p: &Value) -> Result<Value> {

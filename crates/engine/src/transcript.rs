@@ -21,6 +21,8 @@ struct Word {
     text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     speaker: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    channel: Option<u16>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -31,6 +33,9 @@ pub struct Hit {
     pub at: Samples,
     pub text: String,
     pub clip_name: String,
+    /// One-based channel number for an independently analyzed source channel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<u16>,
 }
 
 #[derive(Clone, Copy)]
@@ -112,34 +117,69 @@ fn parse_line(line: &str, projection: Projection, sr: f64) -> Option<Word> {
         end: end.min(projection.last),
         text: text.to_owned(),
         speaker: speaker.map(str::to_owned),
+        channel: None,
     })
 }
 
-pub(crate) fn attach(s: &mut Session, id: ClipId, input: &str) -> std::result::Result<usize, String> {
+pub(crate) fn attach(s: &mut Session, id: ClipId, input: &str) -> Result<usize, String> {
     if input.len() > MAX_TRANSCRIPT_INPUT {
         return Err("Paste at most 24 KiB of timed text at once.".into());
     }
-    if input.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
-        return Err("Timed text contains an unsupported control character.".into());
-    }
-    let (_, clip) = active_audio(s, id).ok_or_else(|| "Select an audio clip on the active playlist.".to_owned())?;
-    let projection = Projection::from_clip(s, clip).ok_or_else(|| "The clip has no timed audio source.".to_owned())?;
-    let mut added = Vec::new();
-    for (index, line) in input.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
-        let word = parse_line(line, projection, s.sample_rate.as_f64())
-            .ok_or_else(|| format!("Line {} needs tab-separated start and end milliseconds within the clip, followed by text.", index + 1))?;
-        added.push(word);
-    }
+    let projection = attachment_projection(s, id)?;
+    let added = parse_words(input, projection, s.sample_rate.as_f64(), None)?;
     if added.is_empty() {
         return Err("Paste at least one line of timed text.".into());
     }
+    replace_span(s, projection, added)
+}
+
+pub(crate) fn attach_channels(s: &mut Session, id: ClipId, channels: &[&str]) -> Result<usize, String> {
+    let projection = attachment_projection(s, id)?;
+    let width = usize::from(s.source(projection.source).ok_or("The clip's source is missing.")?.channels);
+    if width < 2 || channels.len() != width {
+        return Err("Provide timed text for each channel in source order, including empty channels.".into());
+    }
+    if channels.iter().map(|data| data.len()).sum::<usize>() > MAX_TRANSCRIPT_INPUT {
+        return Err("The channel transcripts exceed 24 KiB. Transcribe a shorter clip.".into());
+    }
+    let mut added = Vec::new();
+    for (index, data) in channels.iter().enumerate() {
+        let channel = u16::try_from(index + 1).map_err(|_| "The source has too many channels.")?;
+        added.extend(parse_words(data, projection, s.sample_rate.as_f64(), Some(channel))?);
+    }
+    if added.is_empty() {
+        return Err("No speech was recognized in any channel.".into());
+    }
+    replace_span(s, projection, added)
+}
+
+fn attachment_projection(s: &Session, id: ClipId) -> Result<Projection, String> {
+    let (_, clip) = active_audio(s, id).ok_or("Select an audio clip on the active playlist.")?;
+    Projection::from_clip(s, clip).ok_or_else(|| "The clip has no timed audio source.".to_owned())
+}
+
+fn parse_words(input: &str, projection: Projection, sample_rate: f64, channel: Option<u16>) -> Result<Vec<Word>, String> {
+    if input.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r')) {
+        return Err("Timed text contains an unsupported control character.".into());
+    }
+    let mut added = Vec::new();
+    for (index, line) in input.lines().enumerate().filter(|(_, line)| !line.trim().is_empty()) {
+        let mut word = parse_line(line, projection, sample_rate)
+            .ok_or_else(|| format!("Line {} needs tab-separated start and end milliseconds within the clip, followed by text.", index + 1))?;
+        word.channel = channel;
+        added.push(word);
+    }
+    Ok(added)
+}
+
+fn replace_span(s: &mut Session, projection: Projection, added: Vec<Word>) -> Result<usize, String> {
     let count = added.len();
     let mut saved = words(s, projection.source);
     // A corrected transcript replaces the text for this source span. Other portions of the same
     // source can be transcribed independently.
     saved.retain(|word| word.start < projection.first || word.start >= projection.last);
     saved.extend(added);
-    saved.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)));
+    saved.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.end.total_cmp(&b.end)).then(a.channel.cmp(&b.channel)));
     store_words(s, projection.source, &saved)?;
     Ok(count)
 }
@@ -184,8 +224,9 @@ fn phrase(s: &Session, id: ClipId, first: usize, count: usize) -> Option<(&Clip,
     let (_, clip) = active_audio(s, id)?;
     let projection = Projection::from_clip(s, clip)?;
     let words = words(s, projection.source);
-    let selected = words.get(first..first.checked_add(count)?)?;
-    if !selected.iter().all(|word| projection.at(clip, word).is_some()) {
+    let channel = words.get(first)?.channel;
+    let selected: Vec<_> = words[first..].iter().filter(|word| word.channel == channel).take(count).collect();
+    if selected.len() != count || !selected.iter().all(|word| projection.at(clip, word).is_some()) {
         return None;
     }
     let start = projection.at(clip, selected.first()?)?;
@@ -253,8 +294,9 @@ pub(crate) fn separate(s: &mut Session, tracks: &[TrackId], range: soundcraft_ti
             let Some(projection) = Projection::from_clip(s, clip) else { continue };
             let words = sources.entry(projection.source).or_insert_with(|| words(s, projection.source));
             let mut boundaries = Vec::new();
-            for pair in words.windows(2) {
-                let [previous, next] = pair else { continue };
+            let mut previous_by_channel = HashMap::new();
+            for next in words.iter() {
+                let Some(previous) = previous_by_channel.insert(next.channel, next) else { continue };
                 let eligible = match mode {
                     Boundary::Sentence => {
                         previous.text.trim_end_matches(['"', '\'', '”', '’', ')', ']', '»']).ends_with(['.', '?', '!', '。', '？', '！', '…'])
@@ -303,7 +345,10 @@ pub fn search(s: &Session, query: &str) -> Vec<Hit> {
             if hits.len() == MAX_TRANSCRIPT_RESULTS && hits.last_key_value().is_some_and(|(last, _)| *last < key) {
                 continue;
             }
-            hits.insert(key, Hit { track, clip: clip.id, word: *index, at, text: word.text.clone(), clip_name: clip.name.clone() });
+            hits.insert(
+                key,
+                Hit { track, clip: clip.id, word: *index, at, text: word.text.clone(), clip_name: clip.name.clone(), channel: word.channel },
+            );
             if hits.len() > MAX_TRANSCRIPT_RESULTS {
                 hits.pop_last();
             }
@@ -325,6 +370,59 @@ mod tests {
     use super::*;
     use serde_json::json;
     use soundcraft_model::{ChannelFormat, FileFormat, TrackKind};
+
+    #[test]
+    fn channel_transcripts_commit_atomically_and_keep_phrase_and_boundary_neighbors_on_the_same_channel() {
+        let mut engine = crate::Engine::default();
+        let s = engine.session_mut();
+        let track = s.add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Field"));
+        let source = crate::io::add_source(
+            s,
+            "Two channels",
+            craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![vec![0.2; 4800], vec![0.3; 4800]] },
+            None,
+            FileFormat::Wav,
+        );
+        let id = s.new_clip_id();
+        crate::edit::place_clip(s, track, Clip::audio(id, "Field recording", source, 0, 0, 4800));
+        let initial = engine.session().to_json().unwrap();
+        for invalid in [
+            json!({"clip":id,"channels":["10\t20\tLeft."]}),
+            json!({"clip":id,"channels":["10\t20\tLeft.","invalid timed word"]}),
+            json!({"clip":id,"channels":["",""]}),
+        ] {
+            assert!(engine.execute("transcript.attach_channels", &invalid).is_err());
+            assert!(initial == engine.session().to_json().unwrap());
+        }
+
+        engine
+            .execute(
+                "transcript.attach_channels",
+                &json!({
+                    "clip":id,"channels":["10\t20\tLeft.\n70\t80\tAgain","30\t40\tRight"]
+                }),
+            )
+            .unwrap();
+        let left = search(engine.session(), "Left").pop().unwrap();
+        let right = search(engine.session(), "Right").pop().unwrap();
+        assert_eq!((left.channel, right.channel), (Some(1), Some(2)));
+        assert_eq!(phrase_text(engine.session(), id, left.word, 2).as_deref(), Some("Left. Again"));
+        assert!(phrase_text(engine.session(), id, right.word, 2).is_none());
+        engine.execute("transcript.correct", &json!({"clip":id,"word":right.word,"expected":"Right","text":"Second"})).unwrap();
+        assert_eq!(search(engine.session(), "Second")[0].channel, Some(2));
+
+        let (bundle, _) = crate::io::session_bundle(engine.session()).unwrap();
+        let mut reopened = crate::Engine::default();
+        assert!(crate::io::open_session_bytes(&mut reopened, "Channels.scraftz", &bundle).unwrap().is_empty());
+        assert_eq!(search(reopened.session(), "Second")[0].channel, Some(2));
+        assert_eq!(reopened.session().sources.len(), 1);
+
+        let split = engine.execute("transcript.separate", &json!({"tracks":[track],"start":0,"end":4800,"mode":"sentence"})).unwrap();
+        assert_eq!(split["splits"], 1);
+        let clips = engine.session().track(track).unwrap().clips();
+        assert_eq!(clips.iter().map(|clip| clip.start).collect::<Vec<_>>(), [0, 3360]);
+        assert!(clips.iter().all(|clip| clip.source() == Some(source)));
+    }
 
     #[test]
     fn transcript_word_correction_preserves_both_endpoints_and_original_audio_on_reopen() {
