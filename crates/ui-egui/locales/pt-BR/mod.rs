@@ -1,6 +1,17 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "External Picture Output" => "Saída de vídeo externa",
+        "Monitor address" => "Endereço do monitor",
+        "Connect picture monitor" => "Conectar monitor de vídeo",
+        "Disconnect picture monitor" => "Desconectar monitor de vídeo",
+        "External picture color space" => "Espaço de cor da imagem externa",
+        "External picture output is off" => "A saída de vídeo externa está desativada",
+        "Waiting for timeline picture" => "Aguardando a imagem da linha do tempo",
+        "Connecting to picture monitor" => "Conectando ao monitor de vídeo",
+        "Picture monitor connected" => "Monitor de vídeo conectado",
+        "Picture monitor disconnected. Retrying." => "Monitor de vídeo desconectado. Tentando reconectar.",
+        "External picture is unavailable" => "A imagem externa está indisponível",
         "Stem Separator" => "Separador de stems",
         "Separate Audio into Stems" => "Separar áudio em stems",
         "Inspect Stem Results" => "Inspecionar resultados da separação",

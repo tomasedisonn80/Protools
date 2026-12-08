@@ -143,7 +143,7 @@ impl Worker {
     }
 }
 
-fn present_frame(mut frame: Arc<Frame>, aspect: f64, preview: PreviewOptions) -> soundcraft_video::Result<Arc<Frame>> {
+pub(crate) fn present_frame(mut frame: Arc<Frame>, aspect: f64, preview: PreviewOptions) -> soundcraft_video::Result<Arc<Frame>> {
     if let Some((width, height)) = preview.raster
         && ((frame.width, frame.height) != (width, height) || aspect != 1.0)
     {
@@ -172,7 +172,7 @@ fn prime_movie(movie: &mut Movie, start: f64, end: f64, frames: u8, preview: Pre
     Ok((prepared, present_frame(picture, movie.info().pixel_aspect, preview)?))
 }
 
-fn open_movie(path: &str) -> Result<Movie, String> {
+pub(crate) fn open_movie(path: &str) -> Result<Movie, String> {
     // The last check before the file system: the path came from a session file, so the read
     // roots apply, and only a regular file is opened (a pipe would hold the video worker
     // forever).

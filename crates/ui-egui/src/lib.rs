@@ -51,6 +51,8 @@ pub mod toolbar;
 #[cfg(not(target_arch = "wasm32"))]
 mod transport_link;
 pub mod updates_ui;
+#[cfg(not(target_arch = "wasm32"))]
+mod video_output;
 pub mod video_track;
 pub mod waveform;
 pub mod widgets;
@@ -1015,6 +1017,8 @@ pub struct SoundApp {
     last_meter_block: f64,
     /// Movies for the Video window and Video track (decoded in the background).
     pub video: video_track::VideoPool,
+    #[cfg(not(target_arch = "wasm32"))]
+    video_output: video_output::State,
     /// The Bounce Mix in progress, rendered a slice per frame.
     pub bounce: Option<bounce::RunningBounce>,
     /// Audio files importing in the background (issue #597).

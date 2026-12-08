@@ -3470,3 +3470,14 @@ MIDI Clock	Available MIDI Outputs for Clock {}	时钟 {} 的可用 MIDI 输出
 	Tonal	音调成分
 	Transient	瞬态成分
 	Residual	残余成分
+	External Picture Output	外部画面输出
+	Monitor address	监视器地址
+	Connect picture monitor	连接画面监视器
+	Disconnect picture monitor	断开画面监视器
+	External picture color space	外部画面色彩空间
+	External picture output is off	外部画面输出已关闭
+	Waiting for timeline picture	正在等待时间线画面
+	Connecting to picture monitor	正在连接画面监视器
+	Picture monitor connected	画面监视器已连接
+	Picture monitor disconnected. Retrying.	画面监视器已断开。正在重试。
+	External picture is unavailable	外部画面不可用

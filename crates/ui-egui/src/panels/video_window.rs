@@ -302,6 +302,8 @@ fn video(app: &mut SoundApp, ctx: &egui::Context) {
             picture_pull_control(app, ui, &s);
             audio_pull_control(app, ui, &s);
             viewing_color_space_control(app, ui, space);
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::video_output::controls(app, ui);
             preview_quality_control(app, ui, quality);
             ui.horizontal(|ui| {
                 let mut frames = soundcraft_engine::cmd::picture_start_buffer(&s);

@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **981** of the [1,000 inventoried workflows](parity.md).
-**19** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **983** of the [1,000 inventoried workflows](parity.md).
+**17** inventory entries remain open.
+
+DX-123 and DX-779 now have Linux evidence for [external picture output](external-picture-output.md). The Video window connects to a separate software receiver over a real loopback TCP socket. The receiver accepts the raster, frame rate, and color space before receiving the original generated frames in order. It acknowledges the frames, renegotiates to Display P3 on the same connection, and sees the expected red-patch values while the desktop viewer still shows the original sRGB pixels. After the receiver drops the connection, the UI reports the interruption and the receiver accepts the current and next frames without restarting transport. A standalone receiver executable also emits exact RGBA from an independent sender. This evidence covers the software monitor backend, not a vendor capture card or genlock device.
 
 DX-048–050 and DX-752–755 now have Linux evidence for [local stem separation](stem-separation.md). The original openly licensed model separates a generated sustained tone from impulses at their original sample positions. The three results reconstruct the input, and tonal correlation and transient isolation are checked against the original signals. The desktop audition sends one result and then two synchronized results to the real playback callback, including after a seek, without changing the edit or undo history. A pointer drag lands two exact stem sources on existing compatible tracks without creating tracks. A separate operation places all three on new tracks at a nonzero selection start and one undo removes them. An original generated WAV opens without creating a project, and a placed stem still renders after clearing the cache, saving, and reopening. The model separates sustained, transient, and residual material, not named instruments or vocals.
 
@@ -218,6 +220,7 @@ that made Windows checkouts of every build fail.
 | DX-120 | Spot to a saved user timestamp instead of the source time | `spot_uses_a_reopened_user_time_stamp_without_changing_the_original_stamp` |
 | DX-121 | Continue briefly through loss of incoming timecode | `midi_timecode_freewheels_through_a_short_gap_and_follows_its_loss_policy` |
 | DX-122 | Rebase external timecode to account for a known positional offset | `external_timecode_offset_rebases_the_same_incoming_frame_in_both_directions` |
+| DX-123 | Feed timeline playback picture to a selected external software monitor | `external_picture_output_negotiates_ordered_frames_changes_color_and_recovers_from_disconnect` |
 | DX-124 | Configure the picture viewer for a specified display color space | `video_viewer_encodes_a_generated_color_chart_in_srgb_and_display_p3` |
 | DX-125 | Display selected tracks together as aligned staves | `two_selected_score_parts_share_bar_positions_and_hide_without_muting` |
 | DX-126 | Choose a written clef per track | `score_exports_independent_written_clefs_after_reopening` · `score_paints_each_parts_chosen_clef_without_transposing_notes` |
@@ -859,6 +862,7 @@ that made Windows checkouts of every build fail.
 | DX-776 | Match new picture imports to the session's established video rate | `importing_with_a_picture_rate_match_rejects_mismatches_before_editing` · `video_window_enables_picture_rate_matching_and_reports_the_reference` |
 | DX-777 | Warn when the video rate and session timecode rate differ | `frame_rate_mismatch_compares_fractional_rates_and_ignores_drop_frame_numbering` · `matching_the_timecode_rate_clears_the_warning_and_keeps_the_picture` |
 | DX-778 | Choose playback quality to reduce video processing work | `draft_picture_shows_the_same_frame_with_fewer_pixels_without_moving_edits` · `draft_converts_a_quarter_as_many_pixels_and_preserves_the_full_source_frame` |
+| DX-779 | Change external picture color independently of the desktop viewer | `external_picture_output_negotiates_ordered_frames_changes_color_and_recovers_from_disconnect` · `video_viewer_encodes_a_generated_color_chart_in_srgb_and_display_p3` |
 | DX-780 | Import several picture clips with a chosen gap between them | `batch_picture_import_preserves_order_and_exact_gaps_in_one_undo` · `video_import_dialog_accepts_multiple_files_and_a_keyboard_entered_gap` |
 | DX-781 | Place picture at its embedded movie timecode during import | `embedded_movie_timecode_maps_source_frames_to_an_exact_project_sample` · `video_import_dialog_switches_between_embedded_timecode_and_an_explicit_position` |
 | DX-782 | Replace the active picture playlist during import while retaining alternate edits | `replacing_picture_changes_only_the_active_playlist_and_undo_restores_the_cut` · `video_import_dialog_can_replace_a_chosen_active_playlist` |
@@ -1082,7 +1086,6 @@ that made Windows checkouts of every build fail.
 
 Each row stays open for a stated prerequisite; none is counted as verified above.
 
-- `DX-123` — Video is drawn in the desktop viewport; no selectable video output device exists.
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
@@ -1097,7 +1100,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
-- `DX-779` — An external video device color transform needs a selectable video output (DX-123).
 - `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.
 - `DX-800` — Leading the sample clock from a hardware output needs supported or instrumented clock hardware.
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.

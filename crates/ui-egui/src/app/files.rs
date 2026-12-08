@@ -21,6 +21,8 @@ impl SoundApp {
         self.unlink_transport();
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
         crate::stem_window::cleanup(self);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.video_output.disable();
         crate::import::resume_saved(self);
         self.plugin_window_ids.clear();
         self.preset_comparisons.clear();

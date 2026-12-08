@@ -23,6 +23,7 @@
 
 pub mod convert;
 mod movie;
+pub mod output;
 pub mod synth;
 
 pub use craft_audio::aac;

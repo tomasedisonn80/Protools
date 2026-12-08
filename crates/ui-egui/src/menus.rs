@@ -38,6 +38,8 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.toggle_mix_edit", "Toggle Mix/Edit", "", Some("Cmd+=")),
     ("window.mix_separate", "Mix in Separate Window", "", None),
     ("window.transport", "Transport", "Window > Transport", Some("Cmd+1")),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("video.external_output", "External Picture Output", "", None),
     ("window.stem_separator", "Stem Separator", "Window > Stem Separator", None),
     ("window.big_counter", "Big Counter", "Window > Big Counter", Some("Cmd+3")),
     ("window.memory_locations", "Memory Locations", "Window > Memory Locations", Some("Cmd+5")),
@@ -1056,6 +1058,10 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(result) = crate::transport_link::command(app, id, p) {
         return Some(result);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == crate::video_output::COMMAND {
+        return Some(crate::video_output::command(app, p));
     }
     if id == crate::edit_window::TRACK_REGION_FOCUS_COMMAND {
         return Some(crate::edit_window::switch_track_region(app));

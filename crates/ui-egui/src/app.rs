@@ -220,6 +220,8 @@ impl SoundApp {
             last_meter_poll: f64::NEG_INFINITY,
             last_meter_block: f64::NEG_INFINITY,
             video: video_track::VideoPool::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            video_output: crate::video_output::State::default(),
             bounce: None,
             imports: import::Imports::default(),
             catalog_audio,
@@ -370,6 +372,8 @@ impl SoundApp {
         self.advance_picture_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_transport_link(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::video_output::step(self, ctx);
         if ctx.current_pass_index() == 0 {
             let defer_media = self.ui.defer_media_during_playback && (self.engine.transport.playing || self.engine.transport.recording);
             self.media_tasks.update(ctx, defer_media);
