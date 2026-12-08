@@ -309,6 +309,25 @@ impl OverlapNotation {
     }
 }
 
+fn grand_staff_split_key(track: TrackId) -> String {
+    format!("score.grand_staff_split.{}", track.0)
+}
+
+/// The minimum written MIDI pitch assigned to treble. No override keeps the legacy layout.
+pub fn grand_staff_split(session: &Session, track: TrackId) -> Option<u8> {
+    let value = *session.edit.values.get(&grand_staff_split_key(track))?;
+    ((0.0..=127.0).contains(&value) && value.fract() == 0.0).then_some(value as u8)
+}
+
+pub(crate) fn set_grand_staff_split(session: &mut Session, track: TrackId, split: Option<u8>) {
+    let key = grand_staff_split_key(track);
+    if let Some(split) = split {
+        session.edit.values.insert(key, f64::from(split));
+    } else {
+        session.edit.values.remove(&key);
+    }
+}
+
 /// Written clef for one part, independent of MIDI pitch.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum WrittenClef {

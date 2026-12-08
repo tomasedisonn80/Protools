@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **931** of the [1,000 inventoried workflows](parity.md).
-**69** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **932** of the [1,000 inventoried workflows](parity.md).
+**68** inventory entries remain open.
+DX-443 now has Linux evidence for the [Score editor grand-staff split](score-staff-split.md). The test moves a rendered middle-C note head from treble to bass by changing the written pitch threshold from 60 to 61. The stored MIDI and instrument audio remain identical, and the custom split survives reopening. This is an editor display setting, not a change to export layout.
+
 DX-473 now has Linux evidence for [MIDI surface feedback](midi-surface-feedback.md). A simulated surface receives the software fader CC on its mapped channel and strip. Loopback leaves the precise software level unchanged, and a manually moved control updates the DAW without sending the originating control a reply. The runner has no ALSA sequencer, so this is simulated-device evidence, not a physical surface test.
 
 DX-479 now has Linux evidence for [splitting at transcript boundaries](transcript-editing.md). The Transcript buttons apply sentence or annotated speaker boundaries in the selected edit range across two clips, preserve locked and overlapping untranscribed clips, and undo the entire operation in one edit.
@@ -450,6 +452,7 @@ that made Windows checkouts of every build fail.
 | DX-440 | Jump directly to a numbered score page | `score_pages_jump_to_numbered_measures_and_step_with_navigation` |
 | DX-441 | Fit a full score page by width or height | `score_page_fit_keeps_the_intended_dimension_inside_the_viewport` |
 | DX-442 | Display swung eighths as straight notation without altering playback | `straighten_swing_control_changes_display_only` · `straighten_swung_eighths_changes_only_display_positions` |
+| DX-443 | Set the written pitch boundary between grand-staff staves | `grand_staff_split_moves_the_rendered_head_between_staves_without_changing_playback` |
 | DX-445 | Open a generated score directly in a configured notation companion app | `notation_handoff_cancels_cleanly_and_launches_once_with_only_the_checked_parts` |
 | DX-446 | Name a MIDI device profile and bind its hardware ports | `a_reopened_midi_studio_alias_routes_only_its_port_and_channel` |
 | DX-447 | Export and restore a portable MIDI studio configuration | `midi_studio_exports_two_profiles_and_restores_their_ports_in_a_fresh_session` |
@@ -1022,7 +1025,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-436` — Sharing playback selections needs linked peer sessions (DX-435).
 - `DX-437` — Coordinating solo across systems needs linked peer sessions (DX-435).
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
-- `DX-443` — The score view uses a fixed stave split; no configurable split preference exists.
 - `DX-444` — Score printing needs a desktop print dialog; the engine only exports SVG.
 - `DX-471` — Preserving connected preamp state on open needs device integration and a retention preference.
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.

@@ -431,6 +431,15 @@ pub fn specs() -> Vec<CommandSpec> {
             score_clef
         ),
         cmd!(
+            "file.score_staff_split",
+            "Grand Staff Split",
+            [],
+            None,
+            "{track, split?: written MIDI pitch 0..127 or null for the default}",
+            always,
+            score_staff_split
+        ),
+        cmd!(
             "file.score_transposition",
             "Written Score Transposition",
             [],
@@ -1495,6 +1504,22 @@ fn score_clef(e: &mut Engine, p: &Value) -> Result<Value> {
         value.store(e.session_mut(), track);
     }
     Ok(json!({"track": track.0, "clef": WrittenClef::for_track(e.session(), track).id()}))
+}
+
+fn score_staff_split(e: &mut Engine, p: &Value) -> Result<Value> {
+    let cmd = "file.score_staff_split";
+    let track = track_param(e, cmd, p, "track")?
+        .filter(|&id| e.session().track(id).is_some_and(|part| part.kind.is_midi()))
+        .ok_or_else(|| bad(cmd, "select a MIDI or instrument track"))?;
+    if let Some(split) = p.get("split") {
+        let value = if split.is_null() {
+            None
+        } else {
+            Some(split.as_u64().filter(|&value| value <= 127).ok_or_else(|| bad(cmd, "split must be a MIDI pitch from 0 to 127 or null"))? as u8)
+        };
+        crate::score::set_grand_staff_split(e.session_mut(), track, value);
+    }
+    Ok(json!({"track":track,"split":crate::score::grand_staff_split(e.session(), track)}))
 }
 
 fn score_transposition(e: &mut Engine, p: &Value) -> Result<Value> {
