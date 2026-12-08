@@ -252,7 +252,7 @@ fn unsupported_codec_opens_but_does_not_decode() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn ffmpeg_hevc_main_and_main10_play_and_scrub_in_presentation_order() {
-    let Some(dir) = ffmpeg_dir() else { return };
+    let Some(dir) = ffmpeg_dir("hevc") else { return };
     let ffmpeg = || std::process::Command::new("ffmpeg");
     if !ffmpeg().args(["-hide_banner", "-encoders"]).output().is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains("libx265"))
         || !std::process::Command::new("ffprobe").arg("-version").output().is_ok_and(|output| output.status.success())
@@ -260,7 +260,7 @@ fn ffmpeg_hevc_main_and_main10_play_and_scrub_in_presentation_order() {
         eprintln!("skipping: libx265 and FFprobe are needed for the fixture");
         return;
     }
-    let raw = dir.join("numbered-hevc-input.yuv");
+    let raw = dir.0.join("numbered-hevc-input.yuv");
     const SIDE: usize = 64;
     const FRAME: usize = SIDE * SIDE;
     const COUNT: usize = 12;
@@ -275,7 +275,7 @@ fn ffmpeg_hevc_main_and_main10_play_and_scrub_in_presentation_order() {
     }
     std::fs::write(&raw, pixels).unwrap();
     for (profile, pixel_format, accepted) in [("main", "yuv420p", true), ("main10", "yuv420p10le", true), ("main444-8", "yuv444p", false)] {
-        let path = dir.join(format!("numbered-{profile}.mp4"));
+        let path = dir.0.join(format!("numbered-{profile}.mp4"));
         let open_gop = u8::from(profile == "main");
         let settings = format!("pools=none:frame-threads=1:wpp=0:keyint=5:min-keyint=5:scenecut=0:bframes=2:open-gop={open_gop}:log-level=error");
         let encoded = ffmpeg()
@@ -406,8 +406,8 @@ fn mutated_and_truncated_movies_never_panic() {
 /// Real encoder output (B-frames, CABAC, 8x8 transform), when ffmpeg + libx264 are available.
 #[test]
 fn ffmpeg_h264_high_with_bframes() {
-    let Some(dir) = ffmpeg_dir() else { return };
-    let path = dir.join("high_bframes.mp4");
+    let Some(dir) = ffmpeg_dir("h264") else { return };
+    let path = dir.0.join("high_bframes.mp4");
     let ok = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=24:duration=2", "-c:v", "libx264", "-profile:v", "high"])
         .args(["-pix_fmt", "yuv420p", "-bf", "3", "-g", "12", "-movflags", "+faststart"])
@@ -432,18 +432,25 @@ fn ffmpeg_h264_high_with_bframes() {
     }
     // testsrc2 frames differ from each other.
     assert!(seq[0] != seq[1]);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
-fn ffmpeg_dir() -> Option<std::path::PathBuf> {
+struct FfmpegFixture(std::path::PathBuf);
+
+impl Drop for FfmpegFixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn ffmpeg_dir(codec: &str) -> Option<FfmpegFixture> {
     let found = std::process::Command::new("ffmpeg").arg("-version").output().is_ok_and(|o| o.status.success());
     if !found {
         eprintln!("skipping: ffmpeg not on PATH");
         return None;
     }
-    let dir = std::env::temp_dir().join(format!("soundcraft-video-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir)
+    let dir = std::env::temp_dir().join(format!("soundcraft-video-{codec}-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    Some(FfmpegFixture(dir))
 }
 
 #[test]
