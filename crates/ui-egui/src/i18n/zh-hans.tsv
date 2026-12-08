@@ -3204,3 +3204,17 @@ Existing Codex-Dex UI	Surface	控制台
 Existing Codex-Dex UI	Unbind preamp from {}	取消将前置放大器绑定到 {}
 Existing Codex-Dex UI	{} ch {}	{} 通道 {}
 Existing Codex-Dex UI	{} channel {}	{} 通道 {}
+Codex-Dex workflows	Another client is editing this session. Use Save As to keep your changes in a separate file.	另一个客户端正在编辑此会话。请使用“另存为”将更改保存到其他文件。
+Codex-Dex workflows	This session is protected from another writer while it is open.	此会话打开时，其他客户端无法写入。
+Codex-Dex workflows	Protect synchronized session from another writer	保护同步会话，防止其他客户端写入
+Codex-Dex workflows	Program Stereo Downmix	节目立体声缩混
+Codex-Dex workflows	Program downmix configured	已配置节目缩混
+Codex-Dex workflows	Standard stereo delivery downmix	标准交付立体声缩混
+Codex-Dex workflows	Import Program Downmix…	导入节目缩混…
+Codex-Dex workflows	Clear Program Downmix	清除节目缩混
+Codex-Dex workflows	Drag a note end to resize	拖动音符末端以调整长度
+Codex-Dex workflows	Surface Feedback Output	控制台反馈输出
+Codex-Dex workflows	Keep Preamp Gains When Opening Sessions	打开会话时保留前置放大器增益
+Codex-Dex workflows	Surface feedback unavailable: {}	无法发送控制台反馈：{}
+Codex-Dex workflows	Current gain: {} dB	当前增益：{} dB
+Codex-Dex workflows	Transcript splits: {}	转录分割数：{}

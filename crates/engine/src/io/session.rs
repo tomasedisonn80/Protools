@@ -3,6 +3,7 @@ use super::bundle::save_session_bundle;
 use super::import::add_source;
 use super::import::{MAX_IMPORT_SAMPLES, at_rate, relink_videos};
 use super::session_peaks::{PeakCacheKey, PeakLoad, SessionPeakCache};
+use super::session_writer::{self, Writer};
 use super::{
     Arc, Engine, EngineError, MediaWrites, OsStr, Path, PathBuf, Result, SaveOptions, Session, SourceAudio, file_key, picture_copy, read_file,
     read_session_text, same_path, session_file, stored_path, write_session, write_session_files,
@@ -31,7 +32,14 @@ pub(crate) fn save_session_with_import_jobs(e: &mut Engine, path: &str, pending_
     if !pending.is_empty() {
         crate::pending_audio_imports::put(document.to_mut(), pending)?;
     }
-    let (mut fresh, written, p) = write_session(&document, path, false, e.session_backup_limit)?;
+    let file = session_file(path);
+    e.refuse_detached_writer_path(&file)?;
+    let retain_writer = e.session_writer.as_ref().map(|writer| writer.matches(&file)).transpose()?.unwrap_or(false);
+    let (mut fresh, written, p) = write_session(&document, path, false, e.session_backup_limit, e.session_writer.as_ref())?;
+    if !retain_writer {
+        e.session_writer = None;
+    }
+    e.detached_writer_path = None;
     // Persistent queue state lives beside the saved edit, outside its undoable document.
     if !pending.is_empty() {
         crate::pending_audio_imports::take(&mut fresh);
@@ -167,7 +175,7 @@ pub(crate) fn load_session_template(path: &str) -> Result<Session> {
 /// Write a copy of the session (and any audio it needs) without touching the open document —
 /// used for autosave / crash recovery. Audio already written for a source is reused.
 pub fn save_copy(e: &Engine, path: &str) -> Result<usize> {
-    write_session(e.session(), path, true, e.session_backup_limit).map(|(_, n, _)| n)
+    write_session(e.session(), path, true, e.session_backup_limit, None).map(|(_, n, _)| n)
 }
 
 /// File › Save Session Copy In: a normal session folder that does not rename, retarget or
@@ -185,7 +193,11 @@ pub fn save_session_copy(e: &Engine, path: &str) -> Result<usize> {
 /// Open a `.scraft` session and decode its audio files (missing files are reported, not fatal).
 /// Numbered backups resolve media against their original project and open as a separate document.
 pub fn open_session(e: &mut Engine, path: impl AsRef<Path>) -> Result<Vec<String>> {
-    load_session(e, path.as_ref(), None)
+    open_session_with_writer(e, path.as_ref(), false)
+}
+
+pub(crate) fn open_session_with_writer(e: &mut Engine, path: &Path, protect: bool) -> Result<Vec<String>> {
+    load_session(e, path, None, protect)
 }
 
 /// Open a session from transfer storage only after a self-contained playback copy is written.
@@ -225,7 +237,7 @@ pub(crate) fn open_transfer_session(e: &mut Engine, source: &Path, playback_root
 /// [`open_session`], following the media paths in it as if they were stored in the session file
 /// `links` (crash recovery: the session written beside the autosave, its paths from the original).
 pub(crate) fn open_session_linked(e: &mut Engine, path: &Path, links: &Path) -> Result<Vec<String>> {
-    load_session(e, path, Some(links))
+    load_session(e, path, Some(links), false)
 }
 
 /// Numbered backups are verbatim copies of a previous save, under its project's Backups folder.
@@ -244,21 +256,42 @@ fn numbered_backup_origin(file: &Path, session_name: &str) -> Option<PathBuf> {
     Some(backups.parent()?.join(format!("{stem}.{ext}")))
 }
 
-fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec<String>> {
+fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>, protect: bool) -> Result<Vec<String>> {
+    let native = links.is_none() && !cfg!(target_arch = "wasm32");
+    if protect && !native {
+        return Err(EngineError::Io("Writer protection requires a shared desktop filesystem.".into()));
+    }
+    // Never probe the marker of a session outside the read scope.
+    if native {
+        crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    }
+    let retain = native && e.session_writer.as_ref().map(|writer| writer.matches(path)).transpose()?.unwrap_or(false);
+    let owner = if protect && !retain { Writer::acquire(path)? } else { None };
+    let busy = native && !retain && owner.is_none() && (protect || session_writer::has_writer(path)?);
     let lease = if links.is_none() { crate::shared_project::lease_working_document(path)? } else { None };
     let text = read_session_text(path)?;
     let s = Session::from_json(&text).map_err(|err| EngineError::Io(err.to_string()))?;
     let backup = if links.is_none() { numbered_backup_origin(path, &s.name) } else { None };
     let links = links.or(backup.as_deref()).unwrap_or(path);
-    let mut peaks = PeakLoad::new(SessionPeakCache::new(links), e.progressive_waveforms);
-    let (session, missing) = load_session_media(s, backup.as_deref().unwrap_or(path), links, &mut peaks);
+    let mut peaks = PeakLoad::new(if busy { None } else { SessionPeakCache::new(links) }, e.progressive_waveforms);
+    let (mut session, missing) = load_session_media(s, backup.as_deref().unwrap_or(path), links, &mut peaks);
     let attached_sketch = session.edit.flag(crate::scene_sketch::ATTACHED_FLAG);
+    let detached_path = if busy && backup.is_none() {
+        detach_writer_session(&mut session, links);
+        Some(super::canonical_path(path)?)
+    } else {
+        None
+    };
+    let owner = if retain { e.session_writer.take() } else { owner };
     e.replace_session(session);
+    if backup.is_none() {
+        e.session_writer = owner;
+    }
     if attached_sketch {
         let mut sketch_path = path.to_path_buf();
         sketch_path.set_extension(crate::scene_sketch::EXTENSION);
         match super::read_file(&sketch_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()) {
-            Some(sketch) => e.set_sketch(sketch, Some(sketch_path)),
+            Some(sketch) => e.set_sketch(sketch, detached_path.is_none().then_some(sketch_path)),
             None => e.message(format!("the attached Sketch is missing or invalid: {}", sketch_path.display())),
         }
     }
@@ -270,11 +303,38 @@ fn load_session(e: &mut Engine, path: &Path, links: Option<&Path>) -> Result<Vec
     }
     // A backup is read as a new document, leaving the current project and the snapshot intact.
     // Names which aren't Unicode also need a new save location because engine paths are text.
-    e.path = if backup.is_some() { None } else { path.to_str().map(str::to_owned) };
+    e.path = if backup.is_some() || detached_path.is_some() { None } else { path.to_str().map(str::to_owned) };
+    e.detached_writer_path = detached_path;
     for m in &missing {
         e.message(format!("missing media: {m}"));
     }
     Ok(missing)
+}
+
+// Save As must not use the original project's support folders, but its already loaded media
+// remains playable and saved sources keep their resolved, rather than newly relative, paths.
+fn detach_writer_session(session: &mut Session, links: &Path) {
+    use super::split_source;
+    let split: Vec<_> = session
+        .sources
+        .iter()
+        .filter_map(|source| {
+            let paths = split_source::channel_paths(session, source)?;
+            let resolved = split_source::resolve(&paths, links).ok()?;
+            Some((source.id, resolved.into_iter().map(|path| path.to_string_lossy().into_owned()).collect::<Vec<_>>()))
+        })
+        .collect();
+    for (source, paths) in split {
+        let _ = split_source::set_paths(session, source, &paths);
+    }
+    for source in &mut session.sources {
+        if let Ok(path) = stored_path(&source.path, links)
+            && let Some(path) = path.to_str()
+        {
+            source.path = path.to_owned();
+        }
+    }
+    session.folder = None;
 }
 
 pub(super) fn read_linked_session(path: &Path, links: &Path) -> Result<(Session, Vec<String>)> {

@@ -250,6 +250,14 @@ impl SoundApp {
             self.ui.show_io_setup = true;
             self.ui.status = crate::localization::text("The session has routing problems. Review them in Setup › I/O.").into();
         }
+        match result["writer_access"].as_str() {
+            Some("separate_copy_required") => {
+                self.ui.status =
+                    crate::localization::text("Another client is editing this session. Use Save As to keep your changes in a separate file.").into()
+            }
+            Some("protected") => self.ui.status = crate::localization::text("This session is protected from another writer while it is open.").into(),
+            _ => {}
+        }
         let plugins = serde_json::from_value::<Vec<soundcraft_engine::io::MissingPlugin>>(result["missing_plugins"].clone()).unwrap_or_default();
         if let Some(path) = result["recovery"]["path"].as_str() {
             let rows = result["recovery"]["audio"]

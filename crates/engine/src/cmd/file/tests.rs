@@ -1048,6 +1048,64 @@ fn repeated_consolidate_keeps_distinct_audio_files() {
 }
 
 #[test]
+fn synchronized_writer_protection_gives_a_second_client_a_separate_copy_and_releases_on_close() {
+    let root = crate::autosave::create_unique_folder(&std::env::temp_dir(), "sc-writer-fixture").unwrap();
+    let path = root.join("Original/Shared.scraft");
+    let copy = root.join("Separate/Shared copy.scraft");
+    let marker = path.with_file_name("Shared.scraft.soundcraft-writer");
+    let (mut owner, _) = tone_engine();
+    owner.execute("session.save_as", &json!({"path": path})).unwrap();
+    assert!(!marker.exists());
+    let protected = owner.execute("session.open", &json!({"path": path, "writer_protection": true})).unwrap();
+    assert_eq!(protected["writer_access"], "protected");
+    assert!(marker.is_file());
+
+    let mut second = Engine::default();
+    // A normal Open, including Open Recent, still respects a previously claimed marker.
+    let opened = second.execute("session.open", &json!({"path": path})).unwrap();
+    assert_eq!(opened["writer_access"], "separate_copy_required");
+    assert_eq!(opened["missing"], json!([]));
+    assert!(second.path.is_none());
+    assert!(second.session().folder.is_none());
+    let sample = |engine: &Engine| engine.session().pool.get(engine.session().sources[0].id).unwrap().buffer.channels[0][32];
+    assert_eq!(sample(&owner), sample(&second));
+    let unchanged = std::fs::read(&path).unwrap();
+    second.session_mut().tracks[0].name = "Independent edits".into();
+    for command in ["session.save", "session.save_as", "session.save_copy", "session.save_template"] {
+        assert!(second.execute(command, &json!({"path": path, "replace": true})).is_err(), "{command} overwrote the first client's session");
+    }
+    let mut unrelated = Engine::default();
+    assert!(unrelated.execute("session.save_as", &json!({"path": path, "replace": true})).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), unchanged);
+    second.execute("session.save_as", &json!({"path": copy})).unwrap();
+    let mut checked_copy = Engine::default();
+    checked_copy.execute("session.open", &json!({"path": copy})).unwrap();
+    assert_eq!(checked_copy.session().tracks[0].name, "Independent edits");
+    assert_eq!(sample(&checked_copy), sample(&owner));
+
+    owner.session_mut().tracks[0].name = "Saved by first client".into();
+    owner.execute("session.save", &json!({})).unwrap();
+    let owned_marker = std::fs::read(&marker).unwrap();
+    owner.execute("session.revert", &json!({})).unwrap();
+    assert_eq!(std::fs::read(&marker).unwrap(), owned_marker);
+    assert_eq!(owner.session().tracks[0].name, "Saved by first client");
+    owner.execute("session.close", &json!({})).unwrap();
+    assert!(!marker.exists());
+
+    let reopened = second.execute("session.open", &json!({"path": path, "writer_protection": true})).unwrap();
+    assert_eq!(reopened["writer_access"], "protected");
+    assert_eq!(second.session().tracks[0].name, "Saved by first client");
+    second.session_mut().tracks[0].name = "Saved by second client".into();
+    second.execute("session.save", &json!({})).unwrap();
+    drop(second);
+    assert!(!marker.exists());
+    let opened = unrelated.execute("session.open", &json!({"path": path})).unwrap();
+    assert!(opened["writer_access"].is_null());
+    assert_eq!(unrelated.session().tracks[0].name, "Saved by second client");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn close_removes_only_the_application_owned_empty_support_folder_when_asked() {
     let (mut e, _) = tone_engine();
     let dir = std::env::temp_dir().join(format!("sc-close-cleanup-{}", std::process::id()));

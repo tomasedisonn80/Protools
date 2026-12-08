@@ -49,6 +49,8 @@ mod recording_time;
 mod render;
 mod session;
 pub(crate) mod session_peaks;
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) mod session_writer;
 pub use session_peaks::{SessionWaveformJob, SessionWaveformResult};
 mod source_folders;
 pub(crate) mod split_source;
@@ -102,6 +104,7 @@ pub use record::{
 pub use recording_time::{RecordingTime, RecordingVolume, UnavailableRecordingTarget, recording_time};
 pub(crate) use render::{CommitAutomation, CommitLayout, CommitOptions, CommitSourceAction, commit_track_with_options, commit_with_plugin_returns};
 pub use render::{commit_track, consolidate, refuse_longer, render_clip_gain, render_limit, sanitize_name};
+pub(crate) use session::open_session_with_writer;
 pub(crate) use session::save_session_with_import_jobs;
 pub(crate) use session::{
     DecodedFiles, PortableSessionOptions, create_saved_session, decode_file, load_session_template, open_session_linked, open_transfer_session,
@@ -716,6 +719,56 @@ pub(crate) fn open_usage_lock(path: &Path, exclusive: bool) -> Result<CheckedFil
     let result = if exclusive { file.try_lock() } else { file.try_lock_shared() };
     result.map_err(|why| fail(&why))?;
     Ok(CheckedFile { _lock: file })
+}
+
+/// A session marker follows the document's real location, including when it is opened through
+/// a directory alias. An unsaved path is resolved against its existing parent if possible.
+fn session_writer_target(path: &Path) -> Result<Option<PathBuf>> {
+    if crate::file_access::check_read(path).is_err() {
+        crate::file_access::check_write(path).map_err(EngineError::Io)?;
+    }
+    let failure = |err: io::Error| EngineError::Io(format!("{}: {err}", path.display()));
+    match std::fs::canonicalize(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(why) if why.kind() == io::ErrorKind::NotFound => {
+            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            match std::fs::canonicalize(parent) {
+                Ok(parent) => Ok(path.file_name().map(|name| parent.join(name))),
+                Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(why) => Err(failure(why)),
+            }
+        }
+        Err(why) => Err(failure(why)),
+    }
+}
+
+fn create_writer_marker(path: &Path, token: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    let mut marker = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    if let Err(why) = marker.write_all(token) {
+        drop(marker);
+        let _ = remove_file_checked(path);
+        return Err(why);
+    }
+    Ok(())
+}
+
+/// This only reads a token the writer created, inside its write scope, including write-only
+/// automation roots. An unexpected file type or contents fails the ownership check.
+fn writer_marker_matches(path: &Path, token: &[u8]) -> bool {
+    use std::io::Read;
+    if crate::file_access::check_write(path).is_err() || !std::fs::symlink_metadata(path).is_ok_and(|info| info.is_file()) {
+        return false;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, O_NONBLOCK);
+    options.open(path).is_ok_and(|file| {
+        let mut contents = Vec::new();
+        file.metadata().is_ok_and(|info| info.is_file()) && file.take(token.len() as u64 + 1).read_to_end(&mut contents).is_ok() && contents == token
+    })
 }
 
 /// Move a selected managed folder within the write scope.
@@ -1791,13 +1844,20 @@ fn clip_file(dir: &str, stem: &str, extension: &str, names: &mut ClipNames, on_d
 
 /// Write `session` to `path`; returns the session with updated media paths, the number of audio
 /// files written and the final path.
-fn write_session(session: &Session, path: &str, overwrite: bool, keep_backups: usize) -> Result<(Session, usize, PathBuf)> {
+fn write_session(
+    session: &Session,
+    path: &str,
+    overwrite: bool,
+    keep_backups: usize,
+    owner: Option<&session_writer::Writer>,
+) -> Result<(Session, usize, PathBuf)> {
     let pictures = !overwrite && session.edit.flag(picture_copy::PORTABLE_PICTURE);
-    write_session_files(session, path, SaveOptions { overwrite, pictures, keep_backups: Some(keep_backups), ..Default::default() })
+    write_session_files(session, path, SaveOptions { overwrite, pictures, keep_backups: Some(keep_backups), owner, ..Default::default() })
 }
 
 #[derive(Default)]
-struct SaveOptions {
+struct SaveOptions<'a> {
+    owner: Option<&'a session_writer::Writer>,
     overwrite: bool,
     exclusive: bool,
     exclusive_file: bool,
@@ -1951,12 +2011,13 @@ fn source_encode_format(source: &Source, requested: craft_audio::EncodeFormat, c
     if !convert && source.format == FileFormat::Aiff { craft_audio::EncodeFormat::Aiff } else { requested }
 }
 
-fn write_session_files(session: &Session, path: &str, options: SaveOptions) -> Result<(Session, usize, PathBuf)> {
+fn write_session_files(session: &Session, path: &str, options: SaveOptions<'_>) -> Result<(Session, usize, PathBuf)> {
     use craft_audio::EncodeFormat;
     use std::collections::HashMap;
     let p = session_file(path);
     // Before any audio is written: a session saved outside the write root changes nothing.
     crate::file_access::check_write(&p).map_err(EngineError::Io)?;
+    let _writer = if cfg!(target_arch = "wasm32") { None } else { session_writer::for_save(&p, options.owner)? };
     let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
     let audio_dir = dir.join("Audio Files");
     let mut s = session.clone();
@@ -2657,7 +2718,7 @@ pub fn replaces(e: &Engine, command: &str, file: &Path) -> bool {
     }
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     let full = |p: &Path| if p.as_os_str().is_empty() { Path::new(".").canonicalize() } else { p.canonicalize() };
     a == b || matches!((full(a), full(b)), (Ok(x), Ok(y)) if x == y)
 }

@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **934** of the [1,000 inventoried workflows](parity.md).
-**66** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **935** of the [1,000 inventoried workflows](parity.md).
+**65** inventory entries remain open.
+
+DX-994 now has Linux evidence for [cooperative writer protection](synchronized-session-writer.md). The desktop Open dialog test claims a marker and tells a second client to use Save As. The engine fixture rejects overwrites even with replacement enabled, verifies the second client's separate file and its audio, and checks that the first client can save and revert without losing its claim. After closing the first client, the second reopens the original and saves an edit. The fixture uses two clients on one filesystem, not offline replicas.
 
 DX-098 now has Linux evidence for [importing a program stereo downmix](program-downmix.md). The Renderer test imports a version 1 matrix through the picker, reopens the session, and measures all six speaker routes in the stereo delivery. It checks distinct decibel trims, swapped destinations, a split center, muted LFE, and inverted left surround. The ADM master and discrete 5.1 render remain byte-for-byte identical. Clearing restores the standard matrix.
 
@@ -982,6 +984,7 @@ that made Windows checkouts of every build fail.
 | DX-991 | Indicate playback and live input using console-style monitoring labels | `console_monitor_indicator_tracks_input_mode_and_leaves_routing_alone` |
 | DX-992 | Save a local, inspectable diagnostic archive | `saving_the_log_archive_preserves_source_names_contents_and_existing_files` |
 | DX-993 | Automatically create a click track in a new session | `automatic_click_preference_applies_to_new_sessions_only` · `routed_click_obeys_its_output_bus_and_mute` |
+| DX-994 | Prevent a second writer from overwriting an open session in synchronized storage | `synchronized_writer_protection_gives_a_second_client_a_separate_copy_and_releases_on_close` · `open_dialog_claims_synchronized_writer_marker_and_explains_second_client_save_as` |
 | DX-995 | Fill the last control-surface bank using the available strips | `the_last_surface_bank_fills_from_the_end_only_when_asked` · `an_eight_strip_surface_backfills_its_last_bank_and_moves_only_those_tracks` · `an_eight_strip_surface_without_backfill_leaves_unassigned_strips_silent` |
 | DX-996 | Optionally clear the selection range when opening a MIDI or Score Editor | `opening_musical_editors_can_collapse_the_edit_range_without_changing_clips` |
 | DX-997 | Route live MIDI monitoring to the selected Instrument track without arming it | `stopped_midi_monitoring_can_follow_unarmed_instrument_selection` |
@@ -1058,4 +1061,3 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-975` — DSP eligibility badges in the insert chooser need backend metadata (DX-164).
 - `DX-976` — Reporting DSP allocation reasons needs a backend allocator (DX-673).
 - `DX-977` — Reporting DSP-deactivated sends and outputs needs a backend allocator (DX-673).
-- `DX-994` — Cooperative multi-writer session locking is not implemented in session open or close.

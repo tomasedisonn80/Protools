@@ -316,6 +316,8 @@ pub struct Engine {
     pub path: Option<String>,
     /// Shared cache use is held while this document is open.
     shared_cache_lease: Option<io::CheckedFile>,
+    session_writer: Option<io::session_writer::Writer>,
+    detached_writer_path: Option<std::path::PathBuf>,
     pending_audio_imports: Vec<PendingAudioImport>,
     /// Revision counter; bumps on every document change but zoom/scroll (UI caches key on it).
     pub revision: u64,
@@ -383,6 +385,8 @@ impl Engine {
             journal: std::collections::VecDeque::new(),
             path: None,
             shared_cache_lease: None,
+            session_writer: None,
+            detached_writer_path: None,
             pending_audio_imports,
             revision: 1,
             dirty: false,
@@ -641,6 +645,8 @@ impl Engine {
     /// input" existed is upgraded ([`no_input::upgrade_legacy_inputs`]).
     pub fn replace_session(&mut self, mut s: Session) {
         self.shared_cache_lease = None;
+        self.session_writer = None;
+        self.detached_writer_path = None;
         self.pending_audio_imports = pending_audio_imports::take(&mut s);
         self.cancel_deck_transport();
         self.use_local_deck_transport();
@@ -669,6 +675,15 @@ impl Engine {
         self.session_waveforms = Default::default();
         self.revision = self.revision.wrapping_add(1);
         self.dirty = false;
+    }
+
+    pub(crate) fn refuse_detached_writer_path(&self, path: &std::path::Path) -> Result<()> {
+        if let Some(original) = &self.detached_writer_path
+            && io::same_path(original, path)
+        {
+            return Err(io::session_writer::busy(path));
+        }
+        Ok(())
     }
 
     /// Hand off the pending requests read from the last native session to a desktop scheduler.

@@ -585,6 +585,7 @@ pub struct Dialogs {
     pub open: Option<Dialog>,
     preserve_native_audio: bool,
     recover_media_names: bool,
+    protect_session_writer: bool,
     recovery_folder: String,
     convert_import_bit_depth: bool,
     reinterpret_import_rate: bool,
@@ -956,6 +957,7 @@ impl Dialogs {
         self.after_save = None;
         if id == "session.open" {
             self.recover_media_names = false;
+            self.protect_session_writer = false;
             self.recovery_folder.clear();
         }
         if id == "file.import_audio" {
@@ -3216,6 +3218,13 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
     let opening = cmd == "session.open" && !cfg!(target_arch = "wasm32");
     if opening {
         recovery_folder_form(app, ui);
+        ui.add_enabled_ui(!app.dialogs.recover_media_names, |ui| {
+            crate::widgets::checkbox(
+                ui,
+                &mut app.dialogs.protect_session_writer,
+                crate::localization::text("Protect synchronized session from another writer"),
+            );
+        });
     }
     let importing = cmd == "file.import_audio" && !cfg!(target_arch = "wasm32");
     if importing {
@@ -3253,6 +3262,8 @@ fn native_import_path_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, pat
     path_prompt_form(app, ui, cmd, path, key, enter).map(|(cmd, mut params)| {
         if opening && app.dialogs.recover_media_names {
             params["recover_to"] = json!(app.dialogs.recovery_folder.trim());
+        } else if opening && app.dialogs.protect_session_writer {
+            params["writer_protection"] = json!(true);
         }
         if importing && app.dialogs.preserve_native_audio {
             params["preserve_native"] = json!(true);
@@ -4278,6 +4289,55 @@ mod tests {
     }
 
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn open_dialog_claims_synchronized_writer_marker_and_explains_second_client_save_as() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        let root = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-writer-ui").unwrap();
+        let path = root.join("Shared.scraft");
+        soundcraft_engine::io::save_session(&mut Engine::default(), path.to_str().unwrap()).unwrap();
+        let make_app = || {
+            let path = path.clone();
+            let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(path.clone()))), ..Default::default() };
+            let mut app = SoundApp::new(Engine::default(), None, services);
+            crate::menus::invoke_menu(&mut app, "session.open", "File > Open Session...");
+            app
+        };
+        let make_harness = || {
+            Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::framework::install_headless(ctx);
+                    crate::fonts::install(ctx, true);
+                })
+                .with_size(vec2(1000.0, 700.0))
+                .build_ui_state(|ui, app| show(app, ui.ctx()), make_app())
+        };
+        let open = |h: &mut Harness<'_, SoundApp>| {
+            h.get_by_label("Browse…").click_accesskit();
+            h.run_steps(2);
+            h.get_by_role_and_label(egui::Role::Button, "OK").click_accesskit();
+            h.run_steps(3);
+        };
+
+        let mut owner = make_harness();
+        owner.run_steps(3);
+        owner.get_by_role_and_label(egui::Role::CheckBox, "Protect synchronized session from another writer").focus();
+        owner.run_steps(1);
+        owner.key_press(egui::Key::Space);
+        owner.run_steps(2);
+        open(&mut owner);
+        assert_eq!(owner.state().engine.path.as_deref(), path.to_str());
+        assert_eq!(owner.state().ui.status, "This session is protected from another writer while it is open.");
+        let mut second = make_harness();
+        second.run_steps(3);
+        open(&mut second);
+        assert!(second.state().engine.path.is_none());
+        assert_eq!(second.state().ui.status, "Another client is editing this session. Use Save As to keep your changes in a separate file.");
+        owner.state_mut().run("session.close", json!({})).unwrap();
+        assert!(!root.join("Shared.scraft.soundcraft-writer").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

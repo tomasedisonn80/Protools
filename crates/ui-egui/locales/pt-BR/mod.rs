@@ -1,6 +1,24 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Another client is editing this session. Use Save As to keep your changes in a separate file." => {
+            "Outro cliente está editando esta sessão. Use Salvar como para guardar suas alterações em outro arquivo."
+        }
+        "This session is protected from another writer while it is open." => {
+            "A sessão está protegida contra gravações de outro cliente enquanto estiver aberta."
+        }
+        "Protect synchronized session from another writer" => "Impedir que outro cliente grave na sessão sincronizada",
+        "Program Stereo Downmix" => "Redução do programa para estéreo",
+        "Program downmix configured" => "Redução do programa configurada",
+        "Standard stereo delivery downmix" => "Redução estéreo padrão para entrega",
+        "Import Program Downmix…" => "Importar redução do programa…",
+        "Clear Program Downmix" => "Limpar redução do programa",
+        "Drag a note end to resize" => "Arraste a extremidade de uma nota para redimensioná-la",
+        "Surface Feedback Output" => "Saída de retorno da superfície de controle",
+        "Keep Preamp Gains When Opening Sessions" => "Manter os ganhos do pré-amplificador ao abrir sessões",
+        "Surface feedback unavailable: {}" => "Retorno da superfície de controle indisponível: {}",
+        "Current gain: {} dB" => "Ganho atual: {} dB",
+        "Transcript splits: {}" => "Divisões da transcrição: {}",
         "Select a MIDI clip for the second editor." => "Selecione um clipe MIDI para o segundo editor.",
         "MIDI EDITOR 2" => "EDITOR MIDI 2",
         "Record Input Delay" => "Atraso de entrada da gravação",

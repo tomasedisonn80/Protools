@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(noundo "session.new", "New...", ["File"], Some("Cmd+N"), "{name?: 'Untitled', sample_rate?: 48000, bit_depth?: 16|24|32f, recording_format?: wav|aiff, split_mono?: false, template?: blank|demo, template_path?: saved template (inherits its format), io_profile?: SoundCraft profile file, location?: existing parent folder, create_click_track?: false, renderer_monitor_default?: profile}", always, new_session),
-        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, playback_root?: parent folder for a new playback copy, recover_to?: new folder for safe media copies and rename report, safe_mode?: false (disable every plug-in instance after opening)}", always, |e, p| {
+        cmd!(noundo "session.open", "Open Session...", ["File"], Some("Cmd+O"), "{path, playback_root?: parent folder for a new playback copy, recover_to?: new folder for safe media copies and rename report, safe_mode?: false (disable every plug-in instance after opening), writer_protection?: false (claim a synchronized writer marker)}", always, |e, p| {
             let path = str_param(p, "path").ok_or_else(|| bad("session.open", "`path` required"))?.to_string();
             if let Some(root) = p.get("playback_root") {
                 if p.get("recover_to").is_some() {
@@ -33,7 +33,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 let missing_plugins = crate::io::missing_plugins(e.session());
                 return Ok(json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": [], "missing_plugins": missing_plugins, "recovery": recovery}));
             }
-            let missing = crate::io::open_session(e, &path)?;
+            let protect = bool_or(p, "writer_protection", false);
+            let missing = crate::io::open_session_with_writer(e, Path::new(&path), protect)?;
             let missing_plugins = crate::io::missing_plugins(e.session());
             let safe_mode = bool_or(p, "safe_mode", false);
             let plugins_disabled = if safe_mode { disable_plugin_instances(e.session_mut()) } else { 0 };
@@ -42,6 +43,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 e.message("I/O setup has routing problems to check before playback");
             }
             let mut response = json!({"name": e.session().name, "tracks": e.session().tracks.len(), "missing": missing, "missing_plugins": missing_plugins, "io_problems": io_problems});
+            if e.detached_writer_path.is_some() {
+                response["writer_access"] = json!("separate_copy_required");
+            } else if e.session_writer.is_some() {
+                response["writer_access"] = json!("protected");
+            }
             if safe_mode {
                 response["safe_mode"] = json!(true);
                 response["plugins_disabled"] = json!(plugins_disabled);
@@ -176,6 +182,7 @@ pub fn specs() -> Vec<CommandSpec> {
             if cfg!(target_arch = "wasm32") {
                 crate::io::write_file(&file.to_string_lossy(), text.as_bytes())?;
             } else {
+                let _writer = crate::io::session_writer::for_save(&file, None)?;
                 crate::io::replace_file(&file.with_extension("scraft.tmp"), &file, text.as_bytes())?;
             }
             Ok(json!({"path": file}))
@@ -616,6 +623,9 @@ fn clear_active_picture_playlist(e: &mut Engine, track: TrackId) -> Result<()> {
 fn refuse_replacing(e: &Engine, id: &str, file: &std::path::Path, p: &Value) -> Result<()> {
     // First, so a path outside the write root is refused as such and never reported as existing.
     crate::file_access::check_write(file).map_err(EngineError::Io)?;
+    if matches!(id, "session.save" | "session.save_as" | "session.save_copy" | "session.save_template" | "file.export_selected_tracks_as_session") {
+        e.refuse_detached_writer_path(file)?;
+    }
     if crate::io::replaces(e, id, file) && !bool_or(p, "replace", false) {
         return Err(bad(id, format!("{} already exists: pass `replace: true` to replace it", file.display())));
     }
