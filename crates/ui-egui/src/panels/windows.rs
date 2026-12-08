@@ -2029,6 +2029,8 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
         machine_output::show(app, ui);
         ui.separator();
         midi_surface(app, ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::network_surface::controls(app, ui);
         ui.separator();
         midi_timecode_input(app, ui);
         ui.collapsing(crate::localization::text("Linear Timecode Input"), |ui| linear_timecode_input(app, ui));

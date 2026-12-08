@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **983** of the [1,000 inventoried workflows](parity.md).
-**17** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **984** of the [1,000 inventoried workflows](parity.md).
+**16** inventory entries remain open.
+
+DX-472 now has Linux evidence for a [TCP OSC control surface](network-control-surface.md). A separate socket peer identifies itself, advances from an eight-strip bank to a two-strip bank, and updates the mapped fader. The mixer sends the updated level and later software fader changes back to the peer. A late input from the old bank cannot change the new track, and disconnect is visible without altering the mixer. This evidence uses the documented OSC profile with a simulator, not EUCON.
 
 DX-123 and DX-779 now have Linux evidence for [external picture output](external-picture-output.md). The Video window connects to a separate software receiver over a real loopback TCP socket. The receiver accepts the raster, frame rate, and color space before receiving the original generated frames in order. It acknowledges the frames, renegotiates to Display P3 on the same connection, and sees the expected red-patch values while the desktop viewer still shows the original sRGB pixels. After the receiver drops the connection, the UI reports the interruption and the receiver accepts the current and next frames without restarting transport. A standalone receiver executable also emits exact RGBA from an independent sender. This evidence covers the software monitor backend, not a vendor capture card or genlock device.
 
@@ -558,6 +560,7 @@ that made Windows checkouts of every build fail.
 | DX-469 | Bind supported microphone preamps to hardware input paths | `two_mock_preamps_follow_renamed_input_paths_through_reopen` · `the_input_rows_bind_and_release_a_mock_preamp` |
 | DX-470 | Adjust the linked hardware preamp's gain from its track | `linked_gain_reaches_the_mock_preamp_and_leaves_digital_trim_alone` · `the_linked_preamp_gain_widget_commands_the_mock_device_and_keeps_digital_trim` |
 | DX-471 | Preserve live gains on connected preamp channels when opening a project | `keep_preamp_on_open_adopts_the_live_channel_gain_without_touching_the_saved_project` |
+| DX-472 | Connect and use an authorized network control surface | `network_surface_identifies_banks_updates_faders_both_ways_and_reports_disconnect` · `osc_surface_matches_padded_network_order_and_rejects_oversized_frames` |
 | DX-473 | Send mapped fader changes back to a MIDI control surface | `a_surface_gets_software_fader_feedback_but_its_echo_and_manual_move_do_not_loop` |
 | DX-474 | Change which tracks a limited surface bank controls | `banking_a_limited_surface_moves_its_eight_strips_to_the_next_tracks` · `a_master_track_does_not_create_a_blank_surface_page` · `banking_clamps_to_the_last_page_inside_the_strip_map` · `the_bank_buttons_move_a_limited_surface_to_the_next_tracks` |
 | DX-475 | Keep one selected track transcribed as new audio is added | `opted_in_track_transcribes_new_audio_while_disabled_track_stays_untouched` · `disabling_track_discards_in_flight_transcript_even_if_recognizer_returns_words` · `automatic_transcript_stays_on_the_enabled_track_even_when_audio_is_shared` |
@@ -1097,7 +1100,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-425` — No MPEG-H program metadata reader exists for import.
 - `DX-426` — No Audio Vivid production renderer or delivery interface exists.
 - `DX-430` — External sample-clock selection and lock reporting need supported or instrumented hardware.
-- `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
 - `DX-711` — REX slice fades depend on REX import (DX-333).
 - `DX-790` — Selecting an accelerated picture backend needs a supported GPU decode path.

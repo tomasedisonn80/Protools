@@ -3481,3 +3481,13 @@ MIDI Clock	Available MIDI Outputs for Clock {}	时钟 {} 的可用 MIDI 输出
 	Picture monitor connected	画面监视器已连接
 	Picture monitor disconnected. Retrying.	画面监视器已断开。正在重试。
 	External picture is unavailable	外部画面不可用
+	Network Control Surface	网络控制台
+	Surface TCP address	控制台 TCP 地址
+	Connect network surface	连接网络控制台
+	Disconnect network surface	断开网络控制台
+	Enter the surface IP address and TCP port	请输入控制台的 IP 地址和 TCP 端口
+	Network surface connection closed	网络控制台连接已关闭
+	Network surface connected	网络控制台已连接
+	Network surface disconnected	网络控制台已断开
+	Waiting for network surface	正在等待网络控制台
+	Network surface is off	网络控制台已关闭

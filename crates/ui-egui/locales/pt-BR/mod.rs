@@ -1,6 +1,16 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Network Control Surface" => "Superfície de controle em rede",
+        "Surface TCP address" => "Endereço TCP da superfície",
+        "Connect network surface" => "Conectar superfície em rede",
+        "Disconnect network surface" => "Desconectar superfície em rede",
+        "Enter the surface IP address and TCP port" => "Insira o endereço IP e a porta TCP da superfície",
+        "Network surface connection closed" => "Conexão da superfície em rede encerrada",
+        "Network surface connected" => "Superfície em rede conectada",
+        "Network surface disconnected" => "Superfície em rede desconectada",
+        "Waiting for network surface" => "Aguardando a superfície em rede",
+        "Network surface is off" => "A superfície em rede está desativada",
         "External Picture Output" => "Saída de vídeo externa",
         "Monitor address" => "Endereço do monitor",
         "Connect picture monitor" => "Conectar monitor de vídeo",

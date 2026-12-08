@@ -23,6 +23,8 @@ impl SoundApp {
         crate::stem_window::cleanup(self);
         #[cfg(not(target_arch = "wasm32"))]
         self.video_output.disable();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.network_surface.disconnect();
         crate::import::resume_saved(self);
         self.plugin_window_ids.clear();
         self.preset_comparisons.clear();

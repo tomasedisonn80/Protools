@@ -41,6 +41,8 @@ mod stem_window;
 
 pub mod panels;
 pub use panels::windows::WorkspaceColumnViews;
+#[cfg(not(target_arch = "wasm32"))]
+mod network_surface;
 pub mod preferences;
 mod regular_windows;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1019,6 +1021,8 @@ pub struct SoundApp {
     pub video: video_track::VideoPool,
     #[cfg(not(target_arch = "wasm32"))]
     video_output: video_output::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    network_surface: network_surface::State,
     /// The Bounce Mix in progress, rendered a slice per frame.
     pub bounce: Option<bounce::RunningBounce>,
     /// Audio files importing in the background (issue #597).

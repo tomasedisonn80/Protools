@@ -222,6 +222,8 @@ impl SoundApp {
             video: video_track::VideoPool::default(),
             #[cfg(not(target_arch = "wasm32"))]
             video_output: crate::video_output::State::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            network_surface: crate::network_surface::State::default(),
             bounce: None,
             imports: import::Imports::default(),
             catalog_audio,
@@ -361,6 +363,8 @@ impl SoundApp {
         // Stop the old playback before sending a replacement session to the audio thread.
         self.receive_midi_machine_control();
         self.receive_midi_surface();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::network_surface::step(self, ctx);
         self.send_midi_surface_feedback();
         self.receive_instrument_midi();
         self.receive_midi_timecode();
