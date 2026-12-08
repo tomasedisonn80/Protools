@@ -81,6 +81,11 @@ in `crates/engine/tests/support/sliced_wave_fixture.rs` from original sample val
 RIFF cue points. The engine and desktop tests create disposable WAVE files and do not embed or
 redistribute native REX media.
 
+The ADM language-programme tests synthesize a four-tone scene in
+`crates/engine/tests/support/adm_programme_fixture.rs`, by SoundCraft contributors
+(MIT OR Apache-2.0). The generated BW64 master and reference re-renders are not bundled.
+The independent, test-only EBU ADM Renderer 2.1.0 (BSD-3-Clause-Clear) is not redistributed.
+
 ## Fonts
 
 SoundCraft ships one font file, for the web build only. Everything else is the default fonts

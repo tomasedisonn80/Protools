@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 pub struct AdmImport {
     path: String,
     preview: Option<Value>,
+    programme: Option<String>,
     use_timestamp: bool,
     motion_only: bool,
     link_media: bool,
@@ -80,10 +81,14 @@ impl AdmImport {
             ui.checkbox(&mut self.motion_only, text("Apply Object Motion Only"));
             if !self.motion_only {
                 ui.checkbox(&mut self.link_media, text("Link to Original ADM Master"));
+                choose_programme(ui, data, &mut self.programme);
             }
+            let selected = self.programme.as_deref().filter(|_| !self.motion_only);
+            let objects =
+                selected.and_then(|id| data["programmes"].as_array()?.iter().find(|programme| programme["id"] == id)?["objects"].as_array());
             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
                 if let Some(parts) = data["tracks"].as_array() {
-                    for part in parts {
+                    for part in parts.iter().filter(|part| objects.is_none_or(|ids| ids.contains(&part["id"]))) {
                         let name = part["name"].as_str().unwrap_or_default();
                         let format = part["format"].as_str().unwrap_or_default();
                         let Some(index) = part["part"].as_u64() else { continue };
@@ -113,7 +118,13 @@ impl AdmImport {
                 }
             });
         }
-        let can_submit = self.preview.is_some() && (!self.motion_only || self.targets.values().any(Option::is_some));
+        let can_submit = self.preview.as_ref().is_some_and(|data| {
+            if self.motion_only {
+                self.targets.values().any(Option::is_some)
+            } else {
+                programme_choices(data).is_none_or(|choices| choices.len() <= 1 || self.programme.is_some())
+            }
+        });
         let action = if self.motion_only { "Apply Motion" } else { "Import" };
         if super::buttons_enabled(ui, action, enter && ready, can_submit) {
             let mut params = json!({"path":self.path.trim(),"use_timestamp":self.use_timestamp});
@@ -124,6 +135,9 @@ impl AdmImport {
                 "file.apply_adm_motion"
             } else {
                 params["link_media"] = json!(self.link_media);
+                if let Some(programme) = &self.programme {
+                    params["programme"] = json!(programme);
+                }
                 "file.import_adm"
             };
             return Some((command.into(), params));
@@ -141,10 +155,35 @@ impl AdmImport {
 
     fn clear_preview(&mut self) {
         self.preview = None;
+        self.programme = None;
         self.use_timestamp = false;
         self.motion_only = false;
         self.link_media = false;
         self.targets.clear();
         self.error.clear();
     }
+}
+
+fn programme_choices(preview: &Value) -> Option<&[Value]> {
+    preview.get("programmes")?.as_array().map(Vec::as_slice)
+}
+
+fn programme_label(programme: &Value) -> String {
+    let name = programme["name"].as_str().or_else(|| programme["id"].as_str()).unwrap_or_default();
+    programme["language"].as_str().map_or_else(|| name.to_owned(), |language| format!("{name} · {language}"))
+}
+
+fn choose_programme(ui: &mut egui::Ui, preview: &Value, selected: &mut Option<String>) {
+    let Some(programmes) = programme_choices(preview).filter(|programmes| programmes.len() > 1) else { return };
+    let label = selected
+        .as_deref()
+        .and_then(|id| programmes.iter().find(|programme| programme["id"] == id))
+        .map_or_else(|| text("Choose ADM programme").to_owned(), programme_label);
+    egui::ComboBox::from_label(text("ADM programme")).selected_text(label).show_ui(ui, |ui| {
+        for programme in programmes {
+            if let Some(id) = programme["id"].as_str() {
+                ui.selectable_value(selected, Some(id.to_owned()), programme_label(programme));
+            }
+        }
+    });
 }

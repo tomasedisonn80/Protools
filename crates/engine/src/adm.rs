@@ -22,6 +22,9 @@ pub(crate) use downmix::ProgramDownmix;
 mod export;
 pub(crate) use export::write as export_master;
 pub(crate) use export::write_group as render_group;
+pub(crate) use export::write_presentations as export_presentations;
+pub(crate) use presentations::AudioPresentationPlan;
+mod presentations;
 mod program;
 pub(crate) use program::Source as ProgramMetadataSource;
 mod wave;
@@ -74,6 +77,7 @@ impl ScenePart {
 
 pub(crate) struct Master {
     parts: Vec<ScenePart>,
+    programmes: Vec<presentations::Programme>,
     rate: u32,
     frames: u64,
     time_reference: Option<u64>,
@@ -106,7 +110,7 @@ pub(crate) fn read(mut file: impl Read + Seek + Send + 'static, decode_audio: bo
         return Err(Error::invalid("ADM master requires an intact PCM stream of known length"));
     }
     let time_reference = info.bwf.as_ref().map(|bwf| bwf.time_reference);
-    let parts = document::parts(&metadata.axml, &metadata.chna, channels)?;
+    let (parts, programmes) = document::parts(&metadata.axml, &metadata.chna, channels)?;
     let timecode_rate = metadata.ixml.as_deref().and_then(document::timecode_rate);
     let audio = if decode_audio {
         let count = usize::try_from(frames)
@@ -131,7 +135,7 @@ pub(crate) fn read(mut file: impl Read + Seek + Send + 'static, decode_audio: bo
         None
     };
     let program = metadata.program.map(|bytes| bytes.and_then(|bytes| program::Metadata::parse(&bytes)));
-    Ok(Master { parts, rate, frames, time_reference, timecode_rate, program, audio })
+    Ok(Master { parts, programmes, rate, frames, time_reference, timecode_rate, program, audio })
 }
 
 pub(crate) fn preview(path: &Path) -> Result<Value> {
@@ -150,7 +154,7 @@ pub(crate) fn preview(path: &Path) -> Result<Value> {
     let objects = master.parts.iter().filter(|part| part.motion.is_some()).map(|part| &part.id).collect::<HashSet<_>>().len();
     let beds = master.parts.iter().filter(|part| part.motion.is_none()).count();
     let mut preview = json!({"sample_rate":master.rate,"frames":master.frames,"time_reference":master.time_reference,
-        "timecode_rate":master.timecode_rate,"beds":beds,"objects":objects,"tracks":parts});
+        "timecode_rate":master.timecode_rate,"beds":beds,"objects":objects,"tracks":parts,"programmes":master.programmes});
     match master.program {
         Some(Ok(metadata)) => preview["program_metadata"] = json!(metadata),
         Some(Err(error)) => preview["program_metadata_error"] = json!(error.to_string()),
@@ -159,7 +163,14 @@ pub(crate) fn preview(path: &Path) -> Result<Value> {
     Ok(preview)
 }
 
-pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp: bool, link_media: bool) -> Result<(Session, Value)> {
+pub(crate) fn import(
+    session: &Session,
+    path: &Path,
+    at: Samples,
+    use_timestamp: bool,
+    link_media: bool,
+    programme: Option<&str>,
+) -> Result<(Session, Value)> {
     let linked_path = if link_media {
         let absolute = io::canonical_path(path)?;
         Some(absolute.into_os_string().into_string().map_err(|_| EngineError::Io("A linked ADM master needs a Unicode path".into()))?)
@@ -168,6 +179,12 @@ pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp:
     };
     let input_path = linked_path.as_deref().map(Path::new).unwrap_or(path);
     let mut master = io::read_adm_master(input_path, true)?;
+    if let Some(id) = programme {
+        let selected = master.programmes.iter().find(|p| p.id == id).ok_or_else(|| EngineError::Io(format!("No ADM programme matches {id}")))?;
+        master.parts.retain(|part| selected.objects.binary_search(&part.id).is_ok());
+    } else if master.programmes.len() > 1 {
+        return Err(EngineError::Io("Choose an ADM programme before importing a master with separate presentations".into()));
+    }
     let rate = session.sample_rate.hz();
     if link_media && rate != master.rate {
         return Err(EngineError::Io("Linked ADM requires the session sample rate. Choose managed copies to resample the master.".into()));
@@ -212,7 +229,11 @@ pub(crate) fn import(session: &Session, path: &Path, at: Samples, use_timestamp:
         crate::edit::place_clip(&mut output, track, Clip::audio(clip, part.name, source, offset, base + offset, end - offset));
         tracks.push(json!({"track":track,"source":source,"clip":clip,"id":part.id,"headphone_varies":headphone_varies}));
     }
-    Ok((output, json!({"tracks":tracks,"at":base})))
+    let mut report = json!({"tracks":tracks,"at":base});
+    if let Some(programme) = programme {
+        report["programme"] = json!(programme);
+    }
+    Ok((output, report))
 }
 
 #[derive(Deserialize)]

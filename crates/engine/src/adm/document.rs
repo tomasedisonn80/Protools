@@ -1,6 +1,6 @@
 //! Resolve BS.2076 object and DirectSpeakers metadata to physical BW64 channels.
 
-use super::{Error, ReadResult, ScenePart};
+use super::{Error, ReadResult, ScenePart, presentations::Programme};
 use craft_xml::{Doctype, El, Limits, Options};
 use soundcraft_model::{ChannelFormat, Speaker, object_presentation::HeadphoneRender};
 use std::collections::{HashMap, HashSet};
@@ -77,7 +77,7 @@ fn references<'a>(node: &'a El, key: &'a str) -> impl Iterator<Item = String> + 
     node.children(key).map(|child| child.text().trim().to_owned())
 }
 
-pub(super) fn parts(bytes: &[u8], chna: &[u8], channels: u16) -> ReadResult<Vec<ScenePart>> {
+pub(super) fn parts(bytes: &[u8], chna: &[u8], channels: u16) -> ReadResult<(Vec<ScenePart>, Vec<Programme>)> {
     let root = xml(bytes)?;
     let document =
         root.descendants().find(|el| el.name == "audioFormatExtended").ok_or_else(|| Error::invalid("axml has no audioFormatExtended document"))?;
@@ -216,7 +216,78 @@ pub(super) fn parts(bytes: &[u8], chna: &[u8], channels: u16) -> ReadResult<Vec<
     if used_indices.len() != usize::from(channels) {
         return Err(Error::invalid("some physical channels have no ADM bed or object assignment"));
     }
-    Ok(parts)
+    let programmes = programmes(document, &objects, &parts)?;
+    Ok((parts, programmes))
+}
+
+fn programmes(document: &El, objects: &HashMap<&str, &El>, parts: &[ScenePart]) -> ReadResult<Vec<Programme>> {
+    if document.children("audioProgramme").next().is_none() {
+        return Ok(Vec::new());
+    }
+    let content = index(document, "audioContent", "audioContentID")?;
+    let concrete = parts.iter().map(|part| part.id.as_str()).collect::<HashSet<_>>();
+    let mut seen_ids = HashSet::new();
+    let mut result = Vec::new();
+    for programme in document.children("audioProgramme") {
+        if result.len() >= super::presentations::LIMIT {
+            return Err(Error::invalid("too many ADM programmes"));
+        }
+        let id = programme
+            .attr("audioProgrammeID")
+            .filter(|id| valid_programme_id(id))
+            .ok_or_else(|| Error::invalid("invalid or missing ADM programme ID"))?;
+        if !seen_ids.insert(id) {
+            return Err(Error::invalid(format!("duplicate ADM programme {id}")));
+        }
+        let name = programme.attr("audioProgrammeName").filter(|name| !name.trim().is_empty()).unwrap_or(id);
+        let language = programme.attr("audioProgrammeLanguage").filter(|lang| !lang.trim().is_empty()).map(str::to_owned);
+        let refs = programme_objects(programme, &content, objects, &concrete)?;
+        result.push(Programme { id: id.to_owned(), name: name.to_owned(), language, objects: refs });
+    }
+    Ok(result)
+}
+
+fn valid_programme_id(id: &str) -> bool {
+    id.strip_prefix("APR_").is_some_and(|suffix| suffix.len() == 4 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn programme_objects(
+    programme: &El,
+    content: &HashMap<&str, &El>,
+    objects: &HashMap<&str, &El>,
+    concrete: &HashSet<&str>,
+) -> ReadResult<Vec<String>> {
+    let mut pending = Vec::new();
+    for id in references(programme, "audioContentIDRef") {
+        let node = content.get(id.as_str()).ok_or_else(|| Error::invalid(format!("unresolved ADM programme content {id}")))?;
+        pending.extend(references(node, "audioObjectIDRef"));
+        if pending.len() > MAX_PARTS * 4 {
+            return Err(Error::invalid("too many ADM programme object references"));
+        }
+    }
+    let mut visited = HashSet::new();
+    let mut concrete_refs = Vec::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        if visited.len() > MAX_PARTS * 4 {
+            return Err(Error::invalid("ADM programme object graph is too large"));
+        }
+        let node = objects.get(id.as_str()).ok_or_else(|| Error::invalid(format!("unresolved ADM programme object {id}")))?;
+        if concrete.contains(id.as_str()) {
+            concrete_refs.push(id);
+        }
+        pending.extend(references(node, "audioObjectIDRef"));
+        if pending.len() > MAX_PARTS * 4 {
+            return Err(Error::invalid("too many nested ADM programme object references"));
+        }
+    }
+    if concrete_refs.is_empty() {
+        return Err(Error::invalid("the ADM programme has no editable audio"));
+    }
+    concrete_refs.sort();
+    Ok(concrete_refs)
 }
 
 fn resolve_channel(form: &str, tracks: &HashMap<&str, &El>, streams: &HashMap<&str, &El>) -> Option<String> {

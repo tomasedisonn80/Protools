@@ -7,9 +7,10 @@ const IMPORT: &str = "file.import_adm";
 const PREVIEW: &str = "file.preview_adm";
 const MOTION: &str = "file.apply_adm_motion";
 const EXPORT: &str = "file.export_adm";
+const PRESENTATIONS: &str = "file.export_adm_presentations";
 const BUNDLE: &str = "file.export_adm_bundle";
 
-pub(super) fn specs() -> [CommandSpec; 8] {
+pub(super) fn specs() -> [CommandSpec; 9] {
     [
         cmd!(query "file.preview_adm", "Inspect ADM Master", [], None,
         "{path} — list ADM timing, beds, objects, physical channel assignments and optional program metadata", always, |_, params| {
@@ -21,7 +22,7 @@ pub(super) fn specs() -> [CommandSpec; 8] {
             "ADM Master…",
             ["File", "Import"],
             None,
-            "{path, at?: position, use_timestamp?: false, link_media?: false} — import editable beds and objects",
+            "{path, at?: position, use_timestamp?: false, link_media?: false, programme?: APR_…} — import editable beds and objects",
             stopped,
             import
         ),
@@ -51,6 +52,9 @@ pub(super) fn specs() -> [CommandSpec; 8] {
             "{group: id, path, format?: stereo|5.1|7.1.4, start?, end?} — aligned speaker delivery for the selected group", always, render_group),
         cmd!(noundo "file.export_adm", "Selected Tracks as ADM Master…", ["File", "Export"], None,
             "{path, tracks?, start?, end?, program_metadata?: {source: defaults|current_renderer|previous_master, path?}} — BW64 PCM and editable position metadata", has_selection, export),
+        cmd!(noundo "file.export_adm_presentations", "Export ADM Language Programmes", [], None,
+            "{path, start, end, bed: audio track id, dialogue: [{track: mono audio object id, language: ISO code, name?}]} — one shared bed and a dialogue track for each programme",
+            always, export_presentations),
         cmd!(noundo "file.export_adm_bundle", "ADM Master and Re-renders…", ["File", "Export"], None,
             "{path, tracks?, start?, end?, renders?: [stereo, 5.1], program_metadata?: {source: defaults|current_renderer|previous_master, path?}} — write the shared master and speaker versions", has_selection,
             |engine, params| export_with_renders(engine, params, BUNDLE)),
@@ -80,7 +84,11 @@ fn import(engine: &mut Engine, params: &Value) -> Result<Value> {
     let (path, at, use_timestamp) = args(engine, params, IMPORT)?;
     let link_media =
         params.get("link_media").map_or(Ok(false), |value| value.as_bool().ok_or_else(|| bad(IMPORT, "`link_media` must be a boolean")))?;
-    let (updated, report) = crate::adm::import(engine.session(), Path::new(path), at, use_timestamp, link_media)?;
+    let programme = params
+        .get("programme")
+        .map(|value| value.as_str().filter(|id| !id.trim().is_empty()).ok_or_else(|| bad(IMPORT, "choose a valid ADM programme ID")))
+        .transpose()?;
+    let (updated, report) = crate::adm::import(engine.session(), Path::new(path), at, use_timestamp, link_media, programme)?;
     *engine.session_mut() = updated;
     Ok(report)
 }
@@ -111,6 +119,21 @@ fn args<'a>(engine: &Engine, params: &'a Value, id: &str) -> Result<(&'a str, so
     }
     let at = position_param(engine, id, params, "at")?.unwrap_or(engine.session().edit.selection.start).max(0);
     Ok((path, at, use_timestamp))
+}
+
+fn export_presentations(engine: &mut Engine, params: &Value) -> Result<Value> {
+    let path = str_param(params, "path").filter(|path| !path.trim().is_empty()).ok_or_else(|| bad(PRESENTATIONS, "`path` required"))?;
+    let range = range_param(engine, PRESENTATIONS, params)?;
+    let path = Path::new(path);
+    let file = if path.extension().is_none() { path.with_extension("wav") } else { path.to_path_buf() };
+    if !file.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("bw64")) {
+        return Err(bad(PRESENTATIONS, "Use a .wav or .bw64 path for the ADM master"));
+    }
+    let plan: crate::adm::AudioPresentationPlan = serde_json::from_value(serde_json::json!({
+        "bed": params["bed"], "dialogue": params["dialogue"],
+    }))
+    .map_err(|error| bad(PRESENTATIONS, error.to_string()))?;
+    crate::adm::export_presentations(engine.session(), &file, range, &plan)
 }
 
 fn export(engine: &mut Engine, params: &Value) -> Result<Value> {

@@ -77,7 +77,11 @@ impl SoundApp {
             || id.starts_with("file.bounce")
             || matches!(
                 id,
-                "shared_project.save_revision" | "shared_project.save_checkpoint" | "shared_project.create" | "shared_project.export_local"
+                "shared_project.save_revision"
+                    | "shared_project.save_checkpoint"
+                    | "shared_project.create"
+                    | "shared_project.export_local"
+                    | "file.export_adm_presentations"
             )
             || matches!(id, "track.save_preset" | "mix.insert_move" | "mix.insert_copy")
         {

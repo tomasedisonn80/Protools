@@ -1,5 +1,6 @@
 //! Print pre-panner audio and editable spatial metadata in an ADM Broadcast Wave master.
 
+use super::presentations::AudioPresentationPlan;
 use crate::{EngineError, Result, io};
 use craft_audio::{AudioBuffer, BitDepth, EncodeFormat, EncodeOptions};
 use craft_xml::Writer;
@@ -41,11 +42,28 @@ pub(crate) fn write(
     renders: &[ChannelFormat],
     program: Option<super::program::Metadata>,
 ) -> Result<Value> {
+    write_master(session, path, ids, range, renders, program, None)
+}
+
+pub(crate) fn write_presentations(session: &Session, path: &Path, range: Range, plan: &AudioPresentationPlan) -> Result<Value> {
+    let tracks = plan.tracks(session)?;
+    write_master(session, path, &tracks, range, &[], None, Some(plan))
+}
+
+fn write_master(
+    session: &Session,
+    path: &Path,
+    ids: &[TrackId],
+    range: Range,
+    renders: &[ChannelFormat],
+    program: Option<super::program::Metadata>,
+    presentations: Option<&AudioPresentationPlan>,
+) -> Result<Value> {
     if range.is_empty() || range.start < 0 {
         return Err(EngineError::Io("Choose a nonempty range at or after the session start".into()));
     }
     let (components, physical) = components(session, ids)?;
-    let (xml, chna) = metadata(session, &components, physical as u16, range)?;
+    let (xml, chna) = metadata(session, &components, physical as u16, range, presentations)?;
     let rate = session.sample_rate.hz();
     let stamp = session.timecode_start.saturating_add(range.start).max(0) as u64;
     let audio = print_components(session, &components, range)?;
@@ -75,6 +93,15 @@ pub(crate) fn write(
     io::write_adm_delivery(path, &wave, rendered)?;
     let mut report = json!({"path":path,"channels":physical,"frames":audio.frames(),"sample_rate":rate,"time_reference":stamp,"renders":versions,
         "objects":components.iter().filter(|part|part.object).count(),"beds":components.iter().filter(|part|!part.object).count()});
+    if let Some(plan) = presentations {
+        report["programmes"] = json!(
+            plan.dialogue
+                .iter()
+                .enumerate()
+                .map(|(index, entry)| { json!({"id":programme_id(index), "language":entry.language, "bed":plan.bed, "dialogue":entry.track}) })
+                .collect::<Vec<_>>()
+        );
+    }
     if let Some(metadata) = program {
         report["program_metadata"] = json!(metadata);
     }
@@ -254,19 +281,48 @@ fn render_scene(
     Ok(speaker_audio)
 }
 
-fn metadata(session: &Session, components: &[Component<'_>], channels: u16, range: Range) -> Result<(String, Vec<u8>)> {
-    let rate = session.sample_rate.hz();
-    let mut document = Writer::document();
-    document.tag("ebuCoreMain").attr("xmlns", "urn:ebu:metadata-schema:ebuCore_2017").open();
-    document.tag("coreMetadata").open();
-    document.tag("format").open();
-    document.tag("audioFormatExtended").attr("version", "ITU-R_BS.2076-2").open();
+fn programme_id(index: usize) -> String {
+    format!("APR_{:04X}", 0x1001 + index)
+}
+
+fn content_id(index: usize) -> String {
+    format!("ACO_{:04X}", 0x1001 + index)
+}
+
+fn language_programmes(document: &mut Writer, components: &[Component<'_>], end: &str, plan: &AudioPresentationPlan) {
+    // Validation placed the shared bed first and dialogue tracks in programme order.
+    for (index, (entry, component)) in plan.dialogue.iter().zip(components.iter().skip(1)).enumerate() {
+        document
+            .tag("audioProgramme")
+            .attr("audioProgrammeID", programme_id(index))
+            .attr("audioProgrammeName", entry.name.as_deref().unwrap_or(&component.track.name))
+            .attr("audioProgrammeLanguage", &entry.language)
+            .attr("start", "00:00:00.00000")
+            .attr("end", end)
+            .open();
+        document.tag("audioContentIDRef").text(&content_id(0));
+        document.tag("audioContentIDRef").text(&content_id(index + 1));
+        document.close();
+    }
+    for (index, component) in components.iter().enumerate() {
+        let content = document.tag("audioContent").attr("audioContentID", content_id(index)).attr("audioContentName", &component.track.name);
+        if let Some(entry) = index.checked_sub(1).and_then(|index| plan.dialogue.get(index)) {
+            content.attr("audioContentLanguage", &entry.language).open();
+        } else {
+            content.open();
+        }
+        document.tag("audioObjectIDRef").text(&component.id);
+        document.close();
+    }
+}
+
+fn single_programme(document: &mut Writer, session: &Session, components: &[Component<'_>], end: &str) {
     document
         .tag("audioProgramme")
         .attr("audioProgrammeID", "APR_1001")
         .attr("audioProgrammeName", &session.name)
         .attr("start", "00:00:00.00000")
-        .attr("end", sample_time(range.len(), rate))
+        .attr("end", end)
         .open();
     let names = delivery_groups::groups(&session.edit).into_iter().map(|group| (group.id, group.name)).collect::<BTreeMap<_, _>>();
     let mut content: BTreeMap<u16, Vec<&str>> = BTreeMap::new();
@@ -286,6 +342,27 @@ fn metadata(session: &Session, components: &[Component<'_>], channels: u16, rang
             document.tag("audioObjectIDRef").text(object);
         }
         document.close();
+    }
+}
+
+fn metadata(
+    session: &Session,
+    components: &[Component<'_>],
+    channels: u16,
+    range: Range,
+    plan: Option<&AudioPresentationPlan>,
+) -> Result<(String, Vec<u8>)> {
+    let rate = session.sample_rate.hz();
+    let mut document = Writer::document();
+    document.tag("ebuCoreMain").attr("xmlns", "urn:ebu:metadata-schema:ebuCore_2017").open();
+    document.tag("coreMetadata").open();
+    document.tag("format").open();
+    document.tag("audioFormatExtended").attr("version", "ITU-R_BS.2076-2").open();
+    let end = sample_time(range.len(), rate);
+    if let Some(plan) = plan {
+        language_programmes(&mut document, components, &end, plan);
+    } else {
+        single_programme(&mut document, session, components, &end);
     }
     let mut chna = Vec::with_capacity(4 + usize::from(channels) * 40);
     chna.extend_from_slice(&channels.to_le_bytes());
