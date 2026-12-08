@@ -16,6 +16,14 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("session.cloud_backup_enable", "Enable Cloud Backup…", "File > Cloud Backup > Enable", None),
     ("session.cloud_backup_disable", "Disable Cloud Backup…", "File > Cloud Backup > Disable", None),
     ("session.save_copy_sketch", "Save Session Copy with Sketch…", "File > Save Session Copy with Sketch…", None),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("ui.transport_lead", "Lead Transport", "", None),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("ui.transport_follow", "Follow Transport", "", None),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("ui.transport_unlink", "Unlink Transport", "", None),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("ui.transport_link_status", "Transport Link Status", "", None),
     ("app.checkForUpdates", "Check for Updates…", "", None),
     ("ui.preset_cycle_start", "Audition Presets", "", None),
     ("ui.preset_cycle_use", "Use Auditioned Preset", "", None),
@@ -1044,6 +1052,10 @@ fn headphone_profile(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
 }
 
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(result) = crate::transport_link::command(app, id, p) {
+        return Some(result);
+    }
     if id == crate::edit_window::TRACK_REGION_FOCUS_COMMAND {
         return Some(crate::edit_window::switch_track_region(app));
     }

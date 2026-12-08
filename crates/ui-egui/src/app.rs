@@ -162,6 +162,8 @@ impl SoundApp {
             doc_epoch: 0,
             #[cfg(not(target_arch = "wasm32"))]
             renderer_link: Default::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            transport_link: Default::default(),
             host_geometry: None,
             last_tick: None,
             clock_offset: std::time::Duration::ZERO,
@@ -364,6 +366,8 @@ impl SoundApp {
         }
         self.handle_transport(dt);
         self.advance_picture_start(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.tick_transport_link(ctx);
         if ctx.current_pass_index() == 0 {
             let defer_media = self.ui.defer_media_during_playback && (self.engine.transport.playing || self.engine.transport.recording);
             self.media_tasks.update(ctx, defer_media);

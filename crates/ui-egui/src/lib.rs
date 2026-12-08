@@ -47,6 +47,8 @@ mod renderer_link;
 pub mod shortcuts;
 pub mod theme;
 pub mod toolbar;
+#[cfg(not(target_arch = "wasm32"))]
+mod transport_link;
 pub mod updates_ui;
 pub mod video_track;
 pub mod waveform;
@@ -738,6 +740,8 @@ struct VolumePreview {
 pub struct SoundApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) renderer_link: renderer_link::Client,
+    #[cfg(not(target_arch = "wasm32"))]
+    transport_link: transport_link::Link,
     pub engine: Engine,
     /// The session path as of the last frame, and whether the recent list changed since the host
     /// last saved it (see `recent`).

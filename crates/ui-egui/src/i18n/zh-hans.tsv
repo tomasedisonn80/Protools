@@ -3356,3 +3356,23 @@ DSP insert chooser	Available on the host and the selected DSP backend	可在主�
 DSP insert chooser	Host and DSP	主机和 DSP
 DSP insert chooser	Host only	仅主机
 DSP insert chooser	Available on the host only for this insert	此插入仅可在主机上运行
+Linked Transport	Transport link offline	传输联动已离线
+Linked Transport	Waiting for an authorized transport peer	正在等待已授权的传输对端
+Linked Transport	Connecting transport peer	正在连接传输对端
+Linked Transport	Leading linked transport	正在主控联动传输
+Linked Transport	Following linked transport	正在跟随联动传输
+Linked Transport	Transport pairing failed	传输配对失败
+Linked Transport	Transport link timebases do not match	联动传输的时基不匹配
+Linked Transport	Transport peer disconnected	传输对端已断开
+Linked Transport	Unlink transport before starting a new link	开始新联动前请取消现有传输联动
+Linked Transport	Enter a valid transport port	请输入有效的传输端口
+Linked Transport	Linked Transport	传输联动
+Linked Transport	Share Playback Selection	共享播放选区
+Linked Transport	Listening on port {}	正在侦听端口 {}
+Linked Transport	Copy Transport Pairing Code	复制传输配对码
+Linked Transport	Unlink Transport	取消传输联动
+Linked Transport	Transport Port	传输端口
+Linked Transport	Transport Pairing Code	传输配对码
+Linked Transport	Lead Transport	主控传输
+Linked Transport	Follow Transport	跟随传输
+Linked Transport	Transport Link Status	传输联动状态

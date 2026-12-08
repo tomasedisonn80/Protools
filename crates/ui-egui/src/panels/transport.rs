@@ -56,6 +56,8 @@ pub(super) fn transport_window(app: &mut SoundApp, ctx: &egui::Context) {
                     );
                 }
             });
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::transport_link::controls(app, ui);
             crate::toolbar::midi_activity(app, ui);
             if flags.contains("options.dynamic_transport") {
                 dynamic_playback_start(app, ui);

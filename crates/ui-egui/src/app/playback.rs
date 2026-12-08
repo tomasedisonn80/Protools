@@ -186,6 +186,10 @@ impl SoundApp {
 
     /// Current transport position (playhead while playing, else the edit insertion).
     pub fn position(&self) -> Samples {
+        #[cfg(not(target_arch = "wasm32"))]
+        if !self.engine.transport.playing && self.transport_link.has_remote_position() {
+            return self.engine.transport.position;
+        }
         if self.engine.transport.playing || self.waiting_for_midi_note {
             self.engine.transport.position
         } else {
@@ -376,6 +380,45 @@ impl SoundApp {
         self.mark_play_started(from);
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn apply_linked_transport(&mut self, remote: crate::transport_link::TransportState) {
+        let previous = self.transport_link.remote.replace(remote);
+        if self.transport_link.share_selection
+            && let Some(range) = remote.selection
+            && soundcraft_engine::cmd::dynamic_playback_range(self.engine.session()) != range
+        {
+            // This changes the playback bounds, not selected tracks or clips. Preserve the
+            // document's Timeline/Edit Selection link policy.
+            let edit = &mut self.engine.session_mut().edit;
+            edit.timeline_selection = range;
+            if edit.link_timeline_edit {
+                edit.selection = range;
+            }
+        }
+        if remote.playing && !self.is_playing() {
+            self.cancel_picture_start();
+            self.start_play(remote.at, None, None);
+            self.transport_link.drives_playback = true;
+        } else if !remote.playing && self.is_playing() {
+            self.stop_play();
+            self.transport_link.drives_playback = false;
+        }
+        if remote.playing {
+            let session = self.engine.session();
+            let frame = session.frame_rate.samples_at_frame(1, session.sample_rate).max(1);
+            let forced = previous.is_none_or(|prior| prior.jump != remote.jump || !prior.playing);
+            if forced || self.position().abs_diff(remote.at) > frame as u64 {
+                if self.position() != remote.at {
+                    self.engine.transport_requests.push(TransportRequest::Locate(remote.at));
+                    self.apply_transport_requests();
+                }
+                self.transport_link.drives_playback = true;
+            }
+        } else {
+            self.engine.transport.position = remote.at;
+        }
+    }
+
     fn mark_play_started(&mut self, from: Samples) {
         self.engine.transport.playing = true;
         self.engine.transport.position = from;
@@ -449,6 +492,8 @@ impl SoundApp {
             let s = self.engine.session();
             (s.edit.insertion_follows_playback, s.edit.scrolling == "after_playback")
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let follow_insertion = follow_insertion && self.transport_link.remote.is_none();
         if follow_insertion && !rehearsing && !selection_preview {
             let pos = self.engine.transport.position;
             self.engine.session_mut().edit.selection = Range::point(pos);
@@ -3097,6 +3142,10 @@ impl SoundApp {
                     }
                 }
                 TransportRequest::PlayFrom(at) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.transport_link.jump = self.transport_link.jump.wrapping_add(1);
+                    }
                     let (end, looped) = self.dynamic_playback_span(at);
                     if self.is_playing() {
                         self.video.reset_presentation();
@@ -3151,6 +3200,10 @@ impl SoundApp {
                 TransportRequest::Record => self.toggle_recording(),
                 TransportRequest::TrackPunch { tracks, value } => self.apply_track_punches(tracks, value),
                 TransportRequest::Locate(at) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        self.transport_link.jump = self.transport_link.jump.wrapping_add(1);
+                    }
                     self.cancel_count_in();
                     self.cancel_prepared_recording();
                     self.cancel_picture_start();

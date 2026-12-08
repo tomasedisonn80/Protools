@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **954** of the [1,000 inventoried workflows](parity.md).
-**46** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **956** of the [1,000 inventoried workflows](parity.md).
+**44** inventory entries remain open.
+
+DX-435 and DX-436 now have Linux evidence for [linked transport and opt-in playback selection](linked-transport.md). Two independent desktop sessions use actual loopback TCP and mutual pairing. The follower starts from sample 120,000 at timecode 01:00:02:12, advances, and locates to 01:00:09:00. It follows Stop and no longer follows Play after explicit unlink. Playback bounds match when both sessions enable sharing, while the follower's separate edit selection stays intact. Turning sharing off on either endpoint keeps the follower's independent bounds. Wrong pairing codes and mismatched frame rates never start a follower. This evidence covers the native loopback link, not synchronization over a live cross-machine tunnel or an external clock.
 
 DX-675 and DX-977 now have Linux evidence for [independent DSP route budgets and recovery](tracking-dsp.md). The real playback callback with an instrumented backend exhausts a secondary output on one armed track and a send on another while their allocated counterparts continue to carry the expected PCM. Each denied destination is silent. The output alone recovers when output capacity returns, including DSP inheritance on its auxiliary return. The send recovers only when send capacity returns. The saved bindings and activation flags remain intact. Desktop tests verify the reason and destination are accessible on the affected controls and that the failure text clears on recovery. The insert regression independently exercises depletion and recovery. No physical DSP hardware is claimed.
 
@@ -487,6 +489,8 @@ that made Windows checkouts of every build fail.
 | DX-432 | Locate an external deck from the application transport | `serial_deck_cue_requires_ack_and_reports_the_returned_position_without_recording` |
 | DX-433 | Follow external deck play and stop in a remote machine role | `deck_follow_only_uses_remote_play_and_stop_while_connected` · `stale_deck_transport_actions_are_ignored_in_local_mode` |
 | DX-434 | Map remote record arming to a selected deck channel profile | `deck_channel_profile_arms_only_requested_mapped_channels_and_never_records` · `the_deck_arming_panel_selects_a_named_profile_by_keyboard` |
+| DX-435 | Link transport across authorized peer sessions | `linked_transport_tracks_nonzero_timecode_and_locates_then_unlinks` · `linked_transport_refuses_the_wrong_pairing_code_and_mismatched_clock` |
+| DX-436 | Share the active playback selection with linked peers | `linked_transport_shares_only_the_playback_bounds_with_both_peers_opted_in` |
 | DX-439 | Append a chosen number of empty measures in the score view | `score_view_appends_empty_bars_without_moving_notes_or_tempo` |
 | DX-440 | Jump directly to a numbered score page | `score_pages_jump_to_numbered_measures_and_step_with_navigation` |
 | DX-441 | Fit a full score page by width or height | `score_page_fit_keeps_the_intended_dimension_inside_the_viewport` |
@@ -1070,10 +1074,8 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-425` — No MPEG-H program metadata reader exists for import.
 - `DX-426` — No Audio Vivid production renderer or delivery interface exists.
 - `DX-430` — External sample-clock selection and lock reporting need supported or instrumented hardware.
-- `DX-435` — Transport linking needs authorized peer sessions and a documented network mechanism.
-- `DX-436` — Sharing playback selections needs linked peer sessions (DX-435).
-- `DX-437` — Coordinating solo across systems needs linked peer sessions (DX-435).
-- `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
+- `DX-437` — Linked transport exists, but has no cross-session solo policy.
+- `DX-438` — Linked transport exists, but still needs a dedicated picture follower and frame alignment evidence.
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
 - `DX-711` — REX slice fades depend on REX import (DX-333).

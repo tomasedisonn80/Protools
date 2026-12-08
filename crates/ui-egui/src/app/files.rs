@@ -17,6 +17,8 @@ impl SoundApp {
     /// as bytes). Screenshot requests admitted for the old document must never receive the new
     /// one's pixels, so every replacement path bumps the epoch.
     pub(crate) fn document_replaced(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.unlink_transport();
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
         crate::import::resume_saved(self);
         self.plugin_window_ids.clear();
