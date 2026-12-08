@@ -215,6 +215,7 @@ struct Shared {
     waiting_for_midi_note: AtomicBool,
     mute_armed_while_stopped: AtomicBool,
     noise_burst_protection: AtomicBool,
+    headphone_profile: Mutex<soundcraft_model::renderer_monitor::HeadphoneProfile>,
     /// Inclusive-exclusive punch span in samples; `start` is `i64::MIN` when there is none.
     record_punch_start: AtomicI64,
     record_punch_end: AtomicI64,
@@ -241,6 +242,7 @@ impl Default for Shared {
             waiting_for_midi_note: AtomicBool::new(false),
             mute_armed_while_stopped: AtomicBool::new(false),
             noise_burst_protection: AtomicBool::new(false),
+            headphone_profile: Mutex::default(),
             record_punch_start: AtomicI64::new(i64::MIN),
             record_punch_end: AtomicI64::new(i64::MIN),
             speed: AtomicU32::new(1000),
@@ -934,6 +936,14 @@ impl Player {
     pub fn end_recording(&self, pass: u64) {
         self.stop_scrub();
         let _ = self.tx.send(Cmd::Recording(false, pass));
+    }
+
+    /// Change local headphone calibration without updating the session sent to the mixer.
+    pub fn set_headphone_profile(&self, profile: Option<soundcraft_model::renderer_monitor::HeadphoneProfile>) {
+        let profile = profile.filter(|profile| profile.is_valid()).unwrap_or_default();
+        if let Ok(mut current) = self.shared.headphone_profile.lock() {
+            *current = profile;
+        }
     }
 
     /// Silence device frames whose rendered signal exceeds +20 dBFS before output clipping.

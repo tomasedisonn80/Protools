@@ -2953,3 +2953,70 @@ fn a_reopened_surround_session_monitors_on_the_remapped_pair_without_changing_de
     assert_eq!(&pcm[800..802], &[0.0, 0.0], "the default pair does not leak the monitor signal");
     assert!((pcm[802] - expected[1][200]).abs() < 1e-5 && (pcm[803] - expected[0][200]).abs() < 1e-5);
 }
+
+#[test]
+fn a_loaded_headphone_calibration_changes_only_binaural_monitoring_of_an_authored_object() {
+    use serde_json::json;
+    use soundcraft_model::{
+        ChannelFormat, Clip, FileFormat, SurroundPan, TrackKind,
+        renderer_monitor::{Downmix, Profile},
+    };
+
+    let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-headphone-calibration").unwrap();
+    let file = folder.join("personal.json");
+    std::fs::write(&file, r#"{"version":1,"interaural_delay_us":450,"ear_trim_db":[-6.0,3.0]}"#).unwrap();
+    let calibration = soundcraft_engine::io::read_headphone_profile(&file).unwrap();
+    std::fs::write(&file, r#"{"version":1,"interaural_delay_us":10000,"ear_trim_db":[0.0,0.0]}"#).unwrap();
+    assert!(soundcraft_engine::io::read_headphone_profile(&file).is_err());
+    std::fs::write(&file, [b' '; 4097]).unwrap();
+    assert!(soundcraft_engine::io::read_headphone_profile(&file).is_err());
+
+    let mut engine = soundcraft_engine::Engine::default();
+    let session = engine.session_mut();
+    session.outputs[0].format = ChannelFormat::Surround71;
+    let object = session.add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Authored impulse"));
+    let mut pcm = vec![0.0; 512];
+    pcm[20] = 0.35;
+    let source = soundcraft_engine::io::add_source(
+        session,
+        "Impulse",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pcm] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Impulse", source, 0, 0, 512);
+    let track = session.track_mut(object).unwrap();
+    track.mixer.surround = Some(SurroundPan { x: -1.0, y: 1.0, z: 0.0, ..SurroundPan::default() });
+    track.playlist_mut().unwrap().clips.push(clip);
+    session.edit.set_flag(&format!("object.{object}"), true);
+    Profile { downmix: Downmix::Binaural, ..Profile::default() }.store(&mut session.edit);
+    let original = session.to_json().unwrap();
+    let export = |engine: &mut soundcraft_engine::Engine, name: &str| {
+        let path = folder.join(name);
+        engine.execute("file.export_adm", &json!({"path":path,"tracks":[object],"start":0,"end":512})).unwrap();
+        let preview = engine.execute("file.preview_adm", &json!({"path":path})).unwrap();
+        assert_eq!(preview["objects"], 1);
+        (preview["tracks"].clone(), std::fs::read(path).unwrap())
+    };
+    let before = export(&mut engine, "before.wav");
+    let (player, mut callback) = Player::callback_fixture_with_channels(engine.session_arc(), 2);
+    let mut render = || {
+        let mut pcm = [0.0; 512];
+        player.play(0, None, None);
+        callback(&mut pcm);
+        pcm
+    };
+    let standard = render();
+    player.set_headphone_profile(Some(calibration));
+    let personal = render();
+    let arrival = |pcm: &[f32], ear: usize| pcm.chunks_exact(2).position(|frame| frame[ear].abs() > 1e-4).unwrap();
+    assert!(arrival(&personal, 1) < arrival(&standard, 1), "shorter delay brings the far-ear arrival forward");
+    let near = arrival(&standard, 0) * 2;
+    assert!(personal[near].abs() < standard[near].abs(), "left ear gain correction reduces the near impulse");
+    player.set_headphone_profile(None);
+    assert_eq!(render(), standard, "clearing calibration restores the default response");
+
+    assert_eq!(engine.session().to_json().unwrap(), original, "calibration never mutates the authored object");
+    assert_eq!(export(&mut engine, "after.wav"), before, "export metadata and samples are unchanged");
+    std::fs::remove_dir_all(folder).unwrap();
+}

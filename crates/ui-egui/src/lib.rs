@@ -148,6 +148,9 @@ pub struct UiState {
     pub plugin_menu_organization: preferences::PluginMenuOrganization,
     /// Monitor trim and stereo downmix to use when creating a session.
     pub renderer_monitor_default: soundcraft_model::renderer_monitor::Profile,
+    /// Personal calibration of this workstation's binaural monitor, never saved in a project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headphone_profile: Option<soundcraft_model::renderer_monitor::HeadphoneProfile>,
     /// Named, portable monitor profiles available to every project on this desktop.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub renderer_monitor_presets: std::collections::BTreeMap<String, soundcraft_model::renderer_monitor::Profile>,
@@ -369,6 +372,7 @@ impl Default for UiState {
             default_dynamics: None,
             plugin_menu_organization: preferences::PluginMenuOrganization::default(),
             renderer_monitor_default: Default::default(),
+            headphone_profile: None,
             renderer_monitor_presets: Default::default(),
             group_link_presets: Default::default(),
             session_locations: Vec::new(),

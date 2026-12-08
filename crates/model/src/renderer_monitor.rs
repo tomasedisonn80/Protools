@@ -74,6 +74,29 @@ impl Profile {
     }
 }
 
+/// Personal calibration for the analytic headphone renderer, stored outside the session.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeadphoneProfile {
+    pub version: u8,
+    /// Maximum interaural delay, in microseconds, for a source directly to one side.
+    pub interaural_delay_us: u16,
+    /// Left and right headphone correction gains.
+    pub ear_trim_db: [f32; 2],
+}
+
+impl Default for HeadphoneProfile {
+    fn default() -> Self {
+        Self { version: 1, interaural_delay_us: 640, ear_trim_db: [0.0; 2] }
+    }
+}
+
+impl HeadphoneProfile {
+    pub fn is_valid(self) -> bool {
+        self.version == 1 && (100..=900).contains(&self.interaural_delay_us) && self.ear_trim_db.iter().all(|db| (-12.0..=12.0).contains(db))
+    }
+}
+
 /// Portable preset exchanged independently of either project's session document.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

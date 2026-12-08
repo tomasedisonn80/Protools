@@ -347,6 +347,7 @@ impl SoundApp {
         if let Some(player) = &self.player {
             player.mute_armed_while_stopped(self.ui.mute_armed_while_stopped);
             player.protect_against_noise_bursts(self.ui.noise_burst_protection);
+            player.set_headphone_profile(self.ui.headphone_profile);
         }
         // Stop the old playback before sending a replacement session to the audio thread.
         self.receive_midi_machine_control();

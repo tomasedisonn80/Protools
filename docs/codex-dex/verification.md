@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **926** of the [1,000 inventoried workflows](parity.md).
-**74** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **927** of the [1,000 inventoried workflows](parity.md).
+**73** inventory entries remain open.
+DX-422 now has Linux evidence for [local headphone calibration](headphone-calibration.md). The Renderer UI test loads and clears an authorized synthetic calibration and checks its preference round-trip without editing the document. Playback of a generated object proves the measured far-ear delay and gain change, while the authored session and ADM master remain byte-for-byte identical. The test uses a simulated stereo device.
+
 DX-547 now has Linux playback evidence. A generated 5.1 session is bundled and reopened, the monitor path is remapped to a local stereo pair, and the output callback is checked for surround fold-down, placement on a non-default physical pair, and channel order. Delivery assignments and the six-channel offline bounce remain unchanged. The test uses a simulated device, not physical audio hardware.
 
 The preceding pass adds Linux evidence for six rows: `DX-093`, `DX-421`, `DX-467`, `DX-469`, `DX-470` and `DX-474`. Setup › I/O now has a dedicated audition path, input rows bind and release the simulated preamp, the mixer strip exposes linked preamp gain beside digital trim, and the MIDI surface panel banks a limited surface and names the tracks in the current bank. Playback tests prove dedicated audition output, independent stereo and 5.1 monitor layouts, and height automation in playback and bounce; the height trajectory points are drawn through the automation command, and engine and egui-kittest tests drive the audition, preamp and bank controls. `DX-499` and `DX-589` remain backed by `take_placement_preferences_apply_overlap_preservation`, which moves their actual preference controls and applies the resulting commands. `DX-418` stays open because the mixer has no timed bed/object renderer switch lane; `DX-840` stays open because renderer output feeds are not implemented; `DX-943` stays open because this runner has no ALSA sequencer or virtual MIDI port to prove two live destinations. The download table still points at `078eb188`; refreshing it belongs to the parity-completion packaging pass.
@@ -427,6 +429,7 @@ that made Windows checkouts of every build fail.
 | DX-419 | Solo or mute an immersive delivery group while monitoring | `renderer_monitor_soloes_one_delivery_group_without_changing_delivery_data` · `the_renderer_delivery_group_selector_drives_the_monitor_solo` |
 | DX-420 | Inspect individual renderer inputs for signal and availability | `renderer_input_status_separates_a_connected_feed_from_an_unavailable_one` · `renderer_inputs_show_a_live_level_and_a_disconnected_input_separately` |
 | DX-421 | Recall renderer monitoring layouts independently of the project output | `selecting_a_renderer_monitor_layout_leaves_the_project_output_alone` · `stereo_and_multichannel_monitor_layouts_change_device_pcm_without_changing_the_project_output` |
+| DX-422 | Apply a personal headphone calibration independently of project output | `headphone_calibration_button_loads_and_clears_a_local_profile_without_an_edit` · `a_loaded_headphone_calibration_changes_only_binaural_monitoring_of_an_authored_object` |
 | DX-423 | Import renderer-specific metadata from another session | `renderer_metadata_import_moves_only_named_assignments_and_rejects_duplicate_objects` |
 | DX-427 | Create lower-order Ambisonics subpaths within a parent path | `a_lower_order_subpath_receives_only_its_parent_coefficients` · `output_fanout_and_lower_order_subpath_are_checked_and_saved` |
 | DX-428 | Chase linear timecode received on a supported audio or hardware input | `hardware_ltc_input_locks_to_adjacent_frames_and_surfaces_a_discontinuity` |
@@ -999,7 +1002,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-263` — Beat-phase synchronization needs authorized local peer applications and a network protocol.
 - `DX-333` — REX slice import needs a documented or otherwise authorized REX reader.
 - `DX-418` — The mixer stores the object flag but has no timed bed/object renderer switch lane for playback.
-- `DX-422` — No personalized headphone profile can be loaded and applied independently of session output.
 - `DX-424` — No MPEG-H writer or renderer adapter exists for a production master.
 - `DX-425` — No MPEG-H program metadata reader exists for import.
 - `DX-426` — No Audio Vivid production renderer or delivery interface exists.

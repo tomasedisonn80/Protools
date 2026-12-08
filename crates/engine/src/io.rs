@@ -369,6 +369,24 @@ pub fn read_text(path: impl AsRef<Path>) -> Result<String> {
     utf8(path, read_file(path)?)
 }
 
+/// Read a user-selected, bounded calibration file through the normal checked filesystem path.
+pub fn read_headphone_profile(path: &Path) -> Result<soundcraft_model::renderer_monitor::HeadphoneProfile> {
+    use std::io::Read;
+    const LIMIT: u64 = 4096;
+    let (file, _) = open_checked_file(path)?;
+    let fail = |error: &dyn std::fmt::Display| EngineError::Io(format!("{}: {error}", path.display()));
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).map_err(|error| fail(&error))?;
+    if bytes.len() as u64 > LIMIT {
+        return Err(fail(&"headphone calibration exceeds 4 KiB"));
+    }
+    let profile: soundcraft_model::renderer_monitor::HeadphoneProfile = serde_json::from_slice(&bytes).map_err(|error| fail(&error))?;
+    if !profile.is_valid() {
+        return Err(fail(&"expected version 1, interaural delay 100–900 µs, and ear trims between -12 and 12 dB"));
+    }
+    Ok(profile)
+}
+
 fn utf8(path: &Path, bytes: Vec<u8>) -> Result<String> {
     String::from_utf8(bytes).map_err(|err| EngineError::Io(format!("{}: {err}", path.display())))
 }

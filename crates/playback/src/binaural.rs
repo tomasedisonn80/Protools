@@ -1,10 +1,10 @@
 //! Analytic headphone rendering for virtual speakers at the device sample rate.
-use soundcraft_model::{ChannelFormat, Speaker};
+use soundcraft_model::{ChannelFormat, Speaker, renderer_monitor::HeadphoneProfile};
 
 use crate::MAX_CHANNELS;
 
-// At most 0.64 ms of contralateral delay, with headroom through 384 kHz.
-const HISTORY: usize = 256;
+// At most 0.9 ms of contralateral delay, with headroom through 384 kHz.
+const HISTORY: usize = 512;
 
 #[derive(Clone, Copy, Default)]
 struct Ear {
@@ -16,14 +16,14 @@ struct Ear {
 }
 
 impl Ear {
-    fn at(speaker: Speaker, ear_side: f32, rate: f32) -> Self {
+    fn at(speaker: Speaker, ear_side: f32, rate: f32, max_delay: f32) -> Self {
         let az = speaker.azimuth().to_radians();
         let elevation = speaker.elevation().to_radians();
         let lateral = az.sin() * elevation.cos();
         let far = (-ear_side * lateral).max(0.0);
         let rear = (-az.cos() * elevation.cos()).max(0.0);
         let overhead = elevation.sin();
-        let delay = (rate * 0.00064 * far).min((HISTORY - 2) as f32);
+        let delay = (rate * max_delay * far).min((HISTORY - 2) as f32);
         let cutoff = if speaker.is_lfe() { 120.0 } else { 6500.0 / (1.0 + 3.0 * far + 0.9 * rear + 0.5 * overhead) };
         Self {
             delay: delay as usize,
@@ -41,6 +41,8 @@ pub(crate) struct Binaural {
     past: [[f32; HISTORY]; MAX_CHANNELS],
     filtered: [[f32; 2]; MAX_CHANNELS],
     write: usize,
+    pub(crate) profile: HeadphoneProfile,
+    ear_gain: [f32; 2],
 }
 
 impl Binaural {
@@ -51,14 +53,19 @@ impl Binaural {
             past: [[0.0; HISTORY]; MAX_CHANNELS],
             filtered: [[0.0; 2]; MAX_CHANNELS],
             write: 0,
+            profile: HeadphoneProfile::default(),
+            ear_gain: [1.0; 2],
         }
     }
 
-    pub(crate) fn configure(&mut self, format: ChannelFormat, rate: f64) {
+    pub(crate) fn configure(&mut self, format: ChannelFormat, rate: f64, profile: HeadphoneProfile) {
         self.format = format;
         self.clear();
+        self.profile = profile;
+        self.ear_gain = profile.ear_trim_db.map(soundcraft_dsp::db_to_gain);
+        let max_delay = f32::from(profile.interaural_delay_us) * 1e-6;
         for (&speaker, ears) in format.speakers().iter().zip(&mut self.ears) {
-            *ears = [-1.0, 1.0].map(|ear| Ear::at(speaker, ear, (rate as f32).max(1.0)));
+            *ears = [-1.0, 1.0].map(|ear| Ear::at(speaker, ear, (rate as f32).max(1.0), max_delay));
         }
     }
 
@@ -89,6 +96,6 @@ impl Binaural {
             }
         }
         self.write = (self.write + 1) & (HISTORY - 1);
-        stereo
+        [stereo[0] * self.ear_gain[0], stereo[1] * self.ear_gain[1]]
     }
 }

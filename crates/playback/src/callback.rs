@@ -324,7 +324,7 @@ impl AudioState {
         let monitor = MonitorGains::new(&session);
         let mut binaural = Binaural::new();
         if monitor.downmix == Downmix::Binaural {
-            binaural.configure(monitor.format, device_rate);
+            binaural.configure(monitor.format, device_rate, Default::default());
         }
         AudioState {
             garbage,
@@ -482,7 +482,7 @@ impl AudioState {
                     if monitor.downmix == Downmix::Binaural
                         && (self.monitor.downmix != monitor.downmix || self.monitor.format != monitor.format || self.monitor.bus != monitor.bus)
                     {
-                        self.binaural.configure(monitor.format, self.device_rate);
+                        self.binaural.configure(monitor.format, self.device_rate, self.binaural.profile);
                     }
                     self.monitor = monitor;
                     let old = std::mem::replace(&mut self.session, s);
@@ -1042,6 +1042,11 @@ impl AudioState {
 
     /// Fill an interleaved device buffer.
     pub(crate) fn fill(&mut self, out: &mut [f32], channels: usize) {
+        if let Ok(profile) = self.shared.headphone_profile.try_lock()
+            && self.binaural.profile != *profile
+        {
+            self.binaural.configure(self.monitor.format, self.device_rate, *profile);
+        }
         self.loudness.sync_reset(self.shared.loudness_reset.load(Ordering::Relaxed));
         let scheduled = self.shared.file_preview.scheduled_downbeat();
         let mut linear_timecode = None;

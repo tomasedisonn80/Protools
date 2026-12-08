@@ -80,6 +80,28 @@ pub(super) fn controls(app: &mut SoundApp, ui: &mut Ui) {
             let _ = app.run("setup.renderer_monitor", json!({"profile":proposed}));
         }
         presets::controls(app, ui);
+        headphone_controls(app, ui);
+    });
+}
+
+fn headphone_controls(app: &mut SoundApp, ui: &mut Ui) {
+    let loaded = app.ui.headphone_profile.is_some_and(|profile| profile.is_valid());
+    ui.horizontal_wrapped(|ui| {
+        let status = text(if loaded { "Personal headphone calibration loaded" } else { "Standard headphone calibration" });
+        ui.label(status).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status));
+        if ui.add_enabled(app.services.pick_open.is_some(), egui::Button::new(text("Load Headphone Calibration…"))).clicked()
+            && let Some(path) = app.services.pick_open.as_ref().and_then(|pick| pick("ui.headphone_profile", &["json"]))
+        {
+            let result = crate::dialogs::unicode(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|path| app.run("ui.headphone_profile", json!({"path":path})));
+            if let Err(error) = result {
+                app.ui.status = crate::localization::error_text(&error);
+            }
+        }
+        if ui.add_enabled(loaded, egui::Button::new(text("Clear Headphone Calibration"))).clicked() {
+            let _ = app.run("ui.headphone_profile", json!({"clear":true}));
+        }
     });
 }
 
@@ -92,6 +114,32 @@ fn comparison(ui: &mut Ui, label: impl Into<String>, differs: bool) {
 mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
+
+    #[test]
+    fn headphone_calibration_button_loads_and_clears_a_local_profile_without_an_edit() {
+        let folder = soundcraft_engine::autosave::create_unique_folder(&std::env::temp_dir(), "soundcraft-headphone-ui").unwrap();
+        let path = folder.join("personal.json");
+        std::fs::write(&path, r#"{"version":1,"interaural_delay_us":500,"ear_trim_db":[-6.0,3.0]}"#).unwrap();
+        let services = crate::Services { pick_open: Some(Box::new(move |_, _| Some(path.clone()))), ..Default::default() };
+        let app = SoundApp::new(soundcraft_engine::Engine::default(), None, services);
+        let before = app.engine.session().to_json().unwrap();
+        let mut h =
+            Harness::builder().with_context_setup(crate::framework::install_headless).build_ui_state(|ui, app| headphone_controls(app, ui), app);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Button, "Load Headphone Calibration…").click_accesskit();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Status, "Personal headphone calibration loaded");
+        let profile = h.state().ui.headphone_profile.unwrap();
+        let serialized = serde_json::to_string(&h.state().ui).unwrap();
+        let restored: crate::UiState = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(restored.headphone_profile, Some(profile));
+        assert_eq!(h.state().engine.session().to_json().unwrap(), before);
+        h.get_by_role_and_label(egui::Role::Button, "Clear Headphone Calibration").click_accesskit();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::Role::Status, "Standard headphone calibration");
+        assert!(h.state().ui.headphone_profile.is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn renderer_monitor_source_opens_bounce_for_its_own_mastered_feed() {

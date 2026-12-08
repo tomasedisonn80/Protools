@@ -143,6 +143,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("ui.sends_default", "Sends Default to", "", None),
     ("ui.zoom_toggle_settings", "Zoom Toggle Settings", "", None),
     ("ui.agent_settings", "Agent Settings", "", None),
+    ("ui.headphone_profile", "Personal Headphone Calibration", "", None),
 ];
 
 /// Extra catalog mappings handled by the UI layer.
@@ -1025,6 +1026,23 @@ fn show_bus_users(app: &mut SoundApp, params: &Value) -> Result<Value, String> {
 }
 
 /// Handle UI-layer commands. Returns None when `id` is not a UI command.
+fn headphone_profile(app: &mut SoundApp, p: &Value) -> Result<Value, String> {
+    match (p.get("path"), p.get("clear")) {
+        (Some(path), None) => {
+            let path = path.as_str().filter(|path| !path.trim().is_empty()).ok_or("Choose a headphone calibration file.")?;
+            let profile = soundcraft_engine::io::read_headphone_profile(std::path::Path::new(path)).map_err(|error| error.to_string())?;
+            app.recent_changed |= app.ui.headphone_profile.replace(profile) != Some(profile);
+        }
+        (None, Some(clear)) if clear.as_bool() == Some(true) => app.recent_changed |= app.ui.headphone_profile.take().is_some(),
+        (None, None) => return Ok(json!({"profile":app.ui.headphone_profile})),
+        _ => return Err("Pass either a calibration path or clear: true.".into()),
+    }
+    if let Some(player) = &app.player {
+        player.set_headphone_profile(app.ui.headphone_profile);
+    }
+    Ok(json!({"profile":app.ui.headphone_profile}))
+}
+
 pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<Value, String>> {
     if id == crate::edit_window::TRACK_REGION_FOCUS_COMMAND {
         return Some(crate::edit_window::switch_track_region(app));
@@ -1040,6 +1058,9 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
     }
     if id == crate::dialogs::session_import_profiles::COMMAND {
         return Some(crate::dialogs::session_import_profiles::command(app, p));
+    }
+    if id == "ui.headphone_profile" {
+        return Some(headphone_profile(app, p));
     }
     if id == "ui.agent_settings" {
         return Some(agent_settings(app, p));
