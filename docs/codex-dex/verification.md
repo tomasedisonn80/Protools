@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **991** of the [1,000 inventoried workflows](parity.md).
-**9** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **993** of the [1,000 inventoried workflows](parity.md).
+**7** inventory entries remain open.
+
+DX-333 and DX-711 now have Linux evidence for [native REX slice import and fades](sliced-wave-loops.md#native-rex). Chirashi authors an RX2 from original 48 kHz PCM with three unevenly spaced slices at 90 BPM. The SoundCraft import checks the native table, places editable clips at samples 600, 4,200 and 7,824 in a 120 BPM project, and preserves the authored audio discontinuities when fades are disabled. With 1 ms equal-power fades, the join samples follow the expected curve and the three starts do not move. A saved and reopened project renders the same samples, and neither import changes the RX2 file. The desktop REX import dialog applies the saved 2 ms linear fade defaults and uses the native tempo without requiring a manual override.
 
 DX-200 now has Linux evidence for [editable native PTX import](ptx-interchange.md). A separately built PTX toolkit authors a session with a generated 48 kHz source, a clip at frame 7,200 with a 1,200-frame source offset and length of 9,600 frames, a −6 dB fader and −25% pan. SoundCraft opens the PTX, verifies those values and links the original PCM bytes. A track rename survives a native SoundCraft save and reopen. The PTX output also preserves the edit, media bytes, placement and mixer in the toolkit's separate Python inspection path. DX-201 stays open because no Pro Tools reference installation opened that export.
 
@@ -440,6 +442,7 @@ that made Windows checkouts of every build fail.
 | DX-330 | Adopt an imported loop's declared tempo when starting a session | `audio_import_adopts_declared_loop_tempo_only_when_chosen_for_an_empty_session` |
 | DX-331 | Conform a tempo-tagged loop to the session while importing | `audio_import_conforms_a_tagged_two_bar_loop_and_leaves_the_one_shot_unchanged` |
 | DX-332 | Import audio tracks directly from a supported CD source | `audio_cd_dialog_extracts_only_the_selected_pcm_sectors_from_a_cue_image` |
+| DX-333 | Import slice boundaries from a supported REX loop | `native_rex_slices_keep_their_authored_timing_and_playback_with_fades_on_or_off` · `native_rex_dialog_applies_saved_fade_defaults_and_uses_native_tempo` |
 | DX-334 | Open legacy Sound Designer II audio | `import_audio_uses_sd2_appledouble_format_and_reports_missing_resource_fork` |
 | DX-335 | Export clip range definitions that reference existing media | `clip_group_dialog_can_reopen_two_ranges_that_share_an_existing_media_file` |
 | DX-336 | Split a format-0 MIDI file into tracks by channel on import | `midi_import_dialog_splits_format_zero_notes_and_controllers_by_channel` |
@@ -814,6 +817,7 @@ that made Windows checkouts of every build fail.
 | DX-708 | Edit a supported audio file's embedded comment from Workspace | `workspace_edits_the_embedded_broadcast_wave_comment_without_rewriting_other_chunks` |
 | DX-709 | Add an external directory to the sound library without copying its media | `workspace_registers_two_sound_library_folders_and_removes_one_without_copying_media` |
 | DX-710 | Convert imported media to the session bit depth | `import_audio_converts_to_session_depth_preserving_alignment_bwf_and_native_copy` |
+| DX-711 | Apply configurable fades between imported REX slices | `native_rex_slices_keep_their_authored_timing_and_playback_with_fades_on_or_off` · `native_rex_dialog_applies_saved_fade_defaults_and_uses_native_tempo` |
 | DX-712 | Choose bit depth and reduction dither when exporting individual clips | `clip_export_selects_pcm_precision_and_dithers_only_integer_reductions` |
 | DX-713 | Exchange a MIDI passage with another application over the system clipboard | `midi_clipboard_commands_copy_an_smf_and_paste_notes_at_the_selected_insertion_point` |
 | DX-714 | Preserve playlist group relationships when importing donor tracks | `session_data_preserves_imported_playlist_groups_without_linking_unrelated_tracks` |
@@ -1110,10 +1114,8 @@ See [remaining native acceptance checks](native-acceptance.md) for the inputs ne
 
 - `DX-201` — [Writing native PTX with linked audio](ptx-interchange.md) passes Linux inspection. An authorized Pro Tools reference installation still needs to open the export and check its tracks and linked audio.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
-- `DX-333` — [Cue-marked WAVE import](sliced-wave-loops.md) now places editable, tempo-conformed slices as an interchange path. Native REX verification still requires a permitted reader and a native fixture.
 - `DX-424` — [ADM language-programme export](adm-language-programmes.md) has independent Linux EBU ADM renderer evidence. MPEG-H production-profile export and validation remain open.
 - `DX-425` — [ADM language programmes](adm-language-programmes.md) can be inspected and selectively imported with editable beds and objects. This is not evidence for MPEG-H masters.
 - `DX-426` — No supported Audio Vivid production renderer or delivery interface is available in this Linux workspace.
-- `DX-711` — [Sliced WAVE import](sliced-wave-loops.md) applies configurable internal fades without moving slice starts. Native REX fade verification still depends on DX-333.
 - `DX-790` — The [native GPU picture processor](picture-processing.md) selects a compute backend for planar preview conversion. Local software-fallback and Vulkan shader evidence do not replace the outstanding Linux hardware run.
 - `DX-843` — [ADM authoring and rendering](adm-language-programmes.md) now preserve one shared bed and independently select two dialogue languages. The MPEG-H delivery backend and profile are still unverified.

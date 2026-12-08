@@ -97,7 +97,7 @@ up to 32 channels and names whose map fits in the 256-byte description.
 | Opus (Ogg, WebM, MP4), AC-3 / E-AC-3, MP1 / MP2 | — | ✅ | ❌ | craft-audio's decoders; E-AC-3 7.1 imports as its 5.1 downmix |
 | CAF | — | ✅ (symphonia) | ❌ | |
 | Sound Designer II (SD II) | import (legacy) | ✅ | — | File > Import > Audio reads signed, big-endian PCM from a `.sd2` or `.sdii` data fork with an adjacent RFC 1740 AppleDouble file named `._<filename>`. The resource fork supplies the sample size, sample rate and channel count. |
-| ReCycle / REX | import | ❌ | — | Loops |
+| ReCycle / REX | import | 🟡 | — | [Native sliced loops](codex-dex/sliced-wave-loops.md#native-rex) through a separately installed decoder, with Linux RX2 evidence |
 | MXF audio (OP-Atom, OP1a) | import | ✅ | — | File > Import > Audio reads a single 16-, 24-, or 32-bit PCM sound track into managed session audio. The generated test fixture uses 48 kHz mono OP-Atom with a nonzero first sample. |
 | iXML / polyphonic field-recorder metadata | read | ❌ | ❌ | G-17 |
 | Peak overviews | `.wfm` cache | ✅ (own, in memory) | — | `craft_audio::peaks`; not cached on disk |

@@ -300,6 +300,7 @@ pub enum Dialog {
         number: u8,
     },
     ImportSlicedWave {
+        command: &'static str,
         path: String,
         source_bpm: Option<f64>,
     },
@@ -1072,7 +1073,9 @@ impl Dialogs {
                 io_profile: String::new(),
             },
             "file.import_audio" => Dialog::PathPrompt { cmd: id.into(), title: "Import Audio".into(), path: home, key: "path".into() },
-            "file.import_wave_slices" => Dialog::ImportSlicedWave { path: home, source_bpm: None },
+            "file.import_wave_slices" => Dialog::ImportSlicedWave { command: "file.import_wave_slices", path: home, source_bpm: None },
+            #[cfg(not(target_arch = "wasm32"))]
+            "file.import_rex" => Dialog::ImportSlicedWave { command: "file.import_rex", path: home, source_bpm: None },
             "file.import_midi" => Dialog::ImportMidi {
                 path: home,
                 split_channels: false,
@@ -1544,6 +1547,7 @@ fn path_prompt_form(app: &mut SoundApp, ui: &mut egui::Ui, cmd: &str, path: &mut
         "setup.import_midi_patch_names" => &["midnam"],
         "file.import_cd_track" => &["cue"],
         "file.import_wave_slices" => &["wav", "wave", "rf64"],
+        "file.import_rex" => &["rex", "rx2"],
         "setup.midi_studio_import" | "setup.io_profile_import" => &["json"],
         _ => &[],
     };
@@ -2050,6 +2054,7 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
         Dialog::AdmExport { .. } => "Export ADM Master",
         Dialog::ImportCdTrack { .. } => "Import Audio CD Track",
         Dialog::ImportMidi { .. } => "Import MIDI",
+        Dialog::ImportSlicedWave { command: "file.import_rex", .. } => "Import Sliced REX Loop",
         Dialog::ImportSlicedWave { .. } => "Import Sliced WAVE Loop",
         Dialog::ImportVideo(_) => "Import Video",
         Dialog::FieldRecorderMatch(_) => "Match Field Recorder Channel",
@@ -2284,8 +2289,8 @@ pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
                 Dialog::ImportCdTrack { path, number } => {
                     action = import_cd_track_form(app, ui, path, number, enter);
                 }
-                Dialog::ImportSlicedWave { path, source_bpm } => {
-                    action = import_sliced_wave_form(app, ui, path, source_bpm, enter);
+                Dialog::ImportSlicedWave { command, path, source_bpm } => {
+                    action = import_sliced_wave_form(app, ui, command, path, source_bpm, enter);
                 }
                 dialog @ Dialog::ImportMidi { .. } => {
                     action = import_midi_form(app, ui, dialog, enter);
@@ -2729,12 +2734,13 @@ fn import_cd_track_form(app: &mut SoundApp, ui: &mut egui::Ui, path: &mut String
 fn import_sliced_wave_form(
     app: &mut SoundApp,
     ui: &mut egui::Ui,
+    command: &str,
     path: &mut String,
     source_bpm: &mut Option<f64>,
     enter: bool,
 ) -> Option<DialogCommand> {
     use crate::localization::text;
-    ui.label(text("Open a WAVE loop with slice cue points"));
+    ui.label(text(if command == "file.import_rex" { "Open a REX loop with native slices" } else { "Open a WAVE loop with slice cue points" }));
     let mut override_tempo = source_bpm.is_some();
     crate::widgets::checkbox(ui, &mut override_tempo, text("Set source tempo"));
     if override_tempo {
@@ -2746,7 +2752,7 @@ fn import_sliced_wave_form(
         *source_bpm = None;
         ui.label(text("Use the file tempo when present, or preserve the original timing"));
     }
-    path_prompt_form(app, ui, "file.import_wave_slices", path, "path", enter).map(|(cmd, mut params)| {
+    path_prompt_form(app, ui, command, path, "path", enter).map(|(cmd, mut params)| {
         if let Some(tempo) = source_bpm {
             params["source_bpm"] = json!(tempo);
         }

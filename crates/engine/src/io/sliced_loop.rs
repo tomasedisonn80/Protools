@@ -2,7 +2,7 @@
 //!
 //! Microsoft/IBM RIFF WAVE cue and adtl interpretation comes from the shared craft-audio reader.
 //! See https://www.mmsp.ece.mcgill.ca/Documents/AudioFormats/WAVE/WAVE.html.
-//! This does not read a proprietary REX container or assume a particular converter's cues.
+//! Native REX conversion is an optional external backend. Clip placement is shared.
 
 use super::import::{add_source_audio, declared_wave_loop_timing, decode_import_bytes};
 use crate::{EngineError, Result};
@@ -11,7 +11,7 @@ use soundcraft_model::{ChannelFormat, Clip, ClipId, Fade, FadeShape, FileFormat,
 use soundcraft_time::{MAX_POSITION, Range, Samples};
 use std::path::Path;
 
-const MAX_SLICES: usize = 4096;
+pub(super) const MAX_SLICES: usize = 4096;
 pub const MAX_FADE_MS: f64 = 1000.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -134,12 +134,23 @@ fn check_destination(session: &Session, target: Option<TrackId>, channels: u16, 
 
 pub(crate) fn import(session: &mut Session, path: &Path, options: Options) -> Result<Report> {
     let bytes = super::read_file(path)?;
-    if !craft_audio::wav_markers::is_wav(&bytes) {
-        return Err(bad("Choose a WAV or RF64 loop with slice cues. Native REX containers are not supported."));
+    import_bytes(session, path, &bytes, options)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn import_rex(session: &mut Session, path: &Path, mut options: Options) -> Result<Report> {
+    let (bytes, bpm) = super::rex::read(path)?;
+    options.source_bpm = options.source_bpm.or(bpm);
+    import_bytes(session, &path.with_extension("wav"), &bytes, options)
+}
+
+fn import_bytes(session: &mut Session, path: &Path, bytes: &[u8], options: Options) -> Result<Report> {
+    if !craft_audio::wav_markers::is_wav(bytes) {
+        return Err(bad("Choose a WAV or RF64 loop with slice cues"));
     }
     let name = path.file_name().and_then(|name| name.to_str()).unwrap_or("Sliced Loop.wav");
     let rate = session.sample_rate;
-    let (info, audio) = decode_import_bytes(name, &bytes, rate.hz(), false)?;
+    let (info, audio) = decode_import_bytes(name, bytes, rate.hz(), false)?;
     let (channels, format) = match audio.buffer.num_channels() {
         1 => (1, ChannelFormat::Mono),
         2 => (2, ChannelFormat::Stereo),
@@ -148,9 +159,9 @@ pub(crate) fn import(session: &mut Session, path: &Path, options: Options) -> Re
     if FileFormat::of(&info) != FileFormat::Wav || info.codec != craft_audio::CodecId::Pcm || info.damaged != 0 {
         return Err(bad("Choose an intact PCM or floating-point WAVE loop"));
     }
-    let cues = read_cues(&bytes, audio.frames() as Samples, rate.hz())?;
+    let cues = read_cues(bytes, audio.frames() as Samples, rate.hz())?;
     let project_bpm = session.tempo.tempo_at_tick(session.tempo.samples_to_ticks(options.at, rate));
-    let source_bpm = options.source_bpm.or_else(|| declared_wave_loop_timing(&bytes).map(|timing| timing.bpm));
+    let source_bpm = options.source_bpm.or_else(|| declared_wave_loop_timing(bytes).map(|timing| timing.bpm));
     let ratio = source_bpm.map_or(1., |bpm| bpm / project_bpm);
     let (slices, to) = place_bounds(&cues, options.at, ratio)?;
     check_destination(session, options.track, channels, Range::new(options.at, to))?;

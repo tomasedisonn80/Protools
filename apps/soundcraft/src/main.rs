@@ -174,6 +174,7 @@ fn services(log_dir: Option<std::path::PathBuf>) -> Services {
                 "file.adm_program_metadata" | "file.import_adm" => d.add_filter("ADM Broadcast Wave", &["wav", "bw64", "rf64"]),
                 "file.program_downmix" => d.add_filter("SoundCraft Program Stereo Downmix", &["json"]),
                 "file.import_aaf" => d.add_filter("AAF session data", &["aaf"]),
+                "file.import_rex" => d.add_filter("Sliced REX Loop", &["rex", "rx2"]),
                 "setup.import_midi_patch_names" => d.add_filter("MIDI Name Document", &["midnam"]),
                 "file.import_clip_groups" => d.add_filter("SoundCraft Clip Group", &["scgrp"]),
                 "file.import_audio" => d.add_filter("Audio", audio_import_extensions()),

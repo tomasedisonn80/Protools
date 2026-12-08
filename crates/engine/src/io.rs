@@ -29,6 +29,8 @@ pub(crate) mod freeze;
 mod import;
 pub(crate) mod import_bwf;
 pub(crate) mod import_depth;
+#[cfg(not(target_arch = "wasm32"))]
+mod local_converter;
 mod media_copy;
 mod midi;
 mod midi_take;
@@ -41,6 +43,8 @@ mod pcm_depth;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod ptx;
 pub(crate) mod recovery_names;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod rex;
 mod sd2_import;
 pub(crate) use pcm_depth::CommitPrecision;
 pub(crate) mod picture_copy;

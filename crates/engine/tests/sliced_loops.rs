@@ -113,3 +113,53 @@ fn slice_rate_conversion_and_invalid_placements_are_atomic() {
     assert!(soundcraft_engine::file_access::confine(Some(&denied), || engine.execute(IMPORT, &json!({"path":path}))).is_err());
     assert!(std::sync::Arc::ptr_eq(&before, &engine.session_arc()));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the separately installed Chirashi converter"]
+fn native_rex_slices_keep_their_authored_timing_and_playback_with_fades_on_or_off() {
+    const REX: &str = "file.import_rex";
+    let folder = Temp::user_loop();
+    let rx2 = fixture::rex_fixture(&folder.0);
+    let original = std::fs::read(&rx2).unwrap();
+    let mut dry = Engine::default();
+    let mut faded = Engine::default();
+    let a = dry.execute(REX, &json!({"path":rx2,"at":600})).unwrap();
+    let b = faded.execute(REX, &json!({"path":rx2,"at":600,"fade_ms":1,"fade_shape":"equal_power"})).unwrap();
+    for result in [&a, &b] {
+        assert_eq!(result["source_bpm"], 90.);
+        assert_eq!(result["project_bpm"], 120.);
+        assert_eq!(result["to"], 24_600);
+    }
+    let expected = vec![(0, 600, 3600), (4800, 4200, 3624), (9632, 7824, 16_776)];
+    for (engine, result) in [(&dry, &a), (&faded, &b)] {
+        assert_eq!(spec(engine, read_id(result)).into_iter().map(|(_, a, b, c)| (a, b, c)).collect::<Vec<_>>(), expected);
+    }
+    let range = Range::new(600, 24_600);
+    let dry_pcm = soundcraft_mix::render_clips(dry.session(), read_id(&a), range);
+    let fades_pcm = soundcraft_mix::render_clips(faded.session(), read_id(&b), range);
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    for (join, a, b) in [(3600, 0.25, -0.5), (7224, -0.5, 0.75)] {
+        assert!((dry_pcm[0][join - 1] - a).abs() < 0.0001);
+        assert!((dry_pcm[0][join] - b).abs() < 0.0001);
+        assert!((fades_pcm[0][join - 24] - a * half).abs() < 0.0001);
+        assert_eq!(fades_pcm[0][join], 0.);
+        assert!((fades_pcm[0][join + 24] - b * half).abs() < 0.0001);
+        assert_eq!(fades_pcm[0][join + 48], dry_pcm[0][join + 48]);
+    }
+    let saved = folder.0.join("REX Project.scraft");
+    faded.execute("session.save_as", &json!({"path":saved})).unwrap();
+    let mut reopened = Engine::default();
+    reopened.execute("session.open", &json!({"path":saved})).unwrap();
+    assert_eq!(soundcraft_mix::render_clips(reopened.session(), read_id(&b), range), fades_pcm);
+    assert_eq!(std::fs::read(&rx2).unwrap(), original);
+
+    let invalid = folder.0.join("invalid.rx2");
+    std::fs::write(&invalid, b"not a native loop").unwrap();
+    let previously = dry.session_arc();
+    assert!(dry.execute(REX, &json!({"path": invalid})).is_err());
+    assert!(std::sync::Arc::ptr_eq(&previously, &dry.session_arc()));
+    let restricted = soundcraft_engine::file_access::AutomationRoots::none();
+    let denied = soundcraft_engine::file_access::confine(Some(&restricted), || dry.execute(REX, &json!({"path": rx2})));
+    assert!(denied.unwrap_err().to_string().contains("file-scoped automation"));
+}
