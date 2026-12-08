@@ -16,10 +16,14 @@ pub(super) fn executable(format: &str, variable: &str, program: &str) -> Result<
     let path = std::env::var_os(variable)
         .map(PathBuf::from)
         .ok_or_else(|| error(format!("Set {variable} to the absolute path of an installed {program} executable")))?;
-    if !path.is_absolute() || !path.is_file() {
+    if !path.is_absolute() {
         return Err(error(format!("{variable} must point to an existing executable by absolute path")));
     }
-    Ok(path)
+    let resolved = super::canonical_path(&path).map_err(|why| error(format!("{variable}: {why}")))?;
+    if !super::is_regular_read_entry(&resolved) {
+        return Err(error(format!("{variable} must point to a regular executable file")));
+    }
+    Ok(resolved)
 }
 
 /// Cleans only a directory that this operation created exclusively.
@@ -30,7 +34,7 @@ pub(super) struct Directory {
 
 impl Directory {
     pub(super) fn create(path: PathBuf) -> Result<Self> {
-        std::fs::create_dir(&path).map_err(|why| error(format!("{}: {why}", path.display())))?;
+        super::create_dir_checked(&path).map_err(|why| error(format!("{}: {why}", path.display())))?;
         Ok(Self { path, keep: false })
     }
 
@@ -38,15 +42,7 @@ impl Directory {
         let mut token = [0; 16];
         getrandom::fill(&mut token).map_err(error)?;
         let path = std::env::temp_dir().join(format!("soundcraft-{prefix}-{:032x}", u128::from_ne_bytes(token)));
-        let builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        builder.create(&path).map_err(error)?;
+        super::create_private_dir_checked(&path).map_err(error)?;
         Ok(Self { path, keep: false })
     }
 
@@ -62,7 +58,7 @@ impl Directory {
 impl Drop for Directory {
     fn drop(&mut self) {
         if !self.keep {
-            let _ = std::fs::remove_dir_all(&self.path);
+            let _ = super::remove_tree_checked(&self.path);
         }
     }
 }

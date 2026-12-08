@@ -44,12 +44,12 @@ pub(crate) fn read(path: &Path) -> Result<(Vec<u8>, Option<f64>)> {
     }
     let converter = local_converter::executable("REX", CONVERTER, "chirashi")?;
     let input = super::canonical_path(path)?;
-    if !input.is_file() {
+    if !super::is_regular_read_entry(&input) {
         return Err(error("Choose a regular REX loop file"));
     }
     let scratch = Directory::temp("rex")?;
     let report = scratch.path().join("metadata.json");
-    let stdout = std::fs::File::create(&report).map_err(error)?;
+    let stdout = super::create_new_output_checked(&report).map_err(error)?;
     let mut info = Command::new(&converter);
     info.args(["--info", "--json", "--input-file"]).arg(&input);
     local_converter::run("REX", &mut info, stdout.into())?;

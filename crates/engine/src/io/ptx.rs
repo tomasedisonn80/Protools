@@ -14,7 +14,7 @@ fn convert(converter: &Path, input: &Path, output: &Path, args: &[&str]) -> Resu
     let mut command = Command::new(converter);
     command.arg(input).arg("-o").arg(output).arg("--strict").args(args);
     local_converter::run("PTX", &mut command, Stdio::null())?;
-    if !output.is_file() {
+    if !super::is_regular_read_entry(output) {
         return Err(io_error("The PTX converter returned no session"));
     }
     let name = output.file_stem().ok_or_else(|| io_error("Choose a named PTX session"))?.to_string_lossy();
@@ -26,7 +26,7 @@ fn convert(converter: &Path, input: &Path, output: &Path, args: &[&str]) -> Resu
 pub(crate) fn open(engine: &mut Engine, input: &Path) -> Result<Value> {
     let converter = local_converter::executable("PTX", CONVERTER, "ptxconv")?;
     let input = super::canonical_path(input)?;
-    if !input.is_file() {
+    if !super::is_regular_read_entry(&input) {
         return Err(io_error("Choose a regular PTX session file"));
     }
     let staging = Directory::temp("ptx")?;

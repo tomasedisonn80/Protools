@@ -651,6 +651,28 @@ pub(crate) fn create_dir_checked(path: &Path) -> io::Result<()> {
     std::fs::create_dir(path)
 }
 
+/// Claim a directory exclusively with owner-only permissions on Unix.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_private_dir_checked(path: &Path) -> io::Result<()> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    builder.create(path)
+}
+
+/// Create a new checked output without replacing a file or following its final component.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_new_output_checked(path: &Path) -> io::Result<std::fs::File> {
+    crate::file_access::check_write(path).map_err(io::Error::other)?;
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
 /// Remove an owned directory and its contents within the permitted write scope.
 pub(crate) fn remove_tree_checked(path: &Path) -> io::Result<()> {
     crate::file_access::check_write(path).map_err(io::Error::other)?;
