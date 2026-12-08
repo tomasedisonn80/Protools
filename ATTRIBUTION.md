@@ -19,6 +19,10 @@ The demo session's audio (drums, bass, pad) and its MIDI parts are synthesised i
 `crates/engine/src/demo.rs` by the SoundCraft contributors (MIT OR Apache-2.0). No sample files
 are bundled.
 
+The DX-201 reference-open package generates two original mono sine tones in
+`scripts/ptx-reference-pack.py` (SoundCraft contributors, MIT OR Apache-2.0). The script exports
+the session and audio to a disposable verification archive. No vendor samples or templates are used.
+
 The Workspace acceptance tests generate a short mono AAF sequence with SoundCraft's exporter
 and a directory of short WAV files with `craft-audio` from constant sample values. The generators
 are in `crates/ui-egui/tests/it/workspace_search.rs` by the SoundCraft contributors (MIT OR Apache-2.0).

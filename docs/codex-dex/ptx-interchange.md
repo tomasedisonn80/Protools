@@ -17,3 +17,18 @@ cargo test --locked -p soundcraft-engine --test ptx_interchange -- --ignored
 ```
 
 The test generates an original PCM file and PTX authoring spec. It creates the PTX using the toolkit's Python authoring interface, exercises SoundCraft's Rust conversion path, and checks the exported PTX with the separate Python inspector. No external sessions, samples or presets are copied into the Protools tree. A successful Python inspection is not an open in the Pro Tools reference application.
+
+## Prepare the reference-open package
+
+Build the CLI from Codex-Dex with `cargo build --locked -p soundcraft-cli`. Use the same pinned converter and Python inspector as the Linux test.
+
+```sh
+python3 scripts/ptx-reference-pack.py \
+  --cli "${CARGO_TARGET_DIR:-target}/debug/soundcraft-cli" \
+  --converter /absolute/path/to/ptxconv \
+  --kit /absolute/path/to/ptx-session-kit \
+  --revision "$(git rev-parse HEAD)" \
+  /absolute/path/to/new-dx201-reference.zip
+```
+
+The script starts with a blank SoundCraft session, synthesizes two PCM sources, applies edits and mixer settings through the engine, and exports using `file.export_ptx`. It checks the native track names, source offsets, clip positions and lengths, fader and pan, and linked WAV bytes both before packaging and from the extracted archive. The archive includes the exact expected values and checksums. The clean-room observer should keep the audio beside the extracted PTX and open that file in Pro Tools. Record the Pro Tools version, whether the file opens with both editable tracks and without a relink prompt, and any discrepancies. The package itself does not close DX-201.
