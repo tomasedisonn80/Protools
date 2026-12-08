@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **940** of the [1,000 inventoried workflows](parity.md).
-**60** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **942** of the [1,000 inventoried workflows](parity.md).
+**58** inventory entries remain open.
+
+DX-480 and DX-481 now have Linux evidence for [transcribing and searching external audio in Workspace](local-transcription.md). With no project file open, the desktop test chooses a folder and indexes two independently generated recordings using the local PocketSphinx model. A fresh app without a recognizer reloads both transcripts. The phrase `QUICK, brown fox` displays only `R17.wav`, and the timed results include “quick” at 270–560 ms and “brown” at 560–910 ms. Both app instances keep their original empty session snapshots, and the source files remain byte-for-byte unchanged. The engine also checks canceled refreshes, authorized read and write paths, and invalidation when source media changes.
 
 DX-477 now has Linux evidence for [independent channel transcription](local-transcription.md). The desktop test runs the local speech model on a single stereo source with different generated phrases, delaying the second channel by half a second. Search shows distinct channel labels and the expected timeline positions, while the source and its PCM remain unchanged. Engine evidence covers atomic attachment, channel attribution after reopening, and phrase and sentence operations that follow words on the same channel.
 
@@ -507,6 +509,8 @@ that made Windows checkouts of every build fail.
 | DX-477 | Analyze channels of a field recording independently for speech | `field_recording_transcribes_each_channel_with_distinct_timing_and_one_source` · `channel_transcripts_commit_atomically_and_keep_phrase_and_boundary_neighbors_on_the_same_channel` |
 | DX-478 | Spot a transcript phrase from its original audio source | `spotting_a_two_word_phrase_places_only_its_original_source_range_at_the_edit_position` |
 | DX-479 | Split audio clips at timed sentence or speaker changes | `transcript_separation_buttons_split_only_eligible_clips_in_the_edit_range_and_undo_together` |
+| DX-480 | Transcribe media in the browser without opening or importing a project | `workspace_transcribes_external_speech_and_finds_only_the_matching_asset_after_restart` · `workspace_speech_cache_checks_source_revision_scope_and_cancellation` |
+| DX-481 | Find an external file in the workspace by its spoken words | `workspace_transcribes_external_speech_and_finds_only_the_matching_asset_after_restart` · `workspace_speech_cache_checks_source_revision_scope_and_cancellation` |
 | DX-482 | Correct a recorded channel name without changing the channel index | `workspace_renames_one_recorded_bwf_channel_without_changing_indices_metadata_or_pcm` |
 | DX-483 | Search selected source roots for production-channel candidates without importing them | `workspace_finds_production_channels_only_in_selected_folders_without_importing_media` |
 | DX-484 | Choose production metadata criteria used to match audio against a guide | `selected_guide_criteria_filter_overlapping_takes_and_guard_channel_replacement` |
@@ -1049,8 +1053,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-475` — No per-track transcription analysis policy exists; only project settings and a lane flag are stored.
-- `DX-480` — The workspace browser has no project-free transcription path.
-- `DX-481` — The workspace browser has no spoken-word text index.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
 - `DX-672` — Leaving low-latency DSP mode needs mode-aware insert eligibility and saved bypass state (DX-164).
 - `DX-673` — Automatic DSP propagation needs a fixture backend and per-path allocation state (DX-164).

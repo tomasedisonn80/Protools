@@ -1,4 +1,4 @@
-# Transcribe a selected clip locally
+# Local speech transcription
 
 The desktop **Window → Transcript** panel can recognize speech from one selected audio clip. Choose **Transcribe selected clip**. Recognition runs in the background, and the words can be searched, located, corrected or undone with the same tools as imported timed text. **Cancel transcription** discards the pending result. If the clip's source, trim, or existing transcript changes before recognition finishes, run it again on the new clip state.
 
@@ -9,6 +9,14 @@ This workflow uses the optional US English model distributed with PocketSphinx. 
 For a multichannel clip, enable **Analyze channels separately** before choosing **Transcribe selected clip**. The recognizer analyzes each channel on its own. Search results include the source channel number, starting at 1. Times refer to the same clip timeline even when phrases overlap. Phrase spotting and transcript boundaries follow neighboring words on the same channel. The multichannel recording remains one audio source.
 
 A silent channel does not produce any words. All channel transcripts are committed together and can be undone together. Running mixed or separate recognition again replaces only the transcript for the selected source span.
+
+## Transcribe external media without a project
+
+Open **Window → Workspace**, choose a folder, and open **Media Transcripts → Analyze Folder Speech**. The desktop app searches the selected folder and its subfolders for supported audio. The original files are read-only. Nothing is imported into a session and no tracks, sources, or clips are created. Canceling an analysis keeps the previous saved results.
+
+After analysis, choose a file to read its word start and end times in milliseconds from the start of the file. Enter a **Spoken phrase** to show only recordings with that sequence of words. The search ignores case and punctuation and does not use filenames. Clear the field to see every indexed file again.
+
+Results are stored in the desktop profile, not in the media folder. To reopen them after a restart, return to that folder and open **Media Transcripts**. The app checks that indexed files have not changed before showing their saved results. Run **Analyze Folder Speech** again to index new or revised recordings. Only readable audio within three minutes and the decoded-size limit is indexed. If Workspace reports that the folder exceeds the index limits, analyze smaller subfolders individually.
 
 ## Install the optional recognizer
 
@@ -46,4 +54,15 @@ SOUNDCRAFT_TEST_SPEECH_WAV=/tmp/soundcraft-speech-fixture.wav \
 SOUNDCRAFT_TEST_SECOND_SPEECH_WAV=/tmp/soundcraft-second-speech-fixture.wav \
   cargo test --locked -p soundcraft-ui-egui --lib \
   field_recording_transcribes_each_channel -- --ignored
+```
+
+
+The Workspace regression reuses those same two synthetic phrases under the unrelated filenames `R17.wav` and `X29.wav`. It selects the folder with no project file, verifies both results, starts a fresh desktop app without a recognizer, and searches for `QUICK, brown fox`. It then opens the sole match and checks the stored ranges for “quick” and “brown.” It also checks that the source directory and files are unchanged. The engine regression checks cancellation, read and write scope, and invalidation when indexed audio changes.
+
+```sh
+SOUNDCRAFT_TEST_SPEECH_WAV=/tmp/soundcraft-speech-fixture.wav \
+SOUNDCRAFT_TEST_SECOND_SPEECH_WAV=/tmp/soundcraft-second-speech-fixture.wav \
+  cargo test --locked -p soundcraft-ui-egui --lib \
+  workspace_transcribes_external_speech -- --ignored
+cargo test --locked -p soundcraft-engine --lib workspace_speech_cache
 ```

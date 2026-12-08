@@ -24,6 +24,7 @@ mod preview;
 mod production;
 mod ratings;
 mod search;
+mod speech;
 mod transfer_folders;
 use preview::WorkspacePreview;
 use search::WorkspaceSearch;
@@ -41,6 +42,7 @@ struct Browser {
     search: WorkspaceSearch,
     preview: WorkspacePreview,
     production: production::ProductionSearch,
+    speech: speech::SpeechPanel,
     catalog: catalog::CatalogPane,
     directory: directory::Directory,
     columns: column_views::Editor,
@@ -53,6 +55,7 @@ impl Browser {
     fn close(&mut self, player: Option<&Player>) {
         self.search.clear();
         self.production.close();
+        self.speech.close();
         self.preview.close(player);
         self.directory.close();
     }
@@ -320,6 +323,10 @@ fn show_window(ctx: &egui::Context, id: u64, open: &mut bool, browser: &mut Brow
 
 fn show_browser(ui: &mut egui::Ui, browser: &mut Browser, host: &mut Host<'_>) -> FrameAction {
     let mut action = FrameAction { create: choose_folder(browser, host, ui), ..FrameAction::default() };
+    if !cfg!(target_arch = "wasm32") && !browser.search.presets && browser.speech.show(ui, host.services, Path::new(&browser.location)) {
+        browser.preview.stop(host.player);
+        return action;
+    }
     if !cfg!(target_arch = "wasm32") && !browser.search.presets && browser.production.show(ui, host.services, Path::new(&browser.location)) {
         browser.preview.stop(host.player);
         return action;

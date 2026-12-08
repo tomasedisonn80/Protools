@@ -2,7 +2,7 @@
 //! times, which are projected back onto the clip before attaching ordinary undoable timed text.
 
 use super::{MAX_TRANSCRIPT_INPUT, active_audio, prefix};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use soundcraft_model::{ClipId, Session, SourceAudio, SourceId};
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ pub use pocketsphinx::recognize_local;
 pub const ANALYSIS_RATE: u32 = 16_000;
 pub const MAX_SECONDS: usize = 180;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelWord {
     pub text: String,
@@ -114,29 +114,8 @@ impl SpeechClip {
     }
 
     fn pcm_from(&self, single: Option<&[f32]>) -> Vec<i16> {
-        use soundcraft_dsp::offline::{StreamingResample, resampled_len};
         let channels = &self.audio.buffer.channels;
-        let count = channels.len() as f32;
-        let fixed_sample = |value: Option<&f32>| value.copied().filter(|v| v.is_finite()).unwrap_or(0.0);
-        let read = |i| match single {
-            Some(channel) => fixed_sample(channel.get(i)),
-            None => channels.iter().map(|channel| fixed_sample(channel.get(i))).sum::<f32>() / count,
-        };
-        let quantize = |sample: f32| (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
-        let Some(mut resampler) = StreamingResample::new(self.sample_rate, ANALYSIS_RATE, 1) else {
-            return (self.offset..self.limit).map(read).map(quantize).collect();
-        };
-        const BLOCK: usize = 4096;
-        let mut pcm = Vec::with_capacity(resampled_len(self.limit - self.offset, self.sample_rate, ANALYSIS_RATE));
-        let mut mono = [Vec::with_capacity(BLOCK)];
-        for offset in (self.offset..self.limit).step_by(BLOCK) {
-            mono[0].clear();
-            mono[0].extend((offset..(offset + BLOCK).min(self.limit)).map(read));
-            let output = resampler.push(&mono, mono[0].len());
-            pcm.extend(output.into_iter().flatten().map(quantize));
-        }
-        pcm.extend(resampler.finish().into_iter().flatten().map(quantize));
-        pcm
+        pcm16k_from(channels, self.sample_rate, self.offset, self.limit, single)
     }
 
     pub fn timed_text(&self, words: &[ModelWord]) -> Result<(usize, String), String> {
@@ -166,6 +145,31 @@ impl SpeechClip {
         }
         Ok((count, tsv))
     }
+}
+
+pub(crate) fn pcm16k_from(channels: &[Vec<f32>], sample_rate: u32, offset: usize, limit: usize, single: Option<&[f32]>) -> Vec<i16> {
+    use soundcraft_dsp::offline::{StreamingResample, resampled_len};
+    let count = channels.len() as f32;
+    let fixed_sample = |value: Option<&f32>| value.copied().filter(|v| v.is_finite()).unwrap_or(0.0);
+    let read = |i| match single {
+        Some(channel) => fixed_sample(channel.get(i)),
+        None => channels.iter().map(|channel| fixed_sample(channel.get(i))).sum::<f32>() / count,
+    };
+    let quantize = |sample: f32| (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16;
+    let Some(mut resampler) = StreamingResample::new(sample_rate, ANALYSIS_RATE, 1) else {
+        return (offset..limit).map(read).map(quantize).collect();
+    };
+    const BLOCK: usize = 4096;
+    let mut pcm = Vec::with_capacity(resampled_len(limit - offset, sample_rate, ANALYSIS_RATE));
+    let mut mono = [Vec::with_capacity(BLOCK)];
+    for offset in (offset..limit).step_by(BLOCK) {
+        mono[0].clear();
+        mono[0].extend((offset..(offset + BLOCK).min(limit)).map(read));
+        let output = resampler.push(&mono, mono[0].len());
+        pcm.extend(output.into_iter().flatten().map(quantize));
+    }
+    pcm.extend(resampler.finish().into_iter().flatten().map(quantize));
+    pcm
 }
 
 fn stored(session: &Session, source: SourceId) -> Option<&str> {

@@ -28,6 +28,8 @@ pub(crate) use metadata::read_workspace_file_comment;
 pub use metadata::{WorkspaceMetadataCriterion, WorkspaceMetadataField, WorkspaceMetadataOperator};
 mod production;
 pub use production::{WorkspaceProductionCandidate, WorkspaceProductionMatches, search_workspace_production_channels};
+mod speech;
+pub use speech::{WorkspaceSpeechIndex, WorkspaceSpeechTranscript, index_workspace_speech, load_workspace_speech};
 mod split_preview;
 pub use split_preview::{can_preview_split_stereo, decode_workspace_split_preview};
 
@@ -569,10 +571,21 @@ fn wave_chunks<const N: usize>(file: &impl ByteSource, wanted: [&[u8; 4]; N], ca
 }
 
 fn decode_workspace_audio(path: &Path, inspect_loop: bool, canceled: &impl Fn() -> bool) -> Result<Option<DecodedAudio>> {
+    decode_workspace_audio_bounded(path, inspect_loop, false, 30, MAX_PREVIEW_FRAMES, canceled)
+}
+
+fn decode_workspace_audio_bounded(
+    path: &Path,
+    inspect_loop: bool,
+    canonical_only: bool,
+    seconds: usize,
+    max_frames: usize,
+    canceled: &impl Fn() -> bool,
+) -> Result<Option<DecodedAudio>> {
     if canceled() {
         return Ok(None);
     }
-    let file = open_workspace_preview(path)?;
+    let file = open_workspace_preview(path, canonical_only)?;
     let timing = inspect_loop.then(|| workspace_loop_timing(&file, canceled)).flatten();
     let ext = path.extension().and_then(std::ffi::OsStr::to_str);
     let failed = |error: craft_audio::AudioError| EngineError::Io(format!("{}: {error}", path.display()));
@@ -600,7 +613,7 @@ fn decode_workspace_audio(path: &Path, inspect_loop: bool, canceled: &impl Fn() 
             return Err(EngineError::Io(format!("{}: audio format changes during the preview", path.display())));
         }
         // Avoid a large preview allocation even at high source sample rates.
-        let limit = (audio.sample_rate as usize).saturating_mul(30).min(MAX_PREVIEW_FRAMES);
+        let limit = (audio.sample_rate as usize).saturating_mul(seconds).min(max_frames);
         let left = limit.saturating_sub(audio.frames());
         for (dst, src) in audio.channels.iter_mut().zip(channels) {
             dst.extend(src.into_iter().take(left));

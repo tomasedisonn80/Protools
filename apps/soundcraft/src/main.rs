@@ -486,6 +486,7 @@ fn main() -> eframe::Result {
             let profile = env.config_dir.as_ref().filter(|_| env.prefs_enabled());
             app.services.workspace_waveform_cache = profile.map(|dir| dir.join("Waveform Cache"));
             app.services.workspace_metadata_index = profile.map(|dir| dir.join("Workspace Index"));
+            app.services.workspace_speech_index = profile.map(|dir| dir.join("Workspace Speech"));
             // Nightly is updated by ArtCraft Launcher only, never from inside the app.
             app.set_startup_update_check(!launch_profile::current().is_nightly());
             app.set_system_fonts(env.system_fonts());

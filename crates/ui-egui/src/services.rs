@@ -23,6 +23,8 @@ pub struct Services {
     pub workspace_waveform_cache: Option<PathBuf>,
     /// Desktop profile storage for recursively indexed audio metadata.
     pub workspace_metadata_index: Option<PathBuf>,
+    /// Desktop profile storage for timed Workspace transcripts.
+    pub workspace_speech_index: Option<PathBuf>,
     #[cfg(test)]
     pub(crate) mmc_output_fixture: Option<MmcOutputFixture>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On

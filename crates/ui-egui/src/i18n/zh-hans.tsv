@@ -3252,3 +3252,23 @@ Local speech recognition	The clip or transcript changed. Transcribe the current 
 Local speech recognition	Transcribed words: {count}	已转录词数：{count}
 Local speech recognition	Analyze channels separately	分别分析各声道
 Local speech recognition	{result}  ·  Channel {channel}	{result}  ·  声道 {channel}
+Workspace speech	Media Transcripts	媒体转录
+Workspace speech	Media transcripts require writable desktop profile storage.	媒体转录需要可写的桌面配置目录。
+Workspace speech	Analyze Folder Speech	分析文件夹中的语音
+Workspace speech	Cancel Analysis	取消分析
+Workspace speech	Speech analysis cancelled.	语音分析已取消。
+Workspace speech	Local speech recognition is unavailable.	本地语音识别不可用。
+Workspace speech	Analyzing folder speech…	正在分析文件夹中的语音…
+Workspace speech	Loading media transcripts…	正在加载媒体转录…
+Workspace speech	No saved transcripts for this folder.	此文件夹没有已保存的转录。
+Workspace speech	Indexed audio files: {count}	已编入索引的音频文件：{count}
+Workspace speech	Files skipped or changed: {count}	已跳过或已更改的文件：{count}
+Workspace speech	Only readable audio within the three-minute and decoded-size limits is indexed.	仅索引可读取、时长不超过三分钟且解码大小未超限的音频。
+Workspace speech	The folder exceeds the speech index limits. Analyze smaller folders for more results.	此文件夹超出语音索引限制。请分析较小的文件夹以获取更多结果。
+Workspace speech	Spoken phrase	语音短语
+Workspace speech	The media transcript worker stopped unexpectedly.	媒体转录任务意外停止。
+Workspace speech	No matching media transcripts.	没有匹配的媒体转录。
+Workspace speech	No speech was recognized in this file.	未在此文件中识别到语音。
+Workspace speech	Timed words (milliseconds)	带时间的词语（毫秒）
+Workspace speech	{start}–{end} ms · {word}	{start}–{end} 毫秒 · {word}
+Workspace speech	The saved Workspace speech index is unreadable. Analyze the folder again.	无法读取已保存的工作区语音索引。请重新分析该文件夹。

@@ -117,7 +117,6 @@ pub use strip::{
 };
 pub(crate) use wav_recorded_channels::{recorded_channel_names, rename_recorded_channel};
 pub(crate) use workspace::create_workspace_catalog_snapshot;
-pub use workspace::parse_catalog_tags;
 pub use workspace::{
     CatalogAsset, CatalogAudio, CatalogEdit, CatalogFolder, CatalogPlaceholder, CatalogTagQuery, WorkspaceAudioFilter, WorkspaceAudioInspection,
     WorkspaceCatalog, WorkspaceFileVersion, WorkspaceIndexReport, WorkspaceMatches, WorkspaceMetadataCriterion, WorkspaceMetadataField,
@@ -128,6 +127,7 @@ pub use workspace::{
     search_workspace, search_workspace_audio, search_workspace_catalog, search_workspace_filtered, search_workspace_indexed,
     search_workspace_library, search_workspace_media, search_workspace_production_channels,
 };
+pub use workspace::{WorkspaceSpeechIndex, WorkspaceSpeechTranscript, index_workspace_speech, load_workspace_speech, parse_catalog_tags};
 pub(crate) use workspace::{edit_workspace_file_comment, read_workspace_file_comment, workspace_file_comment_edit};
 pub(crate) use workspace_files::{create_workspace_folder, duplicate_workspace_files, transfer_workspace_file};
 
@@ -186,9 +186,12 @@ fn workspace_children(path: &Path) -> Result<impl Iterator<Item = std::io::Resul
 }
 
 /// Some codecs need the entire compressed stream even when the preview only decodes a prefix.
-fn open_workspace_preview(path: &Path) -> Result<craft_audio::ReadSeekSource<std::fs::File>> {
+fn open_workspace_preview(path: &Path, canonical_only: bool) -> Result<craft_audio::ReadSeekSource<std::fs::File>> {
     const MAX_PREVIEW_FILE_BYTES: u64 = 256 * 1024 * 1024;
-    let (file, _) = open_checked_file(path)?;
+    let (file, canonical) = open_checked_file(path)?;
+    if canonical_only && path != canonical {
+        return Err(EngineError::Io(format!("{}: the selected audio file location changed", path.display())));
+    }
     // Keep the observed length fixed even if another process appends to the file.
     let source = craft_audio::ReadSeekSource::new(file).map_err(|error| EngineError::Io(format!("{}: {error}", path.display())))?;
     if craft_audio::ByteSource::len(&source) > MAX_PREVIEW_FILE_BYTES {
@@ -637,6 +640,15 @@ pub(crate) fn create_dir_checked(path: &Path) -> io::Result<()> {
 pub(crate) fn remove_tree_checked(path: &Path) -> io::Result<()> {
     crate::file_access::check_write(path).map_err(io::Error::other)?;
     std::fs::remove_dir_all(path)
+}
+
+fn read_entry_exists(path: &Path) -> Result<bool> {
+    crate::file_access::check_read(path).map_err(EngineError::Io)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(EngineError::Io(format!("{}: {error}", path.display()))),
+    }
 }
 
 fn checked_read_metadata(path: &Path) -> Result<Metadata> {
