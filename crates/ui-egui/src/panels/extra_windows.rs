@@ -312,13 +312,13 @@ fn renderer(app: &mut SoundApp, ctx: &egui::Context) {
             renderer_monitor_controls(app, ui);
             renderer_monitor::source_controls(app, ui);
             renderer_monitor::controls(app, ui);
-            ui.collapsing(crate::localization::text("Program Stereo Downmix"), |ui| {
-                renderer_monitor::program_downmix_controls(app, ui);
-            });
             renderer_input_controls(app, ui);
             delivery_groups::show(app, ui);
             #[cfg(not(target_arch = "wasm32"))]
             renderer_link_controls(app, ui);
+            ui.collapsing(crate::localization::text("Program Stereo Downmix"), |ui| {
+                renderer_monitor::program_downmix_controls(app, ui);
+            });
             let side = ui.available_width().clamp(60.0, 360.0);
             let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
             app.extra.renderer_view.paint(&ui.painter_at(rect), rect, fmt, &peaks, &objects);

@@ -478,6 +478,8 @@ mod input_tests {
         result.sort_by_key(|item| item.0);
         assert_eq!(result, [(0, "Remote Bed", 10), (17, "Remote Mono", 1), (18, "Remote Stereo", 2)]);
         assert_eq!(session.bus(local).unwrap().format, ChannelFormat::Stereo);
+        // Import adds rows and resizes the floating window. Let its hit regions settle.
+        harness.run_steps(2);
         harness.get_by_label("Disconnect Renderer").click();
         wait_for(&mut harness, "Renderer Offline");
         server.join().unwrap();
