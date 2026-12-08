@@ -44,6 +44,9 @@ mod registry;
 #[cfg(not(target_arch = "wasm32"))]
 pub use plugin::ClapPlugin;
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub use ffi::ara::{AraArchive, AraClip, AraEditor, AraPlacement};
+
 use soundcraft_dsp::{Category, Plugin, PluginInfo};
 use std::path::{Path, PathBuf};
 
@@ -132,6 +135,8 @@ pub enum ClapError {
     Instantiate(String, String),
     #[error("CLAP processing: {0}")]
     Process(String),
+    #[error("ARA editor: {0}")]
+    Ara(String),
     #[error("CLAP plugins are not supported on this platform")]
     Unsupported,
 }

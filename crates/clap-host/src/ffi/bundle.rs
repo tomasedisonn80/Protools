@@ -106,6 +106,16 @@ impl Bundle {
         Ok(Bundle { entry, factory, _lib: lib })
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(super) fn extra_factory<T>(&self, id: &std::ffi::CStr) -> *const T {
+        // SAFETY: the entry is retained by this initialized bundle, and id is NUL-terminated.
+        let get = unsafe { (*self.entry).get_factory };
+        get.map_or(std::ptr::null(), |get| {
+            // SAFETY: this is a factory query on the live entry. Its result is not dereferenced here.
+            unsafe { get(id.as_ptr()) }.cast()
+        })
+    }
+
     fn factory(&self) -> clap_plugin_factory {
         // SAFETY: `factory` was non-null at load time and points into the still-mapped library.
         unsafe { *self.factory }

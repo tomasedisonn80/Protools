@@ -1102,8 +1102,8 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-200` — Reading native PTX sessions needs a permitted format specification or vendor interface.
 - `DX-201` — Writing native PTX sessions needs lawful format access and a reference reader.
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
-- `DX-203` — Random-access editor integration needs the ARA SDK and a compatible editor.
-- `DX-204` — Integrated editor state depends on ARA integration (DX-203).
+- `DX-203` — The [ARA-over-CLAP host bridge](ara-editor.md) passes the native Linux SDK fixture for source reads and changed bounds. The desktop editor link and trim-command acceptance test remain open.
+- `DX-204` — Native ARA archive save, restore, and source identity checks pass the SDK fixture. Project save/reopen and audible processing of the restored modification remain open.
 - `DX-333` — REX slice import needs a documented or otherwise authorized REX reader.
 - `DX-424` — No MPEG-H writer or renderer adapter exists for a production master.
 - `DX-425` — No MPEG-H program metadata reader exists for import.
