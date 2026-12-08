@@ -7,7 +7,7 @@ const IMPORT: &str = "file.import_renderer_preset";
 
 pub(super) fn controls(app: &mut SoundApp, ui: &mut Ui) {
     ui.collapsing(text("Renderer Presets"), |ui| {
-        let id = ui.id().with("renderer preset name");
+        let id = ui.scope_id().with("renderer preset name");
         let mut name = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
         egui::ComboBox::from_label(text("Saved Presets"))
             .selected_text(if app.ui.renderer_monitor_presets.contains_key(&name) { name.as_str() } else { text("Choose a Preset") })

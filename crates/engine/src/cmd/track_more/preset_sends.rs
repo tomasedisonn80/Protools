@@ -40,7 +40,7 @@ pub(super) fn map_destinations(session: &Session, mixer: &mut Mixer, saved: Opti
                 })?;
                 Route::Hardware(path.name.clone())
             }
-            Route::None | Route::Main => continue,
+            Route::None | Route::Main | Route::Instrument { .. } => continue,
         };
     }
     Ok(())

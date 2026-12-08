@@ -2,7 +2,7 @@
 
 use crate::SoundApp;
 use crate::theme::{Tokens, bold, regular};
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
 use serde_json::json;
 use soundcraft_engine::cmd::{MAX_MIDI_KEY_NAME, midi_key_names};
 use soundcraft_midi::ops::DurationCurve;
@@ -427,7 +427,7 @@ impl Roll<'_> {
             if !r.contains(pos) {
                 return None;
             }
-            let edge = (r.width() / 3.0).min(5.0);
+            let edge = (r.width() / 3.0).min(8.0);
             let hit = if pos.x < r.min.x + edge {
                 NoteHit::LeadingEdge
             } else if pos.x > r.max.x - edge {
@@ -602,6 +602,7 @@ pub fn show(app: &mut SoundApp, ui: &mut Ui) {
     let toolbar_bottom = midi_toolbar(app, ui, header, &parts, &part_choices);
     let pencil_target = parts.iter().find(|part| Some(part.clip.id) == app.midi.pencil_target).unwrap_or(primary);
     let live = live_note_readout(app, ui, pencil_target.track);
+    let title = format!("{title} · {}", crate::localization::text("Drag a note end to resize"));
     header_detail(ui, header, Some(title), live);
     let grid_ticks = grid_ticks_of(app);
     let preview = if app.midi.playback_preview { playback_preview(&s, &parts) } else { Vec::new() };
@@ -1428,11 +1429,9 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     let hover = resp.hover_pos().and_then(|p| g.hit(p, only));
     if adjusting_velocity || (velocity_modifier && hover.is_some()) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-    } else if matches!(hover, Some((_, NoteHit::LeadingEdge | NoteHit::TrailingEdge))) {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
     if resp.drag_started_by(egui::PointerButton::Primary)
-        && let Some(p) = ui.input(|input| input.pointer.press_origin())
+        && let Some(p) = ui.input(|input| input.pointer.press_origin()).or_else(|| resp.interact_pointer_pos())
     {
         app.midi.pitch_anchor = None;
         app.midi.traversal = None;
@@ -1485,6 +1484,9 @@ fn note_pointer(app: &mut SoundApp, ui: &mut Ui, g: &Roll<'_>, target: &Part<'_>
     }
     update_pencil_drag(app, ui, g, &resp);
     update_note_drag(app, ui.ctx(), g, &resp);
+    if !adjusting_velocity && (!velocity_modifier || app.midi.drag.is_some()) {
+        draw_trim_feedback(app, ui, g, hover);
+    }
     if resp.clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -1572,6 +1574,63 @@ fn update_pencil_drag(app: &mut SoundApp, ui: &Ui, g: &Roll<'_>, response: &egui
     }
 }
 
+/// A shaped bracket marks the active trim end independently of colour.
+fn draw_trim_feedback(app: &SoundApp, ui: &Ui, g: &Roll<'_>, hover: Option<(NoteRef, NoteHit)>) {
+    let target = match &app.midi.drag {
+        Some(drag) => match drag.edit {
+            NoteDragEdit::TrimStart { ticks } => Some((drag.note, NoteHit::LeadingEdge, ticks)),
+            NoteDragEdit::TrimEnd { ticks } => Some((drag.note, NoteHit::TrailingEdge, ticks)),
+            _ => None,
+        },
+        None if app.midi.band.is_none() && app.midi.pencil_drag.is_none() => hover.map(|(note, end)| (note, end, 0)),
+        None => None,
+    };
+    let Some((key, end, ticks)) = target else { return };
+    let Some((part, note)) = g.note(key) else { return };
+    let (start, length) = match end {
+        NoteHit::LeadingEdge => (note.start.saturating_add(ticks), note.length.saturating_sub(ticks)),
+        NoteHit::TrailingEdge => (note.start, note.length.saturating_add(ticks)),
+        NoteHit::Body => return,
+    };
+    let Some(rect) = g.note_rect(part, start, length, note.pitch) else { return };
+    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    let (x, inward) = if matches!(end, NoteHit::LeadingEdge) { (rect.left(), 1.0) } else { (rect.right(), -1.0) };
+    let arm = x + (rect.width() / 2.0).min(4.0) * inward;
+    let points = vec![pos2(arm, rect.top()), pos2(x, rect.top()), pos2(x, rect.bottom()), pos2(arm, rect.bottom())];
+    let t = Tokens::current();
+    let painter = ui.painter().with_clip_rect(g.roll);
+    painter.add(Shape::line(points.clone(), Stroke::new(4.0, t.window_bg)));
+    painter.add(Shape::line(points, Stroke::new(2.0, t.text)));
+}
+
+/// Limit a shared trim to the tightest selected note without widening existing overlaps.
+fn trim_delta(g: &Roll<'_>, selected: &[NoteRef], ticks: i64, leading: bool) -> i64 {
+    selected.iter().fold(ticks, |delta, &key| {
+        let Some((part, note)) = g.note(key) else { return delta };
+        let (mut lo, mut hi) = (0, i64::MAX);
+        for (index, other) in part.sequence.notes.iter().enumerate() {
+            if index == key.index || other.pitch != note.pitch || other.channel != note.channel {
+                continue;
+            }
+            if other.start < note.start {
+                lo = lo.max(other.end());
+                if other.end() > note.end() {
+                    hi = hi.min(note.end());
+                }
+            } else {
+                hi = hi.min(other.start);
+            }
+        }
+        let length = note.length.max(1);
+        let shrink = length - g.grid_ticks.min(length).max(1);
+        if leading {
+            delta.clamp(lo.min(note.start).saturating_sub(note.start), shrink)
+        } else {
+            delta.clamp(-shrink, hi.max(note.end()).saturating_sub(note.end()))
+        }
+    })
+}
+
 fn update_note_drag(app: &mut SoundApp, ctx: &egui::Context, g: &Roll<'_>, resp: &egui::Response) {
     if (resp.dragged() || resp.drag_stopped())
         && let (Some(drag), Some(p)) = (&mut app.midi.drag, resp.interact_pointer_pos())
@@ -1592,12 +1651,10 @@ fn update_note_drag(app: &mut SoundApp, ctx: &egui::Context, g: &Roll<'_>, resp:
                 }
             }
             NoteDragEdit::TrimStart { ticks: delta } => {
-                let notes = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note);
-                *delta = soundcraft_engine::cmd::trim_note_start_delta(notes, ticks);
+                *delta = trim_delta(g, &app.midi.selected, ticks, true);
             }
             NoteDragEdit::TrimEnd { ticks: delta } => {
-                let notes = app.midi.selected.iter().filter_map(|key| g.note(*key)).map(|(_, note)| note);
-                *delta = soundcraft_engine::cmd::trim_note_end_delta(notes, ticks);
+                *delta = trim_delta(g, &app.midi.selected, ticks, false);
             }
             NoteDragEdit::Velocity(value) => {
                 if let Some((_, note)) = g.note(drag.note) {

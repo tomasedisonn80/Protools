@@ -3185,3 +3185,22 @@ Setup MIDI	Always Fill Channel Strips when Banking	切换通道组时始终填�
 MIDI editor	MIDI EDITOR 2	MIDI 编辑器 2
 MIDI editor	Select a MIDI clip for the second editor.	选择用于第二个编辑器的 MIDI 片段。
 Playback	Shuttling the first two selected tracks at {speed}x	以 {speed} 倍速播放前两条所选轨道
+	AI Agents	AI 代理
+	These settings are saved as you change them; Cancel doesn't undo them.	这些设置在更改时即被保存；“取消”不会撤销它们。
+	Browse… isn't available on this page yet: type the folder's path.	此页面暂不支持“浏览…”：请输入文件夹路径。
+Existing Codex-Dex UI	Add Surface	添加控制台
+Existing Codex-Dex UI	Audition Through	试听经由
+Existing Codex-Dex UI	Bank Next	下一组
+Existing Codex-Dex UI	Bank Previous	上一组
+Existing Codex-Dex UI	Bank: no tracks	音轨组：无轨道
+Existing Codex-Dex UI	Bank: {}	音轨组：{}
+Existing Codex-Dex UI	Bind preamp to {}	将前置放大器绑定到 {}
+Existing Codex-Dex UI	First Strip	起始通道条
+Existing Codex-Dex UI	Main Output	主输出
+Existing Codex-Dex UI	Play auditions on the main output	在主输出上试听
+Existing Codex-Dex UI	Preamp gain (dB)	前置放大器增益 (dB)
+Existing Codex-Dex UI	Strips	通道条数
+Existing Codex-Dex UI	Surface	控制台
+Existing Codex-Dex UI	Unbind preamp from {}	取消将前置放大器绑定到 {}
+Existing Codex-Dex UI	{} ch {}	{} 通道 {}
+Existing Codex-Dex UI	{} channel {}	{} 通道 {}

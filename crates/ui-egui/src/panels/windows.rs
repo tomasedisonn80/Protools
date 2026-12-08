@@ -1437,7 +1437,7 @@ fn midi_machine_control(app: &mut SoundApp, ui: &mut egui::Ui) {
 
 fn midi_surface(app: &mut SoundApp, ui: &mut egui::Ui) {
     let surfaces = soundcraft_engine::cmd::midi_surfaces(app.engine.session());
-    let picked = egui::Id::new("midi_surface_selected");
+    let picked = ui.scope_id().with("midi_surface_selected");
     let mut surface = ui.data(|d| d.get_temp::<usize>(picked)).unwrap_or(0).min(surfaces.len().saturating_sub(1));
     if surfaces.len() > 1 {
         let selected = surfaces.get(surface);
