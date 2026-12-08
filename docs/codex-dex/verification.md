@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **987** of the [1,000 inventoried workflows](parity.md).
-**13** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **988** of the [1,000 inventoried workflows](parity.md).
+**12** inventory entries remain open.
+
+DX-263 now has Linux evidence for [tempo and beat-phase following](tempo-sync.md). A separate Pure Data application sends paired OSC phase updates and changes its tempo from 120 to 180 BPM. The native SoundCraft callback renders audible source audio within one eighth of a quarter note of the peer phase at both rates after settling. Disconnect restores normal speed and releases playback without changing the session tempo map, undo history, edit selection, or an unrelated open session. This evidence is for the documented local OSC profile, not Ableton Link.
 
 DX-430 and DX-800 now have Linux evidence for [hardware sample clock controls](hardware-sample-clock.md). An instrumented ALSA device uses the same enumerated, Boolean, and integer control API as the production backend. The desktop selects an external reference and reports waiting, lock at the measured rate, and loss after the incoming pulses stop. For output, an independent follower counts rising edges from the device at 48 and 96 kHz and sees no edges after disabling the generator. The desktop selects the project rate, which is distinct from the incoming reference rate. A rejected output rate preserves the prior clock. These tests exercise an instrumented device and are not physical Word Clock certification.
 
@@ -361,6 +363,7 @@ that made Windows checkouts of every build fail.
 | DX-260 | Audition either edge of a selection independently | `auditioning_inside_either_selection_edge_skips_the_interior_and_keeps_the_edit_range` |
 | DX-261 | Fade the monitor signal in at transport start | `transport_start_fade_ramps_the_monitor_and_leaves_the_offline_bounce_unchanged` |
 | DX-262 | Prime playback so media is prepared before pressing Play | `priming_prepares_playback_without_rolling_and_play_reuses_the_snapshot` |
+| DX-263 | Follow an authorized local music peer’s beat phase and tempo | `pure_data_peer_changes_tempo_and_soundcraft_audio_keeps_the_same_beat_phase` · `tempo_packets_require_pairing_finite_values_and_a_valid_transport_state` |
 | DX-264 | Hear a configurable count-in before recording begins | `two_bar_count_in_clicks_first_and_keeps_the_count_out_of_the_take` |
 | DX-265 | Prepare armed tracks for recording without starting transport | `preparing_a_recording_parks_the_takes_until_record_starts_the_pass` |
 | DX-266 | Cancel an active take without placing it in the edit | `canceling_a_take_leaves_the_edit_and_undo_history_untouched` |
@@ -1101,7 +1104,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-202` — Hosting native AAX inserts needs the AAX SDK and signing tooling.
 - `DX-203` — Random-access editor integration needs the ARA SDK and a compatible editor.
 - `DX-204` — Integrated editor state depends on ARA integration (DX-203).
-- `DX-263` — Beat-phase synchronization needs authorized local peer applications and a network protocol.
 - `DX-333` — REX slice import needs a documented or otherwise authorized REX reader.
 - `DX-424` — No MPEG-H writer or renderer adapter exists for a production master.
 - `DX-425` — No MPEG-H program metadata reader exists for import.

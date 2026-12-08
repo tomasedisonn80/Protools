@@ -42,6 +42,10 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("video.external_output", "External Picture Output", "", None),
     #[cfg(not(target_arch = "wasm32"))]
     ("setup.network_surface", "Network Control Surface", "", None),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("window.tempo_sync", "Tempo Sync", "Setup > MIDI > Tempo Sync", None),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("setup.tempo_sync", "Tempo Sync", "", None),
     #[cfg(target_os = "linux")]
     ("setup.sample_clock_device", "Hardware Sample Clock", "", None),
     ("window.stem_separator", "Stem Separator", "Window > Stem Separator", None),
@@ -1074,6 +1078,14 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
     #[cfg(target_os = "linux")]
     if id == crate::sample_clock::COMMAND {
         return Some(crate::sample_clock::command(app, p));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == "window.tempo_sync" {
+        return Some(Ok(crate::tempo_sync::toggle(app, p)));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if id == crate::tempo_sync::COMMAND {
+        return Some(crate::tempo_sync::command(app, p, None));
     }
     if id == crate::edit_window::TRACK_REGION_FOCUS_COMMAND {
         return Some(crate::edit_window::switch_track_region(app));

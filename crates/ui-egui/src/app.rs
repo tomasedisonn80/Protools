@@ -224,6 +224,8 @@ impl SoundApp {
             video_output: crate::video_output::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
             network_surface: crate::network_surface::State::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            tempo_sync: crate::tempo_sync::State::default(),
             #[cfg(target_os = "linux")]
             sample_clock: crate::sample_clock::State::default(),
             bounce: None,
@@ -380,6 +382,8 @@ impl SoundApp {
         self.advance_picture_start(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.tick_transport_link(ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tempo_sync::step(self, ctx);
         #[cfg(not(target_arch = "wasm32"))]
         crate::video_output::step(self, ctx);
         if ctx.current_pass_index() == 0 {
@@ -576,6 +580,8 @@ impl SoundApp {
         dialogs::show(self, &ctx);
         aaf_import::show(self, &ctx);
         crate::stem_window::show(self, &ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tempo_sync::show(self, &ctx);
         updates_ui::show(self, &ctx);
         self.run_framework_dialogs(ui);
         crate::midi_keyboard::release_unfocused(self, &ctx);

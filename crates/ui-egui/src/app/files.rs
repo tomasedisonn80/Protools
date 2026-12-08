@@ -25,6 +25,8 @@ impl SoundApp {
         self.video_output.disable();
         #[cfg(not(target_arch = "wasm32"))]
         self.network_surface.disconnect();
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::tempo_sync::disconnect(self);
         if self.ui.audio.aux_input.is_some() || soundcraft_model::io_paths::auxiliary_endpoint(&self.engine.session().edit, false).is_some() {
             self.reset_audio_input();
         }

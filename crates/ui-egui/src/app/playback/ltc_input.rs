@@ -8,7 +8,7 @@ impl SoundApp {
         session.edit.flag("options.transport_online").then(|| soundcraft_model::linear_timecode_input::source(session)).flatten()
     }
 
-    pub(super) fn online_external_timecode(&self) -> bool {
+    pub(crate) fn online_external_timecode(&self) -> bool {
         self.online_ltc_channel().is_some() || self.online_timecode_source().is_some()
     }
 

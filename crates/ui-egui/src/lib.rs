@@ -50,6 +50,8 @@ mod renderer_link;
 #[cfg(target_os = "linux")]
 mod sample_clock;
 pub mod shortcuts;
+#[cfg(not(target_arch = "wasm32"))]
+mod tempo_sync;
 pub mod theme;
 pub mod toolbar;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1025,6 +1027,8 @@ pub struct SoundApp {
     video_output: video_output::State,
     #[cfg(not(target_arch = "wasm32"))]
     network_surface: network_surface::State,
+    #[cfg(not(target_arch = "wasm32"))]
+    tempo_sync: tempo_sync::State,
     #[cfg(target_os = "linux")]
     sample_clock: sample_clock::State,
     /// The Bounce Mix in progress, rendered a slice per frame.

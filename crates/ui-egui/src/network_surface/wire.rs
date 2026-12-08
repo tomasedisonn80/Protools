@@ -5,14 +5,14 @@ use std::io::{self, Read, Write};
 const MAX_PACKET: usize = 1024;
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Arg {
+pub(crate) enum Arg {
     Int(i32),
     Float(f32),
     Text(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Message {
+pub(crate) struct Message {
     pub address: String,
     pub args: Vec<Arg>,
 }
@@ -36,7 +36,13 @@ fn string(dst: &mut Vec<u8>, value: &str) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn send(stream: &mut impl Write, message: &Message) -> io::Result<()> {
+pub(crate) fn send(stream: &mut impl Write, message: &Message) -> io::Result<()> {
+    let bytes = packet(message)?;
+    stream.write_all(&(bytes.len() as u32).to_be_bytes())?;
+    stream.write_all(&bytes)
+}
+
+pub(crate) fn packet(message: &Message) -> io::Result<Vec<u8>> {
     if !message.address.starts_with('/') || message.args.len() > 8 {
         return Err(bad());
     }
@@ -60,8 +66,7 @@ pub(super) fn send(stream: &mut impl Write, message: &Message) -> io::Result<()>
     if bytes.len() > MAX_PACKET {
         return Err(bad());
     }
-    stream.write_all(&(bytes.len() as u32).to_be_bytes())?;
-    stream.write_all(&bytes)
+    Ok(bytes)
 }
 
 fn take_string<'a>(bytes: &mut &'a [u8]) -> io::Result<&'a str> {
@@ -82,7 +87,7 @@ fn take_word(bytes: &mut &[u8]) -> io::Result<[u8; 4]> {
     Ok(*word)
 }
 
-fn decode(mut bytes: &[u8]) -> io::Result<Message> {
+pub(crate) fn decode(mut bytes: &[u8]) -> io::Result<Message> {
     let address = take_string(&mut bytes)?;
     let tags = take_string(&mut bytes)?.strip_prefix(',').ok_or_else(bad)?;
     if !address.starts_with('/') || tags.len() > 8 {
@@ -104,7 +109,7 @@ fn decode(mut bytes: &[u8]) -> io::Result<Message> {
 }
 
 #[derive(Default)]
-pub(super) struct Receiver {
+pub(crate) struct Receiver {
     pending: Vec<u8>,
 }
 

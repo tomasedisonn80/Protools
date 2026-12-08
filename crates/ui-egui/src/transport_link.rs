@@ -366,7 +366,7 @@ impl Link {
         Some(remote.at.saturating_add(advance).min(MAX_POSITION))
     }
 
-    fn following(&self) -> bool {
+    pub(crate) fn following(&self) -> bool {
         matches!(self.mode, Mode::Follow { .. })
     }
 

@@ -56,6 +56,10 @@ egui_kittest = { workspace = true, features = ["wgpu", "snapshot"] }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 rustix = { version = "1.1", features = ["event", "pty"] }
 
+[features]
+# Explicit local interoperability check requiring a Pure Data executable.
+pd-tempo-test = []
+
 [lints]
 workspace = true
 

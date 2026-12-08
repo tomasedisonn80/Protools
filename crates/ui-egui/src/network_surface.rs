@@ -1,6 +1,6 @@
 //! Banked mixer faders over an explicit TCP connection to a compatible OSC surface.
 //! Network reads and writes happen off the UI thread. The peer is never a command interpreter.
-mod wire;
+pub(crate) mod wire;
 
 use crate::{SoundApp, localization::text};
 use serde_json::{Value, json};

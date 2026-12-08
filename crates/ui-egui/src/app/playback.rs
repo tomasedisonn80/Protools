@@ -369,6 +369,15 @@ impl SoundApp {
         self.start_play_with_audio_pull(from, end, looped, None);
     }
 
+    /// Start a beat-following cue without changing the saved timeline or edit selection.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn start_tempo_peer_playback(&mut self, at: Samples, speed: f32) {
+        if let Some(player) = &self.player {
+            player.set_speed(speed);
+        }
+        self.start_play(at, None, None);
+    }
+
     fn start_play_with_audio_pull(&mut self, from: Samples, end: Option<Samples>, looped: Option<Range>, pull: Option<AudioPull>) {
         self.cancel_picture_start();
         self.cancel_scrub();

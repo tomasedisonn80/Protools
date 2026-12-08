@@ -3528,3 +3528,21 @@ MIDI Clock	Available MIDI Outputs for Clock {}	时钟 {} 的可用 MIDI 输出
 	Clock control disconnected	时钟控制已断开
 	Project rate changed before the clock request was applied	应用时钟请求前项目采样率已更改
 	Match Word Clock to Project Rate	使字时钟匹配项目采样率
+	Choose an unreserved Tempo Sync port	请选择未保留的速度同步端口
+	Use an 8 to 64 character Tempo Sync key	请使用 8 到 64 个字符的速度同步密钥
+	Stop other transport control before joining Tempo Sync	加入速度同步前请停止其他走带控制
+	Open the desktop to start Tempo Sync	打开桌面应用以开始速度同步
+	Tempo Sync UDP port	速度同步 UDP 端口
+	Tempo Sync key	速度同步密钥
+	Follow tempo peer	跟随速度对等应用
+	Disconnect tempo peer	断开速度对等应用
+	Waiting for the tempo peer	正在等待速度对等应用
+	Following the tempo peer	正在跟随速度对等应用
+	Tempo peer is stopped	速度对等应用已停止
+	Tempo peer signal lost	速度对等应用信号已丢失
+	Tempo Sync suspended by local transport	本机走带控制已暂停速度同步
+	Tempo peer rate is outside the playback range	对等应用速度超出播放范围
+	Tempo Sync needs a native playback engine	速度同步需要原生播放引擎
+	Tempo peer disconnected	速度对等应用已断开
+	Tempo Sync is off	速度同步已关闭
+	Peer tempo: {:.2} BPM	对等应用速度：{:.2} BPM
