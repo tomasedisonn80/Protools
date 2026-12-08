@@ -392,6 +392,11 @@ impl AudioState {
         while let Ok(c) = self.rx.try_recv() {
             match c {
                 Cmd::Input(r) => self.input = Some(r),
+                Cmd::TrackingDsp(prepared) => {
+                    self.mix.install_tracking_dsp(prepared);
+                    changed = true;
+                }
+
                 Cmd::RoutedCapture(capture) => self.routed_capture = capture,
                 Cmd::TrackPunch(track, capture) => {
                     if let Some(index) = self.track_punches.iter().position(|(id, _)| *id == track) {
@@ -1522,6 +1527,8 @@ pub(crate) struct Side {
     pub(crate) timecode_output: crate::midi_output::Device,
     pub(crate) program_output: crate::program_output::Connections,
     pub(crate) external_monitor: crate::external_monitor::Connection,
+    pub(crate) tracking_dsp: Option<Box<dyn soundcraft_mix::tracking_dsp::Backend>>,
+    pub(crate) tracking_signature: Option<(bool, u32, Vec<soundcraft_mix::InstanceSpec>)>,
 }
 
 impl Side {
@@ -1539,7 +1546,25 @@ impl Side {
             timecode_output: Default::default(),
             program_output: Default::default(),
             external_monitor: Default::default(),
+            tracking_dsp: None,
+            tracking_signature: None,
         }
+    }
+
+    pub(crate) fn prepare_tracking_dsp(&mut self, session: &Session) -> Option<soundcraft_mix::tracking_dsp::Prepared> {
+        use soundcraft_mix::tracking_dsp as dsp;
+        let available = self.tracking_dsp.as_ref().is_some_and(|backend| backend.available());
+        let specs = if available { dsp::candidates(session) } else { Vec::new() };
+        let signature = (available, session.sample_rate.hz(), specs);
+        if self.tracking_signature.as_ref() == Some(&signature) {
+            return None;
+        }
+        let prepared = self
+            .tracking_dsp
+            .as_mut()
+            .map_or_else(dsp::Prepared::default, |backend| dsp::prepare(backend.as_mut(), &signature.2, signature.1 as f32, BLOCK));
+        self.tracking_signature = Some(signature);
+        Some(prepared)
     }
 
     /// Note `s`'s tracks; the ones the previous session had and `s` doesn't.

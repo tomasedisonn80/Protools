@@ -217,6 +217,13 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
         t.format.hash(&mut h);
         t.inactive.hash(&mut h);
         t.frozen.hash(&mut h);
+        if s.edit.flag(soundcraft_model::tracking_dsp::ENABLED) {
+            t.mixer.record_arm.hash(&mut h);
+            t.mixer.input_monitor.hash(&mut h);
+            for insert in t.mixer.inserts.iter().flatten() {
+                insert.bypass.hash(&mut h);
+            }
+        }
         t.mixer.inserts.len().hash(&mut h);
         t.mixer.input.hash(&mut h);
         if t.kind == TrackKind::Audio && matches!(t.mixer.input, Route::Bus(_)) {
@@ -314,6 +321,7 @@ pub(crate) fn structure_fingerprint(s: &Session) -> usize {
     for key in sidechain::insert_keys(&s.edit) {
         key.hash(&mut h);
     }
+    s.edit.flag(soundcraft_model::tracking_dsp::ENABLED).hash(&mut h);
     hash_spatial_settings(s, &mut h);
     h.finish() as usize
 }
@@ -331,6 +339,7 @@ fn hash_spatial_settings(session: &Session, hash: &mut impl Hasher) {
         "renderer.local.input.",
         soundcraft_model::renderer_inputs::SWITCH_PREFIX,
         soundcraft_model::renderer_returns::PREFIX,
+        soundcraft_model::tracking_dsp::HOST_PREFIX,
     ] {
         for key in session.edit.flags.range::<str, _>((Included(prefix), Unbounded)).take_while(|key| key.starts_with(prefix)) {
             key.hash(hash);

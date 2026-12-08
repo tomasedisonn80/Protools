@@ -1,7 +1,9 @@
 # Codex-Dex Linux verification
 
-The Codex-Dex branch has Linux regression evidence for **945** of the [1,000 inventoried workflows](parity.md).
-**55** inventory entries remain open.
+The Codex-Dex branch has Linux regression evidence for **948** of the [1,000 inventoried workflows](parity.md).
+**52** inventory entries remain open.
+
+DX-164, DX-165, and DX-672 now have Linux evidence for [tracking DSP with an instrumented backend](tracking-dsp.md). The playback callback runs an authored pulse first on the host and then through the prepared adapter after record-arm. The host-only inverter is bypassed only during DSP mode. The separately monitored host reverb return remains audible while the adapter processes the tracking path. Disarming restores the original dry PCM and leaves authored bypass flags unchanged. Disconnecting the fixture leaves the host signal intact and reports DSP unavailable. A desktop test checks the unavailable message and the saved host pin. No hardware DSP device is claimed.
 
 DX-840 now has Linux evidence for [monitoring live renderer returns](renderer-returns.md). The desktop test assigns matching stereo and 5.1 tracks to different named returns and marks one feed offline without removing its subscription. The playback fixture feeds timed PCM through the native input ring and checks every sample and channel on both print buses. It verifies independent offline and online transitions and silence for an incomplete device mapping. The engine also checks exact recording channels and profile identity after reopening. The fixture simulates the renderer outputs, not an external renderer device.
 
@@ -230,6 +232,8 @@ that made Windows checkouts of every build fail.
 | DX-159 | Record different tracks to explicitly allocated storage folders | `tracks_capture_to_allocated_folders_and_reopen_with_their_takes_and_settings` |
 | DX-160 | Recover a recording allocation whose volume is unavailable | `a_missing_prepared_folder_rolls_back_other_takes_without_recreating_it` · `an_unavailable_allocation_records_only_after_confirming_a_replacement` |
 | DX-161 | Estimate available recording time for each target volume | `recording_time_groups_allocated_tracks_by_volume_and_uses_capture_width` · `recording_time_probes_the_native_volume_without_creating_take_folders` · `disk_usage_shows_each_volume_duration_with_its_track_count` |
+| DX-164 | Offload processing on an armed track to a supported low-latency DSP backend | `tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_return` · `tracking_dsp_controls_report_an_unavailable_backend_and_save_the_host_pin` |
+| DX-165 | Keep an auxiliary return on the host while another path uses dedicated DSP | `tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_return` · `tracking_dsp_controls_report_an_unavailable_backend_and_save_the_host_pin` |
 | DX-166 | Release an inactive insert's processing resources while preserving its configuration | `deactivated_insert_retires_live_and_waiting_processors_and_reuses_saved_settings_on_reactivation` · `the_insert_menu_deactivates_and_restores_the_same_configured_slot` |
 | DX-167 | Run independent mono plugin instances on separate channels of a multichannel strip | `split_mono_gain_processes_stereo_channels_independently_and_survives_session_reopen` · `built_in_effect_editor_switches_to_independent_mono_channels` |
 | DX-168 | Widen a mono path with a mono-to-stereo insert | `mono_to_stereo_auto_pan_widens_at_its_slot_and_feeds_both_outputs_to_the_next_insert` |
@@ -708,6 +712,7 @@ that made Windows checkouts of every build fail.
 | DX-669 | Save portable plugin parameter layouts for a control surface | `exported_plugin_layout_rebinds_two_controls_in_another_surface_profile` |
 | DX-670 | Link a chosen subset of channels inside a multi-mono insert | `linked_quad_channels_share_edits_and_undo_without_affecting_other_outputs` |
 | DX-671 | Drop an edited timeline clip onto a compatible third-party sample input | `dropping_a_trimmed_gain_adjusted_clip_feeds_an_actual_clap_sample_input` |
+| DX-672 | Restore host-only inserts when leaving a low-latency DSP mode | `tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_return` · `tracking_dsp_controls_report_an_unavailable_backend_and_save_the_host_pin` |
 | DX-676 | Open an AAF sequence directly from Workspace | `workspace_opens_a_generated_aaf_in_session_data_and_cancel_keeps_the_project` |
 | DX-677 | Create a folder in the current Workspace location | `workspace_creates_and_opens_a_named_folder_and_preserves_a_conflicting_folder` |
 | DX-678 | Browse two independent folders in separate Workspace windows | `two_workspace_windows_navigate_independently_and_preserve_the_first_selection` |
@@ -1031,8 +1036,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-123` — Video is drawn in the desktop viewport; no selectable video output device exists.
 - `DX-162` — External hardware insert loopback routing is absent from the insert signal path.
 - `DX-163` — Per-path hardware insert latency needs a loopback with a known delay; no hardware insert path exists.
-- `DX-164` — Low-latency DSP offload needs a supported backend or an instrumented DSP implementation.
-- `DX-165` — Host/DSP split returns depend on low-latency DSP offload (DX-164).
 - `DX-175` — Collaboration needs an account, membership and invitation service plus independent identities.
 - `DX-176` — Pending invitations and revocation need a collaboration service.
 - `DX-177` — Project membership removal needs a collaboration service.
@@ -1061,9 +1064,8 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-438` — A remote picture role needs linked peer sessions and a picture peer (DX-435).
 - `DX-472` — An Ethernet control surface adapter needs vendor-authorized EUCON tooling.
 - `DX-556` — Auxiliary host endpoints need real secondary virtual devices; the runner exposes none.
-- `DX-672` — Leaving low-latency DSP mode needs mode-aware insert eligibility and saved bypass state (DX-164).
-- `DX-673` — Automatic DSP propagation needs a fixture backend and per-path allocation state (DX-164).
-- `DX-674` — DSP-capable insert identification needs authorized backend metadata (DX-164).
+- `DX-673` — The tracking DSP adapter handles armed or monitored audio paths, but the bus graph does not propagate mode to dependent paths.
+- `DX-674` — The insert chooser does not yet ask the selected backend which variants it supports.
 - `DX-675` — Reporting exhausted DSP resources needs backend allocation state (DX-164).
 - `DX-711` — REX slice fades depend on REX import (DX-333).
 - `DX-752` — Project-free stem separation needs a separation model (DX-048).
@@ -1076,6 +1078,6 @@ Each row stays open for a stated prerequisite; none is counted as verified above
 - `DX-843` — Building an MPEG-H scene needs a supported MPEG-H renderer and language-presentation model.
 - `DX-943` — Two live clock destinations need an ALSA sequencer or virtual MIDI ports; this runner has none.
 - `DX-956` — Leaving a shared project needs a collaboration membership service.
-- `DX-975` — DSP eligibility badges in the insert chooser need backend metadata (DX-164).
+- `DX-975` — The chooser does not yet present eligibility from the selected backend.
 - `DX-976` — Reporting DSP allocation reasons needs a backend allocator (DX-673).
 - `DX-977` — Reporting DSP-deactivated sends and outputs needs a backend allocator (DX-673).

@@ -169,6 +169,7 @@ enum Cmd {
     Session(Arc<Session>, Vec<PreparedInstance>, program_output::Timeline, Option<external_monitor::Route>),
     /// Where the callback sends the snapshots it replaces (freeing one takes thousands of frees).
     OldSessions(SyncSender<Arc<Session>>),
+    TrackingDsp(soundcraft_mix::tracking_dsp::Prepared),
     ScrubOutput(Arc<scrub::ScrubOutput>),
     Input(Arc<record::InputRing>),
     RoutedCapture(Option<record::RoutedCapture>),
@@ -574,7 +575,7 @@ impl Player {
     /// Sends a new session snapshot to the audio thread, with freshly created (state-restored,
     /// prepared) instances of plugins that require off-thread setup. Call on the UI thread.
     pub fn update_session(&self, s: Arc<Session>) {
-        let (instances, gone, programs, monitor) = {
+        let (instances, gone, programs, monitor, tracking_dsp) = {
             let mut side = self.side();
             let destinations = beat_clock::clock_destinations(&s);
             let outputs =
@@ -597,12 +598,32 @@ impl Player {
             }
             let programs = side.program_output.prepare(&s);
             let monitor = side.external_monitor.prepare(&soundcraft_model::midi_external_monitor(&s));
-            (side.prepare(&s), side.gone_tracks(&s), programs, monitor)
+            let tracking_dsp = side.prepare_tracking_dsp(&s);
+            (side.prepare(&s), side.gone_tracks(&s), programs, monitor, tracking_dsp)
         };
         let _ = self.tx.send(Cmd::Session(s, instances, programs, monitor));
+        if let Some(prepared) = tracking_dsp {
+            let _ = self.tx.send(Cmd::TrackingDsp(prepared));
+        }
         if !gone.is_empty() {
             let _ = self.tx.send(Cmd::Forget(gone));
         }
+    }
+
+    /// Install or remove the selected tracking processor adapter. The caller runs on the
+    /// control thread and supplies the current project, including any armed tracks.
+    pub fn set_tracking_dsp_backend(&self, backend: Option<Box<dyn soundcraft_mix::tracking_dsp::Backend>>, session: Arc<Session>) {
+        {
+            let mut side = self.side();
+            side.tracking_dsp = backend;
+            side.tracking_signature = None;
+        }
+        self.update_session(session);
+    }
+
+    /// Whether the selected adapter is available, independent of whether a track is armed.
+    pub fn tracking_dsp_available(&self) -> bool {
+        self.side().tracking_dsp.as_ref().is_some_and(|backend| backend.available())
     }
 
     /// Reads the state of every live third-party plugin, for saving the session.
@@ -1079,3 +1100,7 @@ impl Player {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "test-support", not(target_arch = "wasm32")))]
+#[path = "callback/tracking_dsp_tests.rs"]
+mod tracking_dsp_tests;

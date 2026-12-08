@@ -1,0 +1,158 @@
+use super::*;
+use serde_json::json;
+use soundcraft_dsp::PluginInfo;
+use soundcraft_engine::Engine;
+use soundcraft_mix::{
+    InstanceSpec,
+    tracking_dsp::{Backend, Status},
+};
+use soundcraft_model::{ChannelFormat, Clip, FileFormat, Insert, Route, SendSlot, TrackKind};
+use std::sync::atomic::AtomicUsize;
+
+struct FixtureAdapter {
+    processed: Arc<AtomicUsize>,
+    connected: bool,
+}
+
+impl Backend for FixtureAdapter {
+    fn available(&self) -> bool {
+        self.connected
+    }
+
+    fn supports(&self, spec: &InstanceSpec) -> bool {
+        spec.id == "gain"
+    }
+
+    fn prepare(&mut self, spec: &InstanceSpec, rate: f32, frames: usize) -> Option<Box<dyn Plugin>> {
+        let mut inner = soundcraft_dsp::create(&spec.id)?;
+        inner.prepare(rate, frames, spec.ch);
+        Some(Box::new(FixtureGain { inner, processed: Arc::clone(&self.processed) }))
+    }
+}
+
+struct FixtureGain {
+    inner: Box<dyn Plugin>,
+    processed: Arc<AtomicUsize>,
+}
+
+impl Plugin for FixtureGain {
+    fn info(&self) -> &'static PluginInfo {
+        self.inner.info()
+    }
+    fn prepare(&mut self, rate: f32, frames: usize, channels: usize) {
+        self.inner.prepare(rate, frames, channels);
+    }
+    fn reset(&mut self) {
+        self.inner.reset();
+    }
+    fn param(&self, id: &str) -> Option<f32> {
+        self.inner.param(id)
+    }
+    fn set_param(&mut self, id: &str, value: f32) -> bool {
+        self.inner.set_param(id, value)
+    }
+    fn process(&mut self, buffers: &mut [Vec<f32>], frames: usize) {
+        self.processed.fetch_add(frames, Ordering::Relaxed);
+        self.inner.process(buffers, frames);
+        for channel in buffers {
+            for sample in channel.iter_mut().take(frames) {
+                *sample *= 2.0;
+            }
+        }
+    }
+}
+
+#[test]
+fn tracking_dsp_switches_armed_inserts_restores_host_state_and_keeps_the_wet_return() {
+    let mut engine = Engine::default();
+    let track = engine.session_mut().add_track(TrackKind::Audio, ChannelFormat::Stereo, Some("Tracking"));
+    let aux = engine.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Host Room"));
+    let bus = engine.session_mut().add_bus("Room Input", ChannelFormat::Stereo);
+    let wet_bus = engine.session_mut().add_bus("Room Return", ChannelFormat::Stereo);
+    let session = engine.session_mut();
+    session.edit.click = false;
+    let mut pulse = vec![0.0; 8192];
+    // Let the reverb reach its authored fully-wet setting before the impulse.
+    const PULSE: usize = 3072;
+    pulse[PULSE] = 0.125;
+    let source = soundcraft_engine::io::add_source(
+        session,
+        "Original pulse",
+        craft_audio::AudioBuffer { sample_rate: 48_000, channels: vec![pulse.clone(), pulse] },
+        None,
+        FileFormat::Wav,
+    );
+    let clip = Clip::audio(session.new_clip_id(), "Original pulse", source, 0, 0, 8192);
+    let strip = session.track_mut(track).unwrap();
+    strip.playlist_mut().unwrap().clips.push(clip);
+    strip.mixer.inserts[0] = Some(Insert::new("gain"));
+    strip.mixer.inserts[1] = Some(Insert::new("invert"));
+    let mut already_bypassed = Insert::new("invert");
+    already_bypassed.bypass = true;
+    strip.mixer.inserts[2] = Some(already_bypassed);
+    let mut send = SendSlot::new(Route::Bus(bus));
+    send.level_db = 0.0;
+    strip.mixer.sends[0] = Some(send);
+    let room = session.track_mut(aux).unwrap();
+    room.mixer.input = Route::Bus(bus);
+    room.mixer.output = Route::Bus(wet_bus);
+    let mut reverb = Insert::new("room_reverb");
+    reverb.params.insert("mix".into(), 100.0);
+    reverb.params.insert("pre_delay".into(), 10.0);
+    room.mixer.inserts[0] = Some(reverb);
+    engine.execute("mix.tracking_dsp_host", &json!({"track":aux,"host":true})).unwrap();
+    engine.execute("setup.tracking_dsp", &json!({"enabled":true})).unwrap();
+
+    let (player, mut callback) = Player::callback_fixture(engine.session_arc());
+    let processed = Arc::new(AtomicUsize::new(0));
+    let mut run = |player: &Player| {
+        player.play(0, None, None);
+        let mut samples = vec![0.0f32; 8192 * 2];
+        callback(&mut samples);
+        samples
+    };
+    player.set_tracking_dsp_backend(Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: true })), engine.session_arc());
+    let host = run(&player);
+    assert!(host[PULSE * 2] < -0.01, "the host-only phase inverter processes the original audio");
+    assert_eq!(processed.load(Ordering::Relaxed), 0);
+    assert_eq!(player.meters().tracks[&track].tracking_dsp, Status::Host);
+
+    engine.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
+    player.update_session(engine.session_arc());
+    let active = run(&player);
+    assert!(
+        (active[PULSE * 2] - 0.25).abs() < 0.008,
+        "the selected adapter processes the impulse without the host-only inverter: {}",
+        active[PULSE * 2]
+    );
+    assert!(processed.load(Ordering::Relaxed) > 0, "the backend must actually process blocks");
+    let meters = player.meters();
+    assert_eq!(meters.tracks[&track].tracking_dsp, Status::Active);
+    assert_eq!(meters.tracks[&aux].tracking_dsp, Status::HostPinned);
+    // Listen to just the auxiliary output while both paths run. Do not compare the dry
+    // impulse through the sum of a newly initialized reverb and its existing tail.
+    let mut monitoring = engine.session().clone();
+    soundcraft_model::renderer_monitor::set_bus(&mut monitoring.edit, Some(wet_bus));
+    player.update_session(Arc::new(monitoring));
+    let wet = run(&player);
+    assert!(wet[(PULSE + 1000) * 2..].iter().any(|&sample| sample.abs() > 1.0e-5), "host reverb remains audible after the impulse");
+    assert_eq!(player.meters().tracks[&track].tracking_dsp, Status::Active);
+    let used = processed.load(Ordering::Relaxed);
+
+    engine.execute("mix.record_arm", &json!({"track":track,"value":false})).unwrap();
+    player.update_session(engine.session_arc());
+    let restored = run(&player);
+    assert_eq!(player.meters().tracks[&track].tracking_dsp, Status::Host);
+    assert_eq!(restored[PULSE * 2], host[PULSE * 2]);
+    assert_eq!(processed.load(Ordering::Relaxed), used);
+    let saved = &engine.session().track(track).unwrap().mixer.inserts;
+    assert!(!saved[0].as_ref().unwrap().bypass && !saved[1].as_ref().unwrap().bypass && saved[2].as_ref().unwrap().bypass);
+
+    engine.execute("mix.record_arm", &json!({"track":track,"value":true})).unwrap();
+    player.set_tracking_dsp_backend(Some(Box::new(FixtureAdapter { processed: Arc::clone(&processed), connected: false })), engine.session_arc());
+    let offline = run(&player);
+    assert!(!player.tracking_dsp_available());
+    assert_eq!(player.meters().tracks[&track].tracking_dsp, Status::Unavailable);
+    assert_eq!(offline[PULSE * 2], restored[PULSE * 2]);
+    assert_eq!(processed.load(Ordering::Relaxed), used);
+}

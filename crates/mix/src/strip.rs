@@ -47,9 +47,13 @@ pub(crate) struct PluginSlot {
     pub(crate) retried: bool,
 }
 
-#[cfg(test)]
 impl PluginSlot {
+    #[cfg(test)]
     pub(crate) fn test_instance(id: String, ch: usize, plugin: Box<dyn Plugin>) -> Self {
+        Self::prepared(id, ch, plugin)
+    }
+
+    pub(crate) fn prepared(id: String, ch: usize, plugin: Box<dyn Plugin>) -> Self {
         Self {
             id,
             ch,
@@ -73,6 +77,8 @@ pub(crate) struct Strip {
     pub(crate) pre: Vec<Vec<f32>>,
     pub(crate) scratch: Vec<f32>,
     pub(crate) plugins: Vec<Option<PluginSlot>>,
+    pub(crate) dsp_plugins: [Option<PluginSlot>; soundcraft_model::INSERT_SLOTS],
+    pub(crate) dsp_status: super::tracking_dsp::Status,
     pub(crate) instrument: Option<PluginSlot>,
     /// Cached input and processed insert prefix, synchronized with the session outside the block loop.
     pub(crate) frozen_audio: Option<Arc<SourceAudio>>,
@@ -274,6 +280,8 @@ impl Strip {
             pre: Vec::new(),
             scratch: Vec::new(),
             plugins: Vec::new(),
+            dsp_plugins: std::array::from_fn(|_| None),
+            dsp_status: Default::default(),
             instrument: None,
             frozen_audio: None,
             frozen_input_delay: 0,
@@ -757,7 +765,13 @@ fn run_inserts(
             channels = 2;
         }
         let signal = &mut strip.buf[..channels];
-        let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
+        let Some(ins) = ins else { continue };
+        let slot = if strip.dsp_status == super::tracking_dsp::Status::Active {
+            strip.dsp_plugins.get_mut(i).and_then(Option::as_mut).filter(|slot| slot.id == ins.plugin && slot.ch == channels)
+        } else {
+            strip.plugins.get_mut(i).and_then(Option::as_mut)
+        };
+        let Some(slot) = slot else { continue };
         if !ins.active || ins.bypass || slot.failed {
             slot.key_alignment.clear();
             continue;
@@ -1006,7 +1020,13 @@ pub(crate) fn strip_format(t: &Track, n: usize) -> ChannelFormat {
 pub(crate) fn note_insert_latency(t: &Track, strip: &mut Strip, blk: Block, edit: &soundcraft_model::EditState) {
     let mut latency = 0usize;
     for (i, ins) in t.mixer.inserts.iter().enumerate() {
-        let (Some(ins), Some(Some(slot))) = (ins, strip.plugins.get_mut(i)) else { continue };
+        let Some(ins) = ins else { continue };
+        let slot = if strip.dsp_status == super::tracking_dsp::Status::Active {
+            strip.dsp_plugins.get_mut(i).and_then(Option::as_mut).filter(|slot| slot.id == ins.plugin)
+        } else {
+            strip.plugins.get_mut(i).and_then(Option::as_mut)
+        };
+        let Some(slot) = slot else { continue };
         if !ins.active || ins.bypass || slot.failed {
             continue;
         }

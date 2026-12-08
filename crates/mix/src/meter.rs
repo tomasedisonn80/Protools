@@ -36,6 +36,7 @@ pub struct StripMeter {
     pub console_activity: Option<f32>,
     pub plugin_failures: PluginFailures,
     pub delay: Option<StripDelay>,
+    pub tracking_dsp: crate::tracking_dsp::Status,
 }
 
 impl StripMeter {
@@ -50,6 +51,7 @@ impl StripMeter {
         self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
         self.delay = o.delay;
+        self.tracking_dsp = o.tracking_dsp;
     }
 
     /// Fold another (later) measurement in: per-channel peaks and the gain reduction keep their
@@ -84,6 +86,7 @@ impl StripMeter {
         self.console_activity = o.console_activity;
         self.plugin_failures = o.plugin_failures;
         self.delay = o.delay;
+        self.tracking_dsp = o.tracking_dsp;
     }
 
     /// Zero the signal levels after a reader took them, keeping the channel

@@ -1776,6 +1776,60 @@ fn clear_replaced_edits_status(app: &mut SoundApp) {
     }
 }
 
+fn tracking_dsp_controls(app: &mut SoundApp, ui: &mut Ui) {
+    use crate::localization::{error_text, text};
+    use soundcraft_mix::tracking_dsp::Status;
+    use soundcraft_model::tracking_dsp as policy;
+
+    ui.collapsing(text("Tracking DSP"), |ui| {
+        let session = app.engine.session_arc();
+        let mut enabled = session.edit.flag(policy::ENABLED);
+        if ui.checkbox(&mut enabled, text("Request DSP for Armed or Monitored Tracks")).changed()
+            && let Err(error) = app.run("setup.tracking_dsp", json!({"enabled":enabled}))
+        {
+            app.ui.status = error_text(&error);
+        }
+        let available = app.player.as_ref().is_some_and(soundcraft_playback::Player::tracking_dsp_available);
+        let status = text(match (enabled, available) {
+            (false, _) => "Tracking DSP is off. Tracks use host processing.",
+            (true, false) => "No tracking DSP backend is available. Tracks use host processing.",
+            (true, true) => "The tracking DSP backend is available.",
+        });
+        let result = ui.label(status);
+        result.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Status, true, status));
+        ui.ctx().accesskit_node_builder(result.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        let selected = app.engine.header_tracks();
+        if let [id] = selected.as_slice()
+            && let Some(track) = session.track(*id).filter(|track| track.kind.is_audio_path())
+        {
+            let mut host = policy::pinned(&session, *id);
+            let label = crate::localized_format!("Keep {track} on Host Processing", track = &track.name);
+            if ui.checkbox(&mut host, label).changed()
+                && let Err(error) = app.run("mix.tracking_dsp_host", json!({"track":id,"host":host}))
+            {
+                app.ui.status = error_text(&error);
+            }
+            let state = if host {
+                Status::HostPinned
+            } else if !enabled || !policy::requested(&session, track) {
+                Status::Host
+            } else if !available {
+                Status::Unavailable
+            } else {
+                app.meter_snapshot.tracks.get(id).map_or(Status::Host, |meter| meter.tracking_dsp)
+            };
+            let state = text(match state {
+                Status::Host => "Host processing",
+                Status::HostPinned => "Host processing (kept on host)",
+                Status::Unavailable => "Host processing (DSP unavailable)",
+                Status::NoCompatibleInsert => "Host processing (no prepared DSP insert)",
+                Status::Active => "Tracking DSP active",
+            });
+            ui.label(crate::localized_format!("{track} · {state}", track = &track.name, state = state));
+        }
+    });
+}
+
 /// Setup › Playback Engine / Hardware: choose the audio system, devices, rate and buffer size.
 pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_playback_engine;
@@ -1850,6 +1904,7 @@ pub fn playback_engine(app: &mut SoundApp, ctx: &egui::Context) {
             number_combo(ui, "pe-buffer", "Buffer size", &mut draft.buffer_size, &buffers, "samples");
             ui.end_row();
         });
+        tracking_dsp_controls(app, ui);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui.button(crate::localization::text("Refresh devices")).clicked() {
@@ -3633,5 +3688,42 @@ mod surface_ui_tests {
         h.run_steps(3);
         assert_eq!(soundcraft_engine::cmd::midi_surfaces(h.state().engine.session())[0].first_strip, 0);
         assert!(h.query_by_label("Bank: Track 0 · Track 1 · Track 2 · Track 3 · Track 4 · Track 5 · Track 6 · Track 7").is_some());
+    }
+}
+
+#[cfg(test)]
+mod tracking_dsp_tests {
+    use super::*;
+    use crate::Services;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use soundcraft_engine::Engine;
+    use soundcraft_model::{ChannelFormat, TrackKind, tracking_dsp as policy};
+
+    #[test]
+    fn tracking_dsp_controls_report_an_unavailable_backend_and_save_the_host_pin() {
+        let mut engine = Engine::default();
+        let aux = engine.session_mut().add_track(TrackKind::Aux, ChannelFormat::Stereo, Some("Room Return"));
+        soundcraft_model::header_selection::set(&mut engine.session_mut().edit, &[aux]);
+        let app = SoundApp::new(engine, None, Services::default());
+        let mut h = Harness::builder()
+            .with_context_setup(crate::framework::install_headless)
+            .with_size(vec2(940.0, 720.0))
+            .build_ui_state(|ui, app| super::tracking_dsp_controls(app, ui), app);
+        h.run_steps(3);
+        h.get_by_label("Tracking DSP").click_accesskit();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Status, "Tracking DSP is off. Tracks use host processing.");
+        h.get_by_role_and_label(egui::Role::CheckBox, "Request DSP for Armed or Monitored Tracks").focus();
+        h.step();
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::Role::Status, "No tracking DSP backend is available. Tracks use host processing.");
+        h.get_by_label("Keep Room Return on Host Processing").click_accesskit();
+        h.run_steps(3);
+        h.get_by_label("Room Return · Host processing (kept on host)");
+        let session = h.state().engine.session();
+        let reopened = soundcraft_model::Session::from_json(&session.to_json().unwrap()).unwrap();
+        assert!(reopened.edit.flag(policy::ENABLED));
+        assert!(policy::pinned(&reopened, aux));
     }
 }

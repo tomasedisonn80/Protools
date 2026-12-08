@@ -3328,3 +3328,17 @@ Renderer return feeds	The track and renderer return must have the same channel f
 Renderer return feeds	The renderer return is offline or does not match the track format.	渲染器返回已离线或与轨道格式不匹配。
 Renderer return feeds	Stop recording before changing renderer return feeds.	请在更改渲染器返回馈送之前停止录音。
 Renderer return feeds	The active input device does not expose all channels for this return.	当前输入设备未提供此返回所需的全部声道。
+Tracking DSP	Tracking DSP	监听 DSP
+Tracking DSP	Keep Track on Host DSP	让轨道保留在主机处理
+Tracking DSP	Request DSP for Armed or Monitored Tracks	为已就绪或监听中的轨道请求 DSP
+Tracking DSP	Tracking DSP is off. Tracks use host processing.	监听 DSP 已关闭。轨道使用主机处理。
+Tracking DSP	No tracking DSP backend is available. Tracks use host processing.	没有可用的监听 DSP 后端。轨道使用主机处理。
+Tracking DSP	The tracking DSP backend is available.	监听 DSP 后端可用。
+Tracking DSP	Keep {track} on Host Processing	让 {track} 保留在主机处理
+Tracking DSP	Host processing	主机处理
+Tracking DSP	Host processing (kept on host)	主机处理（固定在主机）
+Tracking DSP	Host processing (DSP unavailable)	主机处理（DSP 不可用）
+Tracking DSP	Host processing (no prepared DSP insert)	主机处理（没有已准备的 DSP 插入）
+Tracking DSP	Tracking DSP active	监听 DSP 已启用
+Tracking DSP	{track} · {state}	{track} · {state}
+Tracking DSP	Select an audio path.	请选择音频路径。

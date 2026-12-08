@@ -80,6 +80,7 @@ mod routing;
 mod send_automation;
 mod strip;
 mod threads;
+pub mod tracking_dsp;
 
 use automation::surround::SurroundAutomation;
 pub use automation::{FaderAutomation, FaderAutomationSample, VcaMemberLevel};
@@ -237,6 +238,7 @@ pub struct MixEngine {
     offline: bool,
     /// Instances handed over by the host, waiting for `sync` to place them.
     adopt: HashMap<(TrackId, usize), PreparedInstance>,
+    dsp: tracking_dsp::Prepared,
     /// Instances `sync` took out of service, for the host to drop (see [`MixEngine::take_retired`]).
     retired: Vec<Box<dyn Plugin>>,
     /// Ownership workspace reused for parallel strip processing.
@@ -289,6 +291,7 @@ impl MixEngine {
             external: false,
             offline: false,
             adopt: HashMap::new(),
+            dsp: Default::default(),
             retired: Vec::new(),
             work: Vec::new(),
             voice_muted: std::collections::HashSet::new(),
@@ -317,6 +320,16 @@ impl MixEngine {
         self.synced = (usize::MAX, usize::MAX, usize::MAX, None);
     }
 
+    /// Replace the tracking DSP set, placing displaced processors on the usual retirement path.
+    pub fn install_tracking_dsp(&mut self, prepared: tracking_dsp::Prepared) {
+        for strip in self.strips.values_mut() {
+            self.retired.extend(strip.dsp_plugins.iter_mut().filter_map(Option::take).map(|slot| slot.plugin));
+        }
+        self.retired.extend(self.dsp.slots.drain(..).map(|(_, _, slot)| slot.plugin));
+        self.dsp = prepared;
+        self.synced = (usize::MAX, usize::MAX, usize::MAX, None);
+    }
+
     /// Instances taken out of service since the last call (drop them off the audio thread).
     /// Does not allocate.
     pub fn take_retired(&mut self) -> Vec<Box<dyn Plugin>> {
@@ -333,8 +346,10 @@ impl MixEngine {
                 plugin.retire_into(&mut out);
             }
             out.extend(st.instrument.take().map(|s| s.plugin));
+            out.extend(st.dsp_plugins.iter_mut().filter_map(Option::take).map(|slot| slot.plugin));
         }
         out.extend(self.adopt.drain().map(|(_, p)| p.plugin));
+        out.extend(self.dsp.slots.drain(..).map(|(_, _, slot)| slot.plugin));
         self.synced = (usize::MAX, usize::MAX, usize::MAX, None);
         out
     }
@@ -360,7 +375,7 @@ impl MixEngine {
             for slot in s.plugins.iter_mut().flatten().chain(s.instrument.as_mut()) {
                 slot.aux.reset();
             }
-            for p in s.plugins.iter_mut().flatten() {
+            for p in s.plugins.iter_mut().flatten().chain(s.dsp_plugins.iter_mut().flatten()) {
                 p.reset_audio();
                 p.key_alignment.clear();
                 if p.failed && !p.retried {
@@ -450,15 +465,46 @@ impl MixEngine {
                     cx.retire(p);
                 }
                 cx.retire(st.instrument.take());
+                for plugin in st.dsp_plugins.iter_mut().filter_map(Option::take) {
+                    cx.retire(Some(plugin));
+                }
             }
         }
         self.route_settings.sync(s);
+        for (track, index, slot) in self.dsp.slots.drain(..) {
+            if s.track(track).is_some() && index < soundcraft_model::INSERT_SLOTS {
+                let strip = self.strips.entry(track).or_insert_with(Strip::new);
+                cx.retire(strip.dsp_plugins[index].replace(slot));
+            } else {
+                cx.retire(Some(slot));
+            }
+        }
         let console_post_inserts: HashSet<_> = soundcraft_model::console::post_insert_tracks(&s.edit).collect();
         let console_bypassed: HashSet<_> = soundcraft_model::console::bypassed_tracks(&s.edit).collect();
         for t in &s.tracks {
             let widths = StripWidths::new(t, master_path_width(s, t));
             let ch = widths.through(usize::MAX);
             let strip = self.strips.entry(t.id).or_insert_with(Strip::new);
+            use soundcraft_model::tracking_dsp as policy;
+            use tracking_dsp::Status;
+            strip.dsp_status = if self.offline {
+                Status::Host
+            } else if policy::pinned(s, t.id) {
+                Status::HostPinned
+            } else if !policy::requested(s, t) {
+                Status::Host
+            } else if !self.dsp.online {
+                Status::Unavailable
+            } else if t.mixer.inserts.iter().zip(&strip.dsp_plugins).enumerate().any(|(index, (insert, slot))| {
+                insert
+                    .as_ref()
+                    .zip(slot.as_ref())
+                    .is_some_and(|(insert, slot)| insert.active && !insert.bypass && insert.plugin == slot.id && slot.ch == widths.through(index))
+            }) {
+                Status::Active
+            } else {
+                Status::NoCompatibleInsert
+            };
             strip.key_inputs = self.route_settings.keys(t.id);
             strip.input_inactive = self.route_settings.input(t.id);
             strip.renderer_return = strip::RendererReturn::of(s, t);
@@ -1214,6 +1260,7 @@ impl MixEngine {
             *aggregate = Some(aggregate.map_or(activity, |peak| peak.max(activity)));
         }
         m.plugin_failures = strip.failures;
+        m.tracking_dsp = strip.dsp_status;
         m.delay =
             Some(StripDelay { reported: strip.reported_latency, compensation: strip.key_program_delay + strip.align.len + strip.out_extra.len });
         if !strip.muted {

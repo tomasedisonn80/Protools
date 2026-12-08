@@ -1,6 +1,20 @@
 /// Returns the Brazilian Portuguese translation for a source-language UI string.
 pub(super) fn translate(source: &str) -> Option<&'static str> {
     Some(match source {
+        "Tracking DSP" => "DSP de monitoramento",
+        "Keep Track on Host DSP" => "Manter faixa no processamento do host",
+        "Request DSP for Armed or Monitored Tracks" => "Solicitar DSP para faixas armadas ou monitoradas",
+        "Tracking DSP is off. Tracks use host processing." => "O DSP de monitoramento está desativado. As faixas usam o processamento do host.",
+        "No tracking DSP backend is available. Tracks use host processing." => "Nenhum backend de DSP de monitoramento está disponível. As faixas usam o processamento do host.",
+        "The tracking DSP backend is available." => "O backend de DSP de monitoramento está disponível.",
+        "Keep {track} on Host Processing" => "Manter {track} no processamento do host",
+        "Host processing" => "Processamento do host",
+        "Host processing (kept on host)" => "Processamento do host (mantido no host)",
+        "Host processing (DSP unavailable)" => "Processamento do host (DSP indisponível)",
+        "Host processing (no prepared DSP insert)" => "Processamento do host (sem inserção DSP preparada)",
+        "Tracking DSP active" => "DSP de monitoramento ativo",
+        "{track} · {state}" => "{track} · {state}",
+        "Select an audio path." => "Selecione um caminho de áudio.",
         "Stop recording before changing renderer return feeds." => "Pare a gravação antes de alterar os retornos do renderizador.",
         "The active input device does not expose all channels for this return." => "O dispositivo de entrada ativo não oferece todos os canais deste retorno.",
         "Renderer Return Feeds" => "Retornos do renderizador",

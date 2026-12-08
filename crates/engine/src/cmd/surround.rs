@@ -16,6 +16,7 @@ mod renderer_inputs;
 mod renderer_motion;
 mod renderer_returns;
 mod spatial_cluster;
+mod tracking_dsp;
 mod trajectory;
 mod transfer;
 
@@ -72,6 +73,7 @@ pub fn specs() -> Vec<CommandSpec> {
     commands.extend(delivery_groups::specs());
     commands.extend(renderer_inputs::specs());
     commands.extend(renderer_returns::specs());
+    commands.extend(tracking_dsp::specs());
     commands
 }
 

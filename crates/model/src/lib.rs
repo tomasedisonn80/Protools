@@ -173,6 +173,7 @@ pub mod surround_divergence;
 pub mod surround_height;
 pub mod surround_path;
 mod timeline_axis;
+pub mod tracking_dsp;
 mod transport_step;
 mod waveform;
 
